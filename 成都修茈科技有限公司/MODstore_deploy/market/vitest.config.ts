@@ -12,6 +12,7 @@ export default defineConfig({
       allow: [
         __dirname,
         path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'),
+        path.resolve(__dirname, '../../../xc/frontend/src/assets/system-mod-icons'),
         path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png'),
         path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png?url'),
         path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-male-avatar-v1.jpg'),
