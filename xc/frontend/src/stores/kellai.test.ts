@@ -214,6 +214,48 @@ describe('Kellai shared account and delivery state', () => {
     expect(store.deliveries).toEqual({})
   })
 
+  it('does not decode an unchanged validated request map on each refresh or send', async () => {
+    const ids = Array.from({ length: 1000 }, (_, i) => `historical_request_${i}`)
+    const raw = JSON.stringify(Object.fromEntries(ids.map(id => [id, key])))
+    localStorage.setItem(storageKey, raw)
+    api.sendReceipt.mockImplementation(async (request_id: string) => ({ request_id, status: 'delivered', persisted: true }))
+    const store = useKellaiStore()
+    await store.refreshAll()
+    await flushPromises()
+    expect(api.sendReceipt).toHaveBeenCalledTimes(ids.length)
+    const parse = vi.spyOn(JSON, 'parse')
+    await store.refreshAll()
+    await store.submitMessage(recipient)
+    expect(parse.mock.calls.filter(([value]) => value === raw)).toHaveLength(0)
+    const updated = localStorage.getItem(storageKey)
+    await store.refreshAll()
+    expect(parse.mock.calls.filter(([value]) => value === updated)).toHaveLength(0)
+    expect(api.sendMessage).toHaveBeenCalledTimes(1)
+    expect(Object.keys(store.deliveries)).toHaveLength(ids.length + 1)
+  })
+
+  it('rechecks changed, corrupt and reset storage rather than trusting the hot snapshot', async () => {
+    const store = useKellaiStore()
+    await store.refreshAll()
+    const original = (await store.submitMessage(recipient))!
+    const unknown = 'external-request-123'
+    const raw = JSON.stringify({ [original]: key, [unknown]: key })
+    localStorage.setItem(storageKey, raw)
+    await store.submitMessage(recipient)
+    expect(api.sendMessage).toHaveBeenCalledTimes(1)
+    expect(store.deliveries[unknown].receipt.status).toBe('unknown')
+    localStorage.setItem(storageKey, '{')
+    await store.submitMessage(recipient)
+    expect(store.error).toContain('无法恢复原发送请求号')
+    expect(api.sendMessage).toHaveBeenCalledTimes(1)
+    localStorage.setItem(storageKey, raw)
+    const parse = vi.spyOn(JSON, 'parse')
+    store.reset()
+    await store.refreshAll()
+    expect(parse.mock.calls.some(([value]) => value === raw)).toBe(true)
+    expect(store.blockedTargets.has(key)).toBe(true)
+  })
+
   it.each(['getItem', 'setItem'] as const)('does not post when persistent storage %s fails', async operation => {
     const store = useKellaiStore()
     await store.refreshAll()

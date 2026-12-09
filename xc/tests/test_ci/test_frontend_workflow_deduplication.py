@@ -115,6 +115,11 @@ WEB_COMMANDS = [
         "src/api/core.accountSwitch.test.ts",
         "src/api/xcmaxMarketProxy.admin-console.test.ts",
         "src/components/DutyRosterRefresh.admin-console.test.ts",
+        "src/stores/kellai.test.ts",
+        "src/components/im/KellaiCustomerInbox.test.ts",
+        "src/views/KellaiModule.test.ts",
+        "src/api/kellaiBinding.test.ts",
+        "src/stores/agentTaskCenter.test.ts",
         "--maxWorkers=2",
     ],
     [

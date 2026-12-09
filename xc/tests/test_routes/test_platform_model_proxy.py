@@ -308,6 +308,12 @@ def test_original_control_request_lookup_uses_only_the_bound_market_admin(
         ({"after": 200, "before": 201}, "", 422),
         ({"before": 0}, "", 422),
         ({"after": -1}, "", 422),
+        ({"after": 200, "event_limit": 1}, "after=200&event_limit=1", 200),
+        ({"before": 201, "event_limit": 1}, "before=201&event_limit=1", 200),
+        ({"after": 200, "event_limit": 200}, "after=200", 200),
+        ({"before": 201, "event_limit": 200}, "before=201", 200),
+        ({"event_limit": 0}, "", 422),
+        ({"event_limit": 201}, "", 422),
     ],
 )
 def test_mac_event_cursor_proxy_forwards_only_one_valid_cursor(
@@ -337,10 +343,16 @@ def test_mac_event_cursor_proxy_forwards_only_one_valid_cursor(
     "session,status",
     [(None, 401), ("enterprise", 403), ("expired", 403), ("disabled", 403), ("demoted", 403)],
 )
-def test_mac_event_cursor_keeps_original_host_admin_gate(platform_client, session, status):
+@pytest.mark.parametrize("event_limit", [None, 1])
+def test_mac_event_cursor_keeps_original_host_admin_gate(
+    platform_client, session, status, event_limit
+):
     client, upstream, _, _, transport = platform_client
     headers = {} if session is None else {"Cookie": f"session_id={session}"}
-    response = client.get("/api/xcmax/admin/mac-control/tasks/original?before=201", headers=headers)
+    url = "/api/xcmax/admin/mac-control/tasks/original?before=201"
+    if event_limit is not None:
+        url += f"&event_limit={event_limit}"
+    response = client.get(url, headers=headers)
     assert response.status_code == status
     transport.assert_not_called()
     upstream.assert_not_awaited()

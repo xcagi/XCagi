@@ -193,6 +193,7 @@ jobs:
           tests/test_property_management_host.py
           tests/test_civic_service_workflows.py
           tests/test_government_public_project_receipts.py
+          tests/test_association_event_attendance.py
           tests/test_deep_mods/test_technology_workspace.py
           tests/test_deep_mods/test_research_history_correction.py
           tests/test_industry_seed_business_lifecycle.py
@@ -307,7 +308,7 @@ jobs:
         ports:
           - 5432/tcp
         options: --health-cmd "pg_isready -U xcagi_ci -d xcagi_migration_test" --health-interval 5s --health-timeout 5s --health-retries 12
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: xc
@@ -441,6 +442,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q
           tests/test_services/test_mobile_relay_desktop_components.py
+          tests/test_services/test_mobile_relay_config_recovery.py
           tests/test_mobile_relay_desktop_client.py
           tests/test_mobile_relay_http_e2e.py::test_paired_relay_git_writes_require_a_typed_request_and_original_branch
       - name: Verify office import selection, approval and original contract previews
@@ -1063,7 +1065,10 @@ jobs:
           src/views/login-view/useLoginViewQr.test.ts src/views/login-view/loginIndustryBootstrap.test.ts
           src/api/auth.test.ts src/api/core.accountSwitch.test.ts
           src/api/xcmaxMarketProxy.admin-console.test.ts
-          src/components/DutyRosterRefresh.admin-console.test.ts --maxWorkers=2
+          src/components/DutyRosterRefresh.admin-console.test.ts
+          src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
+          src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
+          src/stores/agentTaskCenter.test.ts --maxWorkers=2
       - name: Verify furniture receipt timeouts and original acknowledgement recovery
         run: npm test -- src/components/industry/FurnitureInstallationReceipt.test.js src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js --maxWorkers=2
         working-directory: xc/frontend

@@ -15,6 +15,9 @@ on:
       - xc/tests/test_utils/test_process_lock.py
       - xc/tests/test_services/test_fhd_payment_reconciliation.py
       - xc/tests/test_infrastructure/test_payment_order_store_concurrency.py
+      - xc/app/application/desktop_relay/configuration.py
+      - xc/app/application/desktop_relay/protocols.py
+      - xc/tests/test_services/test_mobile_relay_config_recovery.py
       - 成都修茈科技有限公司/MODstore_deploy/modstore_server/workbench/sessions.py
       - 成都修茈科技有限公司/MODstore_deploy/tests/test_workbench_snapshot_cas.py
 
@@ -58,6 +61,11 @@ jobs:
           tests/test_services/test_fhd_payment_reconciliation.py
           tests/test_infrastructure/test_payment_order_store_concurrency.py
           --junitxml=payment-reconciliation.xml
+      - name: Check relay binding recovery on native filesystem
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests/test_services/test_mobile_relay_config_recovery.py
+          --junitxml=relay-config-recovery.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -65,5 +73,6 @@ jobs:
           path: |
             xc/employee-file-undo.xml
             xc/payment-reconciliation.xml
+            xc/relay-config-recovery.xml
             成都修茈科技有限公司/MODstore_deploy/workbench-snapshot-cas.xml
           if-no-files-found: error

@@ -41,12 +41,15 @@ async def detail(
     task_id: str,
     after: int | None = Query(None, ge=0),
     before: int | None = Query(None, ge=1),
+    event_limit: int = Query(200, ge=1, le=200),
 ):
     from urllib.parse import quote
 
     if after is not None and before is not None:
         raise HTTPException(422, "after 与 before 不能同时指定")
     cursor = {"before": before} if before is not None else {"after": after or 0}
+    if event_limit != 200:
+        cursor["event_limit"] = event_limit
     return await proxy(request, "GET", "tasks/" + quote(task_id, safe="") + "?" + urlencode(cursor))
 
 
