@@ -30,12 +30,27 @@ class DatasetSnapshotError(OSError):
     """The dataset snapshot could not be read or its publication acknowledged."""
 
 
+class DatasetSnapshotCapacityError(DatasetSnapshotError):
+    """The original snapshot exceeds the supported read/write byte capacity."""
+
+
+def _read_snapshot(path: Path) -> Any:
+    from app.application.dataset_rag.store_identity import MAX_STORE_BYTES
+
+    check_invocation_deadline()
+    with path.open("rb") as stream:
+        encoded = stream.read(MAX_STORE_BYTES + 1)
+    check_invocation_deadline()
+    if len(encoded) > MAX_STORE_BYTES:
+        raise DatasetSnapshotCapacityError("dataset snapshot exceeds supported byte capacity")
+    return json.loads(
+        encoded, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float
+    )
+
+
 def _load_snapshot(path: Path) -> dict[str, Any]:
     try:
-        with path.open(encoding="utf-8") as stream:
-            raw = json.load(
-                stream, object_pairs_hook=_pairs, parse_constant=_constant, parse_float=_float
-            )
+        raw = _read_snapshot(path)
         # Early snapshots predate the version field. Newer formats require their owner.
         version = raw.get("version", 1) if isinstance(raw, dict) else None
         if type(version) is not int or version != 1 or not isinstance(raw.get("datasets"), dict):
@@ -45,6 +60,8 @@ def _load_snapshot(path: Path) -> dict[str, Any]:
         return raw["datasets"]
     except FileNotFoundError:
         return {}
+    except DatasetSnapshotCapacityError:
+        raise
     except (OSError, ValueError, RecursionError) as exc:
         raise DatasetSnapshotError("unreadable dataset snapshot") from exc
 
@@ -74,21 +91,27 @@ def make_dataset_row_room(rows: list[dict[str, Any]], tenant_id: str, limit: int
 
 
 def write_dataset_snapshot(path: Path, datasets: dict[str, Any]) -> None:
-    """Replace the snapshot under the caller's store lock."""
+    """Publish only a generation supported by ordinary and independent readers."""
+    from app.application.dataset_rag.store_identity import MAX_STORE_BYTES
+
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}-{uuid4().hex}")
-    stream = temporary.open("x", encoding="utf-8")
+    stream = temporary.open("xb")
     try:
         with stream:
-            json.dump(
-                {"version": 1, "datasets": datasets},
-                stream,
-                ensure_ascii=False,
-                indent=2,
-                allow_nan=False,
-            )
+            encoder = json.JSONEncoder(ensure_ascii=False, indent=2, allow_nan=False)
+            size = 0
+            for part in encoder.iterencode({"version": 1, "datasets": datasets}):
+                encoded = part.encode("utf-8")
+                size += len(encoded)
+                if size > MAX_STORE_BYTES:
+                    raise DatasetSnapshotCapacityError(
+                        "dataset snapshot exceeds supported byte capacity"
+                    )
+                stream.write(encoded)
             stream.flush()
             os.fsync(stream.fileno())
+        check_invocation_deadline()
         temporary.replace(path)
         if os.name == "posix":
             directory = os.open(path.parent, os.O_RDONLY)
@@ -146,13 +169,7 @@ class DatasetRepository:
         # _persist_locked publishes with atomic replace: one read sees one committed
         # JSON generation, not a transaction spanning the vector index or ledger.
         # Never acquire the writer lock or run projection/recovery initialization.
-        from app.application.dataset_rag.store_identity import MAX_STORE_BYTES
-
-        with self.storage_path.open("rb") as stream:
-            encoded = stream.read(MAX_STORE_BYTES + 1)
-        if len(encoded) > MAX_STORE_BYTES:
-            raise ValueError("dataset snapshot exceeds limit")
-        raw = json.loads(encoded, object_pairs_hook=_pairs, parse_constant=_constant)
+        raw = _read_snapshot(self.storage_path)
         if (
             not isinstance(raw, dict)
             or type(raw.get("version")) is not int
@@ -268,6 +285,8 @@ class DatasetRepository:
         }
         try:
             write_dataset_snapshot(self.storage_path, datasets)
+        except DatasetSnapshotCapacityError:
+            raise
         except OSError as exc:
             raise DatasetSnapshotError(
                 "dataset snapshot publication could not be confirmed"

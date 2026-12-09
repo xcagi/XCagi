@@ -1,10 +1,10 @@
 # 工厂交付验收包 V1：同场 ERP 实测
 
-状态：协议、虚拟数据与独立回执核对器。**不是实机通过、正式客户签收、对标成绩或商业放行。** 基线 2fbb65644be89a41c55ab211ef6a2ec34e412102；关联 [#1795](https://github.com/xcagi/XCagi/pull/1795)（企业配置投影），不修改产品或商品 SSOT。复用 [产品交付](../../DELIVERABLE_PRODUCT.md)、[制造业边界](../../reports/INDUSTRY_11_17_MANUFACTURING_CLOSURE.md)、[审计标准](../../AUDIT_BENCHMARK_SSOT.md)、[桌面真机协议](../desktop-real-machine-acceptance-protocol.md) 与 [#99](https://github.com/xcagi/XCagi/issues/99)。#1940 正迁移源码目录，本包按稳定商品 ID 定位，不修改该 PR 的源码。
+状态：协议、虚拟数据与独立回执核对器。**不是实机通过、正式客户签收、对标成绩或商业放行。** 基线 2fbb65644be89a41c55ab211ef6a2ec34e412102；关联 [#1795](https://github.com/xcagi/XCagi/pull/1795)（企业配置投影），服从现有产品与商品契约。复用 [产品交付](../../DELIVERABLE_PRODUCT.md)、[制造业边界](../../reports/INDUSTRY_11_17_MANUFACTURING_CLOSURE.md)、[审计标准](../../AUDIT_BENCHMARK_SSOT.md)、[桌面真机协议](../desktop-real-machine-acceptance-protocol.md) 与 [#99](https://github.com/xcagi/XCagi/issues/99)。#1940 正迁移源码目录，本包按稳定商品 ID 定位，不修改该 PR 的源码。
 
 ## 1. 同场比较
 
-沿审计 SSOT ERP 域锚点：XCAGI、ERPNext（开源）、SAP S/4HANA Cloud Public Edition、Oracle Fusion Cloud ERP、Microsoft Dynamics 365 Finance（记录完成制造任务所需的实际关联 SKU 和许可）。历史 ERPNext 15.120.0 T1–T6 记录仅作参考，不替代本轮。商业环境未获授权或不提供相应能力，填 BLOCKED/FAIL（分别注明不可访问/已证缺失），不填假分。比较制造范围须由各产品方在执行前确认；不可测项目不事后删减。不得把额外人工脚本、模块或自定义服务藏起来；计入部署、配置、集成、人工与费用。AI 特有场景独立列示；传统系统可人工完成相同业务结果，记录人工和授权差异，不因无 AI 接口自动制造 ERP 基础分。
+沿[审计标准](../../AUDIT_BENCHMARK_SSOT.md)的 ERP 域锚点：XCAGI、ERPNext（开源）、SAP S/4HANA Cloud Public Edition、Oracle Fusion Cloud ERP、Microsoft Dynamics 365 Finance（记录完成制造任务所需的实际关联 SKU 和许可）。历史 ERPNext 15.120.0 T1–T6 记录仅作参考，不替代本轮。商业环境未获授权或不提供相应能力，填 BLOCKED/FAIL（分别注明不可访问/已证缺失），不填假分。比较制造范围须由各产品方在执行前确认；不可测项目不事后删减。不得把额外人工脚本、模块或自定义服务藏起来；计入部署、配置、集成、人工与费用。AI 特有场景独立列示；传统系统可人工完成相同业务结果，记录人工和授权差异，不因无 AI 接口自动制造 ERP 基础分。
 
 冻结版本/SKU/模块与授权、平台及硬件/网络、数据及夹具 SHA256、币种与舍入、模型与预算、工位角色、支持时段、并发、计量口径。全部34个场景（15个负向/恢复，3次独立重复，共102次/产品），在同一配置下执行。F03–F16 每轮按业务链连续执行；其余按相同检查点的独立副本，不污染主线。禁止使用真实客户数据、生产库、真实支付及未授权外部系统。所有厂商由受训操作员使用正常界面/API，保留原始单据、只读权威导出和 trace；不得直接写库或补造业务结果。每项记录耗时、人工操作、修正次数，另登记配置、培训、授权、实施和支持总成本。并发 F24 每个类型每轮20次/至少2 worker；失败、未知均进入分母。AI 授权仅测试租户内，不新增生产权限。
 
@@ -39,8 +39,9 @@
 
 - `fixture.json` 是输入、独立预期及逐项步骤的机器可读冻结合同。根据现场输入建立原始单据，不将 oracle 写回被测软件。
 - `receipt.template.json` 复制到独立验收证据目录（每产品一份）；保留所有原始证据文件，按相对路径登记 SHA256；记录102条独立结果，PASS 必须填该 case expected 对应的**实际观测**字段、run_id、耗时毫秒、human_actions、manual_corrections 和证据。FAIL/BLOCKED/UNKNOWN 必须填原因。不得复制预期作为观测。
-- 使用 Node.js（无额外依赖）：`node check.mjs --self-test`（仅校验夹具、核对器）；`node check.mjs /absolute/path/receipt.json`（校验夹具摘要、原始证据哈希、覆盖率、关键观测值）。退出0仅代表回执内容一致，不自动授予真实业务验收；1=无效/失败/不完整。独立审计员核查证据真实性、时间与业务主键映射、审阅者身份、签收和真实部署。证据原件仅在获授权目录，禁止把客户私有数据提交到 Git。
-- 以审计 SSOT 五轴（25/20/20/25/10）评估，保留 60/90 基线门槛、E3/E4（90连续30天）和各商业目标约束。此工厂子场景不新建官方评分算法；未校准的产品保持 UNRATED/null。对标比较表由审核者登记每产品版本、102次各状态数、证据级别、成功率、P50/P95耗时、人工操作/修正、恢复时间、总成本和五轴成绩（未知不填数）。关键安全缺陷不得被均分抵消。
+- 同一 case 的不同重复必须使用可从原始回执读回的不同 `run_id`；前后空白不产生新身份，不得给同一次执行附加重复编号冒充独立执行。不同 case 可共享同一业务链运行（如每轮 F03–F16）。多个 case 或重复可引用同一聚合证据文件及哈希，但审计员须在原件内逐项定位对应的实际运行和观测，不能仅凭不同 `run_id` 证明真实独立执行。
+- 使用 Node.js（无额外依赖）：`node check.mjs --self-test`（仅校验夹具、核对器）；`node --test check.test.mjs`（临时合成证据目录中的真实 CLI 回归）；`node check.mjs /absolute/path/receipt.json`（校验夹具摘要、原始证据哈希、覆盖率、关键观测值）。退出0仅代表回执内容一致，不自动授予真实业务验收；1=无效/失败/不完整。独立审计员核查证据真实性、时间与业务主键映射、审阅者身份、签收和真实部署。证据原件仅在获授权目录，禁止把客户私有数据提交到 Git。
+- 以[审计标准](../../AUDIT_BENCHMARK_SSOT.md)五轴（25/20/20/25/10）评估，保留 60/90 基线门槛、E3/E4（90连续30天）和各商业目标约束。此工厂子场景不新建官方评分算法；未校准的产品保持 UNRATED/null。对标比较表由审核者登记每产品版本、102次各状态数、证据级别、成功率、P50/P95耗时、人工操作/修正、恢复时间、总成本和五轴成绩（未知不填数）。关键安全缺陷不得被均分抵消。
 
 ## 6. 放行与剩余闭环
 
