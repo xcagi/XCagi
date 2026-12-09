@@ -13,7 +13,7 @@ from modstore_server.customer_service_tools import begin_immediate_write
 from modstore_server.db.identity import LandingContactSubmission
 from modstore_server.db.work_orders import WorkOrderEvent
 from modstore_server.models import get_session_factory
-from modstore_server.production_line_business import BusinessScope, MissingEvidence, _lead
+from modstore_server.production_line_business import BusinessScope, MissingEvidence, _digest, _lead
 from modstore_server.public_contact_payloads import format_contact_audit_code
 from modstore_server.work_order_api import _append_event, _created_facts, _events_of
 from modstore_server.work_order_core import derive_wo_id
@@ -69,6 +69,7 @@ class Progress(BaseModel):
     child_run_id: str = Field(default="", max_length=160)
     requirements_sha256: str = Field(default="", max_length=64)
     assessment: str = Field(default="", max_length=3500)
+    questionnaire_sha256: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
     include_intake: bool = False
     missing_fields: list[IntakeField] | None = Field(default=None, max_length=3)
 
@@ -196,6 +197,10 @@ def progress(sid: int, body: Progress, request: Request):
                 })
                 events[name] = ref
 
+        # Seal the initial mode while holding the original lead lock. A service
+        # task admitted through the historical host must keep its original params.
+        if "host_claim" not in events and body.include_intake:
+            record("service_intake", {"included": True})
         record("host_claim", {"actor": body.actor})
         if body.include_intake and "intake_snapshot" not in events and "partner_brief" not in events:
             record("intake_snapshot", solution_intake_business(lead))
@@ -221,6 +226,17 @@ def progress(sid: int, body: Progress, request: Request):
                 raise HTTPException(409, "宿主回执缺少原任务关联。")
             receipt = {"parent_run_id": body.parent_run_id, "child_run_id": body.child_run_id,
                        "requirements_sha256": body.requirements_sha256}
+            intake_bound = (
+                body.missing_fields is not None
+                or (body.employee_id == CUSTOMER and events.get("service_intake"))
+                or (body.employee_id == PARTNER and events.get("brief_intake"))
+            )
+            snapshot = events.get("intake_snapshot") if intake_bound else None
+            digest = _digest(snapshot) if snapshot else ""
+            if body.questionnaire_sha256 != digest:
+                raise HTTPException(409, "员工回执与原任务已确认的业务问卷不一致。")
+            if digest:
+                receipt["questionnaire_sha256"] = digest
             if body.missing_fields is not None:
                 if (body.employee_id != PARTNER or body.assessment
                         or body.missing_fields != [k for k in _INTAKE_FIELDS if k in body.missing_fields]):
@@ -254,6 +270,7 @@ def progress(sid: int, body: Progress, request: Request):
             return {"status": "assessed", **verified_solution_reception(db, sid), **details}
         first = events.get("service_read")
         return {**source, **details, "brief_answers": events.get("brief_answers"),
+                "service_questionnaire": events.get("intake_snapshot") if events.get("service_intake") else None,
                 "brief_questionnaire": events.get("intake_snapshot") if events.get("brief_intake") else None, "status": ("partner" if "partner_brief" in events else "awaiting_review") if first else "service",
                 "requirements": lead.message, "review": events.get("partner_brief"),
                 "customer_service_run_id": first["child_run_id"] if first else ""}

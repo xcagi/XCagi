@@ -68,8 +68,9 @@ async def advance(sid: int, request: Request, review: ScopeReview | None = None,
         if not platform_employee_actor(request_runtime_context(request)):
             raise HTTPException(403, "当前员工调度权限已变化。")
         receipt = {k: result[k] for k in ("employee_id", "parent_run_id", "child_run_id", "requirements_sha256", "assessment")}
-        if "missing_fields" in result:
-            receipt["missing_fields"] = result["missing_fields"]
+        for key in ("missing_fields", "questionnaire_sha256"):
+            if key in result:
+                receipt[key] = result[key]
         return result, await _market(sid, {**body, **receipt})
 
     if review is not None:
@@ -100,7 +101,7 @@ async def advance(sid: int, request: Request, review: ScopeReview | None = None,
         response = state
     # Keep raw intake analysis on the host bridge. The operator sees the
     # original application and customer answers via the existing work order.
-    response = {k: v for k, v in response.items() if k not in {"intake_requirements", "known_fields", "intake_receipt", "brief_answers", "brief_questionnaire"}}
+    response = {k: v for k, v in response.items() if k not in {"intake_requirements", "known_fields", "intake_receipt", "brief_answers", "brief_questionnaire", "service_questionnaire"}}
     if parallel_intake:
         response.update(intake_review=intake, customer_answers=state.get("customer_answers") or {},
                         confirmed_questionnaire=state.get("confirmed_questionnaire") or {})

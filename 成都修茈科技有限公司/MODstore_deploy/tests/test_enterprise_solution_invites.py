@@ -111,6 +111,10 @@ def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
     intake = {"actor": "a" * 64, "employee_id": PARTNER, "parent_run_id": "intake-parent",
               "child_run_id": "intake-child", "requirements_sha256": source["requirements_sha256"],
               "missing_fields": ["schedule", "sample"], "include_intake": True}
+    from modstore_server.production_line_business import _digest
+
+    confirmed = {"流程步骤": "核对两张表\n再由财务确认", "系统对接": "金蝶"}
+    intake["questionnaire_sha256"] = _digest(confirmed)
     assert client.post(url, json=intake).status_code in (401, 403)
     for invalid in ({"employee_id": CUSTOMER}, {"missing_fields": ["sample", "sample"]},
                     {"requirements_sha256": "0" * 64}, {"child_run_id": "intake-parent"}):
@@ -118,6 +122,9 @@ def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
     state = client.post(url, headers=headers, json=intake).json()
     assert state["status"] == "service" and not state["customer_service_run_id"]
     assert state["confirmed_questionnaire"] == {"流程步骤": "核对两张表\n再由财务确认", "系统对接": "金蝶"}
+    assert state["service_questionnaire"] == confirmed
+    legacy_read = client.post(url, headers=headers, json={"actor": "a" * 64}).json()
+    assert legacy_read["service_questionnaire"] == confirmed
     assert state["known_fields"] == ["integration"] and state["intake_requirements"] == "交付销售核对清单"
     assert "private@example.invalid" not in json.dumps(state, ensure_ascii=False)
     assert client.post(url, headers=headers, json=intake).json() == state
@@ -136,10 +143,30 @@ def test_parallel_intake_receipt_stays_separate_from_formal_handoff(business):
     assert admin_view["reception"]["confirmed_questionnaire"] == state["confirmed_questionnaire"]
     service = {**intake, "employee_id": CUSTOMER, "missing_fields": None,
                "parent_run_id": "service-parent", "child_run_id": "service-child"}
+    assert client.post(url, headers=headers, json={**service, "questionnaire_sha256": ""}).status_code == 409
+    assert client.post(url, headers=headers, json={**service, "questionnaire_sha256": "0" * 64}).status_code == 409
     assert client.post(url, headers=headers, json=service).json()["status"] == "awaiting_review"
     ready = client.post(url, headers=headers, json={"actor": "a" * 64, "include_intake": True,
                         "review": {"scope": "试点", "acceptance": "对账通过", "dependencies": "样例"}}).json()
     assert ready["status"] == "partner" and ready["brief_questionnaire"] == state["confirmed_questionnaire"]
+
+
+def test_existing_service_claim_keeps_original_task_input_after_parallel_upgrade(business):
+    client, sid, _, sf, _ = business
+    url = f"/api/internal/solution-receptions/{sid}/progress"
+    headers = {"X-Internal-Api-Key": "enterprise-test-internal"}
+    actor = {"actor": "b" * 64}
+    with sf.begin() as db:
+        lead = db.get(LandingContactSubmission, sid)
+        lead.meta_json = json.dumps({"privacy_agreed": True, "questionnaire":
+            "【修茈科技 · 客户需求问卷】\n■ 时间与对接\n系统对接：ERP"})
+    original = client.post(url, headers=headers, json=actor).json()
+    upgraded = client.post(url, headers=headers, json={**actor, "include_intake": True}).json()
+    assert original["service_questionnaire"] is None and upgraded["service_questionnaire"] is None
+    assert upgraded["confirmed_questionnaire"] == {"系统对接": "ERP"}
+    service = {**actor, "employee_id": CUSTOMER, "parent_run_id": "old-parent", "child_run_id": "old-child",
+               "requirements_sha256": original["requirements_sha256"]}
+    assert client.post(url, headers=headers, json=service).json()["status"] == "awaiting_review"
 
 
 def approval(owner):

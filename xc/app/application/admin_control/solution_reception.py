@@ -34,14 +34,22 @@ def selected_task(state: dict) -> dict:
                           "requirements": state["requirements"], "known_fields": state["known_fields"],
                           **({"confirmed_questionnaire": state["confirmed_questionnaire"]}
                              if state.get("confirmed_questionnaire") else {})}}
+    questionnaire = state.get("service_questionnaire" if state["status"] == "service" else "brief_questionnaire")
+    requirements = state["requirements"]
+    if questionnaire is not None and requirements.startswith("【修茈科技 · 客户需求问卷】"):
+        # The original submission includes a separate contact section. For
+        # new tasks the frozen business attachment carries the actual inputs.
+        requirements = "客户已提交业务问卷，业务资料见本任务的确认问卷。"
     if state["status"] == "service":
         return {"employee_id": CUSTOMER, "task": "核对客户已提交的咨询需求和原工单",
                 "input": {"action": "audit_ticket_grounding", "solution_source": source,
-                          "ticket": {"id": source["work_order_id"], "issue": state["requirements"],
-                                     "knowledge_sources": [{"source": "landing_contact", **source}]}}}
+                          "ticket": {"id": source["work_order_id"], "issue": requirements,
+                                     "knowledge_sources": [{"source": "landing_contact", **source}],
+                                     **({"confirmed_questionnaire": state["service_questionnaire"]}
+                                        if state.get("service_questionnaire") else {})}}}
     return {"employee_id": PARTNER, "task": "评估企业交付范围、资源依赖及验收标准",
             "input": {"action": "assess_solution_scope", "solution_source": source,
-                      "requirements": state["requirements"], "review": state["review"],
+                      "requirements": requirements, "review": state["review"],
                       "customer_service_run_id": state["customer_service_run_id"],
                       **({"confirmed_questionnaire": state["brief_questionnaire"]} if state.get("brief_questionnaire") else {}),
                       **({"customer_answers": state["brief_answers"]} if state.get("brief_answers") else {})}}
@@ -69,7 +77,10 @@ def checked_output(params, output):
             and fact.get("read_only") is True and fact.get("side_effects") == []):
         return None
     source = payload["solution_source"]
-    questionnaire = payload.get("confirmed_questionnaire")
+    ticket = payload.get("ticket")
+    if employee == CUSTOMER and not isinstance(ticket, dict):
+        return None
+    questionnaire = ticket.get("confirmed_questionnaire") if employee == CUSTOMER else payload.get("confirmed_questionnaire")
     if questionnaire and fact.get("questionnaire_sha256") != canonical_digest(questionnaire):
         return None
     if payload["action"] == "review_solution_intake":
@@ -81,7 +92,6 @@ def checked_output(params, output):
             return fact
         return None
     if employee == CUSTOMER:
-        ticket = payload.get("ticket") or {}
         if (ticket.get("id") == fact.get("ticket_id") == source["work_order_id"]
                 and ticket.get("issue") and ticket.get("knowledge_sources") == [{"source": "landing_contact", **source}]
                 and fact.get("status") == "approved" and fact.get("issues") == []
@@ -160,5 +170,6 @@ def dispatch_or_read(params: dict, context: dict) -> dict:
         if fact:
             return {**result, "status": "employee_read", "child_run_id": child.run_id,
                     "requirements_sha256": source["requirements_sha256"], "assessment": fact.get("assessment", ""),
+                    **({"questionnaire_sha256": fact["questionnaire_sha256"]} if fact.get("questionnaire_sha256") else {}),
                     **({"missing_fields": fact["missing_fields"]} if "missing_fields" in fact else {})}
     return result

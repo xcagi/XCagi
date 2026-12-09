@@ -54,6 +54,7 @@ def test_one_original_order_from_contact_to_desktop(
 
     from app.application.enterprise_solution_handoff import enterprise_solution_plans
     from app.db.models import Tenant, User, UserSession
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
     from app.fastapi_routes import market_account, workspace_prefs_routes
     from app.fastapi_routes.admin_control import solution_reception as host_api
     from app.utils.time import utc_now_naive
@@ -246,7 +247,9 @@ def test_one_original_order_from_contact_to_desktop(
             assert decision.status_code in (200, 202), decision.text
             completed = drain_original(state, child.run_id, monkeypatch)
             assert completed.tool_calls, completed.final_output
-            assert completed.tool_calls[0].metadata["verification"]["accepted"]
+            call = completed.tool_calls[0]
+            assert call.metadata["verification"]["accepted"]
+            return call.output["data"]["result"]["outputs"][0]["output"]
 
         monkeypatch.setattr(host_api, "selected_task", remember_original_task)
         advance = f"/local/solution-receptions/{sid}/advance?parallel_intake=true"
@@ -256,7 +259,9 @@ def test_one_original_order_from_contact_to_desktop(
         ack = _ok(operator.post(advance))
         assert ack["work_order_id"] == ack["intake_review"]["work_order_id"] == order
         assert ack["parent_run_id"] != ack["intake_review"]["parent_run_id"]
-        assert tasks["partner_intake"]["input"]["confirmed_questionnaire"] == {"系统对接": "需要（金蝶）"}
+        confirmed = {"系统对接": "需要（金蝶）"}
+        assert tasks["service"]["input"]["ticket"]["confirmed_questionnaire"] == confirmed
+        assert tasks["partner_intake"]["input"]["confirmed_questionnaire"] == confirmed
         # Both original parents exist before either worker is approved.
         service = run_parent(ack["parent_run_id"], "service")
         intake = run_parent(ack["intake_review"]["parent_run_id"], "partner_intake")
@@ -274,7 +279,8 @@ def test_one_original_order_from_contact_to_desktop(
         answered = _ok(market.post(followup, json={"answers": answers}, headers=customer))
         assert answered["status"] == "answered" and answered["answers"] == answers
         assert _ok(market.post(followup, json={"answers": answers}, headers=customer)) == answered
-        approve_employee(next_state, service)
+        service_fact = approve_employee(next_state, service)
+        assert service_fact["questionnaire_sha256"] == canonical_digest(confirmed)
         assert operator.post(advance).status_code == 503
         ready = _ok(operator.post(advance))
         assert ready["status"] == "awaiting_review" and ready["customer_answers"] == answers
@@ -285,7 +291,7 @@ def test_one_original_order_from_contact_to_desktop(
         }
         formal = _ok(operator.post(advance, json=review))
         assert tasks["partner"]["input"]["customer_answers"] == answers
-        assert tasks["partner"]["input"]["confirmed_questionnaire"] == {"系统对接": "需要（金蝶）"}
+        assert tasks["partner"]["input"]["confirmed_questionnaire"] == confirmed
         assert tasks["partner"]["input"]["customer_service_run_id"] == service.run_id
         partner = run_parent(formal["parent_run_id"], "partner")
         approve_employee(_ok(operator.post(advance)), partner)
