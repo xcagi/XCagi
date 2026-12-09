@@ -377,7 +377,8 @@ export function useAiStoreCatalog() {
 
   onMounted(async () => {
     const nav = navFromRoute()
-    if (nav !== 'all') setStoreNav(nav, false)
+    // Keep the visible tab, filters and request collection aligned for signed-in defaults too.
+    setStoreNav(nav, false, true)
     void loadItems()
     await loadFacets()
     void refreshOfficeAuxNavBadge()

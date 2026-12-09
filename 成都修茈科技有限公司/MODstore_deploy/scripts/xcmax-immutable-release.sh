@@ -483,7 +483,7 @@ else
     [[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]] || fail "public advisor bundle missing"
   fi
 
-  "$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" marketing \
+  "$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" frontend \
     || fail "cannot reconstruct checksum-pinned public site media"
 
   if [[ "$PAYMENT_SERVICE_PRESENT" == 1 ]]; then

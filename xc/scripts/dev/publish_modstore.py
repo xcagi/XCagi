@@ -89,6 +89,12 @@ def _metadata(
     artifact = str(manifest.get("artifact") or "mod").strip().lower()
     if artifact not in {"mod", "employee_pack"}:
         raise PublishError(f"unsupported artifact: {artifact}")
+    industry_value = manifest.get("industry")
+    if isinstance(industry_value, dict):
+        industry_value = industry_value.get("id") or industry_value.get("name")
+    industry = str(industry_value or "通用").strip()
+    if not industry or len(industry) > 64:
+        raise PublishError("manifest.industry must be a string or an object with an id/name up to 64 characters")
     record: dict[str, Any] = {
         "id": pkg_id,
         "version": version,
@@ -97,7 +103,7 @@ def _metadata(
         "description": str(manifest.get("description") or ""),
         "artifact": artifact,
         "tags": manifest.get("tags") if isinstance(manifest.get("tags"), list) else [],
-        "industry": str(manifest.get("industry") or "通用"),
+        "industry": industry,
         "commerce": manifest.get("commerce")
         if isinstance(manifest.get("commerce"), dict)
         else {"mode": "free", "product_id": None, "sku": None},
