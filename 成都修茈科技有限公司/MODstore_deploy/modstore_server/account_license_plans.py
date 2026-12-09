@@ -210,13 +210,18 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
     plan = account_license_plan(STANDARD_PLAN_ID)
     terms = public_commercial_terms()
     parts = ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"] if for_checkout else []
+    checkout_entries = []
     if plan:
-        parts.append(
+        standard_entry = (
             f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
             "含客户、商品、订单与出货管理及 AI 入口。"
             f"[购买 ¥{plan['amount_cents'] / 100:,g} 软件买断]"
             f"(/market/account-plans?plan={plan['id']}&source=official-site)。"
         )
+        if for_checkout:
+            checkout_entries.append("## 标准软件买断\n\n" + standard_entry)
+        else:
+            parts.append(standard_entry)
         if "无软件续租费" in plan.get("features", []):
             parts.append("已购标准软件无软件续租费。")
     minimum = terms.get("customization_from_cents")
@@ -234,13 +239,18 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
     if trial and all(
         isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
     ):
-        parts.append(
+        trial_entry = (
             f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
             f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
             f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
             f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
         )
+        if for_checkout:
+            checkout_entries.insert(0, f"## {trial['duration_days']} 天全功能体验\n\n" + trial_entry)
+        else:
+            parts.append(trial_entry)
     if for_checkout:
+        parts[1:1] = checkout_entries
         parts.append(
             "**付款与开通**：打开对应购买页，确认所选方案；未登录时先登录或注册，"
             "返回该方案后点击购买，按收银台提示完成支付。"
