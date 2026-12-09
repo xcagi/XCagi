@@ -64,9 +64,17 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
         else "runtime_not_qualified"
     )
     checks = getattr(error, "checks", {})
+    receipt_problem = getattr(error, "receipt_problem", "")
+    note = (
+        configuration._RECEIPT_PROBLEMS.get(receipt_problem, "")
+        if isinstance(receipt_problem, str)
+        and code in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
+        else ""
+    )
     return {
         "error_code": code,
-        "message": messages[code],
+        "message": messages[code] + note,
+        **({"receipt_problem": receipt_problem} if note else {}),
         "checks": {
             name: checks[name]
             for name in configuration.QUALIFICATION_CHECKS

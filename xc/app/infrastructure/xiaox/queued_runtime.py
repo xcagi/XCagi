@@ -546,6 +546,34 @@ def _execute_queued_runtime(
                 exit_status="unknown",
                 reconciliation_required=True,
             )
+        elif (
+            result.get("ok") is False
+            and result.get("execution_state") == "blocked"
+            and result.get("failure_stage") == "runtime_setup"
+            and result.get("error_code") in (
+                "runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"
+            )
+            and result.get("execution_started") is not True
+            and not result.get("reconciliation_required")
+            and not result.get("requires_reconciliation")
+            and not result.get("business_receipts")
+            and not result.get("tool_calls")
+            and not result.get("verified_operations")
+            and not result.get("business_completed")
+            and current.get("generation") == pending.get("generation") == 0
+            and current.get("runtime_status") == "not_started"
+            and current.get("coordinator_active") is False
+            and current.get("revoked") is True
+            and not current.get("calls")
+            and not current.get("model_requests")
+            and not parent.tool_calls
+            and not parent.steps
+            and set(parent.metadata.get("runtime_requests") or {}) == {pending["request_key"]}
+            and parent.metadata["runtime_requests"][pending["request_key"]].get("state") == "queued"
+        ):
+            # Initial queue only: no worker admission or execution generation.
+            # The separate setup-probe receipt can still require reconciliation.
+            result["execution_started"] = False
         _return_queue_result(parent, pending["request_key"], result)
         if result.get("reconciliation_required"):
             parent.metadata.update(
