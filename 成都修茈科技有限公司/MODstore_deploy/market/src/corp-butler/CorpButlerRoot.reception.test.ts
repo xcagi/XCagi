@@ -288,7 +288,7 @@ describe('public reception', () => {
       await vi.waitFor(() => expect(prefillLiveAdvisorDraft).toHaveBeenCalledTimes(1))
       expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
         message: '从客户已提供的信息整理业务问卷', advisor_context: '我们做食品，月底人工核对库存',
-      })
+      }, expect.any(AbortSignal))
       expect(applyAdvisorSummary).not.toHaveBeenCalled()
       expect(wrapper.find('#career-advisor-input').exists()).toBe(true)
     } finally {
@@ -345,7 +345,7 @@ describe('public reception', () => {
       expect(prefillAdvisorDraft).toHaveBeenCalledTimes(1)
       expect(api.agentCorpIntakeFill).toHaveBeenCalledWith({
         message: '从客户已提供的信息整理业务问卷', advisor_context: '食品厂方案',
-      })
+      }, expect.any(AbortSignal))
       expect(store.messages.at(-1)?.manifestRequirements).toBe('食品厂方案')
     } finally {
       wrapper.unmount()

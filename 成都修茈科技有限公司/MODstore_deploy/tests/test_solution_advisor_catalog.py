@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+import re
 import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -135,7 +136,10 @@ def test_public_price_summary_and_advisor_prompt_cover_official_entries():
     from modstore_server.xiaoc_cs_ssot import xiaoc_system_prompt
 
     summary = public_software_price_summary()
-    for item in ("3,000 元", "999 元起", "¥0", "99 元", "播放演示", "saas-personal-free"):
+    for item in (
+        "3,000 元", "999 元起", "¥0", "99 元", "播放演示", "saas-personal-free",
+        "saas-trial-30", "saas-permanent-standard",
+    ):
         assert item in summary
     prompt = xiaoc_system_prompt(mode="corp_advisor")
     assert "不依赖员工或 Mod 市场单品目录" in prompt
@@ -155,6 +159,94 @@ def public_client():
     app.dependency_overrides[facade.get_db] = lambda: None
     with TestClient(app) as client:
         yield client
+
+
+@pytest.mark.parametrize("endpoint", ["corp-chat", "corp-chat/stream"], ids=["json", "sse"])
+@pytest.mark.parametrize("question", [
+    "我现在就要买 ¥99 体验版或 ¥3,000 买断，具体点哪里付款开通？",
+    "先跳过方案，我要购买99元体验版，给我付款链接。",
+    "直接购买3000元买断，在哪里下单付款？",
+    "不要继续做方案，我现在就要买 ¥99 体验版或 ¥3,000 买断，具体点哪里付款开通？",
+    "先不想听方案了，就买99元体验版，付款链接呢？",
+    "不要继续做方案，我现在就要买 ¥99 体验版，能不能直接给付款链接？",
+    "不想继续听方案，能否给我 ¥3,000 买断的支付链接？",
+    "不要继续方案，直接买99元体验，付款后如何开通？",
+], ids=[
+    "both-plans", "trial-only", "buyout-only", "skip-planning", "stop-plan-followup",
+    "can-give-link", "could-give-link", "future-activation",
+])
+def test_paid_checkout_followup_keeps_clickable_entries_without_model(
+    monkeypatch, public_client, endpoint, question,
+):
+    from fastapi import HTTPException
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_advisor_catalog as catalog
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "test")
+    credentials = Mock(side_effect=HTTPException(503, "model unavailable"))
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", credentials)
+    lookup = Mock(return_value=[])
+    monkeypatch.setattr(catalog, "advisor_catalog_items", lookup)
+    monkeypatch.setattr("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", lambda *a, **kw: "")
+    response = public_client.post(f"/api/agent/butler/{endpoint}", json={
+        "page_id": "solutions", "messages": [
+            {"role": "user", "content": "我们做出货单 Excel、特殊格式对账和月底考勤，请设计企业方案。"},
+            {"role": "assistant", "content": "建议先核对业务范围；特殊格式对账和考勤需要确认规则。"},
+            {"role": "user", "content": question},
+        ],
+    })
+    assert response.status_code == 200
+    if endpoint.endswith("/stream"):
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        assert not any(event["type"] == "error" for event in events)
+        results = [event["result"] for event in events if event["type"] == "result"]
+        assert len(results) == 1
+        result = results[0]
+        visible = ""
+        for event in events:
+            if event["type"] == "reset":
+                visible = ""
+            elif event["type"] == "delta":
+                visible += event["text"]
+        assert visible == result["content"]
+    else:
+        result = response.json()
+    content = result["content"]
+    links = re.findall(r"\[([^\]]+)\]\(([^)]+)\)", content)
+    for plan in ("saas-trial-30", "saas-permanent-standard"):
+        assert any(href == f"/market/account-plans?plan={plan}&source=official-site" for _, href in links)
+    assert "saas-personal-free" not in content
+    assert "登录" in content and "支付" in content
+    assert result["message"] == content
+    credentials.assert_not_called()
+    lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("question", [
+    "我要购买99元库存模块，在哪里付款？",
+    "我要买3000元的AI员工，给我下单链接。",
+    "我要购买99元AI会员，哪里支付？",
+    "99元体验版已经付款，为什么还不能用？",
+    "我买的3000元买断想退款，在哪里申请？",
+    "99元体验版到期怎么续费？",
+    "我现在要买99元体验版，特殊格式对账和考勤能当天一键套用吗？",
+    "不想买99体验先看方案。",
+    "99体验付款失败。",
+    "我不想现在买99元体验版，只想先看看介绍",
+    "我不打算现在购买3000元买断，先了解一下",
+    "我不需要购买标准软件，先介绍一下功能",
+    "我买了99元体验版，怎么开通？",
+    "我购买了3000元买断，请问哪里开通？",
+    "我想购买3000元定制服务，具体点哪里付款？",
+    "我要支付99元的定制订单，入口在哪？",
+    "99元体验版付款后无法登录，怎么开通？",
+    "我想买99元体验，能不能发工资？",
+])
+def test_checkout_shortcut_preserves_other_products_support_and_business_questions(question):
+    from modstore_server.solution_advisor_catalog import direct_software_answer
+
+    assert not direct_software_answer(question)
 
 
 def test_compound_question_publishes_official_terms_and_preserves_workflow(monkeypatch, public_client):

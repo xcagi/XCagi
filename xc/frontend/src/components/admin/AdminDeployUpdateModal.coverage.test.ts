@@ -386,6 +386,9 @@ describe('AdminDeployUpdateModal - coverage ramp', () => {
       await refreshBtn.trigger('click')
       await flushPromises()
       expect(xcmaxAdminApi.checkDeployUpdates).toHaveBeenCalled()
+      expect(wrapper.find('.deploy-update-banner.ok').exists()).toBe(true)
+      expect(wrapper.find('.deploy-update-modal__checking').exists()).toBe(false)
+      expect(refreshBtn.attributes('disabled')).toBeUndefined()
       wrapper.unmount()
     })
 

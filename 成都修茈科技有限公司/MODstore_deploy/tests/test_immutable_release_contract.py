@@ -99,8 +99,34 @@ def _compiler_probe(release: Path, node: str) -> subprocess.CompletedProcess[str
     )
 
 
-@pytest.fixture
-def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
+def _apply_release_host_alias(release: Path) -> None:
+    source = RELEASE_SCRIPT.read_text()
+    start = source.index('  if [[ -d "$BUILD_ROOT/xc"')
+    end = source.index("\n  fi", start) + len("\n  fi")
+    subprocess.run(
+        ["bash", "-euc", 'BUILD_ROOT="$1"\n' + source[start:end], "release-layout", str(release)],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("existing_host", [False, True])
+def test_release_host_alias_preserves_existing_distribution(tmp_path, existing_host):
+    (tmp_path / "xc").mkdir()
+    (tmp_path / "xc/source.py").write_text("current source")
+    legacy = tmp_path / "FHD"
+    if existing_host:
+        legacy.mkdir()
+        (legacy / "source.py").write_text("previous distribution")
+    _apply_release_host_alias(tmp_path)
+    _apply_release_host_alias(tmp_path)
+    assert legacy.is_symlink() is (not existing_host)
+    assert (legacy / "source.py").read_text() == (
+        "previous distribution" if existing_host else "current source"
+    )
+
+
+@pytest.fixture(params=["FHD", "xc"])
+def compiler_release(tmp_path: Path, request) -> tuple[Path, str, Path]:
     node = shutil.which("node")
     assert node, "the release contract requires Node.js and locked frontend dependencies"
     node = str(Path(node).resolve())
@@ -111,7 +137,7 @@ def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
         check=True,
     ).stdout.strip()
     source = REPO_ROOT / "xc/frontend"
-    frontend = tmp_path / "release/FHD/frontend"
+    frontend = tmp_path / "release" / request.param / "frontend"
     frontend.mkdir(parents=True)
     for name in ("package.json", "package-lock.json"):
         shutil.copy2(source / name, frontend / name)
@@ -119,6 +145,7 @@ def compiler_release(tmp_path: Path) -> tuple[Path, str, Path]:
     # stubs, writes to shared node_modules, or execution of deployment actions.
     for name in ("esbuild", f"@esbuild/{platform}"):
         shutil.copytree(source / "node_modules" / name, frontend / "node_modules" / name)
+    _apply_release_host_alias(tmp_path / "release")
     return tmp_path / "release", node, frontend / "node_modules/@esbuild" / platform
 
 

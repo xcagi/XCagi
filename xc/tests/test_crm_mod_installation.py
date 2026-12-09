@@ -114,7 +114,7 @@ def test_signed_install_sale_optional_service_and_revocation(tmp_path, monkeypat
             ).one().entitled_mod_ids_json = json.dumps(ids)
 
     def install(mid):
-        package = ModPackage(str(ROOT / "mods" / mid)).create_package(
+        package = ModPackage(str(ROOT / "mods" / "system" / mid)).create_package(
             str(tmp_path / "packages"), include_signature=True, private_key=str(key_path)
         )
         # The desktop loader sees the authenticated installer's requested rights.

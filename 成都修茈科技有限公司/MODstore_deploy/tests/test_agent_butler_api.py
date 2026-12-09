@@ -25,6 +25,11 @@ pytestmark = pytest.mark.usefixtures("life_database")
 # ─── Fixtures ────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def isolated_release_train(tmp_path, monkeypatch):
+    monkeypatch.setenv("MODSTORE_RELEASE_TRAIN_JSON", str(tmp_path / "release_train.json"))
+
+
 @pytest.fixture(scope="module")
 def app():
     """创建 FastAPI app 实例（跳过数据库迁移，仅注册路由）。"""
@@ -850,7 +855,11 @@ def test_public_reception_quotes_active_software_catalog_without_model(client, m
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("catalog needs no model"))
-    monkeypatch.setattr(catalog, "account_license_plan", lambda _: {"amount_cents": 275000})
+    monkeypatch.setattr(
+        catalog,
+        "account_license_plan",
+        lambda plan_id: {"id": plan_id, "amount_cents": 275000},
+    )
     monkeypatch.setattr(catalog, "public_commercial_terms", lambda: {
         "customization_from_cents": 88500, "ai_billing": "usage",
     })
@@ -860,6 +869,7 @@ def test_public_reception_quotes_active_software_catalog_without_model(client, m
     assert response.status_code == 200
     text = response.json()["content"]
     assert "2,750 元" in text and "885 元起" in text and "按实际用量" in text
+    assert f"/market/account-plans?plan={catalog.STANDARD_PLAN_ID}&source=official-site" in text
     assert "/download" not in text
 
 

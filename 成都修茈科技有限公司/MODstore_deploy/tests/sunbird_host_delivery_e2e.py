@@ -29,17 +29,17 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-FHD = Path(__file__).resolve().parents[3] / "FHD"
+FHD = Path(__file__).resolve().parents[3] / "xc"
 MID = "sunbird-attendance-custom"
 
 
 def _mod_source_dir(mod_id: str) -> Path:
-    """编辑源按 industry/bridge/employees/tools 分层，导出目录保持平铺。"""
+    """从分层编辑源定位模块，同时兼容历史平铺导出。"""
     root = FHD / "mods"
     direct = root / mod_id
     if (direct / "manifest.json").is_file():
         return direct
-    for layer in ("industry", "bridge", "employees", "tools"):
+    for layer in ("foundation", "system", "custom", "industry", "bridge", "employees", "tools"):
         candidate = root / layer / mod_id
         if (candidate / "manifest.json").is_file():
             return candidate

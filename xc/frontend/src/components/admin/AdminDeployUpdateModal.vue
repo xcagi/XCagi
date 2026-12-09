@@ -89,7 +89,7 @@
 
     <template #footer>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="pushing" @click="close">关闭</button>
-      <button type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading || pushing" @click="runCheck">重新检测</button>
+      <button type="button" class="btn btn-secondary btn-sm" :disabled="checkLoading || pushing" @click="runCheck()">重新检测</button>
       <button type="button" class="btn btn-primary btn-sm" :disabled="checkLoading || pushing || !canPush" @click="startPush(false)">
         {{ pushing ? '推送中…' : '推送到 update 站' }}
       </button>

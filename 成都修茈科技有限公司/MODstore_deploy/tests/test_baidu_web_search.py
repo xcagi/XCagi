@@ -42,6 +42,35 @@ def test_contact_company_web_search_queries() -> None:
     assert any("企查查" in q for q in full)
 
 
+@pytest.mark.parametrize(
+    "database_path",
+    [
+        "data/mod_dbs/taiyangniao_pro.db",
+        "mods/custom/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+        "xc/mods/custom/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+        "mods/industry/taiyangniao-pro/mod_dbs/taiyangniao_pro.db",
+    ],
+)
+def test_contact_company_match_reads_current_and_previous_database_locations(
+    tmp_path, monkeypatch, database_path
+):
+    import sqlite3
+
+    from modstore_server.contact_company_match import _erp_company_names
+
+    database = tmp_path / database_path
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE customers (customer_name TEXT)")
+        connection.execute(
+            "INSERT INTO customers VALUES (?)", ("归位验证科技有限公司",)
+        )
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("XCAGI_COMPANY_MATCH_DB_PATHS", raising=False)
+
+    assert _erp_company_names("归位验证", limit=3) == ["归位验证科技有限公司"]
+
+
 def test_contact_company_module_can_import_before_research_tools() -> None:
     result = subprocess.run(
         [

@@ -31,7 +31,7 @@ def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client)
     from scripts.dev.mod_publish_plan import public_source_filter
     from scripts.dev.publish_modstore import _metadata
 
-    source = ROOT / "xc/mods" / mid
+    source = ROOT / "xc/mods/system" / mid
     manifest = json.loads((source / "manifest.json").read_text())
     assert assert_enterprise_assignable_mod_id(mid) == mid
     require_public_manifest(manifest)

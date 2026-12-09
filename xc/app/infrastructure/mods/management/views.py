@@ -6,7 +6,6 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from app.mod_sdk.duty_roster import current_workflow_employees
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from ..artifact_constants import ARTIFACT_BUNDLE, normalize_artifact
@@ -73,6 +72,8 @@ class ModViews:
 
 def metadata_to_api_dict(m: ModMetadata) -> Payload:
     """与前端 /api/mods/ 列表项、侧栏 manifest 展示字段对齐。"""
+    from app.mod_sdk.duty_roster import current_workflow_employees
+
     art = normalize_artifact({"artifact": m.artifact})
     row: Payload = {
         "id": m.id,

@@ -24,7 +24,9 @@ from modstore_server.operational_errors import BOUNDARY_ERRORS
 
 def authorized_runtime_ids(owner_id: int) -> set[str]:
     allowed = set(get_user_mod_ids(owner_id))
-    path = Path(__file__).resolve().parents[3] / "FHD/config/customer_delivery.json"
+    root = Path(__file__).resolve().parents[3]
+    host_root = root / ("xc" if (root / "xc").is_dir() else "FHD")
+    path = host_root / "config/customer_delivery.json"
     if path.is_file():
         for row in json.loads(path.read_text(encoding="utf-8")).get("deliveries", []):
             if row.get("legacy_mod_id") in allowed and row.get("runtime_mod_id"):

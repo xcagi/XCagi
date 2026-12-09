@@ -42,7 +42,7 @@ def test_image_catalog_discovers_public_modules_without_host_checkout(tmp_path, 
     assert capabilities.public_configuration_aliases()["库存盘点"] == "xcagi-wms"
     assert sorted(path.relative_to(packaged).as_posix() for path in packaged.rglob("*") if path.is_file()) == [
         "config/industry_baseline.json", "config/industry_presets.json",
-        "mods/warehouse-assistant/manifest.json", "mods/system/xcagi-wms/manifest.json",
+        "mods/warehouse-assistant/manifest.json", "mods/xcagi-wms/manifest.json",
     ]
 
 

@@ -144,8 +144,8 @@ jobs:
         run: |
           for id in xcagi-crm xcagi-crm-after-sales xcagi-crm-sales-planning xcagi-oa
           do
-            node xc/scripts/dev/build-runtime-mod-frontend.mjs "xc/mods/$id"
-            git diff --exit-code -- "xc/mods/$id/frontend/runtime"
+            node xc/scripts/dev/build-runtime-mod-frontend.mjs "xc/mods/system/$id"
+            git diff --exit-code -- "xc/mods/system/$id/frontend/runtime"
           done
           npm --prefix xc/frontend test -- tests/crmAfterSalesPage.test.js tests/crmSalesPlanningPage.test.js tests/oaWorkspace.test.js
       - name: Verify signed CRM and OA installation, browser journeys and tenant access

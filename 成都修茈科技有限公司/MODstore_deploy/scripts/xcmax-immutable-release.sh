@@ -424,6 +424,9 @@ else
   [[ -z "$SIGNED_ARTIFACT_SHA256" || "$ARTIFACT_SHA" == "$SIGNED_ARTIFACT_SHA256" ]] \
     || fail "release archive differs from the signed artifact"
   tar -xf "$SOURCE_ARCHIVE" -C "$BUILD_ROOT"
+  if [[ -d "$BUILD_ROOT/xc" && ! -e "$BUILD_ROOT/FHD" && ! -L "$BUILD_ROOT/FHD" ]]; then
+    ln -s xc "$BUILD_ROOT/FHD"
+  fi
   rm -f -- "$SOURCE_ARCHIVE"
   DEPLOY_DIR="$BUILD_ROOT/$MODSTORE_SUBDIR"
   [[ -f "$DEPLOY_DIR/pyproject.toml" ]] || fail "MODstore pyproject missing from release"
