@@ -275,6 +275,11 @@ def format_runtime_context_for_llm(runtime_context: Mapping[str, Any] | None) ->
     if isinstance(memory, str) and memory.strip():
         lines.append("【已授权的个人记忆，仅作参考】")
         lines.append(_sanitize_untrusted_context_line(memory, 3000))
+    if evidence_authorized and runtime_context.get("chat_knowledge_incomplete") is True:
+        lines.append(
+            "本轮部分知识库检索不可用或超时，不能将缺失证据解释为无匹配；"
+            "请明确告知资料不完整。"
+        )
     knowledge = runtime_context.get("chat_knowledge_evidence") if evidence_authorized else None
     if isinstance(knowledge, list) and knowledge:
         lines.append(

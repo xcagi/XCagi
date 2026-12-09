@@ -290,7 +290,7 @@ def _workbench_session_file(sid: str) -> Path:
 
 def _persist_workbench_session_unlocked(sid: str) -> None:
     """多 worker / 多进程时内存 dict 不共享，落盘以便 GET 轮询命中任意进程可读。"""
-    return _session_store().persist(sid)
+    _session_store().persist(sid)
 
 
 def _load_workbench_session_unlocked(sid: str) -> Optional[Dict[str, Any]]:

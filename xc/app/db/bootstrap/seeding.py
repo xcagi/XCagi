@@ -115,4 +115,4 @@ def seed_rbac(real_engine: Engine, *, logger: Logger) -> None:
                     role.permissions.append(perm)
                     assigned.add(code)
         session.flush()
-    logger.info("SQLite RBAC 默认权限/角色已增量同步")
+    logger.info("%s RBAC 默认权限/角色已增量同步", real_engine.dialect.name)

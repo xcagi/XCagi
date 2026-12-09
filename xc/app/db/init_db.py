@@ -321,6 +321,13 @@ def ensure_enterprise_cognition_bootstrap(
     _ensure_orm_group("enterprise_cognition", engine, database_url, swallow_errors)
 
 
+def _seed_postgresql_rbac_defaults(real_engine: Engine) -> None:
+    selected = table_group("rbac", _orm_table)
+    if selected.tables and hasattr(real_engine, "_run_ddl_visitor"):
+        Base.metadata.create_all(real_engine, tables=list(selected.tables), checkfirst=True)
+    seeding.seed_rbac(real_engine, logger=logger)
+
+
 def ensure_postgresql_auth_bootstrap(
     engine: Engine | None = None, *, database_url: str | None = None
 ) -> None:
@@ -331,7 +338,7 @@ def ensure_postgresql_auth_bootstrap(
         inspect,
         _seed_default_admin_user,
         logger,
-        rbac_seed=_seed_sqlite_rbac_defaults,
+        seed_rbac=_seed_postgresql_rbac_defaults,
     ).ensure(real_engine)
 
 

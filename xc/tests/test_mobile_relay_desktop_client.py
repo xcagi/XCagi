@@ -3,8 +3,62 @@ from __future__ import annotations
 import json
 import stat
 import time
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.test_application.test_super_employee_canonical import approve
+from tests.test_application.test_super_employee_canonical import core as core
+from tests.test_application.test_super_employee_worktree_exit import git
+from tests.test_application.test_super_employee_worktree_exit import repository as repository
+from tests.test_services.test_mobile_relay_e2ee_enforcement import _paired_with_public_key
+from tests.test_services.test_mobile_relay_e2ee_enforcement import relay_e2ee as relay_e2ee
+
+
+@pytest.fixture
+def published_codex_task(core, repository, monkeypatch):
+    """Produce a receipt through real approval, verification, Git publication and readback."""
+    service, writes = core.service, []
+    monkeypatch.setattr(service, "_cli_path", lambda: "fixture-cli")
+    monkeypatch.setattr(service, "_cli_workspace", lambda context: str(repository))
+    monkeypatch.setattr(service._git_mgr, "relay_persistent_worktree_path", lambda: "")
+    monkeypatch.delenv("XCMAX_CLAUDE_VERIFY_CMD", raising=False)
+
+    def publish(message, body):
+        def write_source(cmd, cwd, *timeouts):
+            writes.append(Path(cwd))
+            (writes[-1] / "feature.py").write_text("answer = 42\n", encoding="utf-8")
+            return 0, body, "", ""
+
+        monkeypatch.setattr(service, "_run_cli_idle", write_source)
+        options = {**core.context, "device_scope": "local_device", "mode": "code"}
+        first = service.invoke(user_id=core.actor.user_id, message=message, context=options)
+        assert first["execution_state"] == "waiting_approval" and not writes
+        approve(core, first)
+        result = service.invoke(user_id=core.actor.user_id, message=message, context=options)
+        assert result["execution_state"] == "completed" and len(writes) == 1
+        run = core.repo.get(first["run_id"])
+        assert len(run.tool_calls) == 1 and run.steps[0].attempt_count == 1
+        receipt = result["assistant_message"]["development_receipt"]
+        assert receipt["request_id"] == options["request_id"]
+        assert receipt["verified"] is True and receipt["published"] is True
+        assert (
+            git(
+                "--git-dir",
+                repository.parent / "origin.git",
+                "show",
+                f"{receipt['branch']}:feature.py",
+            )
+            == "answer = 42"
+        )
+        assert not writes[0].exists()
+        return SimpleNamespace(user_id=core.actor.user_id, service=service, result=result)
+
+    return publish
 
 
 def test_relay_poll_backoff_is_bounded_and_resets():
@@ -180,44 +234,49 @@ def test_pending_relay_identity_available_after_lan_pairing(monkeypatch):
     assert result["relay_id"] == "pending-relay-1"
 
 
-def test_execute_task_waits_for_real_codex_result(monkeypatch):
+def test_execute_task_waits_for_real_codex_result(monkeypatch, published_codex_task):
     from app.services import mobile_relay_desktop_client as relay
+
+    original = published_codex_task("修复并测试", "改动文件：feature.py。")
+    row = original.result["assistant_message"]
+    delivered, reads = deepcopy(row), []
 
     class FakeCodexService:
         def invoke(self, **kwargs):
+            assert kwargs["user_id"] == original.user_id
             return {
-                "dispatch": {
-                    "request_id": "req-1",
-                    "task_id": "para-1",
-                    "status": "accepted",
-                    "accepted": True,
-                },
+                "dispatch": {**original.result["dispatch"], "status": "accepted"},
                 "assistant_message": {"role": "system", "body": "已派发"},
             }
 
         def list_messages(self, **kwargs):
-            return [
-                {
-                    "role": "assistant",
-                    "kind": "codex_result",
-                    "dispatch_request_id": "req-1",
-                    "task_id": "para-1",
-                    "body": "真实 Codex 已完成。改动文件：app/application/ai_group_chat_service.py；验证：pytest tests/test_application/test_ai_group_chat_service.py 通过。",
-                }
-            ]
+            assert kwargs["user_id"] == original.user_id
+            reads.append(kwargs)
+            return [] if len(reads) == 1 else [delivered]
 
     monkeypatch.setattr(relay, "CodexSuperEmployeeService", FakeCodexService)
-    result = relay._execute_task(
-        {
-            "task_id": "relay-task-1",
-            "kind": "codex.invoke",
-            "created_by_user_id": 7,
-            "payload": {"message": "修复并测试"},
-        }
-    )
+    monkeypatch.setenv("XCAGI_RELAY_CODEX_WAIT_INTERVAL_SEC", "0.05")
+    task = {
+        "task_id": "relay-task-1",
+        "kind": "codex.invoke",
+        "created_by_user_id": original.user_id,
+        "payload": {"message": "修复并测试"},
+    }
+    result = relay._execute_task(task)
 
     assert result["_relay_status"] == "completed"
     assert "改动文件" in result["codex"]["assistant_message"]["body"]
+    assert result["codex"]["assistant_message"] == row and len(reads) == 2
+    assert row in original.service.list_messages(user_id=original.user_id)
+    for invalid in (None, {"request_id": "other"}, {"verified": False}, {"published": False}):
+        delivered = deepcopy(row)
+        if invalid is None:
+            delivered.pop("development_receipt")
+        else:
+            delivered["development_receipt"].update(invalid)
+        rejected = relay._execute_task(task)
+        assert rejected["_relay_status"] == "blocked" and rejected["ok"] is False
+        assert rejected["reconciliation_required"] and rejected["retryable"] is False
 
 
 def test_execute_task_marks_blocked_terminal_result_as_blocked(monkeypatch):
@@ -261,58 +320,105 @@ def test_execute_task_marks_blocked_terminal_result_as_blocked(monkeypatch):
     assert "BLOCKED" in result["error"]
 
 
-def test_execute_task_routes_explicit_merge_message_to_git_op(monkeypatch):
+def test_execute_task_requires_typed_merge_request_and_sealed_branch(
+    monkeypatch, repository, relay_e2ee
+):
+    from app.application import relay_workspace
+    from app.application.desktop_relay import e2ee
     from app.services import mobile_relay_desktop_client as relay
 
-    captured = {}
-
-    def fake_handle_git_op(kind, payload):
-        captured["kind"] = kind
-        captured["payload"] = payload
-        return {"ok": True, "_relay_status": "completed", "reply": "merged"}
+    branch, target = "mobile-group/task-123", "feat/quality-to-9"
+    origin = repository.parent / "origin.git"
+    git("-C", repository, "branch", "-M", target)
+    git("-C", repository, "push", "origin", target)
+    git("-C", repository, "switch", "-c", branch)
+    (repository / "feature.py").write_text("answer = 42\n", encoding="utf-8")
+    git("-C", repository, "add", "feature.py")
+    git("-C", repository, "commit", "-m", "feature")
+    git("-C", repository, "push", "origin", branch)
+    git("-C", repository, "switch", target)
+    monkeypatch.setattr(relay_workspace, "_inferred_xcmax_repo_root", lambda: str(repository))
+    monkeypatch.setenv("XCMAX_GIT_MERGE_BASE", target)
+    monkeypatch.delenv("XCMAX_CLAUDE_VERIFY_CMD", raising=False)
+    desktop = _paired_with_public_key(relay_e2ee, user_id=7, presence_scope="admin:test")
+    worker = {"relay_id": desktop["relay_id"], "desktop_token": desktop["desktop_token"]}
+    dispatch = Mock(wraps=relay.handle_git_op)
 
     class ShouldNotRunCodex:
         def __init__(self):
-            raise AssertionError("merge text should not call CLI")
+            raise AssertionError("Git intent must not start a coding task")
 
-    monkeypatch.setattr(relay, "handle_git_op", fake_handle_git_op)
+    monkeypatch.setattr(relay, "handle_git_op", dispatch)
     monkeypatch.setattr(relay, "CodexSuperEmployeeService", ShouldNotRunCodex)
 
-    result = relay._execute_task(
-        {
-            "task_id": "relay-task-merge",
-            "kind": "codex.invoke",
-            "created_by_user_id": 7,
-            "payload": {
-                "message": (
-                    "MERGE_BRANCH_TASK_SOURCE_mobile-group/task-123"
-                    "_TARGET_CURRENT_feat/quality-to-9_CHECK_GIT_STATUS_FIRST"
-                )
-            },
+    def execute(kind, payload, key):
+        envelope, phone_key, _ = e2ee.seal_payload(payload, desktop["public_key"])
+        request = {
+            "relay_id": desktop["relay_id"],
+            "kind": kind,
+            "payload": envelope,
+            "client_request_id": key,
+            "presence_scope": "admin:test",
         }
+        assert relay_e2ee.service.create_task(user_id=8, **request) is None
+        queued = relay_e2ee.service.create_task(user_id=7, **request)
+        [claim] = relay_e2ee.service.poll_desktop(**worker)["tasks"]
+        assert claim["task_id"] == queued["task_id"] and claim["created_by_user_id"] == 7
+        fields, shared = e2ee.open_envelope(claim["payload"], desktop["private_key"])
+        assert fields == payload
+        result = relay._execute_task({**claim, "payload": fields})
+        status = result.get("_relay_status", "completed" if result.get("ok") else "failed")
+        sealed = e2ee.seal_result(result, shared, ref=envelope["ref"])
+        assert (
+            relay_e2ee.service.complete_desktop_task(
+                **worker, task_id=claim["task_id"], status=status, result=sealed
+            )
+            is not None
+        )
+        stored = relay_e2ee.service.get_task(
+            user_id=7, task_id=claim["task_id"], presence_scope="admin:test"
+        )
+        assert stored["status"] == status
+        assert e2ee.open_result(stored["result"], phone_key, desktop["public_key"]) == result
+        return status, result
+
+    before = git("--git-dir", origin, "rev-parse", target)
+    status, rejected = execute(
+        "codex.invoke",
+        {
+            "message": "MERGE_BRANCH_TASK_SOURCE_mobile-group/task-123"
+            "_TARGET_CURRENT_feat/quality-to-9_CHECK_GIT_STATUS_FIRST"
+        },
+        "chat-is-not-approval",
     )
+    assert status == "blocked" and rejected["ok"] is False
+    dispatch.assert_not_called()
+    assert git("--git-dir", origin, "rev-parse", target) == before
+    status, result = execute(
+        "git.merge", {"branch": branch, "target_branch": target}, "confirmed-merge"
+    )
+    assert status == "completed" and result["ok"] is True
+    dispatch.assert_called_once_with("git.merge", {"branch": branch, "target_branch": target})
+    assert git("--git-dir", origin, "show", f"{target}:feature.py") == "answer = 42"
+    assert git("--git-dir", origin, "rev-parse", target) != before
 
-    assert result["reply"] == "merged"
-    assert captured["kind"] == "git.merge"
-    assert captured["payload"]["branch"] == "mobile-group/task-123"
-    assert captured["payload"]["target_branch"] == "feat/quality-to-9"
 
-
-def test_execute_task_does_not_treat_generic_merge_word_as_git_op(monkeypatch):
+def test_execute_task_does_not_treat_generic_merge_word_as_git_op(
+    monkeypatch, published_codex_task
+):
     from app.services import mobile_relay_desktop_client as relay
+
+    message = "合并首页和个人资料页的交互逻辑，修复测试"
+    original = published_codex_task(
+        message, "已合并首页和个人资料页的交互逻辑。改动文件：feature.py。"
+    )
+    calls = []
 
     class FakeCodexService:
         def invoke(self, **kwargs):
-            return {
-                "dispatch": {"status": "completed", "accepted": True},
-                "assistant_message": {
-                    "body": (
-                        "已合并首页和个人资料页的交互逻辑。"
-                        "改动文件：mobile-android/app/src/main/java/com/xiuci/xcagi/mobile/navigation/ChatScreen.kt；"
-                        "验证：./gradlew testEnterpriseDebugUnitTest 通过。"
-                    )
-                },
-            }
+            assert kwargs["user_id"] == original.user_id and kwargs["message"] == message
+            calls.append(kwargs)
+            return deepcopy(original.result)
 
     def fail_git_op(kind, payload):
         raise AssertionError("generic development wording should not call git op")
@@ -320,20 +426,23 @@ def test_execute_task_does_not_treat_generic_merge_word_as_git_op(monkeypatch):
     monkeypatch.setattr(relay, "CodexSuperEmployeeService", FakeCodexService)
     monkeypatch.setattr(relay, "handle_git_op", fail_git_op)
 
-    result = relay._execute_task(
-        {
-            "task_id": "relay-task-generic-merge",
-            "kind": "codex.invoke",
-            "created_by_user_id": 7,
-            "payload": {
-                "message": "合并首页和个人资料页的交互逻辑，修复测试",
-                "context": {"branch": "mobile-group/task-123"},
-            },
-        }
+    task = {
+        "task_id": "relay-task-generic-merge",
+        "kind": "codex.invoke",
+        "created_by_user_id": original.user_id,
+        "payload": {"message": message},
+    }
+    # A selected Git branch makes merge wording ambiguous and still needs the typed action.
+    ambiguous = relay._execute_task(
+        {**task, "payload": {**task["payload"], "context": {"branch": "mobile-group/task-123"}}}
     )
+    assert ambiguous["_relay_status"] == "blocked" and not calls
+    result = relay._execute_task(task)
 
     assert result["_relay_status"] == "completed"
     assert "已合并首页" in result["codex"]["assistant_message"]["body"]
+    assert len(calls) == 1
+    assert result["codex"]["assistant_message"] == original.result["assistant_message"]
 
 
 def test_execute_task_blocks_progress_body_without_evidence(monkeypatch):

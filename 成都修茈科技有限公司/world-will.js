@@ -565,7 +565,7 @@ var PUBLIC_HALL_ROSTER = [{"id":"ops_acquisition","label":"市场营销部","col
     }
     var items = data.goals.items
     var meta = '<p class="ww-note">' +
-      (data.stale ? '同步暂缓 · 最近已验证数据 · ' : 'GitHub Issue · ') +
+      (data.stale ? '同步暂缓 · 最近已验证数据 · ' : data.trajectory_status === 'unavailable' ? 'Issue 清单已同步 · 最近动态暂缓 · ' : 'GitHub Issue · ') +
       '共 ' + esc(items.length) + ' 条开放 · ' + esc(fmtGen(data.generated_at)) + '</p>'
     if (!items.length) {
       el.innerHTML = meta + '<p class="ww-row">暂无开放工作目标。</p>'

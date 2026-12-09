@@ -119,15 +119,10 @@ def main() -> int:
 
     _invalidate_market_catalog_caches()
     ok = all(r.get("ok") for r in results)
-    summary = [
-        {
-            "item_index": index,
-            "ok": bool(result.get("ok")),
-            "error_count": len(result.get("errors") or []),
-        }
-        for index, result in enumerate(results, start=1)
-    ]
-    print(json.dumps({"ok": ok, "published": summary}, ensure_ascii=False, indent=2))
+    if ok:
+        print('{"ok": true, "event": "chart_employee_publication_completed"}')
+    else:
+        print('{"ok": false, "event": "chart_employee_publication_failed"}')
     return 0 if ok else 1
 
 
