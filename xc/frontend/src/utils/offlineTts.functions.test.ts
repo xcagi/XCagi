@@ -297,12 +297,12 @@ describe('offlineTts ensureOfflineReady and synthesis', () => {
       }
     })
 
-    it('resolves immediately for null-length PCM', async () => {
+    it('rejects empty PCM instead of claiming playback', async () => {
       const { playOfflinePcm } = await importFresh()
-      await expect(playOfflinePcm(new Float32Array(0), 16000)).resolves.toBeUndefined()
+      await expect(playOfflinePcm(new Float32Array(0), 16000)).rejects.toThrow('离线语音合成未返回音频')
     })
 
-    it('resolves on audio context error without throwing', async () => {
+    it('propagates audio context initialization errors', async () => {
       const original = window.AudioContext
       // @ts-expect-error mock
       window.AudioContext = vi.fn(function () {
@@ -311,7 +311,7 @@ describe('offlineTts ensureOfflineReady and synthesis', () => {
 
       const { playOfflinePcm } = await importFresh()
       const pcm = new Float32Array([0.1, 0.2])
-      await expect(playOfflinePcm(pcm, 16000)).resolves.toBeUndefined()
+      await expect(playOfflinePcm(pcm, 16000)).rejects.toThrow('AudioContext not available')
 
       window.AudioContext = original
     })

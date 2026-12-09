@@ -49,8 +49,8 @@ describe('offlineTts', () => {
   })
 
   describe('playOfflinePcm', () => {
-    it('resolves immediately for empty Float32Array', async () => {
-      await expect(playOfflinePcm(new Float32Array(0), 16000)).resolves.toBeUndefined()
+    it('rejects an empty Float32Array', async () => {
+      await expect(playOfflinePcm(new Float32Array(0), 16000)).rejects.toThrow('离线语音合成未返回音频')
     })
 
     it('does not throw with valid PCM data', async () => {
