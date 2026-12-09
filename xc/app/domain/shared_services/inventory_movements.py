@@ -39,6 +39,18 @@ def _stock_balance_matches(db: Any, column: Any, observed: Decimal) -> Any:
     return column == observed
 
 
+def _stock_values_fit(db: Any, *values: Decimal) -> bool:
+    """Reject quantities that cannot be stored at the declared ledger scale."""
+    sqlite = db.get_bind().dialect.name == "sqlite"
+    return all(
+        value.is_finite()
+        and abs(value) < Decimal("100000000000000")
+        and value == value.quantize(Decimal("0.0001"))
+        and (not sqlite or Decimal(format(float(value), ".4f")) == value)
+        for value in values
+    )
+
+
 def _move_available(
     db: Any,
     ledger: Any,
@@ -58,6 +70,11 @@ def _move_available(
         or reserved < 0
         or physical != available + reserved
         or available + delta < 0
+    ):
+        return False
+    # Check before the CAS so a failed movement never mutates an outer transaction.
+    if not _stock_values_fit(
+        db, physical, available, reserved, delta, physical + delta, available + delta
     ):
         return False
     query = db.query(model).filter(
@@ -245,6 +262,13 @@ class InventoryMovementsMixin:
                     }
                 ledger = rows[0] if rows else None
                 now = datetime.now()
+                before_quantity = Decimal(str(ledger.quantity)) if ledger else Decimal(0)
+                if not _stock_values_fit(db, Decimal(str(quantity))):
+                    return {
+                        "success": False,
+                        "error_code": "inventory_precision_loss",
+                        "message": "数据库无法精确保存库存数量",
+                    }
                 if ledger:
                     if not _move_available(db, ledger, Decimal(str(quantity)), now):
                         return {
@@ -276,8 +300,8 @@ class InventoryMovementsMixin:
                     location_id=location_id,
                     batch_no=batch_no,
                     quantity=quantity,
-                    before_quantity=float(ledger.quantity) - quantity,
-                    after_quantity=float(ledger.quantity),
+                    before_quantity=before_quantity,
+                    after_quantity=Decimal(str(ledger.quantity)),
                     unit_price=unit_price,
                     total_amount=quantity * unit_price if unit_price else None,
                     reference_type=reference_type,
@@ -422,6 +446,7 @@ class InventoryMovementsMixin:
                         "message": "库存不足或库存记录不存在",
                     }
                 now = datetime.now()
+                before_quantity = Decimal(str(ledger.quantity))
                 if not _move_available(
                     db, ledger, -Decimal(str(quantity)), now, require_active_warehouse=True
                 ):
@@ -439,8 +464,8 @@ class InventoryMovementsMixin:
                     location_id=location_id,
                     batch_no=batch_no,
                     quantity=-quantity,
-                    before_quantity=float(ledger.quantity) + quantity,
-                    after_quantity=float(ledger.quantity),
+                    before_quantity=before_quantity,
+                    after_quantity=Decimal(str(ledger.quantity)),
                     reference_type=reference_type,
                     reference_id=reference_id,
                     transaction_date=now,
@@ -567,6 +592,7 @@ class InventoryMovementsMixin:
                 if not from_ledger:
                     return {"success": False, "message": "源仓库库存不足"}
                 now = datetime.now()
+                source_before = Decimal(str(from_ledger.quantity))
                 if not _move_available(db, from_ledger, -Decimal(str(quantity)), now):
                     return {
                         "success": False,
@@ -581,8 +607,8 @@ class InventoryMovementsMixin:
                     location_id=from_ledger.location_id,
                     batch_no=from_ledger.batch_no,
                     quantity=-quantity,
-                    before_quantity=float(from_ledger.quantity) + quantity,
-                    after_quantity=float(from_ledger.quantity),
+                    before_quantity=source_before,
+                    after_quantity=Decimal(str(from_ledger.quantity)),
                     reference_type="transfer",
                     transaction_date=now,
                     operator=operator,
@@ -609,6 +635,7 @@ class InventoryMovementsMixin:
                         "message": "目标物理库存重复，原调出已回滚",
                     }
                 to_ledger = target_rows[0] if target_rows else None
+                target_before = Decimal(str(to_ledger.quantity)) if to_ledger else Decimal(0)
                 if to_ledger:
                     if not _move_available(db, to_ledger, Decimal(str(quantity)), now):
                         db.rollback()
@@ -641,8 +668,8 @@ class InventoryMovementsMixin:
                     location_id=to_location_id,
                     batch_no=from_ledger.batch_no,
                     quantity=quantity,
-                    before_quantity=float(to_ledger.quantity) - quantity,
-                    after_quantity=float(to_ledger.quantity),
+                    before_quantity=target_before,
+                    after_quantity=Decimal(str(to_ledger.quantity)),
                     reference_type="transfer",
                     transaction_date=now,
                     operator=operator,
