@@ -9,7 +9,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, cast
+from typing import Any, Dict, List, cast, get_args
 
 from fastapi import Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
@@ -18,9 +18,16 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from modstore_server.api.deps import _get_current_user
 from modstore_server.models import User
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
-from modstore_server.workbench.intent import CANVAS_SKILL_INTENT, _default_steps
+from modstore_server.workbench.intent import (
+    CANVAS_SKILL_INTENT,
+    _canonical_workbench_intent,
+    _default_steps,
+)
 from modstore_server.workbench.planning import _planning_record
-from modstore_server.workbench.schemas import _parse_workbench_session_create
+from modstore_server.workbench.schemas import (
+    WorkbenchSessionCreateBody,
+    _parse_workbench_session_create,
+)
 from modstore_server.workbench.sessions import SessionStore
 from modstore_server.workbench.uploads import read_workbench_uploads
 
@@ -169,6 +176,17 @@ async def retry_workbench_session(
         raise HTTPException(404, "会话不存在或已过期")
     if old.get("user_id") != cast(int, user.id):
         raise HTTPException(403, "无权访问此会话")
+    # Only the production delivery intents belong to this generic retry entry.
+    # Special sessions have their own authorization and side-effect contracts.
+    delivery_intents = get_args(WorkbenchSessionCreateBody.model_fields["intent"].annotation)
+    original_intent = _canonical_workbench_intent(str(old.get("intent", "employee")))
+    planning = old.get("planning_record")
+    planned_intent = planning.get("intent") if isinstance(planning, dict) else None
+    if original_intent not in delivery_intents or (
+        planned_intent
+        and _canonical_workbench_intent(str(planned_intent)) not in delivery_intents
+    ):
+        raise HTTPException(409, "此会话不支持通用制作重试，请使用原业务入口核对结果")
     checkpoint = old.get("_pipeline_checkpoint") or {}
     failed_step = checkpoint.get("failed_step")
     can_resume = bool(failed_step and checkpoint.get("res") and checkpoint.get("pack_dir"))
