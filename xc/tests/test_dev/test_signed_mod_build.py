@@ -4,6 +4,8 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -24,6 +26,22 @@ SPEC = importlib.util.spec_from_file_location("signed_build_mod", SCRIPT)
 assert SPEC and SPEC.loader
 builder = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(builder)
+
+
+def test_mod_manager_imports_in_a_fresh_process(tmp_path):
+    result = subprocess.run(
+        [
+            sys.executable, "-I", "-B", "-c",
+            "import sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "from app.infrastructure.mods.mod_manager import ModManager\n"
+            "manager = ModManager(sys.argv[2])\n"
+            "assert manager.mods_root == sys.argv[2]\n",
+            str(SCRIPT.parents[1]), str(tmp_path / "installed"),
+        ],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.fixture
