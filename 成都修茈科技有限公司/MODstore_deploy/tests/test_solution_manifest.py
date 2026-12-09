@@ -840,3 +840,77 @@ async def test_public_proposal_keeps_unsigned_market_candidate_in_configuration_
     assert "/market/catalog/" not in configuration
     assert all("package_id" not in item for step in result["manifest_draft"]["steps"] for item in step["items"])
     assert build_solution_manifest(catalogue, result["manifest_requirements"]) == result["manifest_draft"]
+
+
+def test_qualified_live_planner_terms_suggest_systems_without_quoting(catalogue, monkeypatch):
+    from modstore_server import solution_capabilities as caps
+    from modstore_server.solution_manifest import build_manifest, semantic_requirements
+
+    monkeypatch.setattr(caps, "_host_source_root", lambda: None)
+    candidates = {
+        pid: {"id": pid, "name": name, "type": "system", "tags": []}
+        for pid, name in (("xcagi-wms", "WMS 仓储管理"), ("xcagi-mes", "MES 生产管理"), ("xcagi-qms", "QMS 质量管理"))
+    }
+    terms = ["WMS库存盘点", "MES生产工单", "QMS来料检验", "MES 来料检验", "WMS自有温控接口", "SCM补货计划"]
+    plan = {"context_sources": [], "steps": [{
+        "action": "核对食品厂仓储、车间与质检能力", "input": "现有台账", "output": "配置方案", "acceptance": "逐项核对",
+        "search_terms": terms, "sources": [1], "requires": [],
+    }]}
+    requirements = semantic_requirements(["请设计仓储、车间和来料检验方案"], json.dumps(plan))
+    manifest = build_manifest(catalogue, requirements, candidates=candidates)
+    # The fixture includes a signed WMS. A combined phrase alone is advisory.
+    assert all("package_id" not in item for step in manifest["steps"] for item in step["items"])
+    configuration = "\n".join(caps._configuration_lines(manifest, {}, {}, candidates=candidates))
+    for row in candidates.values():
+        assert row["name"] + " · 现有配置候选" in configuration
+    unresolved = configuration.partition("**待核实的业务能力**")[2]
+    assert all(term.casefold() in unresolved for term in terms[3:])
+    assert all(term.casefold() not in unresolved for term in terms[:3])
+    assert "/market/catalog/" not in configuration
+
+
+def test_explicit_employee_survives_omission_from_live_planner_terms(catalogue, monkeypatch):
+    from modstore_server import solution_capabilities as caps
+    from modstore_server.solution_manifest import build_manifest, semantic_requirements, workflow_reply
+
+    monkeypatch.setattr(caps, "_host_source_root", lambda: None)
+    employee = {"id": "excel-generate-employee", "name": "Excel 生成员", "type": "employee", "tags": []}
+    candidates = {employee["id"]: employee}
+    task = {"action": "整理业务数据", "input": "台账", "output": "清单", "acceptance": "数据一致",
+            "search_terms": ["冷链采集接口"], "sources": [1], "requires": []}
+    plan = json.dumps({"context_sources": [], "steps": [task]})
+    requirements = semantic_requirements(["还想用 Excel 生成员出表，同时评估冷链采集接口"], plan)
+    draft = build_manifest(catalogue, requirements, candidates=candidates)
+    text = workflow_reply(draft, db=catalogue, requirements=requirements, candidates=candidates)
+    assert "Excel 生成员 · 您点名的岗位" in text and "完整模块与岗位目录暂未载入" in text
+    assert all("package_id" not in item for step in draft["steps"] for item in step["items"])
+    assert caps._requested_employee_ids("想用Excel生成员出表。后来决定不用Excel生成员", candidates) == set()
+    assert caps._requested_employee_ids("已有 Excel 生成员，想用其他岗位", candidates) == set()
+    duplicate = {**employee, "id": "other-workbook"}
+    assert not caps._requested_employee_ids("请用 Excel 生成员", {**candidates, duplicate["id"]: duplicate})
+
+
+@pytest.mark.parametrize(("registry_title", "source_title", "expected"), [
+    ("来料验收员", "物料检验员", "来料验收员"),
+    ("service-test", "物料检验员", "物料检验员"),
+    ("service-test", None, "岗位名称待核实的 AI 员工"),
+])
+def test_public_employee_name_in_configuration(catalogue, monkeypatch, registry_title, source_title, expected):
+    from modstore_server import solution_capabilities as caps
+
+    pid = "service-test"
+    item = catalogue.query(CatalogItem).filter_by(pkg_id=pid).one()
+    item.name = pid
+    catalogue.flush()
+    store = caps.load_store(strict=True)
+    record = next(entry for entry in store["packages"] if entry["id"] == pid)
+    record.update(name=registry_title, employee={"label": "仅内部可见的岗位"})
+    monkeypatch.setattr(caps, "load_store", lambda **_: store)
+    source = {pid: {"name": source_title}} if source_title else {}
+    monkeypatch.setattr(caps, "public_configuration_candidates", lambda: source)
+
+    candidates, _ = caps.public_planning_catalog(catalogue)
+    step = {"action": "能力：service-test；工作：安排验收", "items": []}
+    lines = caps._configuration_lines({"steps": [step]}, {}, {}, candidates=candidates)
+    assert any(f"- {expected} · 现有配置候选" in line for line in lines)
+    assert "仅内部可见的岗位" not in str(candidates) + str(lines)
