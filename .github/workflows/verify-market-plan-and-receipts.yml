@@ -1,0 +1,92 @@
+name: Verify the integrated market plan and receipt sources
+
+on:
+  push:
+    branches: ['verify/market-plan-g12-20261209']
+
+permissions:
+  contents: read
+
+env:
+  VERIFIED_SOURCE: '8dac3a569c3d031b28323b7bd2bdce263839faea'
+  PYTHONDONTWRITEBYTECODE: '1'
+
+jobs:
+  market-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8dac3a569c3d031b28323b7bd2bdce263839faea'
+          persist-credentials: false
+      - name: Check the original source
+        run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e
+      - name: Install the locked product dependencies
+        working-directory: xc
+        run: uv sync --locked --python 3.12 --extra server-api --extra dev
+      - name: Verify the reviewed market sources
+        run: xc/.venv/bin/python xc/scripts/dev/modstore_contract.py --verify-repo .
+      - name: Make rsync available for the local site updater fixtures
+        run: |
+          if ! command -v rsync; then
+            sudo apt-get update -qq
+            sudo apt-get install -y rsync
+          fi
+          command -v rsync
+          rsync --version
+      - name: Run the market and site updater regression tests
+        working-directory: 成都修茈科技有限公司/MODstore_deploy
+        env:
+          MODSTORE_PYTEST_USE_SQLITE: '1'
+          LITELLM_LOCAL_MODEL_COST_MAP: 'True'
+        run: |
+          "$GITHUB_WORKSPACE/xc/.venv/bin/python" -m pytest -q --override-ini addopts= --tb=short --junitxml="$RUNNER_TEMP/market.xml" \
+            tests/test_agent_butler_api.py tests/test_solution_advisor_catalog.py tests/test_solution_manifest.py \
+            tests/test_xiaoc_cs_ssot.py tests/test_mac_control.py tests/test_public_contact_privacy.py \
+            tests/test_site_backend_update_receipts.py tests/test_crm_module_release.py \
+            tests/test_immutable_release_contract.py::test_release_builds_the_public_advisor
+          "$GITHUB_WORKSPACE/xc/.venv/bin/python" - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          root = ET.parse(Path(os.environ["RUNNER_TEMP"]) / "market.xml")
+          cases = root.findall(".//testcase")
+          updates = [case for case in cases if case.get("classname", "").endswith("test_site_backend_update_receipts")]
+          assert cases and all(case.find("skipped") is None for case in cases)
+          assert len(updates) == 18
+          print(f"{len(cases)} market test cases passed, including {len(updates)} site updater fixtures with rsync")
+          PY
+  market-frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: 成都修茈科技有限公司/MODstore_deploy/market
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '8dac3a569c3d031b28323b7bd2bdce263839faea'
+          persist-credentials: false
+      - name: Check the original source
+        run: test "$(git rev-parse HEAD)" = "$VERIFIED_SOURCE"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the locked market dependencies
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+        run: npm ci --no-audit --no-fund
+      - name: Verify the original market forms and website components
+        run: |
+          node --check ../../contact-intake.js
+          npx --no-install vitest run --maxWorkers=1 \
+            src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts \
+            src/router/index.test.ts src/router/guards.test.ts src/api/catalog.test.ts \
+            src/corp-butler/CorpButlerRoot.reception.test.ts src/corp-butler/corpReceptionSession.test.ts \
+            src/composables/agent/useCorpAgentEngine.test.ts src/utils/lightMarkdown.test.ts
+          npm run build:corp-butler
