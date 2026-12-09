@@ -144,7 +144,7 @@ def test_limits_and_eviction_fall_back_to_reader(archive, monkeypatch):
     assert len(source._codex_cache) == 1
     with patch("json.loads", wraps=json.loads) as loads:
         assert source._collect_codex_usage()["total_tokens"] == 21
-        assert loads.call_count == 4
+        assert loads.call_count == 2
     monkeypatch.setattr(usage_sources, "_CODEX_CACHE_READ_LIMIT", 1)
     with patch("json.loads", wraps=json.loads) as loads:
         assert source._collect_codex_usage()["total_tokens"] == 21
@@ -162,3 +162,19 @@ def test_concurrent_read_and_no_output_alias(archive):
         result["by_model"]["m"]["total"] == 10 and result["total_tokens"] == 10
         for result in results
     )
+
+@pytest.mark.parametrize("files", [3, 4, 6])
+def test_oversized_scan_keeps_its_cached_window_and_reads_changed_archives(archive, monkeypatch, files):
+    monkeypatch.setattr(usage_sources, "_CODEX_CACHE_MAX_ENTRIES", 3)
+    paths = [archive / f"{i}.jsonl" for i in range(files)]
+    for i, path in enumerate(paths):
+        path.write_text(_event(i), encoding="utf-8")
+    source = _source()
+    expected = source._collect_codex_usage()
+    with patch("json.loads", wraps=json.loads) as loads:
+        assert source._collect_codex_usage() == expected
+        assert loads.call_count == 2 * (files - 3)
+    paths[-1].write_text(_event(9), encoding="utf-8")
+    paths[0].unlink()
+    assert source._collect_codex_usage() == _source()._collect_codex_usage()
+    assert len(source._codex_cache) <= 3
