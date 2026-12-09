@@ -29,12 +29,20 @@
     <article v-if="detail" :key="detail.code">
       <h2>{{ detail.code }} · {{ detail.subject }}</h2>
       <p>{{ workflow.source }} {{ detail.source_ref }}，{{ workflow.receiver }} {{ detail.receiver }}</p>
+      <p v-if="modId === 'pharma-medical-industry'" role="note">验收量仅表示实物点收，不代表资料真实性、质量放行或库存过账。当天到期按差异处理。</p>
       <p>应交 {{ detail.expected }}，验收 {{ detail.accepted }}，差异 {{ detail.rejected }}，待确认 {{ detail.outstanding }} {{ detail.unit }}</p>
       <form v-if="Number(detail.outstanding) > 0" @submit.prevent="submitReceipt">
         <label>回执编号 <input v-model.trim="receipt.code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
         <label>{{ workflow.evidence }} <input v-model.trim="receipt.evidence" required maxlength="200" /></label>
         <label>验收量 <input v-model="receipt.accepted" inputmode="decimal" required /></label>
         <label>差异量 <input v-model="receipt.rejected" inputmode="decimal" required /></label>
+        <template v-if="modId === 'pharma-medical-industry' && Number(receipt.accepted)>0">
+          <label>实物包装规格及批号 <input v-model.trim="receipt.label" maxlength="200" required /></label>
+          <label>有效期 <input v-model="receipt.expiry" type="date" required /></label>
+          <label>质量记录编号 <input v-model.trim="receipt.quality" maxlength="100" required /></label>
+          <label>放行审核资料编号 <input v-model.trim="receipt.review" maxlength="100" required /></label>
+          <label>追溯记录编号 <input v-model.trim="receipt.trace" maxlength="100" required /></label>
+        </template>
         <label>差异原因 <input v-model.trim="receipt.reason" :required="Number(receipt.rejected)>0" maxlength="300" /></label>
         <button :disabled="busy">确认回执</button>
       </form>
@@ -83,7 +91,7 @@ const emptyFilters = () => ({source_ref: '', receiver: ''})
 const filters = ref(emptyFilters())
 const applied = ref(emptyFilters())
 const emptyDispatch = () => ({code: '', subject: '', source_ref: '', receiver: '', expected: '', unit: ''})
-const emptyReceipt = () => ({code: '', evidence: '', accepted: '', rejected: '0', reason: ''})
+const emptyReceipt = () => ({code: '', evidence: '', accepted: '', rejected: '0', reason: '', label: '', expiry: '', quality: '', review: '', trace: ''})
 const dispatch = ref(emptyDispatch())
 const receipt = ref(emptyReceipt())
 let active = new AbortController()
@@ -152,7 +160,12 @@ function submitReceipt() {
   const row = detail.value
   if (!row) return
   return run(async s => {
-    await request('/' + encodeURIComponent(row.code) + '/receipts', s, {...receipt.value, revision: row.revision})
+    const {label, expiry, quality, review, trace, ...body} = receipt.value
+    if (props.modId === 'pharma-medical-industry' && Number(body.accepted)>0) {
+      body.reason = 'MD1|' + JSON.stringify([label, expiry, quality, review, trace, body.reason])
+      if (Array.from(body.reason).length > 300) throw new Error('点收资料合计超过300字符，请使用原资料短编号')
+    }
+    await request('/' + encodeURIComponent(row.code) + '/receipts', s, {...body, revision: row.revision})
     receipt.value = emptyReceipt()
     await select(row.code, s)
     await listing(s)
