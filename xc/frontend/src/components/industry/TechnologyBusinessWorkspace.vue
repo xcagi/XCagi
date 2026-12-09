@@ -8,14 +8,14 @@
     <template v-if="entity">
       <h2>{{ entity.label }}</h2>
       <form @submit.prevent="create">
-        <label>业务编号<input v-model.trim="code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
+        <label>业务编号<input v-model.trim="code" :disabled="busy" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
         <label v-for="field in entity.fields" :key="field.key">
           {{ field.label }}
-          <select v-if="field.type === 'enum'" v-model="values[field.key]" required>
+          <select v-if="field.type === 'enum'" v-model="values[field.key]" :disabled="busy" required>
             <option disabled value="">请选择</option>
             <option v-for="choice in field.choices" :key="choice" :value="choice">{{ label(choice) }}</option>
           </select>
-          <input v-else v-model.trim="values[field.key]" :type="field.type === 'date' ? 'date' : 'text'" :inputmode="field.type === 'decimal' ? 'decimal' : 'text'" :placeholder="field.target ? '请输入' + entityLabel(field.target) + '编号' : undefined" required maxlength="4000" />
+          <input v-else v-model.trim="values[field.key]" :disabled="busy" :type="field.type === 'date' ? 'date' : 'text'" :inputmode="field.type === 'decimal' ? 'decimal' : 'text'" :placeholder="field.target ? '请输入' + entityLabel(field.target) + '编号' : undefined" required maxlength="4000" />
         </label>
         <button :disabled="busy">登记{{ entity.label }}</button>
       </form>
@@ -150,6 +150,7 @@ function select(id: string) {
   void perform(current => load(current))
 }
 function create() {
+  if (busy.value) return
   return perform(async current => {
     await request('/' + selected.value, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: code.value, data: values.value }) })
     if (current !== generation) return
