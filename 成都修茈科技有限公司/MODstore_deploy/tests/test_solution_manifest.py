@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import zipfile
@@ -658,3 +659,98 @@ def test_configuration_selects_real_system_and_separates_unpublished_candidates(
     assert "自有配方规则" in config
     assert config.count("/market/catalog/") == 1
     assert build_solution_manifest(catalogue, requirements) == manifest
+
+
+@pytest.mark.asyncio
+async def test_enterprise_body_progresses_during_private_planning(catalogue, monkeypatch):
+    from modstore_server import agent_butler_api as facade
+    from modstore_server import agent_butler_api_merged as routes
+
+    question = "请帮我设计一套仓库和订单核对方案"
+    plan = _semantic_fixture([question])
+    steps = plan["steps"][:3]
+    steps[0]["search_terms"] = ["private-lookup-id"]
+    allow_second = asyncio.Event()
+    allow_finish = asyncio.Event()
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+
+    async def planning_stream(provider, **kwargs):
+        assert kwargs["response_format"] == {"type": "json_object"}
+        kwargs["on_reasoning"]("内部规划说明不得发送给客户")
+        yield {"type": "delta", "delta": '{"summary_steps":[1,2,3],"context_sources":[1],"steps":['}
+        yield {"type": "delta", "delta": json.dumps(steps[0], ensure_ascii=False) + ","}
+        await allow_second.wait()
+        yield {"type": "delta", "delta": json.dumps(steps[1], ensure_ascii=False) + ","}
+        await allow_finish.wait()
+        yield {"type": "delta", "delta": json.dumps(steps[2], ensure_ascii=False) + "]}"}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)
+    updates = asyncio.Queue()
+    task = asyncio.create_task(routes._public_planned_answer(
+        catalogue, [question], False, lambda _phase: None, updates.put_nowait, lambda: pytest.fail("unexpected reset"),
+    ))
+    try:
+        first = await asyncio.wait_for(updates.get(), 2)
+        assert steps[0]["action"] in first
+        assert "您可以这样验收" not in first and not task.done()
+        allow_second.set()
+        second = await asyncio.wait_for(updates.get(), 2)
+        assert "您可以这样验收" in second and not task.done()
+        allow_finish.set()
+        result = await asyncio.wait_for(task, 5)
+        shown = first + second + updates.get_nowait()
+        assert "后续安排" in shown and result["content"].startswith(shown)
+        assert not any(value in shown for value in ("private-lookup-id", "内部规划", "summary_steps", "search_terms", "catalog_items"))
+        assert result["manifest_draft"]["steps"]
+        assert updates.empty()
+    finally:
+        allow_second.set()
+        allow_finish.set()
+        await task
+
+
+def test_plan_preview_supports_only_covered_complete_steps():
+    from modstore_server.solution_manifest import streaming_workflow_intro
+
+    questions = ["核对订单。", "核对库存。"]
+    step = _semantic_fixture(questions)["steps"][0]
+    header = '{"summary_steps":[1],"context_sources":[],"steps":['
+    raw_step = json.dumps(step, ensure_ascii=False)
+    assert not streaming_workflow_intro(questions, header + raw_step)
+    covered = header.replace('"context_sources":[]', '"context_sources":[2]')
+    assert not streaming_workflow_intro(questions, covered + raw_step[:-1])
+    assert step["action"] in streaming_workflow_intro(questions, covered + raw_step)
+
+
+@pytest.mark.asyncio
+async def test_discarded_enterprise_attempt_clears_reviewed_prefix(monkeypatch):
+    from modstore_server import agent_butler_api as facade
+    from modstore_server import agent_butler_api_merged as routes
+    from modstore_server import solution_capabilities
+
+    question = "设计仓库对账方案"
+    step = _semantic_fixture([question])["steps"][0]
+    clarification = "您用什么字段关联订单和入库单？"
+    attempts = 0
+
+    async def provider(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            yield {"type": "delta", "delta": '{"summary_steps":[1],"context_sources":[],"steps":['}
+            yield {"type": "delta", "delta": json.dumps(step, ensure_ascii=False) + ","}
+            yield {"type": "finish", "finish_reason": "length"}
+        else:
+            yield {"type": "delta", "delta": json.dumps({"clarifying_question": clarification}, ensure_ascii=False)}
+            yield {"type": "finish", "finish_reason": "stop"}
+
+    monkeypatch.setattr(solution_capabilities, "public_capability_context", lambda *_: {})
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "model", "", None))
+    monkeypatch.setattr(facade, "chat_dispatch_stream", provider)
+    seen = []
+    result = await routes._public_planned_answer(None, [question], False, lambda *_: None,
+                                                 seen.append, lambda: seen.append(None))
+    assert len(seen) == 2 and step["action"] in seen[0] and seen[1] is None
+    assert result == {"success": True, "content": clarification, "message": clarification}
+    assert attempts == 2

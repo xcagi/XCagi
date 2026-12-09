@@ -31,6 +31,17 @@ describe('AgentMessageBubble', () => {
     wrapper.unmount()
   })
 
+  it('replaces the public waiting status with escaped streaming text', async () => {
+    const pending = msg({ isLoading: true, progressText: '正在生成答复', content: '' })
+    const wrapper = mount(AgentMessageBubble, { props: { msg: pending } })
+    expect(wrapper.get('[role="status"]').text()).toBe('正在生成答复')
+    await wrapper.setProps({ msg: { ...pending, content: '第一行\n<img src="x">' } })
+    expect(wrapper.get('.bubble-streaming').text()).toBe('第一行\n<img src="x">')
+    expect(wrapper.find('img').exists()).toBe(false)
+    expect(wrapper.find('button').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('distinguishes a loading reply from an unconfirmed failure', async () => {
     const wrapper = mount(AgentMessageBubble, { props: { msg: msg({ isLoading: true }) } })
     expect(wrapper.get('[role="status"]').attributes('aria-label')).toBe('正在思考')

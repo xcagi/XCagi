@@ -3,14 +3,14 @@ import { readFile } from 'node:fs/promises'
 import { chromium } from '@playwright/test'
 
 // Exercise anonymous consultations and the published demo control. The browser never opens or submits the intake form.
-const origin = 'https://xiu-ci.com'
+const origin = new URL(process.env.PUBLIC_ADVISOR_ORIGIN || 'https://xiu-ci.com').origin
 const expectedHtml = await readFile(new URL('../../../solutions.html', import.meta.url), 'utf8')
 const expectedAsset = expectedHtml.match(/src="([^"]*\/corp-butler\/corp-butler\.js[^"]*)"/)?.[1]
 assert.ok(expectedAsset, 'solutions.html must reference the versioned widget')
-const browser = await chromium.launch({ channel: 'chrome' })
+const browser = await chromium.launch({ channel: process.env.PUBLIC_ADVISOR_BROWSER || 'chrome' })
 try {
   const page = await browser.newPage()
-  const publicChat = request => request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/corp-chat')
+  const publicChat = request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/agent/butler/corp-chat/stream'
   page.on('request', request => {
     if (publicChat(request)) console.log('Public chat request sent')
   })
@@ -37,20 +37,43 @@ try {
   console.log('Widget entry', actualAsset)
   check(new URL(actualAsset, origin).href === new URL(expectedAsset, origin).href, 'widget asset version')
   async function ask(send) {
-    const responsePromise = page.waitForResponse(r =>
-      r.request().method() === 'POST' && new URL(r.url()).pathname.endsWith('/corp-chat'),
-      { timeout: 150000 })
+    const responsePromise = page.waitForResponse(r => publicChat(r.request()), { timeout: 150000 })
     const [response] = await Promise.all([responsePromise, send()])
     assert.equal(response.status(), 200, 'public chat HTTP status')
-    const data = await response.json()
-    assert.notEqual(data.success, false, 'public chat reported a failure')
-    const text = data.content || data.message
-    assert.equal(typeof text, 'string', 'missing answer')
-    assert.ok(text.trim(), 'empty answer')
+    assert.match(response.headers()['content-type'] || '', /text\/event-stream/, 'public chat SSE response')
+    // The fetch caller closes its reader after the terminal event. Chromium can then
+    // discard the network body, so verify the final answer through the visitor's DOM.
+    await page.locator('#career-advisor-input:enabled').waitFor({ timeout: 110000 })
     const reply = page.locator('.career-advisor-message--assistant').last()
-    await reply.locator('.career-advisor-typing').waitFor({ state: 'hidden' })
+    assert.doesNotMatch(await reply.getAttribute('class'), /career-advisor-message--error/, 'public consultation ended in error')
+    const text = await reply.locator('.career-advisor-markdown').innerText()
+    assert.ok(text.trim(), 'empty answer')
     return { text, reply }
   }
+  // Capture rendered previews before completion. The fixed-price answers below may arrive in one frame.
+  const input = page.locator('#career-advisor-input')
+  const send = () => page.locator('.career-advisor-form button[type=submit]').click()
+  await input.fill('我每天收到两张列名不同的 Excel 表，手工核对很慢。请举一个具体的例子，说明怎样把两张表中的同一笔记录认出来。')
+  await page.evaluate(() => {
+    const log = document.querySelector('.career-advisor-messages')
+    const samples = { first: '', longest: 0 }
+    const observer = new MutationObserver(() => {
+      const body = log.querySelector('.career-advisor-message:last-child .career-advisor-streaming')
+      if (!body || !body.getClientRects().length || !document.querySelector('#career-advisor-input:disabled')) return
+      const text = body.textContent.trim()
+      if (!/[\p{L}\p{N}]/u.test(text)) return
+      if (!samples.first) samples.first = text
+      samples.longest = Math.max(samples.longest, text.length)
+    })
+    observer.observe(log, { subtree: true, childList: true, characterData: true })
+    window.finishAdvisorStreamObservation = () => { observer.disconnect(); return samples }
+  })
+  const ordinary = await ask(send)
+  const preview = await page.evaluate(() => window.finishAdvisorStreamObservation())
+  check(preview.first && ordinary.text.trim(),
+    'the visitor can see an answer prefix while the reply is pending')
+  check(preview.longest > preview.first.length, 'the visible pending answer grows before completion')
+  await page.getByRole('button', { name: '清空咨询' }).click()
   await page.getByRole('button', { name: /了解本地部署和收费/ }).click()
   assert.equal(await page.locator('#career-advisor-input').inputValue(), '了解本地部署和收费')
   try {
@@ -74,30 +97,26 @@ try {
   check(await reply.locator('h2,h3').count() > 0 && await reply.locator('li').count() > 0, 'real heading and list elements in the chat bubble')
   check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await reply.innerText()), 'no visible Markdown delimiters')
   check((text.match(/“/g) || []).length === (text.match(/”/g) || []).length, 'closed Chinese quotation marks')
-  const suggestion = page.locator('.career-advisor-suggestion')
-  await suggestion.locator('a[href="/pricing.html"]').first().waitFor()
-  check(await suggestion.locator('h2,h3').count() > 0 && await suggestion.locator('li').count() > 0, 'real heading and list elements in the latest advice')
-  check(await reply.locator('.career-advisor-markdown strong').count() > 0 && await suggestion.locator('strong').count() > 0, 'real bold elements in both Markdown surfaces')
-  check(!/^\s*(?:#{2,3}\s+|[-*]\s+)/m.test(await suggestion.innerText()), 'no visible Markdown delimiters in the latest advice')
+  check(await reply.locator('.career-advisor-markdown strong').count() > 0, 'real bold in the mixed answer')
+  check(await page.locator('.career-advisor-solution-body').getByRole('button', { name: '整理业务需求' }).isVisible(),
+    'the ordinary advice can be handed off from the solution panel')
 
   await page.locator('#career-advisor-input').fill('官网首页的播放演示和¥0免费体验在哪里？')
   const entries = await ask(() => page.locator('.career-advisor-form button[type=submit]').click())
   check(/¥0/.test(entries.text) && /不含企业业务模块/.test(entries.text) && /播放演示/.test(entries.text), 'free personal license and homepage video in direct answer')
-  for (const surface of [entries.reply, suggestion]) {
-    const free = surface.getByRole('link', { name: '免费体验个人版' })
-    const demo = surface.getByRole('link', { name: '官网首页' })
-    await free.waitFor()
-    await demo.waitFor()
-    const freeHref = new URL(await free.getAttribute('href'), origin)
-    check(freeHref.pathname === '/market/account-plans' && freeHref.searchParams.get('plan') === 'saas-personal-free', 'free entry points to the actual personal plan')
-    const demoHref = new URL(await demo.getAttribute('href'), origin)
-    check(demoHref.pathname === '/' && demoHref.hash === '#home-workspace-preview', 'demo entry points to the actual homepage control')
-    check(await surface.locator('strong').count() >= 2 && !(await surface.innerText()).includes('**'), 'bold rendered instead of raw delimiters')
-  }
+  const free = entries.reply.getByRole('link', { name: '免费体验个人版' })
+  const demo = entries.reply.getByRole('link', { name: '官网首页' })
+  await free.waitFor()
+  await demo.waitFor()
+  const freeHref = new URL(await free.getAttribute('href'), origin)
+  check(freeHref.pathname === '/market/account-plans' && freeHref.searchParams.get('plan') === 'saas-personal-free', 'free entry points to the actual personal plan')
+  const demoHref = new URL(await demo.getAttribute('href'), origin)
+  check(demoHref.pathname === '/' && demoHref.hash === '#home-workspace-preview', 'demo entry points to the actual homepage control')
+  check(await entries.reply.locator('strong').count() >= 2 && !(await entries.reply.innerText()).includes('**'), 'bold rendered instead of raw delimiters')
   // Follow the published demo link, without submitting any intake or purchase.
   const [homepage] = await Promise.all([
     page.context().waitForEvent('page'),
-    suggestion.getByRole('link', { name: '官网首页' }).click(),
+    demo.click(),
   ])
   await homepage.waitForLoadState('domcontentloaded')
   const play = homepage.getByRole('button', { name: '播放演示', exact: true })
