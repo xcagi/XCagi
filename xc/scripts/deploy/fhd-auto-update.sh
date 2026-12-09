@@ -104,14 +104,14 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
         }
     )
 decision = evaluate_risk(
-    "apply_stable_release_auto",
+    "apply_release_to_cvm",
     context,
     action_id=action_id,
     source="fhd_auto_update.cron",
 )
 if not decision.allowed and decision.requires_confirmation:
     record_pending_action(
-        action="apply_stable_release_auto",
+        action="apply_release_to_cvm",
         action_id=action_id,
         payload={"release_id": release_id, "channel": "stable"},
         decision=decision,
@@ -156,7 +156,7 @@ if record.get("state") in {"rejected", "revoked", "cancelled"}:
     raise SystemExit("official release explicitly rejected or revoked")
 append_autonomy_audit({
     "action_id": action_id,
-    "action": "apply_stable_release_auto",
+    "action": "apply_release_to_cvm",
     "risk_level": "HIGH",
     "decision": "standing_release_authorization",
     "approver": None,
@@ -201,7 +201,7 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
 append_autonomy_audit(
     {
         "action_id": action_id,
-        "action": "apply_stable_release_auto",
+        "action": "apply_release_to_cvm",
         "risk_level": "HIGH",
         "decision": outcome,
         "approver": None,
