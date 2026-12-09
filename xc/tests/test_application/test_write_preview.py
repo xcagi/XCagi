@@ -754,3 +754,53 @@ def test_lexical_symbolic_link_is_refused_by_employee_entrypoint(tmp_path, actio
         receipt = run(write_file(None, params, ctx))
     assert not receipt["ok"] and receipt["snapshot_reason"] == "unsupported_link_target"
     assert target.read_bytes() == b"recorded" and alias.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("body", "after"),
+    [
+        (" alpha\r\n-beta\n+BETA\n gamma\r\n", b"alpha\r\nBETA\ngamma\r\n"),
+        ("-alpha\r\n+ALPHA\r\n beta\n gamma\r\n", b"ALPHA\r\nbeta\ngamma\r\n"),
+        ("-alpha\n+ALPHA\n beta\n gamma\n", None),
+    ],
+    ids=["exact-lf", "exact-crlf", "normalized-rejected"],
+)
+def test_mixed_newline_patch_preflight_matches_private_apply(tmp_path, body, after):
+    target = tmp_path / "notes.txt"
+    original = b"alpha\r\nbeta\ngamma\r\n"
+    target.write_bytes(original)
+    ctx = {"workspace_root": str(tmp_path)}
+    patch = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1,3 +1,3 @@\n" + body
+    calls = []
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        calls.append(args)
+        result = subprocess.run(
+            [args[0], "-c", "core.autocrlf=true", *args[1:]],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    ports = WorkspacePorts(root=tmp_path, run=git_run)
+    params = {"confirm": True, "path": target.name}
+    result = run(patch_file(ports, {**params, "patch": patch}, ctx))
+    assert all(args[:3] == ["git", "-c", "core.autocrlf=false"] for args in calls)
+    if after is None:
+        assert not result["ok"]
+        assert "patch 校验失败" in result["error"]
+        assert len(calls) == 1
+        assert target.read_bytes() == original
+        assert not list(preview.snapshot_root(target, ctx).glob("*.bak"))
+    else:
+        assert result["ok"], result
+        assert len(calls) == 2
+        assert target.read_bytes() == after
+        restored = run(
+            patch_file(ports, {**params, "undo_snapshot_id": result["snapshot_id"]}, ctx)
+        )
+        assert restored["ok"], restored
+        assert target.read_bytes() == original
