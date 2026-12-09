@@ -151,7 +151,7 @@ vi.mock('@/api/marketAccount', () => ({
 }))
 
 vi.mock('@/utils/adminConsoleUrl', () => ({
-  isAdminConsoleSpa: () => false,
+  isAdminConsoleSpa: () => import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1',
 }))
 
 vi.mock('@/constants/adminOperatorNav', () => ({
@@ -572,6 +572,27 @@ describe('MainLayout.vue – sidebar timers', () => {
     wrapper.vm.scheduleSidebarAutoCollapse()
     expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
     wrapper.unmount()
+  })
+
+  it('keeps management navigation open across routes and does not start an idle timer', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    try {
+      const { wrapper, router } = await mountMainLayout()
+      wrapper.vm.isSidebarFeatureEnabled = true
+      wrapper.vm.sidebarCollapsed = false
+      wrapper.vm.scheduleSidebarAutoCollapse()
+      expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
+      await router.push('/settings')
+      await router.push('/')
+      expect(wrapper.vm.sidebarCollapsed).toBe(false)
+      wrapper.vm.sidebarCollapsed = true
+      wrapper.vm.onHoverTriggerClick()
+      expect(wrapper.vm.sidebarCollapsed).toBe(false)
+      expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
+      wrapper.unmount()
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('keeps open desktop navigation visible without undoing manual collapse', async () => {
