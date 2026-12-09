@@ -242,3 +242,35 @@ def test_official_release_flag_alone_cannot_authorize_unbound_archive(tmp_path: 
                             text=True, capture_output=True)
     assert result.returncode == 77
     assert "official release lacks verified root" in (tmp_path / "deploy.log").read_text()
+
+
+def test_rejected_stable_candidate_is_not_reopened_by_cron(tmp_path: Path) -> None:
+    deploy_root, manifest, env = _runtime(tmp_path)
+    manifest.write_text(json.dumps(_manifest(approved=False)), encoding="utf-8")
+    identity = deploy_root / ".deploy-git-sha"
+    identity.write_text("previous-release", encoding="utf-8")
+    ledger_env = {**env, "PYTHONPATH": str(FHD_ROOT)}
+    approval = subprocess.run(
+        [sys.executable, "-c", (
+            "from app.application.autonomy.approval_resume import request_action, reject_action; "
+            "request_action('apply_release_to_cvm', action_id='release:abc123'); "
+            "reject_action('release:abc123', approver='42433422', reason='withdrawn')"
+        )],
+        cwd=FHD_ROOT, env=ledger_env, text=True, capture_output=True,
+    )
+    assert approval.returncode == 0, approval.stderr
+    for _ in range(2):
+        result = subprocess.run(["bash", str(SCRIPT)], env=env, text=True, capture_output=True)
+        assert result.returncode == 77
+    assert identity.read_text(encoding="utf-8") == "previous-release"
+    state = subprocess.run(
+        [sys.executable, "-c", (
+            "from app.application.autonomy.approval_resume import get_action_state; "
+            "assert get_action_state('release:abc123')['state'] == 'rejected'"
+        )],
+        cwd=FHD_ROOT, env=ledger_env, text=True, capture_output=True,
+    )
+    assert state.returncode == 0, state.stderr
+    log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
+    assert "autonomy_guard 拒绝稳定通道发布" in log
+    assert "artifact 不存在" not in log

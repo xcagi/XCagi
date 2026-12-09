@@ -84,6 +84,11 @@ from app.domain.autonomy.autonomy_guard import evaluate_risk
 release_id = sys.argv[1]
 action_id = f"release:{release_id}"
 approval = get_action_state(action_id) or {}
+# A rejected/revoked/cancelled candidate must not request approval again.
+# Keep the same release identity and the official main authorization separate.
+if approval.get("state") in {"rejected", "revoked", "cancelled"}:
+    print(json.dumps({"allowed": False, "state": approval["state"]}))
+    raise SystemExit(42)
 context = {
     "trigger": "fhd_auto_update",
     "execution_mode": "automatic",
