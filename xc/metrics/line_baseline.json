@@ -1,5 +1,5 @@
 {
-  "lines": 3011222,
+  "lines": 3011256,
   "updated": "2026-12-09",
-  "note": "恢复 4 个工作流员工公开标记并增加 1 条 changelog，净增 5 行；原商品 ID 92-94、97 零已支付订单/权益，分类保持 ai_employee（#998）"
+  "note": "恢复 4 个工作流员工 public_listing 与 1 条 changelog，较最新 main 净增 5 行；保持 ai_employee，原商品零订单/权益（#998）"
 }
