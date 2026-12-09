@@ -32,5 +32,6 @@
       "panel_summary": "星标意图 → 收货/对账类客户反馈写入工作流进程；对话跟进确认。",
       "api_base_path": "employees/receipt_confirm"
     }
-  ]
+  ],
+  "public_listing": true
 }

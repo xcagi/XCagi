@@ -1,7 +1,7 @@
 {
   "id": "ppt-full-read-employee",
   "name": "PPT 全量读取员",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "PPT 全量读取：大纲、原生正文、表格和已有备注写入 outputs/presentation_full.json，内嵌图片本地导出至 outputs/images/，已有备注写入 outputs/speaker_notes.md。读取不隐式调用模型；缺少逐文件内容外发授权时图片语义与备注生成标记 blocked。",
   "artifact": "employee_pack",
@@ -118,5 +118,6 @@
       "default_template_relpath": "",
       "default_use_personnel_roster": true
     }
-  }
+  },
+  "public_listing": true
 }
