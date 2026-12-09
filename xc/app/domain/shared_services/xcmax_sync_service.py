@@ -242,22 +242,25 @@ def push_outbox(
         except urllib.error.HTTPError as exc:
             err_msg = f"HTTP {exc.code}: {exc.reason}"
             logger.warning("outbox push item %s failed: %s", outbox_id, err_msg)
-            # Authentication/authorization outages are peer configuration failures,
-            # not terminal rejection of the individual change. Keep the original
-            # row pending and stop this batch without touching the remaining rows.
-            peer_authorization_blocked = exc.code in {401, 403}
+            # Peer-wide authentication, availability and rate-limit failures
+            # must not consume the remaining batch. Preserve pending rows and
+            # retry via the next existing scheduled or authorized invocation.
+            peer_blocked = exc.code in {401, 403, 408, 429, 502, 503, 504}
             db.mark_outbox_failed(
                 outbox_id, err_msg,
-                retry=peer_authorization_blocked or exc.code >= 500 or exc.code in {408, 429},
+                retry=peer_blocked or exc.code >= 500,
             )
             failed += 1
-            if peer_authorization_blocked:
+            if peer_blocked:
                 break
         except RECOVERABLE_ERRORS as exc:
             err_msg = str(exc)
             logger.warning("outbox push item %s failed: %s", outbox_id, err_msg)
             db.mark_outbox_failed(outbox_id, err_msg, retry=True)
             failed += 1
+            if isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError)):
+                # A failed transport is not evidence about any unattempted row.
+                break
 
     return {"sent": sent, "failed": failed, "total_pending": len(pending)}
 
