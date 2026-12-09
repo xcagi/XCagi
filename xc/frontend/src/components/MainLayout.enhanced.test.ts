@@ -410,6 +410,7 @@ describe('MainLayout.vue – sidebar behavior', () => {
       expect(wrapper.vm.sidebarCollapsed).toBe(false)
       wrapper.vm.sidebarCollapsed = true
       wrapper.vm.scheduleSidebarAutoCollapse()
+      await wrapper.vm.$nextTick()
       await wrapper.find('.sidebar-hover-trigger').trigger('mouseenter')
       expect(wrapper.vm.sidebarCollapsed).toBe(true)
       expect(wrapper.vm.sidebarHoverTimer).toBeNull()
