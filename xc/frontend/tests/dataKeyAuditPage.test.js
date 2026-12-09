@@ -100,3 +100,82 @@ it.each([
   expect(ui.output.textContent).toBe('')
   ui.close()
 })
+
+function deferredFile(ui) {
+  let resolve, reject
+  const pending = new Promise((a, b) => { resolve = a; reject = b })
+  const file = ui.root.querySelector('input[type=file]')
+  Object.defineProperty(file, 'files', {
+    configurable: true, value: [{size: 20, arrayBuffer: () => pending}],
+  })
+  file.dispatchEvent(new Event('change'))
+  return {
+    finish(text) { resolve(Uint8Array.from(text, char => char.charCodeAt(0)).buffer) },
+    fail() { reject(new Error('file unreadable')) },
+  }
+}
+
+it('keeps the selected CSV read alive while the user enters key columns', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const pending = deferredFile(ui)
+  ui.keys.value = 'id\nsite'
+  ui.keys.dispatchEvent(new Event('input'))
+  expect(ui.run.disabled).toBe(true)
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
+  const raw = 'id,site\n001,A\n001,A\n,B'
+  pending.finish(raw)
+  await vi.waitFor(() => expect(ui.csv.value).toBe(raw))
+  expect(ui.run.disabled).toBe(false)
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toBe('存在异常，待复核'))
+  expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({csv_text: raw, key_columns: ['id', 'site']})
+  ui.close()
+})
+
+it('reports a file failure even after a key edit and allows a new read', async () => {
+  const ui = setup(vi.fn())
+  const pending = deferredFile(ui)
+  ui.keys.value = 'id'
+  ui.keys.dispatchEvent(new Event('input'))
+  pending.fail()
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('无法读取 CSV'))
+  expect(ui.run.disabled).toBe(false)
+  const retry = deferredFile(ui)
+  retry.finish('id\n2')
+  await vi.waitFor(() => expect(ui.csv.value).toBe('id\n2'))
+  ui.close()
+})
+
+it.each(['manual', 'clear'])('does not overwrite %s input with an obsolete file', async mode => {
+  const ui = setup(vi.fn())
+  const pending = deferredFile(ui)
+  if (mode === 'manual') {
+    ui.csv.value = 'id\n2'
+    ui.csv.dispatchEvent(new Event('input'))
+  } else {
+    ui.clear.click()
+  }
+  pending.finish('id\n1')
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(ui.csv.value).toBe(mode === 'manual' ? 'id\n2' : '')
+  expect(ui.run.disabled).toBe(false)
+  ui.close()
+})
+
+it('does not unlock a newer file read when the old one finishes', async () => {
+  const ui = setup(vi.fn())
+  const old = deferredFile(ui)
+  const current = deferredFile(ui)
+  old.finish('id\n1')
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(ui.csv.value).toBe('')
+  expect(ui.run.disabled).toBe(true)
+  current.finish('id\n2')
+  await vi.waitFor(() => expect(ui.csv.value).toBe('id\n2'))
+  expect(ui.run.disabled).toBe(false)
+  ui.close()
+})
