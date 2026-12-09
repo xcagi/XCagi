@@ -94,6 +94,30 @@ export function advisorProfileFromContext(context: string): Partial<ContactIntak
   const businessTask = /出货|发货|订单|库存|考勤|Excel|表格|对账|采购|报表|生产|单据|录入|回款|账务|开票|物流|工资|报销|客服/i
   const clip = (text: string, limit: number) => Array.from(text.trim()).slice(0, limit).join('')
   const work: string[] = []
+  let workUncertain = false
+  const workKey = (text: string) => text.replace(/^(?:我们|我)?(?:现在|目前)?(?:平时|日常|每天|每月|每周|月底)?(?:主要)?(?:在)?/, '').replace(/^是/, '').trim()
+  const retractWork = (target: string) => {
+    const key = workKey(target)
+    if (!key) return false
+    if (!work.length) {
+      workUncertain = true
+      return true
+    }
+    let matched = false
+    for (let i = work.length - 1; i >= 0; i--) {
+      const current = workKey(work[i])
+      if (current === key) {
+        work.splice(i, 1)
+        matched = true
+      } else if (current.includes(key)) {
+        // A compound phrase cannot be safely split by substring deletion.
+        workUncertain = true
+        matched = true
+      }
+    }
+    if (matched && !work.length && !workUncertain) draft.roleSummary = ''
+    return matched
+  }
   const sentences = context.split(/\n\s*\n/)
     .filter(turn => !/(?:示例|样例|模拟|扮演|举例|[“”「」『』"'`<>])/.test(turn))
     .flatMap(turn => turn.split(/[。；;\n]+/))
@@ -113,14 +137,14 @@ export function advisorProfileFromContext(context: string): Partial<ContactIntak
         draft.industry = ''
         correctingCompany = true
       }
-      if (denial && !deniedRole && work.join('，').includes(denial[1])) correctingWork = true
+      if (denial && !deniedRole && work.join('，').includes(denial[1])) correctingWork = retractWork(denial[1]) || correctingWork
       const companyDenial = part.match(/^(?:我们(?:的)?(?:公司|企业|工厂|店铺)?|我的(?:公司|企业|工厂|店铺))(?:现在|目前)?(?:不再|不)(?:做|从事|经营|主营)(.+)$/)
       if (companyDenial && (!draft.industry || draft.industry.includes(companyDenial[1]))) {
         draft.industry = ''
         correctingCompany = true
       }
-      const workDenial = part.match(/^(?:我|我们)(?:现在|目前|平时|每天)?(?:不再|不)(?:忙|负责|处理|整理|核对|统计|录入|制作)(.+)$/)
-      if (workDenial && (!work.length || work.join('，').includes(workDenial[1]))) correctingWork = true
+      const workDenial = part.match(/^(?:我|我们)(?:现在|目前|平时|每天)?(?:不再|不)(忙|负责|处理|整理|核对|统计|录入|制作)(.+)$/)
+      if (workDenial) correctingWork = retractWork(workDenial[1] + workDenial[2]) || correctingWork
       const role = part.match(/^(?:(?:我的)?(?:身份|岗位角色|岗位|角色|职位)\s*[:：]\s*|我(?:目前|现在)?(?:是|做|从事)(?:一名|一个|一位)?)(.+)$/)
       if (role) {
         const mapped = roleName(role[1])
@@ -138,9 +162,10 @@ export function advisorProfileFromContext(context: string): Partial<ContactIntak
       const ownWork = /^(?:(?:我|我们)(?:现在|目前)?(?:平时|日常|每天|每月|每周)?(?:主要)?(?:在)?(?:忙|负责|处理|整理|核对|统计|录入|制作)|(?:我|我们)?(?:平时|日常|每天|月底|每月|每周))/.test(part)
       const need = /^(?:我|我们)(?:想|希望|需要)/.test(part) && businessTask.test(part)
       const continuation = work.length > 0 && /^(?:核对|整理|处理|统计|录入|制作|还要|以及)/.test(part) && businessTask.test(part)
-      const value = workLabel?.[1] ?? (ownWork || need || continuation || (correctingWork && /^是(?:忙|做|负责|处理|整理|核对|统计|录入|制作)/.test(part)) ? part : '')
-      if (correctingWork || (workLabel && (unknown.test(value) || uncertain.test(value)))) {
+      const value = workDenial ? '' : workLabel?.[1] ?? (ownWork || need || continuation || (correctingWork && /^是(?:忙|做|负责|处理|整理|核对|统计|录入|制作)/.test(part)) ? part : '')
+      if (workLabel && (unknown.test(value) || uncertain.test(value))) {
         work.length = 0
+        workUncertain = false
         draft.roleSummary = ''
       }
       if (value && !unknown.test(value) && !uncertain.test(value) && !/(?:购买|付款|买断|体验版|你好|不是|并非|不忙|不做|不负责|不用|不需要)/.test(value)) {
@@ -149,7 +174,9 @@ export function advisorProfileFromContext(context: string): Partial<ContactIntak
       }
     }
     const summary = work.join('，')
-    if (summary.length >= 4) draft.roleSummary = clip(summary, 2000)
+    if (workUncertain) delete draft.roleSummary
+    else if (summary.length >= 4) draft.roleSummary = clip(summary, 2000)
+    else if (summary.length) delete draft.roleSummary
   }
   return draft
 }
