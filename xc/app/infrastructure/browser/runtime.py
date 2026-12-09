@@ -52,6 +52,32 @@ class BrowserPolicyError(ValueError):
     """A browser destination is outside the operator's approved origins."""
 
 
+def _record_route_failure(
+    result: dict[str, Any],
+    exc: Exception,
+    *,
+    fetching: bool,
+    playwright_timeout: type[Exception],
+    playwright_error: type[Exception],
+) -> None:
+    if isinstance(exc, BrowserPolicyError):
+        kind = "policy_denied"
+    elif fetching and isinstance(exc, (TimeoutError, playwright_timeout)):
+        kind = "fetch_timeout"
+    elif fetching and isinstance(exc, (OSError, playwright_error)):
+        kind = "fetch_failed"
+    else:
+        kind = "unknown"
+    diagnostic = result.setdefault(
+        "network_diagnostics", {"phase": "route", "counts": {}, "truncated": False}
+    )
+    counts = diagnostic["counts"]
+    if counts.get(kind, 0) >= 100:
+        diagnostic["truncated"] = True
+    else:
+        counts[kind] = counts.get(kind, 0) + 1
+
+
 def _origin(url: str) -> str:
     try:
         return canonical_origin(url)
@@ -306,8 +332,10 @@ async def execute_browser_plan(
     async def route_request(route: Any) -> None:
         nonlocal attempted, attachment_response
         response = None
+        fetching = False
+        already_blocked = bool(blocked or crashed)
         try:
-            if blocked or crashed:
+            if already_blocked:
                 raise BrowserPolicyError("browser_network_blocked")
             require_allowed(route.request.url)
             if direct:
@@ -330,9 +358,10 @@ async def execute_browser_plan(
                 if before_action is not None:
                     before_action()
                 attempted = True
-            response = await route.fetch(
-                max_redirects=0, max_retries=0, timeout=_timeout(deadline_monotonic)
-            )
+            timeout = _timeout(deadline_monotonic)
+            fetching = True
+            response = await route.fetch(max_redirects=0, max_retries=0, timeout=timeout)
+            fetching = False
             if direct:
                 disposition = (
                     response.headers.get("content-disposition", "")
@@ -372,7 +401,16 @@ async def execute_browser_plan(
             TimeoutError,
             OSError,
             RuntimeError,
-        ):
+        ) as exc:
+            # Cascading aborts are not independent evidence of a policy rejection.
+            if not already_blocked:
+                _record_route_failure(
+                    result,
+                    exc,
+                    fetching=fetching,
+                    playwright_timeout=PlaywrightTimeoutError,
+                    playwright_error=PlaywrightError,
+                )
             blocked.add("request_denied_or_failed")
             with suppress(PlaywrightError):
                 await route.abort("blockedbyclient")
