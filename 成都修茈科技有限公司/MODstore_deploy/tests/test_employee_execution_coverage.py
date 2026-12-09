@@ -82,6 +82,27 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
                 ),
             ]
         )
+        # A clock-ahead success must neither prove a role nor mask its latest valid receipt.
+        future = now + timedelta(days=1)
+        session.add_all(
+            models.EmployeeExecutionMetric(
+                user_id=admin.id,
+                employee_id=employee_id,
+                task="future production duty",
+                status="completed",
+                created_at=future,
+            )
+            for employee_id in workforce_contract_map()
+        )
+        session.add(
+            models.EmployeeExecutionMetric(
+                user_id=admin.id,
+                employee_id="test-qa-runner",
+                task="[duty-burn-in:future:test-qa-runner]",
+                status="success",
+                created_at=future,
+            )
+        )
         session.commit()
         admin_id = int(admin.id)
 
@@ -103,6 +124,10 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
     assert result["burn_in_employee_ids"] == ["test-qa-runner"]
     assert result["production_proven_count"] == 1
     assert result["production_employee_ids"] == ["payment-billing-reconciler"]
+    for key in ("receipts", "burn_in_receipts", "production_receipts"):
+        assert {row["latest_success_at"] for row in result[key]} == {
+            now.replace(tzinfo=None).isoformat()
+        }
     assert result["unproven_employee_ids"] == sorted(
         planned - {"payment-billing-reconciler", "test-qa-runner"}
     )
