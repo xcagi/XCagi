@@ -69,6 +69,7 @@ def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> F
                 result = fn(*args, **kwargs)
             except BaseException as exc:
                 future.set_exception(exc)
+                raise
             else:
                 future.set_result(result)
         finally:

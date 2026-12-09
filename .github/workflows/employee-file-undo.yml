@@ -10,6 +10,9 @@ on:
       - xc/app/mod_sdk/employee_tools/policy.py
       - xc/tests/test_application/test_write_preview.py
       - xc/tests/test_application/test_write_approval_flow.py
+      - xc/app/infrastructure/payment/order_store.py
+      - xc/tests/test_services/test_fhd_payment_reconciliation.py
+      - xc/tests/test_infrastructure/test_payment_order_store_concurrency.py
       - 成都修茈科技有限公司/MODstore_deploy/modstore_server/workbench/sessions.py
       - 成都修茈科技有限公司/MODstore_deploy/tests/test_workbench_snapshot_cas.py
 
@@ -46,11 +49,18 @@ jobs:
           uv run --project ../../xc --no-sync python -m pytest -q
           tests/test_workbench_snapshot_cas.py
           --junitxml=workbench-snapshot-cas.xml
+      - name: Check strict payment snapshots on native filesystem
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests/test_services/test_fhd_payment_reconciliation.py
+          tests/test_infrastructure/test_payment_order_store_concurrency.py
+          --junitxml=payment-reconciliation.xml
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: employee-file-undo-${{ matrix.os }}-${{ github.sha }}
           path: |
             xc/employee-file-undo.xml
+            xc/payment-reconciliation.xml
             成都修茈科技有限公司/MODstore_deploy/workbench-snapshot-cas.xml
           if-no-files-found: error

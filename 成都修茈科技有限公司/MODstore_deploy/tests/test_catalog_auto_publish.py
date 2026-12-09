@@ -626,3 +626,115 @@ def test_auto_publish_repository_defaults_to_current_monorepo(monkeypatch):
     monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
     custom = {**payload, "source_repository": "owner/repo"}
     assert validated_automation_provenance(custom, package_sha256="b" * 64) == custom
+
+
+@pytest.mark.parametrize("record_state", ["new_invalid", "legacy_invalid", "legacy_object"])
+def test_public_industry_validation_preserves_immutable_source(
+    client, monkeypatch, tmp_path, signing_key, record_state
+):
+    from modstore_server import catalog_store
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"industry-api-{uuid.uuid4().hex[:12]}"
+    raw = _package(pkg_id, signing_key=signing_key)
+    digest = hashlib.sha256(raw).hexdigest()
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-test")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_kwargs: ""
+    )
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "industry": "行" * 65 if record_state == "new_invalid" else "考勤",
+        "public_listing": True,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": digest,
+        },
+    }
+    saved = None
+    if record_state.startswith("legacy_"):
+        source = tmp_path / "original.xcmod"
+        source.write_bytes(raw)
+        saved = catalog_store.append_package(
+            {
+                **metadata,
+                "industry": (
+                    {"id": "考勤", "description": "x" * 3205}
+                    if record_state == "legacy_object"
+                    else "行" * 65
+                ),
+                "review": {"summary": {"pass": True, "average": 100}},
+            },
+            source,
+        )
+    index = catalog_store.packages_path()
+    before = index.read_bytes() if index.exists() else None
+    files_before = {path.name: path.read_bytes() for path in catalog_store.files_dir().iterdir()}
+
+    response = client.post(
+        "/v1/packages",
+        headers={"Authorization": "Bearer auto-test"},
+        data={"metadata": json.dumps(metadata)},
+        files={"file": ("package.xcmod", raw, "application/zip")},
+    )
+    assert response.status_code == (200 if record_state == "legacy_object" else 400), response.text
+    assert (index.read_bytes() if index.exists() else None) == before
+    assert {
+        path.name: path.read_bytes() for path in catalog_store.files_dir().iterdir()
+    } == files_before
+    with get_session_factory()() as session:
+        row = session.query(CatalogItem).filter_by(pkg_id=pkg_id).first()
+        if record_state == "legacy_object":
+            assert response.json()["idempotent"] is True
+            assert response.json()["package"] == saved
+            assert row is not None
+            assert (
+                row.version,
+                row.sha256,
+                row.industry,
+                row.is_public,
+                row.compliance_status,
+            ) == ("1.0.0", digest, "考勤", True, "approved")
+            assert catalog_store.get_package(pkg_id, "1.0.0") == saved
+        else:
+            assert "at most 64" in response.json()["detail"]
+            assert row is None
+
+
+def test_employee_promotion_rejects_industry_before_creating_release(client, monkeypatch, tmp_path):
+    from modstore_server import catalog_store
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"industry-promotion-{uuid.uuid4().hex[:12]}"
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_CATALOG_UPLOAD_TOKEN", "promotion-test")
+    original = catalog_store.append_package(
+        {
+            "id": pkg_id,
+            "version": "draft-1.0.0",
+            "artifact": "employee_pack",
+            "industry": {"name": "行" * 65},
+        },
+        None,
+    )
+    before = catalog_store.packages_path().read_bytes()
+    response = client.post(
+        f"/v1/packages/{pkg_id}/promote",
+        headers={"Authorization": "Bearer promotion-test"},
+        json={"from_version": "draft-1.0.0"},
+    )
+    assert response.status_code == 400, response.text
+    assert "at most 64" in response.json()["detail"]
+    assert catalog_store.packages_path().read_bytes() == before
+    assert catalog_store.list_versions(pkg_id) == [original]
+    with get_session_factory()() as session:
+        assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None

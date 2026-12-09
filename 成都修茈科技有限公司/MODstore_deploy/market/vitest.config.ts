@@ -7,16 +7,20 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 export default defineConfig({
   plugins: [vue()],
+  server: {
+    fs: {
+      allow: [
+        __dirname,
+        path.resolve(__dirname, '../../../xc/frontend/src/assets/avatars/employees'),
+        path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-female-avatar-v1.png'),
+        path.resolve(__dirname, '../../../xc/frontend/public/ai-butler-male-avatar-v1.jpg'),
+      ],
+    },
+  },
   resolve: {
     dedupe: ['vue', 'element-plus'],
     alias: {
       '@': path.resolve(__dirname, 'src'),
-    },
-  },
-  server: {
-    fs: {
-      // Shared assistant artwork lives in xc/frontend/public, outside market/.
-      allow: [path.resolve(__dirname, '../../..')],
     },
   },
   test: {

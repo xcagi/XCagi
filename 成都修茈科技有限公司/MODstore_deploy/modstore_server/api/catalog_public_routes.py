@@ -54,7 +54,10 @@ from modstore_server.catalog_store import (
     read_package_manifest_from_zip,
     sha256_file,
 )
-from modstore_server.catalog_sync import upsert_catalog_item_from_xc_package_dict
+from modstore_server.catalog_sync import (
+    normalize_industry,
+    upsert_catalog_item_from_xc_package_dict,
+)
 from modstore_server.duty_roster import is_planned_duty_employee_pack, is_retired_duty_employee_id
 from modstore_server.employee_config_v2 import (
     extract_or_upgrade_v2_config,
@@ -143,6 +146,8 @@ def api_promote_package(
     if draft and not is_market_product_artifact(draft.get("artifact") or "mod"):
         raise HTTPException(409, "历史素材不能晋升为市场商品，请归入模块或员工")
     try:
+        if draft and str(draft.get("artifact") or "").strip().lower() == "employee_pack":
+            normalize_industry(draft.get("industry"))
         saved = promote_draft_to_stable(pid, body.from_version.strip())
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
@@ -316,6 +321,10 @@ async def api_upload_package(
             "semantic_indexed": semantic_indexed,
         }
 
+    try:
+        normalize_industry((existing or rec).get("industry"))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     rep = await run_package_audit_async(raw_bytes, audit_meta if audit_meta else None)
     if not rep.get("ok"):
         raise HTTPException(400, str(rep.get("error") or "包审核失败"))

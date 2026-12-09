@@ -236,26 +236,55 @@ _HEADING = re.compile(r"^\s*#{1,6}\s+")
 _BUDGET_AMOUNT = r"(?:\d{1,3}(?:[,，]\d{3})+|\d{1,9})(?:\.\d{1,2})?"
 _BUSINESS_BUDGET = re.compile(
     rf"(?:预算\s*(?:约|大概|为|是|上限)?\s*[:：]?\s*[¥￥]?\s*(?P<after>{_BUDGET_AMOUNT})"
-    rf"(?![\d.]|[,，]\d)\s*(?:元|人民币)?"
-    rf"|(?<![\d.,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})\s*(?:元|人民币)?\s*(?:的)?预算)"
+    rf"(?![\d.]|[,，]\d)\s*(?P<after_unit>元|人民币)?"
+    rf"|(?<![\d.])(?<!\d[,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})"
+    rf"\s*(?:元|人民币)?\s*(?:的)?预算)"
 )
 _BUDGET_RANGE = re.compile(r"\d\s*(?:元)?\s*[-~～至到]\s*[¥￥]?\s*\d")
+_BUDGET_DELIMITERS = "，,。.;；:：!?！？、()（）[]【】"
 _BUSINESS_WORK = (
-    (r"五金|批发|贸易|商贸", "商品、订单与出货管理：先整理商品编码、客户和出货单字段，再核对订单与实际出货。"),
-    (r"库存|进销存|盘点|仓库|五金|批发", "库存：按商品编码核对期初、入库、出库和结存，先用脱敏样表验证差异。"),
+    (
+        r"五金|批发|贸易|商贸",
+        "商品、订单与出货管理：先整理商品编码、客户和出货单字段，再核对订单与实际出货。",
+    ),
+    (
+        r"库存|进销存|盘点|仓库|五金|批发",
+        "库存：按商品编码核对期初、入库、出库和结存，先用脱敏样表验证差异。",
+    ),
     (r"考勤|打卡|排班", "考勤：先核对人员、班次和异常记录，再确认现有考勤数据是否需要单独对接。"),
-    (r"对账|应收|回款|算账", "对账：按订单号核对应收和实收，输出差额与异常清单；规则和数据来源需确认。"),
-    (r"Excel|表格|单据|出货单", "表格：保留现有模板与原始记录，先验证导入字段和输出格式，不直接覆盖业务数据。"),
+    (
+        r"对账|应收|回款|算账",
+        "对账：按订单号核对应收和实收，输出差额与异常清单；规则和数据来源需确认。",
+    ),
+    (
+        r"Excel|表格|单据|出货单",
+        "表格：保留现有模板与原始记录，先验证导入字段和输出格式，不直接覆盖业务数据。",
+    ),
 )
 
 
 def _business_budget_context(question: str) -> tuple[Decimal, list[str]] | None:
     if _BUDGET_RANGE.search(question):
         return None
-    amounts = {
-        Decimal((match.group("after") or match.group("before")).replace(",", "").replace("，", ""))
-        for match in _BUSINESS_BUDGET.finditer(question)
-    }
+    amounts: set[Decimal] = set()
+    for match in _BUSINESS_BUDGET.finditer(question):
+        if match.group("after") is not None:
+            tail = question[match.end() :].lstrip()
+            # A numeric prefix of an unsupported unit or currency is not a yuan amount.
+            if not match.group("after_unit") and tail and tail[0] not in _BUDGET_DELIMITERS:
+                return None
+        else:
+            prefix = question[: match.start()].rstrip()
+            # Require a phrase boundary, including across whitespace after a sign or currency.
+            if prefix and (
+                prefix[-1] not in _BUDGET_DELIMITERS or re.search(r"[\d.][,，.]$", prefix)
+            ):
+                return None
+        amounts.add(
+            Decimal(
+                (match.group("after") or match.group("before")).replace(",", "").replace("，", "")
+            )
+        )
     work = [advice for pattern, advice in _BUSINESS_WORK if re.search(pattern, question, re.I)]
     if len(amounts) != 1 or not work:
         return None

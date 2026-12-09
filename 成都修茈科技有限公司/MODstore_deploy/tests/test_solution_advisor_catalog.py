@@ -856,7 +856,6 @@ def test_public_employee_name_in_configuration(
     assert "仅内部可见的岗位" not in str(candidates) + str(lines)
 
 
-
 def test_budget_fallback_uses_business_facts_and_catalog_prices():
     from modstore_server.solution_advisor_catalog import (
         asks_software_terms,

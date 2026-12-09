@@ -54,6 +54,7 @@ def test_workbench_sessions_survive_release_directory_change(tmp_path, monkeypat
     assert workbench_api._load_workbench_session_unlocked(sid) == {
         "id": sid,
         "user_id": 29,
+        "_snapshot_revision": 1,
     }
 
 
@@ -1154,6 +1155,9 @@ def test_versioned_quality_gate_requires_report_bound_to_signed_package(tmp_path
     }
     workbench_api.WORKBENCH_SESSIONS[record["generation"]] = dict(snapshot)
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    snapshot = workbench_api._load_workbench_session_unlocked(record["generation"])
+    assert snapshot is not None
+    assert snapshot["_snapshot_revision"] == 1
     monkeypatch.setattr(
         customer_delivery_build,
         "read_verified_artifact",
@@ -1186,16 +1190,32 @@ def test_versioned_quality_gate_requires_report_bound_to_signed_package(tmp_path
     assert gate(replacement)[0] is False
     workbench_api.WORKBENCH_SESSIONS[record["generation"]] = json.loads(json.dumps(replacement))
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    persisted_replacement = workbench_api._load_workbench_session_unlocked(record["generation"])
+    assert persisted_replacement is not None
+    assert persisted_replacement == {**replacement, "_snapshot_revision": 2}
     assert gate(replacement)[0] is True
+    snapshot["_snapshot_revision"] = persisted_replacement["_snapshot_revision"]
     workbench_api.WORKBENCH_SESSIONS[record["generation"]] = dict(snapshot)
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    assert workbench_api._load_workbench_session_unlocked(record["generation"]) == {
+        **snapshot,
+        "_snapshot_revision": 3,
+    }
     assert custom_delivery_gate(snapshot)[0] is False
     persisted = workbench_api.WORKBENCH_SESSIONS[record["generation"]]
     persisted["ticket_id"] = 999
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    assert workbench_api._load_workbench_session_unlocked(record["generation"]) == {
+        **persisted,
+        "_snapshot_revision": 4,
+    }
     assert gate()[0] is False
     persisted["ticket_id"] = record["ticket_id"]
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    assert workbench_api._load_workbench_session_unlocked(record["generation"]) == {
+        **persisted,
+        "_snapshot_revision": 5,
+    }
     scope = snapshot.pop("source_scope")
     assert gate()[0] is False
     snapshot["source_scope"] = scope
@@ -1260,8 +1280,13 @@ def test_versioned_quality_gate_requires_report_bound_to_signed_package(tmp_path
         {key: item for key, item in stale.items() if key != "report_sha256"}
     )
     snapshot["verified_artifacts"] = [{**row, "sandbox_probe": stale}]
+    snapshot["_snapshot_revision"] = persisted["_snapshot_revision"]
     workbench_api.WORKBENCH_SESSIONS[record["generation"]] = json.loads(json.dumps(snapshot))
     workbench_api._persist_workbench_session_unlocked(record["generation"])
+    assert workbench_api._load_workbench_session_unlocked(record["generation"]) == {
+        **snapshot,
+        "_snapshot_revision": 6,
+    }
     assert gate()[0] is False  # An expired host/runtime probe is not reusable.
     snapshot["verified_artifacts"] = [{**row, "sandbox_probe": None}]
 
