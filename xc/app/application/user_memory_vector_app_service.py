@@ -237,14 +237,36 @@ class UserMemoryRagApplicationService:
             )
         from app.application.ai_feature_isolation import allows_channel, current_ai_feature_channel
         from app.application.user_memory import retrieve
+        from app.application.user_memory.lexical import exact_identifiers
 
+        excluded = set()
         if channel := current_ai_feature_channel():
+            excluded = {
+                str(metadata["source_memory_id"])
+                for hit in hits
+                if isinstance(hit, dict)
+                and isinstance(metadata := hit.get("metadata"), dict)
+                and metadata.get("source_memory_id")
+                and not allows_channel(metadata, channel)
+            }
             hits = [
                 hit
                 for hit in hits
                 if allows_channel(hit.get("metadata") if isinstance(hit, dict) else None, channel)
             ]
-        hits = self._validated_hits(user_id, hits)
+        identifiers = (
+            exact_identifiers(query_text) if self._recall_validator is None and hits else set()
+        )
+        eligible_snapshot = None
+        if identifiers:
+            # Keep the existing validation snapshot for partial results, so the
+            # indexed, relation and exact candidates need no extra authority read.
+            eligible_snapshot = []
+            hits = retrieve.filter_recalled_memories(
+                user_id, hits, capture_eligible=eligible_snapshot
+            )
+        else:
+            hits = self._validated_hits(user_id, hits)
         floor = (
             _env_float("XCAGI_MEMORY_RAG_MIN_SCORE", 0.0) if min_score is None else float(min_score)
         )
@@ -258,12 +280,17 @@ class UserMemoryRagApplicationService:
                 user_id, query_text, bounded, min_score=floor
             )
         elif self._recall_validator is None:
-            related = retrieve.relation_recall_hits(user_id, query_text)
-            hits = retrieve.merge_relation_hits(
+            hits = retrieve.fill_governed_hits(
+                user_id,
+                query_text,
                 hits,
-                [hit for hit in related if not channel or allows_channel(hit["metadata"], channel)],
                 limit=bounded,
                 min_score=floor,
+                lexical_budget=max_chunks,
+                channel=channel,
+                excluded=excluded,
+                identifiers=identifiers,
+                eligible_snapshot=eligible_snapshot,
             )
         safe_hits = []
         for hit in hits[:bounded]:

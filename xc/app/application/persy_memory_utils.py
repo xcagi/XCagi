@@ -14,6 +14,8 @@ from app.application.dataset_rag_app_service import (
     DATASET_ADMIN_PERMISSION,
     DatasetAccessContext,
 )
+from app.application.user_memory.lexical import _lexical_score as _lexical_score
+from app.application.user_memory.lexical import _search_tokens as _search_tokens
 
 PERSY_MEMORY_PENDING = "pending"
 PERSY_MEMORY_ACTIVE = "active"
@@ -461,31 +463,6 @@ def _infer_entity_type(name: str, predicate: str, *, role: str) -> str:
     if predicate in {"偏好", "习惯", "期望", "沟通时间"} and role == "object":
         return "preference"
     return "concept"
-
-
-def _search_tokens(value: str) -> set[str]:
-    text = str(value or "").casefold()
-    tokens = set(re.findall(r"[a-z0-9][a-z0-9_.-]{1,30}", text))
-    cjk = re.findall(r"[\u4e00-\u9fff]", text)
-    tokens.update(cjk)
-    tokens.update("".join(cjk[index : index + 2]) for index in range(len(cjk) - 1))
-    return {token for token in tokens if token}
-
-
-def _lexical_score(query: str, query_tokens: set[str], statement: str) -> float:
-    normalized_query = re.sub(r"\s+", "", query).casefold()
-    normalized_statement = re.sub(r"\s+", "", statement).casefold()
-    if normalized_query and normalized_query in normalized_statement:
-        return 1.0
-    statement_tokens = _search_tokens(statement)
-    if not query_tokens or not statement_tokens:
-        return 0.0
-    overlap = len(query_tokens & statement_tokens)
-    if overlap == 0:
-        return 0.0
-    return min(
-        1.0, overlap / max(1, len(query_tokens)) * 0.78 + overlap / len(statement_tokens) * 0.22
-    )
 
 
 def _parse_datetime(value: Any) -> datetime:
