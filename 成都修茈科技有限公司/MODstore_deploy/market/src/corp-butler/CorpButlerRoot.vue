@@ -66,11 +66,10 @@
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
-              <div v-if="publicRole === 'x'" class="career-advisor-message-actions" role="group" aria-label="咨询操作">
+              <div v-if="publicRole === 'x' && msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content" class="career-advisor-message-actions" role="group" aria-label="咨询操作">
                 <button v-if="configurationFor(msg)" type="button" class="career-advisor-text-action career-configuration-open"
                   @click="openSystemConfiguration(msg)">查看系统配置</button>
-                <button v-if="msg.role === 'assistant' && !msg.isLoading && !msg.isError && !msg.publicHistoryUnverified && msg.content"
-                  type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
+                <button type="button" class="career-advisor-text-action" @click="reviewAdvisorPlan(msg)">{{ msg.manifestRequirements ? '查看方案与报价' : '整理业务需求' }}</button>
               </div>
               <div v-if="msg.isError && msg.id === failedAdvisorTurn?.reply.id" class="career-advisor-recovery">
                 <button type="button" class="career-advisor-text-action" :disabled="agentStore.isLoading" @click="retryAdvisorTurn">重新发送</button>
@@ -693,7 +692,6 @@ onBeforeUnmount(() => {
 .career-advisor-quick button:hover { background: #e9f0f6; }
 .career-advisor-text-action { display: inline-block; border: 0; padding: 6px 0 0; color: #3d6080; background: transparent; font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .career-advisor-message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 8px; }
-.career-advisor-message-actions:empty { display: none; }
 .career-advisor-message-actions > .career-advisor-text-action { margin: 0; padding: 6px 0; min-height: 32px; }
 .career-advisor-recovery { display: flex; gap: 14px; }
 .career-advisor-typing span { animation: advisor-pulse 1.25s ease-in-out infinite; }
