@@ -36,13 +36,13 @@ DIRECTIONS = {"max", "min"}
 METRIC_SOURCES: Dict[str, str] = {
     "slo_availability": "SLO-API-01",
     "slo_error_rate": "SLO-API-03",
-    "intent_accuracy": "FHD/metrics/intent_benchmark_latest.json",
-    "legacy_ratio": "FHD/metrics/legacy-usage-168h.json",
+    "intent_accuracy": "xc/metrics/intent_benchmark_latest.json",
+    "legacy_ratio": "xc/metrics/legacy-usage-168h.json",
 }
 REVENUE_METRIC = "revenue_monthly"
 CUSTOMER_ACCEPTANCE_METRIC = "customer_acceptance_ratio"
 DOMAIN_METRIC = "domain_rated_ratio"
-DEFAULT_DOMAIN_AUDIT = "FHD/config/domain_audit.json"
+DEFAULT_DOMAIN_AUDIT = "config/domain_audit.json"
 
 REGISTERED = "strategy_bet_registered"
 SPEND = "strategy_bet_spend"
@@ -169,10 +169,16 @@ def repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def product_root() -> Path:
+    root = repo_root()
+    current = root / "xc"
+    return current if current.is_dir() else root / "FHD"
+
+
 def apply_evidence_defaults() -> None:
     """缺环境变量时回落到仓库内已有的报告；显式配置仍然优先。"""
-    root = repo_root()
-    metrics = root / "FHD" / "metrics"
+    root = product_root()
+    metrics = root / "metrics"
     slo_candidates = sorted(metrics.glob("slo-measured-*.json"))
     defaults = {
         "MODSTORE_SLO_REPORT_PATH": slo_candidates[-1] if slo_candidates else None,

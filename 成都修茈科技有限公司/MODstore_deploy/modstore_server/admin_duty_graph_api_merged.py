@@ -667,7 +667,10 @@ def execute_duty_graph_programmatic(
         return {"ok": False, "error": "target_employee_id 不能为空"}
     if not task_s:
         return {"ok": False, "error": "task 不能为空"}
-    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired,
+        require_store_execution_id,
+    )
 
     try:
         require_store_execution_id(target)

@@ -410,7 +410,9 @@ def test_probe_runtime_identity_uses_modstore_release_without_git_or_fhd_identit
     monkeypatch.setattr(
         customer_delivery_build,
         "__file__",
-        str(root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_build.py"),
+        str(
+            root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_build.py"
+        ),
     )
     assert not (root / ".git").exists()
     assert not (root / "FHD/.build-identity.json").exists()
@@ -476,7 +478,10 @@ def test_private_catalog_maps_original_purchase_in_current_and_old_releases(
     monkeypatch.setattr(
         catalog,
         "__file__",
-        str(root / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_catalog.py"),
+        str(
+            root
+            / "成都修茈科技有限公司/MODstore_deploy/modstore_server/customer_delivery_catalog.py"
+        ),
     )
     monkeypatch.setattr(
         catalog, "get_user_mod_ids", lambda owner: ["taiyangniao-pro"] if owner == 29 else []

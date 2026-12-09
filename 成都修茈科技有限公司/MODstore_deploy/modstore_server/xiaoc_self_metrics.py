@@ -384,7 +384,7 @@ def audit_projection() -> dict[str, Any]:
     from modstore_server import strategy_bets, strategy_planner
 
     try:
-        path = strategy_bets.repo_root() / "FHD/config/audit_benchmark_ssot.json"
+        path = strategy_bets.product_root() / "config/audit_benchmark_ssot.json"
         raw = path.read_bytes()
         catalog = json.loads(raw)
         domains = catalog["domains"]

@@ -428,8 +428,6 @@ def api_recommend_similar(
 
     text = f"{pkg.get('name', '')} {pkg.get('description', '')}"
     results = query_similar(text, limit=min((limit + 1) * 4, 400))
-    filtered = [
-        r for r in results if (r.get("metadata") or {}).get("pkg_id") != item_id
-    ]
+    filtered = [r for r in results if (r.get("metadata") or {}).get("pkg_id") != item_id]
     visible = _public_semantic_results(filtered, public_rows, limit)
     return {"results": visible, "total": len(visible)}

@@ -925,22 +925,21 @@ def execute_employee_task(
             manifest = pack.get("manifest") or {}
             manifest_id = str(manifest.get("id") or "")
             require_store_execution_id(manifest_id)
-            if is_migrated_store_product(
-                str(pack["pack_id"])
-            ) or is_migrated_store_product(manifest_id):
-                if manifest_id != str(pack["pack_id"]) or not manifest.get(
-                    "employee_config_v2"
-                ):
+            if is_migrated_store_product(str(pack["pack_id"])) or is_migrated_store_product(
+                manifest_id
+            ):
+                if manifest_id != str(pack["pack_id"]) or not manifest.get("employee_config_v2"):
                     raise PermissionError("商店员工包与已授权的商品不匹配")
-                if str(payload.get("handler") or "").strip().lower() == "specialized" or "assignments" in payload:
+                if (
+                    str(payload.get("handler") or "").strip().lower() == "specialized"
+                    or "assignments" in payload
+                ):
                     raise PermissionError("商店员工只执行本商品声明的技能")
             from modstore_server.strategic_execution_contract import (
                 verify_execution_binding,
             )
 
-            verify_execution_binding(
-                employee_id, user_id=user_id, pack=pack, payload=payload
-            )
+            verify_execution_binding(employee_id, user_id=user_id, pack=pack, payload=payload)
             try:
                 state = {
                     "pack": pack,

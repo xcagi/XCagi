@@ -25,9 +25,7 @@ def _ticket_dispatch_blocked(payload: dict[str, Any], event_type: str) -> bool:
         )
 
 
-def management_event_handoffs(
-    db, event_id: int, event_type: str, source: str
-) -> list[dict]:
+def management_event_handoffs(db, event_id: int, event_type: str, source: str) -> list[dict]:
     """Keep distinct owner skills and explicitly bound legacy work on the original incident."""
     from modstore_server.duty_roster import (
         MANAGEMENT_SKILL_OWNERS,
@@ -49,9 +47,7 @@ def management_event_handoffs(
     # Preserve these for a host approval without granting unattended scope.
     rows = db.query(facade.EmployeeTriggerBinding).filter(
         facade.EmployeeTriggerBinding.is_active.is_(True),
-        facade.EmployeeTriggerBinding.event_type.in_(
-            {event_type, f"{event_type}:{source}"}
-        ),
+        facade.EmployeeTriggerBinding.event_type.in_({event_type, f"{event_type}:{source}"}),
     )
     reviewed_owners = {owner for owner, _ in duties}
     for row in rows:
@@ -347,7 +343,10 @@ def _dispatch_incident_body(event_id: int) -> None:
         )
         return
     already_ran: set[str] = set(team_members)
-    from modstore_server.services.employee import ManagementDispatchRequired, require_store_execution_id
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired,
+        require_store_execution_id,
+    )
 
     for eid_emp in binding_ids:
         try:

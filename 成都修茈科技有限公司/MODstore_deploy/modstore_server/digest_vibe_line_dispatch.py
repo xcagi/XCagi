@@ -52,7 +52,9 @@ _LINE_LABEL = {
     DISPATCH_SR: "S-R 归档线",
 }
 
-_SECTION_RE = re.compile(r"(?ms)^## \[(?P<eid>[^\]]+)\](?: · 技能 \[(?P<skill>[^\]]+)\])?[^\n]*\n(?P<body>.*?)(?=^## \[|\Z)")
+_SECTION_RE = re.compile(
+    r"(?ms)^## \[(?P<eid>[^\]]+)\](?: · 技能 \[(?P<skill>[^\]]+)\])?[^\n]*\n(?P<body>.*?)(?=^## \[|\Z)"
+)
 
 
 def _six_line_map_path() -> Path:
@@ -168,7 +170,9 @@ def _parse_employee_sections(markdown: str) -> List[Tuple[str, str]]:
         body = str(m.group("body") or "").strip()
         skill = m.group("skill")
         if eid:
-            sections.append((skill if skill and MANAGEMENT_SKILL_OWNERS.get(skill) == eid else eid, body))
+            sections.append(
+                (skill if skill and MANAGEMENT_SKILL_OWNERS.get(skill) == eid else eid, body)
+            )
     return sections
 
 

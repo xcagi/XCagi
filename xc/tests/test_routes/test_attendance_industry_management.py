@@ -9,7 +9,7 @@ import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
 
-ROUTES = import_module("mods.attendance-industry.backend.management_routes")
+ROUTES = import_module("mods.system.attendance-industry.backend.management_routes")
 
 # 数据按登录账号隔离后，管理端点需要登录态；存量 seed 数据迁移后归属太阳鸟账号。
 TEST_OWNER = "SUNBIRD"
@@ -220,7 +220,7 @@ def test_attendance_records_support_search_and_month_filter(tmp_path: Path) -> N
 def test_management_and_conversion_share_roster_even_after_last_person_deleted(tmp_path):
     db_path = tmp_path / "attendance.db"
     _seed_db(db_path)
-    module = import_module("mods.attendance-industry.backend.blueprints")
+    module = import_module("mods.system.attendance-industry.backend.blueprints")
     client = _client(db_path)
     assert module._resolve_personnel_roster(db_path, TEST_OWNER) == [("生产部", "木工", "张三")]
 

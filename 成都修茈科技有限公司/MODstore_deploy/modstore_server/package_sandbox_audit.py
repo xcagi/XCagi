@@ -479,9 +479,9 @@ async def run_package_audit_async(
                 {
                     "name": "SDK 页面入口",
                     "ok": runtime_ready,
-                    "detail": "已验证包内编译入口"
-                    if runtime_ready
-                    else "运行时声明无效或缺少入口文件",
+                    "detail": (
+                        "已验证包内编译入口" if runtime_ready else "运行时声明无效或缺少入口文件"
+                    ),
                 }
             )
 

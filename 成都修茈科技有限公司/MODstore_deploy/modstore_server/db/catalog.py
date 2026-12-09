@@ -17,6 +17,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 
 from modstore_server.db.db_base import Base, get_session_factory
 
@@ -25,17 +26,19 @@ class CatalogItem(Base):
     __tablename__ = "catalog_items"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    pkg_id = Column(String(128), unique=True, nullable=False, index=True)
+    pkg_id: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     version = Column(String(32), nullable=False)
     name = Column(String(256), nullable=False)
     description = Column(Text, default="")
     price = Column(Numeric(12, 2), default=0.0)
     author_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    artifact = Column(String(32), default="mod", index=True)
+    artifact: Mapped[str | None] = mapped_column(
+        String(32), default="mod", index=True, nullable=True
+    )
     industry = Column(String(64), default="通用")
     stored_filename = Column(String(256), default="")
     sha256 = Column(String(64), default="")
-    is_public = Column(Boolean, default=False)
+    is_public: Mapped[bool | None] = mapped_column(Boolean, default=False, nullable=True)
     security_level = Column(String(32), default="personal")
     industry_code = Column(String(16), default="")
     industry_secondary = Column(String(64), default="")
@@ -44,13 +47,15 @@ class CatalogItem(Base):
     template_difficulty = Column(String(16), default="")
     install_count = Column(Integer, default=0)
     graph_snapshot = Column(Text, default="")
-    material_category = Column(String(64), default="")
+    material_category: Mapped[str | None] = mapped_column(String(64), default="", nullable=True)
     license_scope = Column(String(32), default="personal")
     origin_type = Column(String(32), default="original")
     ip_risk_level = Column(String(16), default="low")
-    compliance_status = Column(String(32), default="approved", index=True)
-    rank_score = Column(Float, default=100.0)
-    delist_reason = Column(Text, default="")
+    compliance_status: Mapped[str | None] = mapped_column(
+        String(32), default="approved", index=True, nullable=True
+    )
+    rank_score: Mapped[float | None] = mapped_column(Float, default=100.0, nullable=True)
+    delist_reason: Mapped[str | None] = mapped_column(Text, default="", nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
 

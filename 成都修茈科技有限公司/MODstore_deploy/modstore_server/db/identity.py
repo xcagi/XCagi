@@ -49,15 +49,17 @@ class BrowserHandoffCode(Base):
 class User(Base):
     __tablename__ = "users"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username = Column(String(64), unique=True, nullable=False, index=True)
-    email = Column(String(128), unique=True, nullable=True)
-    verified_email_sha256 = Column(String(64), nullable=True)
+    email: Mapped[str | None] = mapped_column(String(128), unique=True, nullable=True)
+    verified_email_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     phone = Column(String(32), unique=True, nullable=True, index=True)
     password_hash = Column(String(256), nullable=False)
     is_admin = Column(Boolean, default=False)
     is_enterprise = Column(Boolean, default=False, nullable=False, index=True)
-    enterprise_subject_id = Column(String(128), nullable=True, index=True)
+    enterprise_subject_id: Mapped[str | None] = mapped_column(
+        String(128), nullable=True, index=True
+    )
     enterprise_legal_name = Column(String(256), nullable=True)
     enterprise_verification_sha256 = Column(String(64), nullable=True)
     enterprise_verified_at = Column(DateTime, nullable=True)
@@ -114,14 +116,14 @@ class LandingContactSubmission(Base):
 
     __tablename__ = "landing_contact_submissions"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(128), nullable=False)
-    email = Column(String(256), nullable=False, index=True)
+    email: Mapped[str] = mapped_column(String(256), nullable=False, index=True)
     phone = Column(String(64), default="")
     company = Column(String(256), default="")
-    message = Column(Text, default="")
+    message: Mapped[str | None] = mapped_column(Text, default="", nullable=True)
     source = Column(String(64), default="home", index=True)
-    meta_json = Column(Text, default="{}")
+    meta_json: Mapped[str | None] = mapped_column(Text, default="{}", nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), index=True)
 
 

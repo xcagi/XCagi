@@ -46,18 +46,20 @@ def _resolve_taiyangniao_backend(input_data: Dict[str, Any]) -> None:
     if tb:
         input_data["taiyangniao_backend_path"] = tb
         return
-    roots = []
+    roots: list[Path] = []
     rr = (os.environ.get("MODSTORE_REPO_ROOT") or "").strip()
     if rr:
         configured = Path(rr).expanduser()
         roots.extend((configured, configured / "xc", configured / "FHD"))
     deploy_root = Path(__file__).resolve().parents[1]
-    roots.extend((
-        deploy_root.parent.parent / "xc",
-        deploy_root.parent.parent / "FHD",
-        deploy_root.parent,
-        deploy_root,
-    ))
+    roots.extend(
+        (
+            deploy_root.parent.parent / "xc",
+            deploy_root.parent.parent / "FHD",
+            deploy_root.parent,
+            deploy_root,
+        )
+    )
     for root in roots:
         for relative in ("mods/custom", "mods/industry", "mods", "XCAGI/mods"):
             candidate = root / relative / "taiyangniao-pro" / "backend"

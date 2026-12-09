@@ -240,14 +240,10 @@ def load_employee_pack(session, pack_id: str) -> Dict[str, Any]:
                     inner = (
                         "manifest.json"
                         if "manifest.json" in names
-                        else preferred
-                        if preferred in names
-                        else ""
+                        else preferred if preferred in names else ""
                     )
                     if not inner:
-                        candidates = sorted(
-                            n for n in names if n.endswith("/manifest.json")
-                        )
+                        candidates = sorted(n for n in names if n.endswith("/manifest.json"))
                         inner = candidates[0] if candidates else ""
                     if inner:
                         manifest = json.loads(zf.read(inner).decode("utf-8"))
@@ -411,7 +407,9 @@ def load_employee_pack_resolved(
     """catalog_items / packages.json 优先；未登记时回退 Mod 库 manifest（与 employee_api 一致）。"""
     if is_retired_duty_employee_id(pack_id):
         raise ValueError("员工岗位已退役")
-    candidates = [pid for pid in _candidate_employee_pack_ids(pack_id) if not is_retired_duty_employee_id(pid)]
+    candidates = [
+        pid for pid in _candidate_employee_pack_ids(pack_id) if not is_retired_duty_employee_id(pid)
+    ]
     last_error: Optional[Exception] = None
     pack = None
     for candidate in candidates:

@@ -14,6 +14,7 @@ import asyncio
 import contextvars
 import logging
 import time
+from contextlib import aclosing
 from typing import Any, Callable, Dict, List, Optional
 
 from modstore_server.agent_butler_models import (
@@ -588,8 +589,7 @@ async def run_all_hands_report_session(
             "current_employee_name": str(evt.get("employee_name") or ""),
             "current_employee_status": str(evt.get("employee_status") or ""),
             "updated_at": str(
-                evt.get("updated_at")
-                or butler.datetime.now(butler.timezone.utc).isoformat() + "Z"
+                evt.get("updated_at") or butler.datetime.now(butler.timezone.utc).isoformat() + "Z"
             ),
         }
         async with _SESSION_LOCK:
@@ -749,3 +749,60 @@ __all__ = [
     "_butler_orchestrate_steps",
     "_run_butler_orchestrate_pipeline",
 ]
+
+
+async def _public_model_attempt(
+    provider,
+    *,
+    on_delta: Callable[[str], None] | None,
+    read_plan: Callable[[list[str], str], None] | None = None,
+    **kwargs,
+):
+    from modstore_server.agent_butler_api_merged import _facade, public_stream_prefix
+
+    if on_delta is None and read_plan is None:
+        return await _facade().chat_dispatch(provider, **kwargs, forbid_reasoning_fallback=True)
+
+    content = []
+    reasoning = ""
+    pending = ""
+    first = True
+    finish = None
+
+    def remember_reasoning(part: str) -> None:
+        nonlocal reasoning
+        reasoning += part
+
+    async with aclosing(
+        _facade().chat_dispatch_stream(
+            provider,
+            **kwargs,
+            on_reasoning=remember_reasoning,
+        )
+    ) as events:
+        async for event in events:
+            kind = event.get("type")
+            if kind in ("error", "toolcall"):
+                return {"ok": False}
+            if kind == "finish":
+                finish = event.get("finish_reason")
+            elif kind == "delta" and isinstance(event.get("delta"), str):
+                piece = event["delta"]
+                content.append(piece)
+                if read_plan is not None:
+                    read_plan(content, reasoning.strip())
+                    continue
+                pending += piece
+                if first:
+                    pending = pending.lstrip()
+                visible = public_stream_prefix(pending, reasoning.strip(), first=first)
+                if visible and on_delta is not None:
+                    on_delta(visible)
+                    first = False
+                    pending = pending[len(visible) :]
+    return {
+        "ok": True,
+        "content": "".join(content),
+        "reasoning_trace": reasoning,
+        "finish_reason": finish,
+    }

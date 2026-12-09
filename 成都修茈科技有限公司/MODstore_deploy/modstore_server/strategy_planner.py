@@ -151,7 +151,7 @@ def _domain_status() -> Dict[str, Any]:
     if not isinstance(domains, list):
         return {"status": "unknown", "reason": "audit_schema_invalid", "domains": []}
     catalog = json.loads(
-        (strategy_bets.repo_root() / "FHD/config/audit_benchmark_ssot.json").read_text(
+        (strategy_bets.product_root() / "config/audit_benchmark_ssot.json").read_text(
             encoding="utf-8"
         )
     )

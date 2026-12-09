@@ -62,9 +62,7 @@ def test_contact_company_match_reads_current_and_previous_database_locations(
     database.parent.mkdir(parents=True)
     with sqlite3.connect(database) as connection:
         connection.execute("CREATE TABLE customers (customer_name TEXT)")
-        connection.execute(
-            "INSERT INTO customers VALUES (?)", ("归位验证科技有限公司",)
-        )
+        connection.execute("INSERT INTO customers VALUES (?)", ("归位验证科技有限公司",))
     monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
     monkeypatch.delenv("XCAGI_COMPANY_MATCH_DB_PATHS", raising=False)
 

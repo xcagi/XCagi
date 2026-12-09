@@ -39,7 +39,7 @@ def test_build_company_hall_has_six_departments_and_presence_model(monkeypatch):
     assert hall["schema"] == "xcagi.public_company_hall/v1"
     assert len(hall["departments"]) == 6
     assert [d["id"] for d in hall["departments"]] == list(DEPARTMENT_ORDER)
-    from modstore_server.duty_roster import all_planned_employee_ids, RETIRED_DUTY_EMPLOYEE_IDS
+    from modstore_server.duty_roster import RETIRED_DUTY_EMPLOYEE_IDS, all_planned_employee_ids
 
     active = {employee["employee_id"] for employee in hall["employees"]}
     assert active == all_planned_employee_ids()
@@ -196,10 +196,15 @@ def test_hall_isolates_shanghai_days_for_actions_metrics_and_published_board(mon
             ("2030-04-01T16:00:00", "北京时间零点执行"),
             ("2030-04-01T16:21:00", "快照之后的执行"),
         ):
-            session.add(models.EmployeeExecutionMetric(
-                user_id=user.id, employee_id=owner, task=name, status="success",
-                created_at=datetime.fromisoformat(stamp),
-            ))
+            session.add(
+                models.EmployeeExecutionMetric(
+                    user_id=user.id,
+                    employee_id=owner,
+                    task=name,
+                    status="success",
+                    created_at=datetime.fromisoformat(stamp),
+                )
+            )
         session.commit()
 
     # A republished historical digest must not replace the live hall's only static file.

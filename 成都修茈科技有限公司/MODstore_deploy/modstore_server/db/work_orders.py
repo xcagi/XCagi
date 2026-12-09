@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import Column, DateTime, Float, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 from modstore_server.db.db_base import Base
 
@@ -25,9 +26,11 @@ class WorkOrderEvent(Base):
     context = Column(Text, default="{}", nullable=False)  # JSON
     from_state = Column(String(16), default="", nullable=False)
     to_state = Column(String(16), default="", nullable=False)
-    ref = Column(Text, default="{}", nullable=False)  # JSON
+    ref: Mapped[str] = mapped_column(Text, default="{}", nullable=False)  # JSON
     note = Column(String(500), default="", nullable=False)
-    at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
+    at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(UTC), nullable=False
+    )
     ts_unix = Column(Float, default=lambda: datetime.now(UTC).timestamp(), nullable=False)
 
     __table_args__ = (

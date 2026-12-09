@@ -854,18 +854,29 @@ def test_public_reception_quotes_active_software_catalog_without_model(client, m
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("catalog needs no model"))
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: pytest.fail("catalog needs no model")
+    )
     monkeypatch.setattr(
         catalog,
         "account_license_plan",
         lambda plan_id: {"id": plan_id, "amount_cents": 275000},
     )
-    monkeypatch.setattr(catalog, "public_commercial_terms", lambda: {
-        "customization_from_cents": 88500, "ai_billing": "usage",
-    })
-    response = client.post("/api/agent/butler/corp-chat", json={
-        "page_id": page, "messages": [{"role": "user", "content": "请问 XCAGI 多少钱？"}],
-    })
+    monkeypatch.setattr(
+        catalog,
+        "public_commercial_terms",
+        lambda: {
+            "customization_from_cents": 88500,
+            "ai_billing": "usage",
+        },
+    )
+    response = client.post(
+        "/api/agent/butler/corp-chat",
+        json={
+            "page_id": page,
+            "messages": [{"role": "user", "content": "请问 XCAGI 多少钱？"}],
+        },
+    )
     assert response.status_code == 200
     text = response.json()["content"]
     assert "2,750 元" in text and "885 元起" in text and "按实际用量" in text
@@ -873,17 +884,31 @@ def test_public_reception_quotes_active_software_catalog_without_model(client, m
     assert "/download" not in text
 
 
-@pytest.mark.parametrize(("question", "link"), [
-    ("了解 AI 员工", "/services.html"), ("售后与技术支持", "/market/customer-service"),
-])
-def test_reception_quick_actions_remain_available_without_inference(client, monkeypatch, question, link):
+@pytest.mark.parametrize(
+    ("question", "link"),
+    [
+        ("了解 AI 员工", "/services.html"),
+        ("售后与技术支持", "/market/customer-service"),
+    ],
+)
+def test_reception_quick_actions_remain_available_without_inference(
+    client, monkeypatch, question, link
+):
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("explicit site actions need no model"))
-    response = client.post("/api/agent/butler/corp-chat", json={
-        "page_id": "home", "messages": [{"role": "user", "content": question}],
-    })
+    monkeypatch.setattr(
+        butler,
+        "_resolve_corp_credentials",
+        lambda *_: pytest.fail("explicit site actions need no model"),
+    )
+    response = client.post(
+        "/api/agent/butler/corp-chat",
+        json={
+            "page_id": "home",
+            "messages": [{"role": "user", "content": question}],
+        },
+    )
     assert response.status_code == 200
     assert link in response.json()["content"]
 
@@ -893,16 +918,28 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     from modstore_server.xiaoc_cs_ssot import xiaoc_system_prompt
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
     question = "每天替客户用 Excel 对账两小时。XCAGI 多少钱，还能核对差额吗？"
-    captured = AsyncMock(return_value={
-        "ok": True, "content": "您平时用哪两张表核对差额？", "finish_reason": "stop",
-    })
+    captured = AsyncMock(
+        return_value={
+            "ok": True,
+            "content": "您平时用哪两张表核对差额？",
+            "finish_reason": "stop",
+        }
+    )
     monkeypatch.setattr(butler, "chat_dispatch", captured)
-    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value="公开对账资料"):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "home", "messages": [{"role": "user", "content": question}],
-        })
+    with patch(
+        "modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value="公开对账资料"
+    ):
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "home",
+                "messages": [{"role": "user", "content": question}],
+            },
+        )
     assert response.status_code == 200
     messages = captured.await_args.kwargs["messages"]
     assert "官网 AI 接待员小C" in messages[0]["content"]
@@ -911,32 +948,43 @@ def test_public_reception_keeps_business_question_intact(client, monkeypatch):
     assert "别暴露身份" not in xiaoc_system_prompt(mode="corp")
 
 
-@pytest.mark.parametrize("raw", [
-    {"ok": False, "content": "", "reasoning_trace": "private"},
-    {"ok": True, "content": "We need answer based public...", "finish_reason": "stop"},
-    {"ok": True, "content": "<think>private</think>您好", "finish_reason": "stop"},
-    {"ok": True, "content": "private", "reasoning_trace": "private", "finish_reason": "stop"},
-    {"ok": True, "content": "不完整", "finish_reason": "length"},
-    {"ok": False, "content": "", "finish_reason": "MAX_TOKENS", "reasoning_trace": "private"},
-    {"ok": True, "content": "没有终止标记"},
-    {"ok": True, "content": "介绍如下\n```python\nprint(1)", "finish_reason": "stop"},
-    {"ok": True, "content": "您好\nAnalysis: private", "finish_reason": "stop"},
-])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"ok": False, "content": "", "reasoning_trace": "private"},
+        {"ok": True, "content": "We need answer based public...", "finish_reason": "stop"},
+        {"ok": True, "content": "<think>private</think>您好", "finish_reason": "stop"},
+        {"ok": True, "content": "private", "reasoning_trace": "private", "finish_reason": "stop"},
+        {"ok": True, "content": "不完整", "finish_reason": "length"},
+        {"ok": False, "content": "", "finish_reason": "MAX_TOKENS", "reasoning_trace": "private"},
+        {"ok": True, "content": "没有终止标记"},
+        {"ok": True, "content": "介绍如下\n```python\nprint(1)", "finish_reason": "stop"},
+        {"ok": True, "content": "您好\nAnalysis: private", "finish_reason": "stop"},
+    ],
+)
 def test_public_consultation_rejects_draft_or_partial(client, monkeypatch, raw):
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
     captured = AsyncMock(return_value=raw)
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "home", "messages": [{"role": "user", "content": "如何部署？"}],
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "home",
+                "messages": [{"role": "user", "content": "如何部署？"}],
+            },
+        )
     assert response.status_code == 503
     assert "完整答复" in response.json()["detail"]
     assert "private" not in response.text and "We need" not in response.text
-    assert all(call.kwargs["forbid_reasoning_fallback"] is True for call in captured.await_args_list)
+    assert all(
+        call.kwargs["forbid_reasoning_fallback"] is True for call in captured.await_args_list
+    )
     incomplete = str(raw.get("finish_reason") or "").lower() in {"length", "max_tokens"}
     assert captured.await_count == (2 if incomplete else 1)
 
@@ -945,22 +993,37 @@ def test_public_consultation_retries_truncated_and_discards_trace(client, monkey
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
-    captured = AsyncMock(side_effect=[
-        {"ok": False, "content": "", "reasoning_trace": "private", "finish_reason": "length"},
-        {"ok": True, "content": "完整中文答复", "reasoning_trace": "private", "finish_reason": "stop"},
-    ])
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
+    captured = AsyncMock(
+        side_effect=[
+            {"ok": False, "content": "", "reasoning_trace": "private", "finish_reason": "length"},
+            {
+                "ok": True,
+                "content": "完整中文答复",
+                "reasoning_trace": "private",
+                "finish_reason": "stop",
+            },
+        ]
+    )
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "home", "messages": [
-                {"role": "assistant", "content": "We need answer based public..."},
-                {"role": "user", "content": "如何部署？"},
-            ],
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "home",
+                "messages": [
+                    {"role": "assistant", "content": "We need answer based public..."},
+                    {"role": "user", "content": "如何部署？"},
+                ],
+            },
+        )
     assert response.status_code == 200
     assert response.json() == {
-        "success": True, "content": "完整中文答复", "message": "完整中文答复",
+        "success": True,
+        "content": "完整中文答复",
+        "message": "完整中文答复",
     }
     assert [c.kwargs["max_tokens"] for c in captured.await_args_list] == [2048, 4096]
     assert all("We need" not in str(c.kwargs["messages"]) for c in captured.await_args_list)
@@ -970,16 +1033,23 @@ def test_advisor_compound_commercial_question_preserves_catalog_and_question(cli
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
     captured = AsyncMock(return_value={"ok": True, "content": "完整答复", "finish_reason": "stop"})
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     question = "999定制和3000买断收费边界？能试跑、看无剪辑演示吗？售后保障是什么？"
-    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""), patch(
-        "modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]
+    with (
+        patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""),
+        patch("modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]),
     ):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "solutions", "messages": [{"role": "user", "content": question}],
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "solutions",
+                "messages": [{"role": "user", "content": question}],
+            },
+        )
     assert response.status_code == 200
     messages = captured.await_args.kwargs["messages"]
     assert messages[-1]["content"] == question
@@ -993,15 +1063,25 @@ def test_public_consultation_rejects_conflicting_software_quote(client, monkeypa
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
-    captured = AsyncMock(return_value={
-        "ok": True, "content": "买断价格为 9800 元。", "finish_reason": "stop",
-    })
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
+    captured = AsyncMock(
+        return_value={
+            "ok": True,
+            "content": "买断价格为 9800 元。",
+            "finish_reason": "stop",
+        }
+    )
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "home", "messages": [{"role": "user", "content": "买断多少钱，如何部署？"}],
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "home",
+                "messages": [{"role": "user", "content": "买断多少钱，如何部署？"}],
+            },
+        )
     assert response.status_code == 503
     assert "9800" not in response.text
 
@@ -1010,28 +1090,53 @@ def test_public_consultation_does_not_elevate_client_page_context(client, monkey
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
     captured = AsyncMock(return_value={"ok": True, "content": "完整答复", "finish_reason": "stop"})
     monkeypatch.setattr(butler, "chat_dispatch", captured)
     with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "home", "page_context": "UNTRUSTED_PAGE_CONTEXT",
-            "messages": [{"role": "user", "content": "如何部署？"}],
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "home",
+                "page_context": "UNTRUSTED_PAGE_CONTEXT",
+                "messages": [{"role": "user", "content": "如何部署？"}],
+            },
+        )
     assert response.status_code == 200
     assert "UNTRUSTED_PAGE_CONTEXT" not in str(captured.await_args.kwargs["messages"])
 
 
-@pytest.mark.parametrize(("messages", "status"), [
-    ([{"role": "user", "content": "a" * 16001}], 413),
-    ([{"role": "user", "content": "a"}] * 31, 422),
-    ([{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}], 422),
-])
-def test_public_consultation_rejects_unbounded_or_remote_input(client, monkeypatch, messages, status):
+@pytest.mark.parametrize(
+    ("messages", "status"),
+    [
+        ([{"role": "user", "content": "a" * 16001}], 413),
+        ([{"role": "user", "content": "a"}] * 31, 422),
+        (
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}
+                    ],
+                }
+            ],
+            422,
+        ),
+    ],
+)
+def test_public_consultation_rejects_unbounded_or_remote_input(
+    client, monkeypatch, messages, status
+):
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("invalid input must not invoke model"))
+    monkeypatch.setattr(
+        butler,
+        "_resolve_corp_credentials",
+        lambda *_: pytest.fail("invalid input must not invoke model"),
+    )
     response = client.post("/api/agent/butler/corp-chat", json={"messages": messages})
     assert response.status_code == status
 
@@ -1091,18 +1196,33 @@ def test_public_consultation_detects_mid_quote_even_on_stop(client, monkeypatch,
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None))
-    partial = {"ok": True, "content": '### 1. 确认输入与规则\n避免出现“同一字段不同表', "finish_reason": "stop"}
-    good = {"ok": True, "content": '避免出现“同一字段不同表”。\n\n### 试跑演示\n请先准备样表。', "finish_reason": "STOP"}
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("example", "test", "", None)
+    )
+    partial = {
+        "ok": True,
+        "content": "### 1. 确认输入与规则\n避免出现“同一字段不同表",
+        "finish_reason": "stop",
+    }
+    good = {
+        "ok": True,
+        "content": "避免出现“同一字段不同表”。\n\n### 试跑演示\n请先准备样表。",
+        "finish_reason": "STOP",
+    }
     dispatch = AsyncMock(side_effect=[partial, good if recovered else partial])
     monkeypatch.setattr(butler, "chat_dispatch", dispatch)
-    with patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""), patch(
-        "modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]
+    with (
+        patch("modstore_server.xiaoc_cs_ssot.knowledge_block_for_query", return_value=""),
+        patch("modstore_server.solution_advisor_catalog.advisor_catalog_items", return_value=[]),
     ):
-        response = client.post("/api/agent/butler/corp-chat", json={
-            "page_id": "solutions", "messages": [{"role": "user", "content": "如何核对两表？"}],
-            "page_context": "仅供定位的页面标题",
-        })
+        response = client.post(
+            "/api/agent/butler/corp-chat",
+            json={
+                "page_id": "solutions",
+                "messages": [{"role": "user", "content": "如何核对两表？"}],
+                "page_context": "仅供定位的页面标题",
+            },
+        )
     assert [call.kwargs["max_tokens"] for call in dispatch.await_args_list] == [3072, 8192]
     retry = dispatch.await_args.kwargs["messages"]
     assert all("同一字段不同表" not in m["content"] for m in retry)
@@ -1144,29 +1264,40 @@ async def test_gemini_consultation_keeps_system_and_omits_thoughts(monkeypatch, 
     assert response["finish_reason"] == "STOP"
 
 
-@pytest.mark.parametrize("text, invalid", [
-    ("普通短答", False), ("一组“已闭合引用”。", False),
-    ("~~~\n内容", True), ("~~~~\n~~~\n正文", True), ("~~~\n放一个“\n~~~", False),
-    ("`“` 是一个字符。", False), ("最后一段「未完成", True),
-])
+@pytest.mark.parametrize(
+    "text, invalid",
+    [
+        ("普通短答", False),
+        ("一组“已闭合引用”。", False),
+        ("~~~\n内容", True),
+        ("~~~~\n~~~\n正文", True),
+        ("~~~\n放一个“\n~~~", False),
+        ("`“` 是一个字符。", False),
+        ("最后一段「未完成", True),
+    ],
+)
 def test_public_reply_structure_respects_markdown_content(text, invalid):
     from modstore_server.agent_butler_api_merged import _public_reply_looks_cut_off
 
     assert _public_reply_looks_cut_off(text) is invalid
 
 
-@pytest.mark.parametrize("messages", [
-    [{"role": "user", "content": "之前的消息"}, {"role": "assistant", "content": "先前的回答"}],
-    [{"role": "internal", "content": "未知角色"}, {"role": "user", "content": "问题"}],
-    [{"role": "user", "content": "  "}],
-])
+@pytest.mark.parametrize(
+    "messages",
+    [
+        [{"role": "user", "content": "之前的消息"}, {"role": "assistant", "content": "先前的回答"}],
+        [{"role": "internal", "content": "未知角色"}, {"role": "user", "content": "问题"}],
+        [{"role": "user", "content": "  "}],
+    ],
+)
 def test_public_consultation_rejects_invalid_turn(client, monkeypatch, messages):
     from modstore_server import agent_butler_api as butler
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: pytest.fail("invalid turn"))
-    assert client.post("/api/agent/butler/corp-chat", json={"messages": messages}).status_code == 422
-
+    assert (
+        client.post("/api/agent/butler/corp-chat", json={"messages": messages}).status_code == 422
+    )
 
 
 @pytest.mark.parametrize("page", ["home", "solutions"])
@@ -1176,15 +1307,22 @@ def test_public_automation_capability_does_not_require_market_or_model(client, m
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(
-        butler, "_resolve_corp_credentials", lambda *_: pytest.fail("capability facts need no model")
+        butler,
+        "_resolve_corp_credentials",
+        lambda *_: pytest.fail("capability facts need no model"),
     )
-    response = client.post("/api/agent/butler/corp-chat", json={
-        "page_id": page,
-        "messages": [{
-            "role": "user",
-            "content": "能像 RPA 一样自动登录淘宝/拼多多/抖店后台点按钮抓数据吗？",
-        }],
-    })
+    response = client.post(
+        "/api/agent/butler/corp-chat",
+        json={
+            "page_id": page,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": "能像 RPA 一样自动登录淘宝/拼多多/抖店后台点按钮抓数据吗？",
+                }
+            ],
+        },
+    )
     assert response.status_code == 200
     assert response.json()["content"] == PUBLIC_AUTOMATION_FACTS
 
@@ -1192,6 +1330,7 @@ def test_public_automation_capability_does_not_require_market_or_model(client, m
 @pytest.mark.asyncio
 async def test_public_consultation_streams_body_before_checked_result(monkeypatch, mock_db):
     from fastapi import Request
+
     from modstore_server import agent_butler_api_merged as implementation
 
     release = asyncio.Event()
@@ -1207,7 +1346,9 @@ async def test_public_consultation_streams_body_before_checked_result(monkeypatc
     monkeypatch.setattr(implementation, "_run_public_corp_chat", pending)
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
     body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "设计方案"}])
-    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    response = await implementation.butler_corp_chat_stream(
+        request, body, db=mock_db, authorization=None
+    )
     assert response.headers["x-accel-buffering"] == "no"
     events = response.body_iterator
 
@@ -1220,10 +1361,14 @@ async def test_public_consultation_streams_body_before_checked_result(monkeypatc
         assert decode(await asyncio.wait_for(anext(events), 1)) == {"type": "delta", "text": "核验"}
         assert not release.is_set()
         release.set()
-        assert decode(await asyncio.wait_for(anext(events), 1)) == {"type": "delta", "text": "后的\n方案"}
+        assert decode(await asyncio.wait_for(anext(events), 1)) == {
+            "type": "delta",
+            "text": "后的\n方案",
+        }
         assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "validating"
         assert decode(await asyncio.wait_for(anext(events), 1)) == {
-            "type": "result", "result": {"success": True, "content": "核验后的\n方案"},
+            "type": "result",
+            "result": {"success": True, "content": "核验后的\n方案"},
         }
         with pytest.raises(StopAsyncIteration):
             await anext(events)
@@ -1235,6 +1380,7 @@ async def test_public_consultation_streams_body_before_checked_result(monkeypatc
 @pytest.mark.asyncio
 async def test_public_consultation_stream_failure_has_no_result(monkeypatch, mock_db):
     from fastapi import HTTPException, Request
+
     from modstore_server import agent_butler_api_merged as implementation
 
     async def fail(*args, **kwargs):
@@ -1243,7 +1389,9 @@ async def test_public_consultation_stream_failure_has_no_result(monkeypatch, moc
     monkeypatch.setattr(implementation, "_run_public_corp_chat", fail)
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
     body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "设计方案"}])
-    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    response = await implementation.butler_corp_chat_stream(
+        request, body, db=mock_db, authorization=None
+    )
     frames = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
     assert frames[-1] == {"type": "error", "status": 429, "detail": "咨询过于频繁"}
     assert not any(frame["type"] == "result" for frame in frames)
@@ -1252,6 +1400,7 @@ async def test_public_consultation_stream_failure_has_no_result(monkeypatch, moc
 @pytest.mark.asyncio
 async def test_public_consultation_stream_disconnect_cancels_generation(monkeypatch, mock_db):
     from fastapi import Request
+
     from modstore_server import agent_butler_api_merged as implementation
 
     cancelled = asyncio.Event()
@@ -1266,34 +1415,61 @@ async def test_public_consultation_stream_disconnect_cancels_generation(monkeypa
     monkeypatch.setattr(implementation, "_run_public_corp_chat", pending)
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
     body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "了解一下"}])
-    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    response = await implementation.butler_corp_chat_stream(
+        request, body, db=mock_db, authorization=None
+    )
     events = response.body_iterator
     try:
         assert json.loads((await anext(events)).removeprefix("data: "))["phase"] == "connected"
         first = await asyncio.wait_for(anext(events), timeout=1)
-        assert json.loads(first.removeprefix("data: ")) == {"type": "delta", "text": "正在输出的正文"}
+        assert json.loads(first.removeprefix("data: ")) == {
+            "type": "delta",
+            "text": "正在输出的正文",
+        }
     finally:
         await events.aclose()
     assert cancelled.is_set()
 
 
 async def _public_reply_events(
-    monkeypatch, db, provider_stream, *, page="solutions", question="如何准备业务资料？", completion=None,
+    monkeypatch,
+    db,
+    provider_stream,
+    *,
+    page="solutions",
+    question="如何准备业务资料？",
+    completion=None,
 ):
     from fastapi import Request
+
     from modstore_server import agent_butler_api as butler
     from modstore_server import agent_butler_api_merged as implementation
 
     monkeypatch.setattr(butler, "_corp_chat_rate_allow", lambda *_: None)
-    monkeypatch.setattr(butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None))
-    monkeypatch.setattr(butler, "_build_corp_messages", lambda *args, **kwargs: [
-        {"role": "system", "content": "公开咨询"}, {"role": "user", "content": question},
-    ])
+    monkeypatch.setattr(
+        butler, "_resolve_corp_credentials", lambda *_: ("openai", "test", "test-key", None)
+    )
+    monkeypatch.setattr(
+        butler,
+        "_build_corp_messages",
+        lambda *args, **kwargs: [
+            {"role": "system", "content": "公开咨询"},
+            {"role": "user", "content": question},
+        ],
+    )
     monkeypatch.setattr(butler, "chat_dispatch_stream", provider_stream)
-    monkeypatch.setattr(butler, "chat_dispatch", completion or AsyncMock(side_effect=AssertionError("unexpected completion")))
+    monkeypatch.setattr(
+        butler,
+        "chat_dispatch",
+        completion or AsyncMock(side_effect=AssertionError("unexpected completion")),
+    )
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
-    body = implementation.CorpChatDTO(page_id=page, messages=[{"role": "user", "content": question}])
-    response = await implementation.butler_corp_chat_stream(request, body, db=db, authorization=None)
+    body = implementation.CorpChatDTO(
+        page_id=page, messages=[{"role": "user", "content": question}]
+    )
+    response = await implementation.butler_corp_chat_stream(
+        request, body, db=db, authorization=None
+    )
     return response.body_iterator
 
 
@@ -1327,19 +1503,24 @@ async def test_public_model_body_is_visible_while_upstream_is_open(monkeypatch, 
         release.set()
         await events.aclose()
 
-    assert first["text"] + "".join(e["text"] for e in rest if e["type"] == "delta") == opening + ending
+    assert (
+        first["text"] + "".join(e["text"] for e in rest if e["type"] == "delta") == opening + ending
+    )
     assert rest[-1]["type"] == "result" and rest[-1]["result"]["content"] == opening + ending
     assert sum(e["type"] == "result" for e in rest) == 1
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("chunks, private_marker", [
-    (["<thi", "nk>private-thought</think>您好。"], "<thi"),
-    (["We ne", "ed to answer the private request."], "We ne"),
-    (["您可以先整理现有表格。\nAna", "lysis: private-notes"], "Ana"),
-    (["可以先记录。\nInternal thoughts", " \n\t", ": private"], "Internal"),
-    (["<thİ", "nk>private</think>"], "<thİ"),
-])
+@pytest.mark.parametrize(
+    "chunks, private_marker",
+    [
+        (["<thi", "nk>private-thought</think>您好。"], "<thi"),
+        (["We ne", "ed to answer the private request."], "We ne"),
+        (["您可以先整理现有表格。\nAna", "lysis: private-notes"], "Ana"),
+        (["可以先记录。\nInternal thoughts", " \n\t", ": private"], "Internal"),
+        (["<thİ", "nk>private</think>"], "<thİ"),
+    ],
+)
 async def test_public_model_split_draft_is_never_sent(monkeypatch, mock_db, chunks, private_marker):
     async def upstream(*args, **kwargs):
         for chunk in chunks:
@@ -1354,13 +1535,16 @@ async def test_public_model_split_draft_is_never_sent(monkeypatch, mock_db, chun
     assert not any(e["type"] == "result" for e in frames)
 
 
-@pytest.mark.parametrize("pieces", [
-    ("温度 <", " 30°C。请记录。"),
-    ("A <br", "> B。"),
-    ("We need ", "a table of orders."),
-    ("Let’s craft the ", "inventory sheet."),
-    ("[", "查看安装说明](/download)。"),
-])
+@pytest.mark.parametrize(
+    "pieces",
+    [
+        ("温度 <", " 30°C。请记录。"),
+        ("A <br", "> B。"),
+        ("We need ", "a table of orders."),
+        ("Let’s craft the ", "inventory sheet."),
+        ("[", "查看安装说明](/download)。"),
+    ],
+)
 def test_public_stream_continues_after_benign_marker_lookalikes(pieces):
     from modstore_server.agent_butler_models import public_stream_prefix
 
@@ -1369,7 +1553,7 @@ def test_public_stream_continues_after_benign_marker_lookalikes(pieces):
         pending += piece
         visible = public_stream_prefix(pending, "", first=not sent)
         sent += visible
-        pending = pending[len(visible):]
+        pending = pending[len(visible) :]
     assert sent == "".join(pieces)
 
 
@@ -1397,8 +1581,14 @@ async def test_public_stream_does_not_publish_unverified_commercial_quote(monkey
         yield {"type": "finish", "finish_reason": "stop"}
 
     events = await _public_reply_events(
-        monkeypatch, mock_db, upstream, page="home", question="买断多少钱，如何部署？",
-        completion=AsyncMock(return_value={"ok": True, "content": "买断价格为 9800 元。", "finish_reason": "stop"}),
+        monkeypatch,
+        mock_db,
+        upstream,
+        page="home",
+        question="买断多少钱，如何部署？",
+        completion=AsyncMock(
+            return_value={"ok": True, "content": "买断价格为 9800 元。", "finish_reason": "stop"}
+        ),
     )
     frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
     assert frames[-1]["type"] == "error" and frames[-1]["status"] == 503
@@ -1426,7 +1616,7 @@ async def test_public_stream_resets_visible_truncated_attempt_before_retry(monke
     events = [e for e in frames if e["type"] != "progress"]
     reset = next(i for i, e in enumerate(events) if e == {"type": "reset"})
     assert any(e["type"] == "delta" and e["text"] for e in events[:reset])
-    assert "".join(e["text"] for e in events[reset + 1:] if e["type"] == "delta") == final
+    assert "".join(e["text"] for e in events[reset + 1 :] if e["type"] == "delta") == final
     assert events[-1]["type"] == "result" and events[-1]["result"]["content"] == final
 
 
@@ -1441,19 +1631,33 @@ async def test_public_stream_semantic_intent_only_sends_customer_facing_plan(mon
         yield {"type": "finish", "finish_reason": "stop"}
 
     question = "如何准备业务资料？"
-    plan = {"context_sources": [], "steps": [{
-        "action": "核对业务单据字段", "input": "样例单据", "output": "字段清单",
-        "acceptance": "每张单据有可核对的编号", "search_terms": ["单据核对"],
-        "requires": [], "sources": [1],
-    }]}
+    plan = {
+        "context_sources": [],
+        "steps": [
+            {
+                "action": "核对业务单据字段",
+                "input": "样例单据",
+                "output": "字段清单",
+                "acceptance": "每张单据有可核对的编号",
+                "search_terms": ["单据核对"],
+                "requires": [],
+                "sources": [1],
+            }
+        ],
+    }
     parsed = parse_semantic_plan([question], json.dumps(plan))
     text = reviewed_workflow_intro(*parsed) + "\n\n请准备业务单据以核对字段。"
     checked = {"success": True, "content": text, "manifest_draft": {"items": []}}
-    monkeypatch.setattr(implementation, "_semantic_solution_requirements", AsyncMock(return_value=(*parsed, {})))
+    monkeypatch.setattr(
+        implementation, "_semantic_solution_requirements", AsyncMock(return_value=(*parsed, {}))
+    )
     monkeypatch.setattr(implementation, "_render_public_solution", lambda *args, **kwargs: checked)
     events = await _public_reply_events(monkeypatch, mock_db, upstream, question=question)
     frames = [json.loads(frame.removeprefix("data: ")) async for frame in events]
     deltas = "".join(e["text"] for e in frames if e["type"] == "delta")
     assert "{" not in deltas and "enterprise_plan" not in deltas
     assert deltas == text
-    assert frames[-1]["type"] == "result" and frames[-1]["result"]["manifest_draft"] == checked["manifest_draft"]
+    assert (
+        frames[-1]["type"] == "result"
+        and frames[-1]["result"]["manifest_draft"] == checked["manifest_draft"]
+    )

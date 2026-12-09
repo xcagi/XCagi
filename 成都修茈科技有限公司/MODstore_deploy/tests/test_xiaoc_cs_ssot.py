@@ -386,7 +386,6 @@ class TestButlerUsesSsot:
         assert "user_id=7" in msgs[0]["content"]
 
 
-
 def test_public_automation_facts_distinguish_product_and_consultation():
     from modstore_server.xiaoc_cs_ssot import (
         PUBLIC_AUTOMATION_FACTS,
@@ -429,9 +428,20 @@ def test_public_reception_and_advisor_have_distinct_consultation_roles():
 
     reception = xiaoc_system_prompt(mode="corp")
     advisor = xiaoc_system_prompt(mode="corp_advisor")
-    for expected in ("带着需求找小X", "/solutions.html#online-consultation", "不要强制跳转", "售后问题"):
+    for expected in (
+        "带着需求找小X",
+        "/solutions.html#online-consultation",
+        "不要强制跳转",
+        "售后问题",
+    ):
         assert expected in reception
-    for expected in ("每轮最多问一个必要问题", "最小合适路径", "当前核实的公开目录", "验收方式", "停止销售引导"):
+    for expected in (
+        "每轮最多问一个必要问题",
+        "最小合适路径",
+        "当前核实的公开目录",
+        "验收方式",
+        "停止销售引导",
+    ):
         assert expected in advisor
     for mode in ("corp", "corp_advisor"):
         assert permission_policy(mode=mode)["tools"]["navigate"] is False

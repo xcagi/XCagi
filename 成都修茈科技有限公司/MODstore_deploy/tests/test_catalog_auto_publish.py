@@ -607,6 +607,7 @@ def test_public_unsigned_archive_is_rejected_even_with_valid_automation_token(
 
 def test_auto_publish_repository_defaults_to_current_monorepo(monkeypatch):
     from fastapi import HTTPException
+
     from modstore_server.api.catalog_public_helpers import validated_automation_provenance
 
     monkeypatch.delenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", raising=False)

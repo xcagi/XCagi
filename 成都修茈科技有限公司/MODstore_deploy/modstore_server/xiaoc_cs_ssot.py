@@ -144,9 +144,7 @@ def direct_public_automation_answer(question: str) -> str:
     prefix = r"(?:请问)?(?:xcagi|你们|你|小[cx])?(?:是否|能不能|能否|可以|能|支持|有没有)?"
     action = r"(?:像rpa一样)?(?:自动)?(?:登录|操作)?"
     operation = r"(?:后台)?(?:点按钮|点击按钮|点击)?(?:抓数据|抓取数据|采集数据|读取数据|导出数据)?"
-    general = re.fullmatch(
-        rf"{prefix}(?:rpa|网页自动化|浏览器自动化|桌面自动化)(?:吗|么)?", q
-    )
+    general = re.fullmatch(rf"{prefix}(?:rpa|网页自动化|浏览器自动化|桌面自动化)(?:吗|么)?", q)
     merchant = re.fullmatch(rf"{prefix}{action}{platforms}{operation}(?:吗|么)?", q)
     if general or (merchant and re.search(r"自动|登录|操作|点击|点按钮|数据|rpa", q)):
         return PUBLIC_AUTOMATION_FACTS
@@ -214,20 +212,28 @@ def xiaoc_system_prompt(*, mode: str = "admin") -> str:
             "不得宣称已签发；只有正式授权流程可以签发。"
             "不索取密码、验证码或敏感客户数据。"
             "只读公开库，禁止内部库、客户私有库及任何执行工具。"
-            + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("external")
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("external")
         )
     if mode == "corp":
         base = XIAOC_CORP_DUTIES
         return (
-            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("external")
+            base
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("external")
         )
     if mode in ("market_cs", "customer_service"):
         base = XIAOC_CORE_PERSONA + "\n" + XIAOC_MARKET_CS_DUTIES
         return (
-            base + "\n\n产品执行能力与交付边界：\n" + PUBLIC_AUTOMATION_FACTS
-            + "\n\n" + _format_permission_block("market_cs")
+            base
+            + "\n\n产品执行能力与交付边界：\n"
+            + PUBLIC_AUTOMATION_FACTS
+            + "\n\n"
+            + _format_permission_block("market_cs")
         )
     base = XIAOC_ADMIN_PERSONA + "\n" + XIAOC_ADMIN_DUTIES
     return base + "\n\n" + _format_permission_block("admin")
@@ -445,16 +451,26 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
     if public:
 
         def is_commercial_chunk(chunk: Dict[str, Any]) -> bool:
-            raw = " ".join(str(chunk.get(k) or "") for k in (
-                "text", "content", "snippet", "source", "filename",
-            ))
-            return bool(re.search(
-                r"[¥￥]\s*\d|(?:RMB|CNY)\s*\d|"
-                r"\d[\d,，.]*\s*(?:元|人民币)|"
-                r"\b(?:normal|pro|max|ultra)\b.{0,25}\d{3,}|"
-                r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
-                raw, re.I,
-            ))
+            raw = " ".join(
+                str(chunk.get(k) or "")
+                for k in (
+                    "text",
+                    "content",
+                    "snippet",
+                    "source",
+                    "filename",
+                )
+            )
+            return bool(
+                re.search(
+                    r"[¥￥]\s*\d|(?:RMB|CNY)\s*\d|"
+                    r"\d[\d,，.]*\s*(?:元|人民币)|"
+                    r"\b(?:normal|pro|max|ultra)\b.{0,25}\d{3,}|"
+                    r"(?:价格|报价|定价|售价|买断|收费|续费).{0,20}\d{3,}",
+                    raw,
+                    re.I,
+                )
+            )
 
         chunks = [chunk for chunk in chunks if not is_commercial_chunk(chunk)]
     # 按库分组打标
@@ -467,7 +483,8 @@ def knowledge_block_for_query(query: str, *, top_k: int = 5, mode: str = "extern
         label = _dataset_label(did)
         title = (
             f"【{label}·{did}】公开参考资料（不作为现行价格或权益依据）："
-            if public else f"【{label}·{did}】回答时优先依据以下摘录："
+            if public
+            else f"【{label}·{did}】回答时优先依据以下摘录："
         )
         block = format_knowledge_block(items, limit=top_k, title=title)
         if block:

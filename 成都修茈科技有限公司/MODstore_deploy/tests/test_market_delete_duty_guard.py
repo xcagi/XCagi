@@ -7,10 +7,13 @@ import types
 import pytest
 
 
-@pytest.mark.parametrize(("pkg_id", "reason"), [
-    ("daily-orchestrator", "编制"),
-    ("flask-entry-keeper", "退役"),
-])
+@pytest.mark.parametrize(
+    ("pkg_id", "reason"),
+    [
+        ("daily-orchestrator", "编制"),
+        ("flask-entry-keeper", "退役"),
+    ],
+)
 def test_admin_delete_employee_pack_forbidden_for_duty_roster_id(client, pkg_id, reason):
     from modstore_server import market_auth_api as ma
     from modstore_server.app import app

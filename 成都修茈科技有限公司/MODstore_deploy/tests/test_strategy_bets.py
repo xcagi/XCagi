@@ -34,6 +34,29 @@ def _hypothesis(**overrides):
     return {key: bet[key] for key in strategy_bets.BetHypothesis.model_fields if key in bet}
 
 
+@pytest.mark.parametrize(
+    "directories, expected", [(["xc"], "xc"), (["FHD"], "FHD"), (["FHD", "xc"], "xc")]
+)
+def test_evidence_defaults_resolve_current_and_historical_product_roots(
+    tmp_path, monkeypatch, directories, expected
+):
+    for directory in directories:
+        (tmp_path / directory).mkdir()
+    monkeypatch.setattr(strategy_bets, "repo_root", lambda: tmp_path)
+    monkeypatch.delenv("MODSTORE_INTENT_REPORT_PATH", raising=False)
+    monkeypatch.delenv("MODSTORE_DOMAIN_AUDIT_PATH", raising=False)
+    monkeypatch.setenv("MODSTORE_LEGACY_REPORT_PATH", "explicit-report.json")
+    strategy_bets.apply_evidence_defaults()
+    assert strategy_bets.product_root() == tmp_path / expected
+    assert strategy_bets.os.environ["MODSTORE_INTENT_REPORT_PATH"] == str(
+        tmp_path / expected / "metrics/intent_benchmark_latest.json"
+    )
+    assert strategy_bets.os.environ["MODSTORE_DOMAIN_AUDIT_PATH"] == str(
+        tmp_path / expected / "config/domain_audit.json"
+    )
+    assert strategy_bets.os.environ["MODSTORE_LEGACY_REPORT_PATH"] == "explicit-report.json"
+
+
 @pytest.fixture(autouse=True)
 def _ledger(tmp_path, monkeypatch):
     path = tmp_path / "evolution_decisions.jsonl"

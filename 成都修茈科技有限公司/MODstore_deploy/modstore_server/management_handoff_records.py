@@ -86,12 +86,9 @@ def get_handoff(kind: str, record_id: int):
         if kind == "incident":
             event = db.get(IncidentEvent, record_id)
             claim = db.get(IncidentClaim, record_id)
-            if (
-                event is None
-                or claim is None
-                or claim.dispatch_state != "awaiting_host"
-            ):
+            if event is None or claim is None or claim.dispatch_state != "awaiting_host":
                 raise HTTPException(404, "待交接事件不存在")
+            assert event.payload_json is not None
             payload = json.loads(event.payload_json)
             items = payload.pop("_management_handoffs", [])
             source = {
@@ -112,20 +109,13 @@ def get_handoff(kind: str, record_id: int):
         if kind != "cron":
             raise HTTPException(400, "kind 必须为 incident 或 cron")
         run = db.get(JobRun, record_id)
-        if (
-            run is None
-            or run.status != "deferred"
-            or not run.job_id.startswith("employee_cron:")
-        ):
+        if run is None or run.status != "deferred" or not run.job_id.startswith("employee_cron:"):
             raise HTTPException(404, "待交接时段不存在")
         try:
             item = json.loads(run.error)
         except (ValueError, TypeError):
             item = None
-        if (
-            not isinstance(item, dict)
-            or item.get("code") != "management_dispatch_required"
-        ):
+        if not isinstance(item, dict) or item.get("code") != "management_dispatch_required":
             raise HTTPException(404, "待交接时段不存在")
         source = {
             "kind": "cron",
@@ -141,19 +131,27 @@ def get_handoff(kind: str, record_id: int):
         # Preserve the original record for inspection without inventing a
         # historical digest or offering a submission that cannot be verified.
         missing = [
-            field for field in (
-                "scheduled_for", "cron", "timezone", "task_brief_sha256", "contract_sha256"
-            ) if not source[field]
+            field
+            for field in (
+                "scheduled_for",
+                "cron",
+                "timezone",
+                "task_brief_sha256",
+                "contract_sha256",
+            )
+            if not source[field]
         ]
         if missing:
             source["missing_historical_fields"] = missing
             return {
                 "source_record": source,
-                "tasks": [{
-                    **item,
-                    "source_record": source,
-                    "business_input_status": "historical_contract_unverified",
-                    "requires_reconciliation": True,
-                }],
+                "tasks": [
+                    {
+                        **item,
+                        "source_record": source,
+                        "business_input_status": "historical_contract_unverified",
+                        "requires_reconciliation": True,
+                    }
+                ],
             }
         return {"source_record": source, "tasks": [_task_fields(item, source)]}

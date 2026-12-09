@@ -272,6 +272,7 @@ def run_burn_in(
     ``dry_run=False`` still cannot execute unless
     ``MODSTORE_EMPLOYEE_BURN_IN_ENABLED=1`` is present in the effective runtime.
     """
+
     def current_plan() -> Dict[str, Any]:
         return _plan or _facade().build_burn_in_plan(window_hours=window_hours, limit=limit)
 
@@ -400,7 +401,9 @@ def run_burn_in(
         summary["blocked_reason"] = "management_dispatch_required"
     elif not selected:
         summary.update(
-            status="idle", reason="no_candidates", skip_reason_counts=plan.get("skip_reason_counts", {})
+            status="idle",
+            reason="no_candidates",
+            skip_reason_counts=plan.get("skip_reason_counts", {}),
         )
     _facade()._append_audit(
         {

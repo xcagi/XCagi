@@ -188,7 +188,11 @@ def public_personal_experience_summary() -> str:
         return "本轮未能核实个人免费体验授权，请查看[官网价格说明](/pricing.html)。"
     description = plan.get("description") or ""
     raw_features = plan.get("features")
-    features = [s for s in raw_features if isinstance(s, str) and s.strip()] if isinstance(raw_features, list) else []
+    features = (
+        [s for s in raw_features if isinstance(s, str) and s.strip()]
+        if isinstance(raw_features, list)
+        else []
+    )
     scope = "；".join(["不含企业业务模块", *features])
     return (
         f"**个人免费体验**：¥0，{description}{scope}。"
@@ -209,7 +213,11 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
     """Quote the active checkout catalog and published public product entry points."""
     plan = account_license_plan(STANDARD_PLAN_ID)
     terms = public_commercial_terms()
-    parts = ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"] if for_checkout else []
+    parts = (
+        ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"]
+        if for_checkout
+        else []
+    )
     if plan:
         parts.append(
             f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
@@ -221,9 +229,7 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
             parts.append("已购标准软件无软件续租费。")
     minimum = terms.get("customization_from_cents")
     if isinstance(minimum, int) and minimum >= 0:
-        parts.append(
-            f"业务定制 {minimum / 100:,g} 元起，确认交付内容、验收方式和总报价后下单。"
-        )
+        parts.append(f"业务定制 {minimum / 100:,g} 元起，确认交付内容、验收方式和总报价后下单。")
     else:
         parts.append("本轮未能读取定制起价，请以官网最新确认的正式条款为准。")
     if terms.get("ai_billing") == "usage":
@@ -285,7 +291,8 @@ def reject_conflicting_software_quote(text: str) -> None:
     )
     for label, cents in claims:
         for match in re.finditer(
-            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
+            label
+            + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
             text,
         ):
             amount = Decimal(match.group(1).replace(",", "").replace("，", ""))

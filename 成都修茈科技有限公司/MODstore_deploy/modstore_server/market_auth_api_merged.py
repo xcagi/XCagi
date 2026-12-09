@@ -165,8 +165,12 @@ def api_public_contact_submit(
         meta["questionnaire"] = body.questionnaire
     # Public company/contact fields cannot identify a customer or authorize a CRM notification.
     # Historical, explicitly signed customer links continue to use the original signed identity.
-    if (body.cs_uid and body.cs_t and _verify_cs
-            and _verify_cs(int(body.cs_uid), body.cs_t, require_configured=solution_origin)):
+    if (
+        body.cs_uid
+        and body.cs_t
+        and _verify_cs
+        and _verify_cs(int(body.cs_uid), body.cs_t, require_configured=solution_origin)
+    ):
         market_user_id = int(body.cs_uid)
         if source == "solutions":
             meta["solution_origin"] = True
@@ -186,7 +190,9 @@ def api_public_contact_submit(
     if body.request_id:
         from modstore_server.production_line_business import _digest
 
-        excluded = {"request_id"} if body.questionnaire is not None else {"request_id", "questionnaire"}
+        excluded = (
+            {"request_id"} if body.questionnaire is not None else {"request_id", "questionnaire"}
+        )
         request_digest = _digest(body.model_dump(exclude=excluded))
         if not row.message:
             raise _facade().HTTPException(400, "请填写本次咨询的需求。")

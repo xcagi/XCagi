@@ -134,25 +134,35 @@ def test_intelligence_control_survives_unavailable_full_state_projection(databas
                 route, json={"level": level, "expected_revision": before["revision"]}
             )
             assert result.status_code == 200
-            assert result.json() == {
-                **initial, "level": level, "revision": before["revision"] + 1
-            }
+            assert result.json() == {**initial, "level": level, "revision": before["revision"] + 1}
             assert client.get(route).json() == result.json()
         current = client.get(route).json()
-        assert client.put(
-            route, json={"level": 1, "expected_revision": initial["revision"]}
-        ).status_code == 409
-        assert client.put(
-            route, json={"level": 7, "expected_revision": current["revision"]}
-        ).status_code == 422
-        assert client.put(
-            route, json={"level": 2, "expected_revision": current["revision"], "paused": False}
-        ).status_code == 422
+        assert (
+            client.put(
+                route, json={"level": 1, "expected_revision": initial["revision"]}
+            ).status_code
+            == 409
+        )
+        assert (
+            client.put(
+                route, json={"level": 7, "expected_revision": current["revision"]}
+            ).status_code
+            == 422
+        )
+        assert (
+            client.put(
+                route, json={"level": 2, "expected_revision": current["revision"], "paused": False}
+            ).status_code
+            == 422
+        )
         identity["user"] = SimpleNamespace(id=7, is_admin=False)
         assert client.get(route).status_code == 403
-        assert client.put(
-            route, json={"level": 1, "expected_revision": current["revision"]}
-        ).status_code == 403
+        assert (
+            client.put(
+                route, json={"level": 1, "expected_revision": current["revision"]}
+            ).status_code
+            == 403
+        )
     assert store.read_intelligence() == current
     with database() as session:
         row = session.get(XiaoCLifeState, initial["identity_id"])

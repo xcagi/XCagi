@@ -111,18 +111,26 @@ def _owned_templates(db: Session, user: User | None):
     query = db.query(CatalogItem).filter(CatalogItem.artifact == ARTIFACT_TEMPLATE)
     if user is None:
         return query.filter(false())
-    purchased = db.query(Purchase.id).filter(
-        Purchase.user_id == user.id, Purchase.catalog_id == CatalogItem.id
-    ).exists()
+    purchased = (
+        db.query(Purchase.id)
+        .filter(Purchase.user_id == user.id, Purchase.catalog_id == CatalogItem.id)
+        .exists()
+    )
     entitlements = db.query(Entitlement.id).filter(
         Entitlement.user_id == user.id, Entitlement.catalog_id == CatalogItem.id
     )
-    return query.filter(or_(
-        CatalogItem.author_id == user.id,
-        and_(purchased, or_(~entitlements.exists(), entitlements.filter(
-            Entitlement.is_active.is_(True)
-        ).exists())),
-    ))
+    return query.filter(
+        or_(
+            CatalogItem.author_id == user.id,
+            and_(
+                purchased,
+                or_(
+                    ~entitlements.exists(),
+                    entitlements.filter(Entitlement.is_active.is_(True)).exists(),
+                ),
+            ),
+        )
+    )
 
 
 @router.get("", summary="我的工作流模板与历史购买（按类别/难度/关键字过滤）")
@@ -159,10 +167,12 @@ async def list_templates(
 
 @router.get("/categories", summary="模板类别清单（含计数）")
 async def list_template_categories(
-    db: Session = Depends(get_db), user: User | None = Depends(_optional_current_user),
+    db: Session = Depends(get_db),
+    user: User | None = Depends(_optional_current_user),
 ):
     rows = (
-        _owned_templates(db, user).with_entities(CatalogItem.template_category, func.count(CatalogItem.id))
+        _owned_templates(db, user)
+        .with_entities(CatalogItem.template_category, func.count(CatalogItem.id))
         .group_by(CatalogItem.template_category)
         .all()
     )

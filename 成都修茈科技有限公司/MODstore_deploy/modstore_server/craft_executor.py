@@ -34,9 +34,7 @@ CRAFT_PIPELINE_ORDER = list(CRAFT_STEP_EMPLOYEE_MAP.values())
 _step_registry: Dict[str, Callable[..., Coroutine[Any, Any, Any]]] = {}
 
 
-def register_craft_step(
-    step_id: str, fn: Callable[..., Coroutine[Any, Any, Any]]
-) -> None:
+def register_craft_step(step_id: str, fn: Callable[..., Coroutine[Any, Any, Any]]) -> None:
     _step_registry[step_id] = fn
 
 
@@ -45,9 +43,7 @@ def craft_step_to_employee_id(step_id: str) -> Optional[str]:
 
 
 def employee_id_to_craft_step(employee_id: str) -> Optional[str]:
-    steps = [
-        step for step, owner in CRAFT_STEP_EMPLOYEE_MAP.items() if owner == employee_id
-    ]
+    steps = [step for step, owner in CRAFT_STEP_EMPLOYEE_MAP.items() if owner == employee_id]
     return steps[0] if len(steps) == 1 else None
 
 

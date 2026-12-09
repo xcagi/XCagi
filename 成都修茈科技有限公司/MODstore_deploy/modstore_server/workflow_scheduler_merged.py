@@ -469,7 +469,11 @@ def _register_employee_cron_jobs() -> None:
         trigger = None
         try:
             if cron_expr:
-                tz = contract.get("timezone") if sched.get("source") == "duty_work_contract" else None
+                tz = (
+                    contract.get("timezone")
+                    if sched.get("source") == "duty_work_contract"
+                    else None
+                )
                 trigger = _facade().CronTrigger.from_crontab(cron_expr, timezone=tz)
             elif isinstance(interval_seconds, (int, float)) and interval_seconds >= 60:
                 trigger = _facade().IntervalTrigger(seconds=int(interval_seconds))

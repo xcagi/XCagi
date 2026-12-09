@@ -70,11 +70,17 @@ class FlowStep:
         from modstore_server.duty_roster import MANAGEMENT_SKILL_OWNERS
 
         previous = self.employee_ids
-        self.management_skill_ids = list(dict.fromkeys([
-            *self.management_skill_ids, *(eid for eid in previous if eid in MANAGEMENT_SKILL_OWNERS)
-        ]))
-        self.employee_ids = list(dict.fromkeys(MANAGEMENT_SKILL_OWNERS.get(eid, eid) for eid in previous))
-
+        self.management_skill_ids = list(
+            dict.fromkeys(
+                [
+                    *self.management_skill_ids,
+                    *(eid for eid in previous if eid in MANAGEMENT_SKILL_OWNERS),
+                ]
+            )
+        )
+        self.employee_ids = list(
+            dict.fromkeys(MANAGEMENT_SKILL_OWNERS.get(eid, eid) for eid in previous)
+        )
 
 
 "Implementation extracted from the public facade module."

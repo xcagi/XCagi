@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from modman.manifest_util import validate_manifest_dict
 from modstore_server.catalog_publication_policy import require_public_manifest
 from modstore_server.catalog_store import package_manifest_alignment_errors
@@ -23,10 +24,25 @@ SUPPORT = "xcagi-crm-after-sales"
 PLANNING = "xcagi-crm-sales-planning"
 
 
-@pytest.mark.parametrize("mid", ("xcagi-qms", "xcagi-bi", CRM, "xcagi-hrm", SUPPORT, PLANNING, "xcagi-pms", "xcagi-fms", "xcagi-oa", "xcagi-mes"))
+@pytest.mark.parametrize(
+    "mid",
+    (
+        "xcagi-qms",
+        "xcagi-bi",
+        CRM,
+        "xcagi-hrm",
+        SUPPORT,
+        PLANNING,
+        "xcagi-pms",
+        "xcagi-fms",
+        "xcagi-oa",
+        "xcagi-mes",
+    ),
+)
 def test_signed_system_mod_release_candidate(mid, monkeypatch, tmp_path, client):
     monkeypatch.syspath_prepend(str(ROOT / "xc"))
     from app.infrastructure.mods import trusted_keys
+
     from scripts.build_mod import build_xcemp
     from scripts.dev.mod_publish_plan import public_source_filter
     from scripts.dev.publish_modstore import _metadata

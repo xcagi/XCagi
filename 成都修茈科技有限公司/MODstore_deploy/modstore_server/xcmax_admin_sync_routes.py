@@ -149,15 +149,11 @@ def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
     if canonical != delivery_id:
         raise InvalidDeliveryId("invalid sync delivery_id")
     origin = str(item.get("origin_node") or "remote").strip() or "remote"
-    serialized = json.dumps(
-        item, sort_keys=True, ensure_ascii=False, separators=(",", ":")
-    )
+    serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
-@router.post(
-    "/sync/receive", response_model=None, dependencies=[Depends(require_sync_peer)]
-)
+@router.post("/sync/receive", response_model=None, dependencies=[Depends(require_sync_peer)])
 async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]:
     """接收来自本地节点的变更。
 
@@ -188,9 +184,7 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                     payload_json = json.dumps(payload, ensure_ascii=False, default=str)
                 except RECOVERABLE_ERRORS:
                     payload_json = "{}"
-                origin_node = (
-                    str(raw.get("origin_node") or "remote").strip() or "remote"
-                )
+                origin_node = str(raw.get("origin_node") or "remote").strip() or "remote"
                 identity = _push_identity(raw)
                 if identity is not None:
                     origin, delivery_id, fingerprint = identity
@@ -243,13 +237,9 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
             "apply_result": {"applied": written, "conflicts": 0},
         }
     except DeliveryConflict as exc:
-        return _facade().JSONResponse(
-            {"success": False, "message": str(exc)}, status_code=409
-        )
+        return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=409)
     except InvalidDeliveryId as exc:
-        return _facade().JSONResponse(
-            {"success": False, "message": str(exc)}, status_code=400
-        )
+        return _facade().JSONResponse({"success": False, "message": str(exc)}, status_code=400)
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("sync_receive failed")
         return _facade().JSONResponse(

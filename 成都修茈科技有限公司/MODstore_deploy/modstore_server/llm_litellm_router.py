@@ -683,7 +683,8 @@ async def chat(
 
 
 def _stream_delta_events(
-    chunk: Any, pending_calls: Dict[int, Dict[str, Any]],
+    chunk: Any,
+    pending_calls: Dict[int, Dict[str, Any]],
     on_reasoning: Callable[[str], None] | None = None,
 ) -> List[Dict[str, Any]]:
     events: List[Dict[str, Any]] = []
@@ -693,8 +694,11 @@ def _stream_delta_events(
     choice0 = choices[0]
     delta = getattr(choice0, "delta", None)
     if on_reasoning and delta is not None:
-        trace = (getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                 or getattr(delta, "thinking", None))
+        trace = (
+            getattr(delta, "reasoning_content", None)
+            or getattr(delta, "reasoning", None)
+            or getattr(delta, "thinking", None)
+        )
         if isinstance(trace, str) and trace:
             on_reasoning(trace)
     content = getattr(delta, "content", None) if delta is not None else None

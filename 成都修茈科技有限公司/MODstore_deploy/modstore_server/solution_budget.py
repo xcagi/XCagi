@@ -28,11 +28,11 @@ def parse_budget_amount(source: str) -> Decimal | None:
         change = _BUDGET_CHANGE.match(clause, previous.end()) if previous else None
         if not change:
             return None
-        clause = clause[change.end():]
+        clause = clause[change.end() :]
     value = _BUDGET_MONEY.match(clause)
     if not value:
         return None
-    suffix = clause[value.end():].lstrip()
+    suffix = clause[value.end() :].lstrip()
     if re.match(r"^(?:[\d到至~～—-]|[，,][0-9]|[降减提调改增])", suffix):
         return None
     number = Decimal(value["number"].replace(",", "").replace("，", ""))
@@ -53,28 +53,49 @@ def _yuan(amount: Decimal) -> str:
     return f"{amount:,.2f}".rstrip("0").rstrip(".") + " 元"
 
 
-def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=None) -> tuple[list[str], list[str], list[str]]:
+def _public_manifest_costs(
+    db, manifest: dict, requirements: str, *, candidates=None
+) -> tuple[list[str], list[str], list[str]]:
     """Use exact verified package pins; never treat an estimate as an offer or install grant."""
-    from modstore_server.account_license_plans import STANDARD_PLAN_ID, account_license_plan, public_commercial_terms
-
+    from modstore_server.account_license_plans import (
+        STANDARD_PLAN_ID,
+        account_license_plan,
+        public_commercial_terms,
+    )
     from modstore_server.catalog_store import load_store
-    from modstore_server.models import CatalogItem
-    from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, _verified_market_manifest
-    from modstore_server.solution_capabilities import _configuration_lines
     from modstore_server.market_shared import market_item_public
+    from modstore_server.models import CatalogItem
+    from modstore_server.solution_advisor_catalog import (
+        CatalogLookupUnavailable,
+        _verified_market_manifest,
+    )
+    from modstore_server.solution_capabilities import _configuration_lines
     from modstore_server.solution_manifest import _PLAN_HEADER, _PLAN_STEPS, _customer_text
 
-    pins = {item["package_id"]: item for step in manifest["steps"] for item in step["items"]
-            if item["status"] == "ready" and item["kind"] != "custom"}
-    records = {(row.get("id"), row.get("version")): row for row in load_store(strict=True)["packages"]
-               if isinstance(row, dict)} if pins else {}
+    pins = {
+        item["package_id"]: item
+        for step in manifest["steps"]
+        for item in step["items"]
+        if item["status"] == "ready" and item["kind"] != "custom"
+    }
+    records = (
+        {
+            (row.get("id"), row.get("version")): row
+            for row in load_store(strict=True)["packages"]
+            if isinstance(row, dict)
+        }
+        if pins
+        else {}
+    )
     selected = {}
     if pins:
         for row in db.query(CatalogItem).filter(CatalogItem.pkg_id.in_(list(pins))).all():
             item = pins[row.pkg_id]
             if row.version != item["version"] or row.sha256 != item["sha256"]:
                 continue
-            package = _verified_market_manifest(row, records.get((row.pkg_id, row.version)), require_signature=True)
+            package = _verified_market_manifest(
+                row, records.get((row.pkg_id, row.version)), require_signature=True
+            )
             if package and market_item_public(row) and not row.delist_reason:
                 selected[row.pkg_id] = row
     if set(selected) != set(pins):
@@ -103,11 +124,15 @@ def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=
         lines.append("- 标准软件授权价格待核实。")
     product_lines = []
     if selected:
-        example_names = []
+        example_names: list[str] = []
         for pid in pins:
             row = selected[pid]
             name = " ".join(pins[pid]["name"].split())
-            if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
+            if (
+                not name
+                or name.casefold() == pid.casefold()
+                or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name)
+            ):
                 name = "AI 员工详情" if pins[pid]["kind"] == "employee" else "商品详情"
             else:
                 name = _customer_text(name)
@@ -115,14 +140,18 @@ def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=
                     example_names.append(name)
             product_lines.append(f"- [{name}](/market/catalog/{row.id}) {_yuan(row.price)}")
         examples = "，包括" + "、".join(example_names) if example_names else ""
-        lines.append(f"- 商品标价合计 {_yuan(subtotal)}，共 {len(selected)} 件{examples}。报价前会核对您已购买的商品。")
+        lines.append(
+            f"- 商品标价合计 {_yuan(subtotal)}，共 {len(selected)} 件{examples}。报价前会核对您已购买的商品。"
+        )
     else:
         lines.append("- 商品费用待核实。小X会先确认哪些环节可以用现有软件完成。")
     terms = public_commercial_terms()
     minimum = terms.get("customization_from_cents")
     if type(minimum) is int and minimum >= 0:
-        lines.append(f"- 如需开发专用功能，定制 {_yuan(Decimal(minimum) / 100)}起。"
-                     "定制和实施费用按范围评估，AI 使用费另计。")
+        lines.append(
+            f"- 如需开发专用功能，定制 {_yuan(Decimal(minimum) / 100)}起。"
+            "定制和实施费用按范围评估，AI 使用费另计。"
+        )
     else:
         lines.append("- 定制和实施费用按范围评估，AI 使用费另计。")
     if candidates is None and requirements.startswith(_PLAN_HEADER + "\n"):
@@ -131,6 +160,14 @@ def _public_manifest_costs(db, manifest: dict, requirements: str, *, candidates=
         candidates, _ = public_planning_catalog(db)
     original = requirements.split("\n" + _PLAN_STEPS + "\n", 1)[0]
     customer_text = "\n".join(line for line in original.splitlines() if line.startswith("> "))
-    return lines, product_lines, _configuration_lines(
-        manifest, selected, pins, candidates=candidates, customer_text=customer_text,
+    return (
+        lines,
+        product_lines,
+        _configuration_lines(
+            manifest,
+            selected,
+            pins,
+            candidates=candidates,
+            customer_text=customer_text,
+        ),
     )

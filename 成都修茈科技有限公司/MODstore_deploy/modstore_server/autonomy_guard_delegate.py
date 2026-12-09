@@ -33,7 +33,7 @@ def _prepend_package_path(module_name: str, package_path: Path, *, create: bool)
 
 
 def _candidate_fhd_roots() -> list[Path]:
-    """Resolve FHD roots that may contain autonomy_guard SSOT.
+    """Resolve current and historical host roots containing autonomy_guard SSOT.
 
     Daily runtime often sets ``XCAGI_FHD_ROOT`` / ``XCMAX_MONOREPO_ROOT`` to a
     mirrored tree that can lag the workspace. Prefer explicit runtime overrides,
@@ -61,13 +61,16 @@ def _candidate_fhd_roots() -> list[Path]:
     ):
         raw = (os.environ.get(key) or "").strip()
         if raw:
+            add(Path(raw) / "xc")
             add(Path(raw) / "FHD")
     here = Path(__file__).resolve()
     # Runtime: <runtime>/MODstore_deploy/modstore_server → parents[2]/FHD
     # Workspace: <repo>/成都修茈.../MODstore_deploy/modstore_server → parents[3]/FHD
     if len(here.parents) > 2:
+        add(here.parents[2] / "xc")
         add(here.parents[2] / "FHD")
     if len(here.parents) > 3:
+        add(here.parents[3] / "xc")
         add(here.parents[3] / "FHD")
     return candidates
 

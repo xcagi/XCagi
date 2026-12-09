@@ -65,8 +65,7 @@ def _reject_local_write(action: str, out_trade_no: str) -> bool:
 
 def _orders_dir(*, create: bool = True) -> Path:
     d = Path(
-        os.environ.get(_ORDERS_DIR_VAR, "")
-        or (Path(__file__).resolve().parent / "payment_orders")
+        os.environ.get(_ORDERS_DIR_VAR, "") or (Path(__file__).resolve().parent / "payment_orders")
     )
     if create:
         d.mkdir(parents=True, exist_ok=True)
@@ -313,9 +312,7 @@ def list_orders(
     for p in paths:
         try:
             doc = json.loads(p.read_text(encoding="utf-8"))
-            if require_complete and (
-                not isinstance(doc, dict) or not doc.get("out_trade_no")
-            ):
+            if require_complete and (not isinstance(doc, dict) or not doc.get("out_trade_no")):
                 raise ValueError("市场订单缺少原件身份")
             if user_id and doc.get("user_id") != user_id:
                 continue

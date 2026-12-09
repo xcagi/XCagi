@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
@@ -136,12 +136,8 @@ class DigestLineExecuteDTO(BaseModel):
         description="PHASE-A（默认，P-S+P-App 补丁）| P-W | P-S | P-App | S-R",
     )
     force: bool = Field(False, description="忽略同 base_version 幂等跳过")
-    list_kinds: Optional[List[str]] = Field(
-        None, description="默认 patches"
-    )
-    priorities: Optional[List[str]] = Field(
-        None, description="如 P0,P1"
-    )
+    list_kinds: Optional[List[str]] = Field(None, description="默认 patches")
+    priorities: Optional[List[str]] = Field(None, description="如 P0,P1")
 
 
 def _validate_public_corp_messages(body: CorpChatDTO) -> None:
@@ -170,19 +166,23 @@ def _validate_public_corp_messages(body: CorpChatDTO) -> None:
             if not isinstance(part, dict):
                 raise HTTPException(422, "咨询消息格式不正确")
             if (
-                part.get("type") == "text" and isinstance(part.get("text"), str)
+                part.get("type") == "text"
+                and isinstance(part.get("text"), str)
                 and set(part) == {"type", "text"}
             ):
                 if len(part["text"]) > 16000:
                     raise HTTPException(413, "单条咨询内容过长")
                 text_size += len(part["text"])
             elif (
-                part.get("type") == "image_url" and isinstance(part.get("image_url"), dict)
+                part.get("type") == "image_url"
+                and isinstance(part.get("image_url"), dict)
                 and set(part) == {"type", "image_url"}
                 and set(part["image_url"]) == {"url"}
             ):
                 url = part["image_url"].get("url")
-                if not isinstance(url, str) or not re.match(r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I):
+                if not isinstance(url, str) or not re.match(
+                    r"^data:image/(?:jpeg|png|webp|gif);base64,", url, re.I
+                ):
                     raise HTTPException(422, "仅支持直接上传的图片")
                 image_count += 1
                 image_size += len(url)
@@ -214,9 +214,20 @@ _PUBLIC_DRAFT_MARKER = re.compile(
 
 # Incomplete, line-initial variants of the completed markers tested above.
 _PUBLIC_DRAFT_STARTS = (
-    *(f"we need {to}{verb}" for to in ("", "to ") for verb in ("answer", "respond", "craft", "provide")),
-    *(f"let's craft {article}{noun}" for article in ("", "a ", "the ") for noun in ("reply", "response", "answer")),
-    "analysis", "internal reasoning", "internal thought", "internal thoughts",
+    *(
+        f"we need {to}{verb}"
+        for to in ("", "to ")
+        for verb in ("answer", "respond", "craft", "provide")
+    ),
+    *(
+        f"let's craft {article}{noun}"
+        for article in ("", "a ", "the ")
+        for noun in ("reply", "response", "answer")
+    ),
+    "analysis",
+    "internal reasoning",
+    "internal thought",
+    "internal thoughts",
 )
 _PUBLIC_DRAFT_TAGS = ("think", "thinking", "reasoning", "analysis")
 # Python's case-insensitive regex also matches both Turkish forms of I.
@@ -226,7 +237,7 @@ _PUBLIC_DRAFT_TRANSLATION = str.maketrans({"İ": "i", "ı": "i", "’": "'"})
 def _public_solution_intent(text: str) -> bool:
     """A model may recognize planning language missed by the fast lexical route."""
     try:
-        return json.loads(text) == {"intent": "enterprise_plan"}
+        return bool(json.loads(text) == {"intent": "enterprise_plan"})
     except ValueError:
         return False
 
@@ -243,7 +254,9 @@ def public_stream_prefix(pending: str, reasoning: str, *, first: bool) -> str:
     if first and pending.startswith("["):
         # Hold potential JSON arrays, but allow a normal opening Markdown link.
         rest = pending[1:].lstrip()
-        json_literal = any(word.startswith(rest) or rest.startswith(word) for word in ("true", "false", "null"))
+        json_literal = any(
+            word.startswith(rest) or rest.startswith(word) for word in ("true", "false", "null")
+        )
         if not rest or rest[0] in '["{]-0123456789' or json_literal:
             return ""
     limit = len(pending)
@@ -254,7 +267,14 @@ def public_stream_prefix(pending: str, reasoning: str, *, first: bool) -> str:
     # private tags were detected above; a comparison or <br> can pass now.
     tag = pending.rfind("<")
     if tag >= 0:
-        name = pending[tag + 1:].lstrip().removeprefix("/").lstrip().translate(_PUBLIC_DRAFT_TRANSLATION).casefold()
+        name = (
+            pending[tag + 1 :]
+            .lstrip()
+            .removeprefix("/")
+            .lstrip()
+            .translate(_PUBLIC_DRAFT_TRANSLATION)
+            .casefold()
+        )
         if any(candidate.startswith(name) for candidate in _PUBLIC_DRAFT_TAGS):
             limit = min(limit, tag)
     # "Analysis\n   " could still be followed by a colon. Inspect the final
@@ -288,7 +308,12 @@ def _public_reply_looks_cut_off(text: Any) -> bool:
     for line in text.splitlines():
         match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
         if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
+            if (
+                match
+                and match[1][0] == fence[0]
+                and len(match[1]) >= len(fence)
+                and not match[2].strip()
+            ):
                 fence = ""
                 tail = ""
         elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
@@ -310,14 +335,21 @@ def _public_final_answer(response: dict[str, Any]) -> str:
         raise RuntimeError("模型未返回可用正文")
     text = response.get("content")
     _require_complete_butler_reply(text, [], response.get("finish_reason"))
-    text = text.strip()
+    text = cast(str, text).strip()
     trace = response.get("reasoning_trace")
     if (
-        isinstance(trace, str) and trace.strip() and (
-            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
-        )
+        isinstance(trace, str)
+        and trace.strip()
+        and (trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text))
     ) or _looks_like_public_draft(text):
         raise RuntimeError("模型返回非正式答复")
     if _public_reply_looks_cut_off(text):
         raise RuntimeError("模型回复在段落中途结束")
     return text
+
+
+def _clip_tool_text(text: str, *, max_chars: int = 2800) -> str:
+    t = (text or "").strip()
+    if len(t) <= max_chars:
+        return t
+    return t[: max_chars - 20] + "\n…(已截断)"

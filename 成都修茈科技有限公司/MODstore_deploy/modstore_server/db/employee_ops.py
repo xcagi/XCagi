@@ -15,6 +15,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.orm import Mapped, mapped_column
 
 from modstore_server.db.db_base import Base
 
@@ -106,7 +107,7 @@ class IncidentEvent(Base):
     id = Column(Integer, primary_key=True, autoincrement=True)
     event_type = Column(String(64), nullable=False, index=True)
     source = Column(String(64), nullable=False, index=True)
-    payload_json = Column(Text, default="{}")
+    payload_json: Mapped[str | None] = mapped_column(Text, default="{}", nullable=True)
     fingerprint = Column(String(128), default="", index=True)
     dispatched_count = Column(Integer, default=0)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), index=True)

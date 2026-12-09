@@ -144,13 +144,15 @@ def get_release_acceptance(
     # per device. Repeated heartbeats must not hide an older failed device.
     ranked = query.with_entities(
         UpdateInstallationReceipt.id.label("receipt_id"),
-        func.row_number().over(
+        func.row_number()
+        .over(
             partition_by=UpdateInstallationReceipt.installation_id,
             order_by=(
                 UpdateInstallationReceipt.reported_at.desc(),
                 UpdateInstallationReceipt.id.desc(),
             ),
-        ).label("receipt_rank"),
+        )
+        .label("receipt_rank"),
     ).subquery()
     rows = (
         db.query(UpdateInstallationReceipt)

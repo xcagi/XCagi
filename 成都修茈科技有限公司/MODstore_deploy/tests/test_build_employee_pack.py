@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import time
-import subprocess
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -60,12 +60,8 @@ def test_commit_diff_preserves_unicode_paths(tmp_path):
     completed = subprocess.CompletedProcess(
         args=[], returncode=0, stdout=(changed + "\0").encode("utf-8"), stderr=b""
     )
-    with patch(
-        "modstore_server.build_employee_pack.subprocess.run", return_value=completed
-    ) as run:
-        assert _get_commit_diff_files(commit_sha="abc123", repo_root=tmp_path) == [
-            changed
-        ]
+    with patch("modstore_server.build_employee_pack.subprocess.run", return_value=completed) as run:
+        assert _get_commit_diff_files(commit_sha="abc123", repo_root=tmp_path) == [changed]
     assert "-z" in run.call_args.args[0]
 
 
@@ -163,13 +159,9 @@ def test_register_in_packages_json_replaces_legacy_duplicate(tmp_path, monkeypat
         "tools": [],
         "acceptance_criteria": [],
     }
-    assert (
-        register_in_packages_json(manifest, files_dir=pack_dir) == "intent-clerk@1.0.0"
-    )
+    assert register_in_packages_json(manifest, files_dir=pack_dir) == "intent-clerk@1.0.0"
     data = json.loads(catalog_path.read_text(encoding="utf-8"))
-    assert [(row["id"], row["version"]) for row in data["packages"]] == [
-        ("intent-clerk", "1.0.0")
-    ]
+    assert [(row["id"], row["version"]) for row in data["packages"]] == [("intent-clerk", "1.0.0")]
 
 
 def test_build_xcemp_archive_is_deterministic_and_installable(tmp_path, monkeypatch):
@@ -242,27 +234,21 @@ def test_build_pack_from_commit_no_employee_files(tmp_path, monkeypatch):
     assert result["skipped"] is True
 
 
-def test_same_version_retry_preserves_purchased_record_and_immutable_bytes(
-    tmp_path, monkeypatch
-):
+def test_same_version_retry_preserves_purchased_record_and_immutable_bytes(tmp_path, monkeypatch):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     source = _make_pack_files(tmp_path)
     manifest = json.loads((source / "manifest.json").read_text())
     register_in_packages_json(manifest, files_dir=source, source_commit_sha="a" * 40)
     data = catalog_store.load_store()
     row = data["packages"][0]
-    row.update(
-        commerce={"mode": "paid", "price": 17}, owner_user_id=37, public_listing=False
-    )
+    row.update(commerce={"mode": "paid", "price": 17}, owner_user_id=37, public_listing=False)
     catalog_store.save_store(data)
     index = catalog_store.packages_path()
     archive = catalog_store.files_dir() / row["stored_filename"]
     original_index, original_archive = index.read_bytes(), archive.read_bytes()
 
     assert (
-        register_in_packages_json(
-            manifest, files_dir=source, source_commit_sha="b" * 40
-        )
+        register_in_packages_json(manifest, files_dir=source, source_commit_sha="b" * 40)
         == "intent-clerk@1.0.0"
     )
     assert index.read_bytes() == original_index
@@ -273,9 +259,7 @@ def test_same_version_retry_preserves_purchased_record_and_immutable_bytes(
     assert index.read_bytes() == original_index
 
 
-def test_builder_and_catalog_publisher_serialize_on_same_live_index(
-    tmp_path, monkeypatch
-):
+def test_builder_and_catalog_publisher_serialize_on_same_live_index(tmp_path, monkeypatch):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     source = _make_pack_files(tmp_path)
     marker = tmp_path / "registering"
@@ -326,9 +310,7 @@ def test_legacy_identity_conflict_keeps_index_untouched(tmp_path, monkeypatch):
     assert catalog_store.packages_path().read_bytes() == original
 
 
-def test_recovery_reuses_the_same_artifact_after_interrupted_registration(
-    tmp_path, monkeypatch
-):
+def test_recovery_reuses_the_same_artifact_after_interrupted_registration(tmp_path, monkeypatch):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     source = _make_pack_files(tmp_path)
     manifest = json.loads((source / "manifest.json").read_text())
@@ -343,9 +325,7 @@ def test_recovery_reuses_the_same_artifact_after_interrupted_registration(
     assert row["stored_filename"] == archive.name and archive.stat().st_ino == inode
 
 
-def test_commit_build_uses_checked_out_source_with_external_catalog(
-    tmp_path, monkeypatch
-):
+def test_commit_build_uses_checked_out_source_with_external_catalog(tmp_path, monkeypatch):
     from modstore_server.build_employee_pack import PACK_FILES_PREFIX
 
     root = tmp_path / "checkout"

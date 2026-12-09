@@ -1655,7 +1655,9 @@ def _post_webhook(
             ("response" if accepted else "unconfirmed_response"): body,
             "request": _facade()._public_request(req),
             "error": (
-                "" if accepted else str(body.get("error") or body.get("detail") or "webhook receipt unconfirmed")
+                ""
+                if accepted
+                else str(body.get("error") or body.get("detail") or "webhook receipt unconfirmed")
             ),
         }
     except RECOVERABLE_ERRORS as exc:
