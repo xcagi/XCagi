@@ -633,8 +633,9 @@ export const knowledgeBaseApi = {
     handlers.onDone?.(terminal)
   },
 
-  async submitFeedback(payload: KnowledgeFeedbackPayload): Promise<KnowledgeFeedbackResponse> {
-    await primeCsrfCookie()
+  async submitFeedback(payload: KnowledgeFeedbackPayload, signal?: AbortSignal): Promise<KnowledgeFeedbackResponse> {
+    await primeCsrfCookie({ signal })
+    signal?.throwIfAborted()
     return api.post<KnowledgeFeedbackResponse>(
       datasetPath(payload.datasetId || PERSY_KNOWLEDGE_DATASET_ID, '/feedback'),
       {
@@ -644,6 +645,7 @@ export const knowledgeBaseApi = {
         comment: payload.comment || '',
         citations: payload.citations || [],
       },
+      { signal },
     )
   },
 

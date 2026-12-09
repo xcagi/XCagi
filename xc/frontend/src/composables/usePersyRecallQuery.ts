@@ -55,7 +55,7 @@ export function usePersyRecallQuery(options: {
   const feedbackRating = ref<'up' | 'down' | ''>('')
   const feedbackMessage = ref('')
   let activeRequest: AbortController | undefined
-  let committed: { datasetId: string; current: () => boolean } | undefined
+  let committed: { datasetId: string; signal: AbortSignal; current: () => boolean } | undefined
   let sendingFeedback = false
 
   const recallState = computed<PersyGraphRecall | null>(() =>
@@ -234,7 +234,7 @@ export function usePersyRecallQuery(options: {
       queryMessage.value = !successfulKnowledge
         ? '知识库检索失败，以下仅为长期记忆召回结果。'
         : resultChunks.value.length ? '' : '未检索到相关知识'
-      committed = { datasetId, current }
+      committed = { datasetId, signal: request.signal, current }
       onRecallCommitted()
       if (current() && recalledMemoryCount) {
         await Promise.allSettled([refreshMemories(), refreshGraph()])
@@ -266,7 +266,7 @@ export function usePersyRecallQuery(options: {
           chunk_index: chunk.chunk_index,
           score: chunk.score,
         })),
-      })
+      }, origin.signal)
       if (!origin.current()) return
       if (result.success) {
         feedbackRating.value = rating

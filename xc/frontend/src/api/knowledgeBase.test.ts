@@ -223,13 +223,14 @@ describe('knowledgeBaseApi', () => {
   })
 
   it('submits answer feedback and reads the summary', async () => {
+    const { signal } = new AbortController()
     await knowledgeBaseApi.submitFeedback({
       datasetId: 'office-docking',
       rating: 'down',
       query: '退款流程',
       answer: '未命中',
       citations: [{ source: '退款.md', chunk_index: 1, score: 0.4 }],
-    })
+    }, signal)
     await knowledgeBaseApi.feedbackSummary('office-docking', 999)
 
     expect(mocks.primeCsrfCookie).toHaveBeenCalledTimes(1)
@@ -239,10 +240,22 @@ describe('knowledgeBaseApi', () => {
       answer: '未命中',
       comment: '',
       citations: [{ source: '退款.md', chunk_index: 1, score: 0.4 }],
-    })
+    }, { signal })
+    expect(mocks.primeCsrfCookie).toHaveBeenCalledWith({ signal })
     expect(mocks.api.get).toHaveBeenCalledWith(
       '/api/knowledge/v1/datasets/office-docking/feedback?limit=100',
     )
+  })
+
+  it('cancels feedback before POST when its scope retires while priming CSRF', async () => {
+    const controller = new AbortController()
+    let finishPrime!: () => void
+    mocks.primeCsrfCookie.mockReturnValueOnce(new Promise<void>(resolve => { finishPrime = resolve }))
+    const pending = knowledgeBaseApi.submitFeedback({ datasetId: 'same', rating: 'up' }, controller.signal)
+    controller.abort()
+    finishPrime()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(mocks.api.post).not.toHaveBeenCalled()
   })
 
   it('manages external read-only dataset keys', async () => {
