@@ -647,6 +647,7 @@ def test_ingest_dedup_rechecks_original_object_acl(tmp_path, file_input, restric
             ]
             assert original.to_dict() == first["document"]
 
+
 @pytest.mark.parametrize("hidden_count", [399, 400, 500])
 @pytest.mark.parametrize("mode", ["vector", "hybrid"])
 def test_saturated_dense_window_recovers_authorized_chunks(tmp_path, hidden_count, mode):
@@ -704,4 +705,3 @@ def test_saturated_dense_window_recovers_authorized_chunks(tmp_path, hidden_coun
     assert result["success"] is True
     assert [chunk["text"] for chunk in result["chunks"]] == ["visible passage"]
     assert result["vector_backend_used"] is (hidden_count == 399)
-
