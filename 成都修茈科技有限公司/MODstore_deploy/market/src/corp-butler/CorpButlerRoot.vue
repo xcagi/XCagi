@@ -180,7 +180,7 @@ import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
 import { bindHomeReceptionDock } from './corpHomeReceptionDock'
-import { getBridge, type ContactIntakeState } from './contactIntakeBridge'
+import { advisorProfileFromContext, getBridge, type ContactIntakeState } from './contactIntakeBridge'
 import { api } from '../api'
 import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
@@ -450,10 +450,34 @@ const planSummary = ref('')
 const reviewedPlanMessage = ref<AgentMessage | null>(null)
 const reviewingWorkflow = ref(false)
 let reviewedCustomerContext = ''
+let advisorDraftRequest: { context: string; epoch: number; promise: Promise<Partial<ContactIntakeState>> } | undefined
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const planView = ref<HTMLElement | null>(null)
 const handoffError = ref('')
+
+function loadAdvisorDraft(context: string): Promise<Partial<ContactIntakeState>> {
+  const epoch = liveAdvisorEpoch
+  if (advisorDraftRequest?.context === context && advisorDraftRequest.epoch === epoch) return advisorDraftRequest.promise
+  if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) return Promise.reject(new Error('咨询内容超出预填容量'))
+  // Chat and confirmation share the same extraction, including an in-flight
+  // response. Opening the questionnaire must not restart a model request.
+  const promise = api.agentCorpIntakeFill({
+    message: '从客户已提供的信息整理业务问卷', advisor_context: context,
+  }, AbortSignal.timeout(12_000)).then(value => {
+    const res = value as { success?: boolean; draft?: Partial<ContactIntakeState> }
+    if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
+        || res.success !== true || !res.draft || typeof res.draft !== 'object' || Array.isArray(res.draft)) {
+      throw new Error('预填未完成或咨询已变化')
+    }
+    return res.draft
+  }).catch(error => {
+    if (advisorDraftRequest?.promise === promise) advisorDraftRequest = undefined
+    throw error
+  })
+  advisorDraftRequest = { context, epoch, promise }
+  return promise
+}
 
 function clearAdvisor() {
   receiptId.value = 0
@@ -522,15 +546,7 @@ function transferAdvisorPlan() {
   reviewingPlan.value = false
   const context = reviewedCustomerContext
   if (context && form.prefillAdvisorDraft) {
-    void form.prefillAdvisorDraft(async () => {
-      if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error('咨询内容超出预填容量')
-      const res = await api.agentCorpIntakeFill({
-        message: '从客户已提供的信息整理业务问卷',
-        advisor_context: context,
-      }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
-      if (res.success !== true || !res.draft) throw new Error('预填未完成')
-      return res.draft
-    })
+    void form.prefillAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
   }
 }
 
@@ -563,12 +579,7 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
       .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
     if (context && Array.from(context).length <= MAX_PUBLIC_REPLY_LENGTH && form?.prefillLiveAdvisorDraft) {
       // Do not await extraction in the conversation path or navigate away from chat.
-      void form.prefillLiveAdvisorDraft(async () => {
-        const res = await api.agentCorpIntakeFill({ message: '从客户已提供的信息整理业务问卷', advisor_context: context }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
-        if (epoch !== liveAdvisorEpoch || activeRole.value !== 'x' || publicRole.value !== 'x'
-            || res.success !== true || !res.draft) throw new Error('预填未完成或咨询已变化')
-        return res.draft
-      })
+      void form.prefillLiveAdvisorDraft(() => loadAdvisorDraft(context), advisorProfileFromContext(context))
     }
   }
   if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
@@ -705,6 +716,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  liveAdvisorEpoch += 1
+  advisorDraftRequest = undefined
   stopHomeDock?.()
   stopPublicBinding?.()
   window.removeEventListener('xc-solution-received', onSolutionReceived)

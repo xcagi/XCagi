@@ -320,13 +320,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Only fill unanswered business facts. The original advisor source remains
   // separate, and a late response must never undo a customer's edits.
-  async function prefillAdvisorDraft(loadDraft, live = false) {
+  async function prefillAdvisorDraft(loadDraft, live = false, initialDraft = {}) {
     if ((!lastAdvisorSummary && !live) || csIntake.active || isSubmitted() || typeof loadDraft !== 'function') return
     const generation = ++advisorPrefillGeneration
     const notice = document.getElementById('advisor-intake-notice')
-    const originalNotice = live
-      ? (useReviewedWorkflow ? '已保留小X设计的完整方案和原始需求。' : '聊天与业务问卷同步，已填写的信息可核对和修改。')
-      : notice?.textContent || '已保留咨询内容。'
+    const originalNotice = useReviewedWorkflow
+      ? '已保留小X设计的完整方案和原始需求。'
+      : live ? '聊天与业务问卷同步，已填写的信息可核对和修改。' : '已保留您确认的需求摘要。'
     if (live && notice) notice.hidden = false
     const touched = new Set()
     const markTouched = (event) => {
@@ -336,39 +336,63 @@ document.addEventListener('DOMContentLoaded', async () => {
     form.addEventListener('input', markTouched)
     form.addEventListener('change', markTouched)
     const current = () => generation === advisorPrefillGeneration && !isSubmitted()
-    if (notice) notice.textContent = originalNotice + ' 正在根据您刚才的描述预填业务信息，您可继续填写。'
-    try {
-      const draft = await loadDraft()
-      if (!current()) return
+    const filled = new Set()
+    const explicitFields = new Set(Object.keys(initialDraft || {}).filter(key =>
+      advisorPrefillFields.includes(key) && typeof initialDraft[key] === 'string'))
+    function applyBusinessFacts(draft, initial = false) {
       syncStateFromFields()
       const patch = {}
       const roleSummary = advisorRoleSummary(draft)
       for (const key of advisorPrefillFields) {
+        if (!initial && explicitFields.has(key)) continue
         const present = Array.isArray(state[key]) ? state[key].length > 0 : Boolean(state[key])
-        const owned = live && liveAdvisorValues.has(key) && liveAdvisorValues.get(key) === JSON.stringify(state[key])
+        const owned = liveAdvisorValues.has(key) && liveAdvisorValues.get(key) === JSON.stringify(state[key])
         if (touched.has(key) || liveAdvisorTouched.has(key) || (present && !owned)) continue
         const value = key === 'roleSummary' ? roleSummary : draft?.[key]
-        if (live && JSON.stringify(value) === JSON.stringify(state[key])) continue
-        if (key === 'directions') {
+        if (JSON.stringify(value) === JSON.stringify(state[key])) continue
+        if (initial && explicitFields.has(key) && value === '' && owned) {
+          // An explicit correction may retract an automatically copied fact.
+          // A customer's manual edit or clear is protected by the guards above.
+          patch[key] = ''
+        } else if (key === 'directions') {
           if (Array.isArray(value) && value.length && value.every(v => typeof v === 'string')) patch[key] = value
         } else if (typeof value === 'string' && value.trim()) {
           patch[key] = value.trim()
         }
       }
-      const count = Object.keys(patch).length
-      if (count) {
+      if (Object.keys(patch).length) {
         applyDraft(patch)
-        if (live) {
-          syncStateFromFields()
-          for (const key of Object.keys(patch)) liveAdvisorValues.set(key, JSON.stringify(state[key]))
+        syncStateFromFields()
+        for (const key of Object.keys(patch)) {
+          liveAdvisorValues.set(key, JSON.stringify(state[key]))
+          if (Array.isArray(state[key]) ? state[key].length : state[key]) {
+            filled.add(key)
+          }
         }
+        saveBusinessDraft()
       }
-      if (notice) notice.textContent = originalNotice + (count
-        ? ` 已预填 ${count} 项，请核对并补充尚未提供的信息。`
+    }
+    // Explicit customer facts are available before the optional model call.
+    // Apply them in this turn so confirmation never waits to show known answers.
+    applyBusinessFacts(initialDraft, true)
+    if (notice) notice.textContent = originalNotice + (filled.size
+      ? ' 已带入您已说明的业务信息，正在补充整理，您可直接核对或继续填写。'
+      : ' 正在根据您刚才的描述预填业务信息，您可继续填写。')
+    let deadline
+    try {
+      const draft = await Promise.race([
+        loadDraft(),
+        new Promise((_, reject) => { deadline = window.setTimeout(() => reject(new Error('预填超时')), 12000) }),
+      ])
+      if (!current()) return
+      applyBusinessFacts(draft)
+      if (notice) notice.textContent = originalNotice + (filled.size
+        ? ` 已预填 ${filled.size} 项，请核对并补充尚未提供的信息。`
         : ' 未找到可新增的明确业务信息，已有填写内容保持不变。')
     } catch {
-      if (current() && notice) notice.textContent = originalNotice + ' 自动预填暂不可用；原需求与已填写内容仍保留，可继续填写。'
+      if (current() && notice) notice.textContent = originalNotice + ' 补充整理暂不可用；已带入的业务信息和原需求仍保留，请核对后继续。'
     } finally {
+      window.clearTimeout(deadline)
       form.removeEventListener('input', markTouched)
       form.removeEventListener('change', markTouched)
     }
@@ -1831,8 +1855,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         .map(key => [key, key === 'directions' ? [...state.directions] : state[key]]))
     },
     applyAdvisorSummary,
-    prefillAdvisorDraft,
-    prefillLiveAdvisorDraft: (loadDraft) => prefillAdvisorDraft(loadDraft, true),
+    prefillAdvisorDraft: (loadDraft, initialDraft) => prefillAdvisorDraft(loadDraft, false, initialDraft),
+    prefillLiveAdvisorDraft: (loadDraft, initialDraft) => prefillAdvisorDraft(loadDraft, true, initialDraft),
     getState: () => ({ ...state, directions: [...state.directions] }),
     goToStep: goToStepById,
     applyDraft,

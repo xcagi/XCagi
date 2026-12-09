@@ -215,6 +215,25 @@ _PUBLIC_ENTRY_REQUEST = re.compile(
 def direct_software_answer(question: str) -> str:
     """Handle the site's pricing controls and short, explicit plan questions offline."""
     question = re.sub(r"[\s？?。！!、，,]+", "", question).casefold()
+    question = re.sub(
+        r"(?:能否|能不能)(?=(?:直接)?(?:给我?|提供|发我?|发给我)"
+        r"(?:[¥￥\d]|元|软件|买断|体验版?|企业|付款|支付|下单|购买|开通|的|一个|一条)*(?:链接|入口))",
+        "", question,
+    )
+    # A checkout request takes precedence over revising an earlier proposal.
+    # Keep product selection, operational questions and payment support in consultation.
+    if (
+        re.search(r"买断|体验版|企业体验|30天体验|[¥￥]99|99元|[¥￥]?3000元?|xcagi|标准(?:软件|版)", question)
+        and re.search(r"付款|支付|下单|开通|购买|(?:要|想|就|直接|现在|马上|立即)买|怎么买|哪里买|哪儿买", question)
+        and not re.search(
+            r"mod|模块|插件|员工|会员|定制|发票|充值|续费|续期|退款|退货|取消订单|扣款|失败|报错|付不了|无法支付|打不开|"
+            r"(?:已|已经|刚刚|之前).{0,8}(?:付|支付|买|购|开通)|(?:买|购买|付|支付)(?:了|过)|不生效|未生效|没开通|未开通|不能用|无法登录|未激活|没激活|"
+            r"(?:不想|不要|不打算|不需要|暂不|先不|不再|还不|不)(?:现在|马上|立即|再|继续|先|就|要|去|直接){0,3}(?:买|购买|开通|付款|支付)|"
+            r"对账|考勤|出货单|库存|演示|试跑|支持|能做|可以做|能否|能不能",
+            question,
+        )
+    ):
+        return public_software_price_summary(for_checkout=True)
     if len(question) <= 80 and _PUBLIC_ENTRY_REQUEST.fullmatch(question):
         public_entries = []
         if re.search(r"免费体验|免费版|个人免费|[¥￥]0|0元", question):
