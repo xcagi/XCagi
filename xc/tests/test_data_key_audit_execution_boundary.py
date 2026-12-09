@@ -233,8 +233,20 @@ def test_receipt_rejects_stale_or_malformed_result_then_recovers(boundary, kind)
     assert boundary.worker.run(dict(payload), {"run_data_key_audit": run})["items"] == [expected]
 
 
-@pytest.mark.parametrize("raw", ["id\n", 'id\n"unterminated'])
-def test_receipt_rejects_success_for_unparseable_or_empty_source(boundary, raw):
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "id\n",
+        'id\n"unterminated',
+        "other\n1",
+        "id,id\n1,2",
+        "id,\n1,2",
+        "id,site\n1",
+        "id\n1,2",
+        "id,site\n\n",
+    ],
+)
+def test_receipt_rejects_success_for_invalid_source(boundary, raw):
     payload = {"csv_text": raw, "key_columns": ["id"]}
     result = boundary.audit.audit({"csv_text": "id\n1", "key_columns": ["id"]})
     result["source_sha256"] = bridge.hashlib.sha256(
