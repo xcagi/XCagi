@@ -196,6 +196,7 @@ rsync -a --delete "$ADMIN_DIST/" "$STAGING/templates/admin-vue-dist/"
 mkdir -p "$STAGING/scripts/deploy/lib" "$STAGING/docker"
 cp "$SCRIPT_DIR/fhd-auto-update.sh" \
   "$SCRIPT_DIR/fhd-apply-release.sh" \
+  "$SCRIPT_DIR/sync_orm_schema.py" \
   "$SCRIPT_DIR/fhd-bootstrap-staging-cvm.sh" \
   "$SCRIPT_DIR/fhd-apply-release-compose.sh" \
   "$SCRIPT_DIR/fhd-load-release-image.sh" \
