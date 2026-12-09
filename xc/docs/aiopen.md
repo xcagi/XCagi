@@ -239,6 +239,8 @@ uv run --frozen --extra server-api --extra computer-use python -m playwright ins
 XCAGI_COMPUTER_USE_VLM_LIVE=1 uv run --locked --extra dev --extra ml --with torchvision==0.28.0 python -m pytest -q -o addopts= tests/test_computer_use_vlm_live.py
 ```
 
+`computer_observe({"app_id":"erp"})` 请求只观察宿主已登记的 ERP 应用。当前各平台适配器仅提供主屏捕获，工具返回 `computer_application_capture_unsupported`。该次调用不捕获图像、控件或文字，不签发可供 `computer_execute` 使用的快照。`computer_status.application_capture_supported` 返回本宿主对此模式的支持状态。
+
 在安装 `computer-use` 可选依赖并授予所需权限的 Windows 或 macOS 桌面，`computer_observe {"include_controls":true}` 同时返回前台窗口的 `native_controls`。界面标签是外部应用提供的数据。由 Agent 审批一个独立步骤，例如 `{"action":"invoke_button","automation_id":"SaveOrder"}`，并在原 `computer_execute` 请求中携带观察返回的 `snapshot_id`。执行器复查原进程、前台窗口、完整扫描及唯一可用的按钮，Windows 通过 UI Automation 的 InvokePattern 执行，macOS 通过 Accessibility 的 AXPress 执行。提供单次整屏捕获接口的 macOS 使用 ScreenCaptureKit 获取完整主显示器，观察结果中的 `capture_method` 为 `screencapturekit`。旧系统沿用原截图方式。定位和执行前均核对完整画面，画面发生变化时需要重新观察。控件不可用或观察截断时可重新观察。提交结果仍需按业务单号回读。
 
 若目标是确认销售订单，可在原请求声明 `"verification":{"sales_order_state":{"order_id":42,"from":"quote","to":"confirmed"}}`。执行器以当前用户的销售权限在所属租户读取指定订单，先核对起始状态，动作后再读目标状态。回执证明这笔订单在两次读取间发生了指定变化。涉及并发操作时，确认唯一变更来源还需要独立审计记录。
