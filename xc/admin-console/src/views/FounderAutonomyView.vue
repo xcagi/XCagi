@@ -105,6 +105,7 @@
                 <span>{{ item.label }}</span>
                 <strong>{{ item.count }}<i class="fa fa-angle-right" aria-hidden="true"></i></strong>
               </router-link>
+              <small v-if="item.kind === 'employee_receipt'" class="muted">统计范围：全部编制岗位（{{ snapshot.live_summary?.planned_employees ?? '待核实' }} 岗）；能力回执含演练，不限于定时岗位。</small>
             </li>
           </ul>
           <p v-else class="empty-copy">没有待审批、治理 hold 或悬挂 Loop。</p>
