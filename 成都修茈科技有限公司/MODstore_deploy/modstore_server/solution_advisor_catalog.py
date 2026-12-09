@@ -240,7 +240,7 @@ _BUSINESS_BUDGET = re.compile(
     rf"|(?<![\d.])(?<![\d.,，][,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})"
     rf"\s*(?:元|人民币)?\s*(?:的)?预算)"
 )
-_BUDGET_RANGE = re.compile(r"\d\s*(?:元)?\s*[-~～至到]\s*[¥￥]?\s*\d")
+_BUDGET_RANGE = re.compile(r"\d\s*(?:元|人民币)?\s*[-‐‑‒–—―−－~～至到]\s*[¥￥]?\s*\d")
 _BUDGET_DELIMITERS = "，,。.;；:：!?！？、()（）[]【】"
 _BUSINESS_WORK = (
     (
@@ -264,10 +264,12 @@ _BUSINESS_WORK = (
 
 
 def _business_budget_context(question: str) -> tuple[Decimal, list[str]] | None:
-    if _BUDGET_RANGE.search(question):
-        return None
+    ranges = tuple(_BUDGET_RANGE.finditer(question))
     amounts: set[Decimal] = set()
     for match in _BUSINESS_BUDGET.finditer(question):
+        start, end = match.span("after" if match.group("after") is not None else "before")
+        if any(start < item.end() and item.start() < end for item in ranges):
+            return None
         if match.group("after") is not None:
             tail = question[match.end() :].lstrip()
             # A numeric prefix of an unsupported unit or currency is not a yuan amount.
@@ -275,9 +277,15 @@ def _business_budget_context(question: str) -> tuple[Decimal, list[str]] | None:
                 return None
         else:
             prefix = question[: match.start()].rstrip()
-            # Require a phrase boundary, including across whitespace after a sign or currency.
+            # Accept a known business phrase boundary, but not a preceding sign or currency.
             if prefix and (
-                prefix[-1] not in _BUDGET_DELIMITERS or re.search(r"[\d.][,，.]$", prefix)
+                (
+                    prefix[-1] not in _BUDGET_DELIMITERS
+                    and not any(
+                        re.search(rf"(?:{pattern})$", prefix, re.I) for pattern, _ in _BUSINESS_WORK
+                    )
+                )
+                or re.search(r"[\d.][,，.]$", prefix)
             ):
                 return None
         amounts.add(
