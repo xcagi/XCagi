@@ -389,6 +389,9 @@ class DatasetRetrieval:
                 version=version,
                 metadata_filter=metadata_filter or {},
             )
+        candidate_window_full = (
+            vector_candidates is not None and len(vector_candidates) >= candidate_k
+        )
         used_vector_backend = vector_candidates is not None
         if vector_candidates is not None:
             vector_candidates = _current_hits(vector_candidates, scope_chunks, dense=True)
@@ -422,6 +425,25 @@ class DatasetRetrieval:
         retrieve_k = max(final_k * 4, 20) if effective_rerank else final_k
         if lambda_value > 0:
             retrieve_k = max(retrieve_k, final_k * 3, 20)
+        # A saturated backend window may lose its best hits to current ACL/source
+        # checks. Reuse local ranking over the already authorized corpus instead
+        # of mistaking an incomplete candidate window for an empty knowledge base.
+        if (
+            candidate_window_full
+            and vector_candidates is not None
+            and len(vector_candidates)
+            < min(len(scope_chunks), max(HybridRetriever.DEFAULT_TOP_K_VECTOR, retrieve_k))
+        ):
+            if len(scope_chunks) > 10000:
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "chunks": [],
+                    "message": "authorized vector fallback exceeds 10000 chunks",
+                }
+            vector_candidates = None
+            used_vector_backend = False
+            public_index["query_backend"] = "in_memory_hybrid"
         factory_kwargs: dict[str, Any] = {"embedder": self._vector.embedder, "top_k": retrieve_k}
         # A bigger fusion pool cannot recover hits already clipped by either lane.
         # This also applies to per-dataset pools queried by multi_query.

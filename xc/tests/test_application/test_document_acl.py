@@ -646,3 +646,62 @@ def test_ingest_dedup_rechecks_original_object_acl(tmp_path, file_input, restric
                 first["document"]["document_id"]
             ]
             assert original.to_dict() == first["document"]
+
+@pytest.mark.parametrize("hidden_count", [399, 400, 500])
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_saturated_dense_window_recovers_authorized_chunks(tmp_path, hidden_count, mode):
+    from dataclasses import replace
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name="sqlite",
+        embedder=lambda text: [0.8, 0.6] if text == "visible passage" else [1.0, 0.0],
+        rebuild_workers_enabled=False,
+    )
+    for source, text, metadata in (
+        ("visible", "visible passage", {}),
+        ("hidden", "restricted passage", {"acl": {"allow_actors": ["alice"]}}),
+    ):
+        assert service.ingest_document(
+            dataset_id="kb",
+            source=source,
+            text=text,
+            tenant_id="t1",
+            chunk_strategy="fixed",
+            metadata=metadata,
+            access_context=_ctx("alice"),
+        )["success"]
+    # Expand the synthetic restricted document in a single isolated projection,
+    # avoiding hundreds of redundant full dataset writes during setup.
+    with service._repository.lock:
+        state = service._repository.datasets["kb"]
+        hidden = next(chunk for chunk in state.chunks if chunk.text == "restricted passage")
+        visible = next(chunk for chunk in state.chunks if chunk.text == "visible passage")
+        state.chunks = [visible] + [
+            replace(
+                hidden,
+                text=f"restricted passage {number}",
+                char_start=number * 100,
+                char_end=number * 100 + 50,
+                metadata=dict(hidden.metadata or {}),
+            )
+            for number in range(hidden_count)
+        ]
+        state.group_chunks(renumber=True)
+        service._vector._sync_vector_index_locked(state)
+        assert state.index["vector_backend_sync_status"] == "synced"
+
+    result = service.query(
+        dataset_id="kb",
+        query="needle",
+        tenant_id="t1",
+        access_context=_ctx("bob"),
+        retrieval_mode=mode,
+        top_k=5,
+        rerank=False,
+    )
+    assert result["success"] is True
+    assert [chunk["text"] for chunk in result["chunks"]] == ["visible passage"]
+    assert result["vector_backend_used"] is (hidden_count == 399)
+
