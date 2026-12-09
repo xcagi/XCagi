@@ -6,7 +6,7 @@ import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCach
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import templatePreviewApi from '@/api/templatePreview'
 import xcmaxMarketProxy from '@/api/xcmaxMarketProxy'
-import { eltApi, type EltRun } from '@/api/elt'
+import { eltApi, type EltRun, type EltKnowledgeProgress } from '@/api/elt'
 import { readActiveExtensionModIdFromStorage } from '@/utils/xcagiStorageKeys'
 import { BATCH_MAX_BYTES, BATCH_MAX_FILES, mergeIntakeReports, preflightDocuments, type IntakeReport } from '@/utils/documentIntake'
 import { autoIngestStatusLabel, actionLabel, targetLabel } from '@/views/eltCenter/eltCenterShared'
@@ -345,7 +345,7 @@ watch(() => [review.value?.review_id, proposal.value?.version, candidateIndex.va
   if (review.value && canCommitSelectedTemplate()) void prepareIntake()
 }, { flush: 'post' })
 const ingestBatchId = ref('')
-const kbProgress = ref<{ stage?: string; pct?: number; message?: string; error?: string; document_written?: boolean; rag_enabled?: boolean; embedding_count?: number } | null>(null)
+const kbProgress = ref<EltKnowledgeProgress | null>(null)
 const businessProgress = ref<{ stage?: string; pct?: number; message?: string; error?: string } | null>(null)
 let ingestPollTimer: ReturnType<typeof setInterval> | null = null
 let ingestPollGeneration = 0
@@ -1365,7 +1365,7 @@ async function save() {
     if (!current()) return
     savedId.value = result.template_id
     savedReused.value = result.reused === true
-    const ingest = (result as { auto_ingest?: { success?: boolean; error?: string; batch_id?: string; status?: string; kb_progress?: { pct?: number }; business_progress?: { pct?: number } } }).auto_ingest
+    const ingest = (result as { auto_ingest?: { success?: boolean; error?: string; batch_id?: string; status?: string; kb_progress?: EltKnowledgeProgress; business_progress?: { pct?: number } } }).auto_ingest
     if (ingest?.batch_id) {
       kbProgress.value = ingest.kb_progress || { stage: 'queued', pct: 0, message: '排队写入知识库' }
       businessProgress.value = ingest.business_progress || { stage: 'queued', pct: 0, message: '排队写入业务域' }
@@ -1810,7 +1810,7 @@ async function downloadCandidate(index: number) {
         <div class="elt-ingest-progress__track" role="progressbar" :aria-valuenow="Number(kbProgress?.pct || 0)" aria-valuemin="0" aria-valuemax="100">
           <div class="elt-ingest-progress__fill elt-ingest-progress__fill--kb" :style="{ width: `${Number(kbProgress?.pct || 0)}%` }" />
         </div>
-        <small>{{ Number(kbProgress?.pct || 0) }}% · {{ kbProgress?.message || kbProgress?.stage || '…' }}<template v-if="kbProgress && ('document_written' in kbProgress || 'embedding_count' in kbProgress)"> · 文档{{ kbProgress.document_written ? '已写入' : '未写入' }} / 向量索引 {{ Number(kbProgress.embedding_count || 0) }}（{{ kbProgress.rag_enabled ? '语义检索开' : '语义检索关' }}）</template></small>
+        <small>{{ Number(kbProgress?.pct || 0) }}% · {{ kbProgress?.document_written && !kbProgress.index_status ? '历史向量回执未核验' : (kbProgress?.message || kbProgress?.stage || '…') }}<template v-if="kbProgress && ('document_written' in kbProgress || 'embedding_count' in kbProgress)"> · 文档{{ kbProgress.document_written ? '已写入' : '未写入' }} / 文档分块向量 {{ kbProgress.index_status && typeof kbProgress.embedding_count === 'number' ? kbProgress.embedding_count : '待核对' }}（{{ kbProgress.rag_enabled == null ? '语义检索待核对' : (kbProgress.rag_enabled ? '语义检索开' : '语义检索关') }}）</template></small>
       </div>
       <div class="elt-ingest-progress__row">
         <span>业务域</span>

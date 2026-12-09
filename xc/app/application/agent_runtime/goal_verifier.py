@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, cast
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from app.application.agent_runtime.conversation_attachments import live_goal_file_evidence
 from app.application.agent_runtime.goal_admission import (
     attribute_segment_review,
     merge_review_segments,
@@ -67,7 +68,6 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
     plan_navigation_entries,
     planned_tool_calls,
     review_schema,
-    runtime_file_evidence,
     valid_compensation_review,
     validate_goal_review,
     validate_runtime_goal,
@@ -258,23 +258,9 @@ def _verify_runtime_goal_batch(
             )
             return _finish_report(report)
         report["plan_delivery"] = plan_delivery.proof
-    file_evidence = runtime_file_evidence(contract, snapshot)
-    stale_files: set[str] = set()
-    if file_evidence is not None and (
-        recalled := {
-            key
-            for key, source in file_evidence.items()
-            if source["origin"] == "conversation_uploads"
-        }
-    ):
-        from app.application.agent_runtime.conversation_attachments import recalled_attachment_view
-
-        verified = recalled_attachment_view(binding.run, binding.context)
-        views = verified if isinstance(verified, list) else [verified] if verified else []
-        stale_files = recalled - {view["upload_id"] for view in views}
-        file_evidence = {
-            key: source for key, source in file_evidence.items() if key not in stale_files
-        }
+    file_evidence, stale_files = live_goal_file_evidence(
+        binding.run, binding.context, contract, snapshot
+    )
     previous = (
         binding.run.metadata.get("runtime_goal_verification") if source_batch is None else None
     )

@@ -295,6 +295,29 @@ def recalled_attachment_view(run: AgentRun, context: dict[str, Any]) -> Attachme
     return observed if observed == expected else None
 
 
+def live_goal_file_evidence(
+    run: AgentRun,
+    context: dict[str, Any],
+    contract: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]] | None, set[str]]:
+    """Apply the original live history fence to frozen goal file evidence."""
+    from app.domain.task_lifecycle.goal_file_evidence import runtime_file_evidence
+
+    evidence = runtime_file_evidence(contract, snapshot)
+    stale: set[str] = set()
+    if evidence is not None and (
+        recalled := {
+            key for key, source in evidence.items() if source["origin"] == EVIDENCE_SOURCE
+        }
+    ):
+        verified = recalled_attachment_view(run, context)
+        views = verified if isinstance(verified, list) else [verified] if verified else []
+        stale = recalled - {view["upload_id"] for view in views}
+        evidence = {key: source for key, source in evidence.items() if key not in stale}
+    return evidence, stale
+
+
 def require_current_upload_receipt(
     selected: Any, reference: ConversationUpload | None, context: dict[str, Any]
 ) -> None:

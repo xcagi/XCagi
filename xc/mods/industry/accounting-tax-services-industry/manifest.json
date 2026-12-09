@@ -1,7 +1,7 @@
 {
   "id": "accounting-tax-services-industry",
   "name": "财税与会计服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "账期服务委托、账期资料核对、服务结果交接。",
   "primary": false,
@@ -98,7 +98,13 @@
         "period": {
           "start": "start",
           "end": "end"
-        }
+        },
+        "unique_fields": [
+          "customer_ref",
+          "ledger_ref",
+          "start",
+          "end"
+        ]
       },
       {
         "id": "checklists",
@@ -130,7 +136,13 @@
             "label": "负责人代号",
             "type": "text"
           }
-        ]
+        ],
+        "unique_fields": [
+          "period",
+          "category",
+          "document_ref"
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "receipts",
@@ -162,7 +174,13 @@
             "label": "收件日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "period",
+          "service",
+          "result_ref"
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }

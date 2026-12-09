@@ -392,7 +392,11 @@ async def finalize_enterprise_login(
         )
 
         async def sync_delivery_receipts() -> None:
-            result["delivery_receipt"] = await report_desktop_login_delivery_receipt(market_token)
+            try:
+                result["delivery_receipt"] = await report_desktop_login_delivery_receipt(market_token)
+            except _DELIVERY_ERRORS:
+                logger.warning("Desktop installation receipt deferred until the next authenticated retry")
+                result["delivery_receipt"] = {"reported": False, "reason": "delivery_receipt_deferred"}
             try:
                 from app.application.mod_delivery_receipt_outbox import (
                     retry_delivery_receipts_for_session,

@@ -8,7 +8,7 @@ import pytest
 
 from app.application.elt import auto_ingest_service as ais
 from app.application.elt.auto_ingest_service import AutoIngestService
-from app.application.elt.knowledge_index_meta import _knowledge_index_meta
+from app.application.elt.knowledge_index_meta import _knowledge_index_meta, enrich_knowledge_progress
 
 
 def test_executed_zero_is_not_replaced_by_eligible_count():
@@ -173,23 +173,62 @@ def test_refresh_business_without_full_coverage_is_partial(monkeypatch):
     assert out["coverage"]["business_rows"]["error"] == 1
 
 
+def _knowledge_receipt(count, total=3):
+    return {
+        "action": "new",
+        "tenant_id": "1",
+        "match_ref": "new",
+        "after": {"document_id": "new", "version": 1},
+        "index_receipt": {
+            "document_id": "new",
+            "tenant_id": "1",
+            "version": 1,
+            "embedding_count": count,
+            "chunk_count": total,
+            "vector_backend_sync_status": "synced",
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("count", "status"),
+    [(0, "none"), (1, "partial"), (3, "complete"), (4, "unknown"), (None, "unknown")],
+)
+def test_knowledge_index_meta_uses_target_receipt(monkeypatch, count, status):
+    import app.infrastructure.rag as rag_mod
+
+    monkeypatch.setattr(rag_mod, "is_rag_enabled", lambda: True)
+    receipt, progress, meta = enrich_knowledge_progress(
+        _knowledge_receipt(count),
+        1,
+        lambda stage, pct, **kw: {"stage": stage, "pct": pct, **kw},
+    )
+    assert receipt["document_written"] and progress["document_written"]
+    assert meta["index_status"] == status
+    assert progress["embedding_count"] == (None if status == "unknown" else count)
+    assert "向量索引已建立" not in progress["message"]
+
+
+@pytest.mark.parametrize(
+    ("key", "value"), [("document_id", "old"), ("version", 2), ("tenant_id", "2")]
+)
+def test_knowledge_index_meta_rejects_mismatched_receipts(key, value):
+    receipt = _knowledge_receipt(3)
+    receipt["index_receipt"][key] = value
+    assert _knowledge_index_meta(receipt, 1)["embedding_count"] is None
+
+
 def test_knowledge_index_meta_separates_rag_from_documents(monkeypatch):
     import app.infrastructure.rag as rag_mod
 
     monkeypatch.setattr(rag_mod, "is_rag_enabled", lambda: False)
-
-    class FakeSvc:
-        def status(self, **kwargs):
-            return {"success": True, "index": {"embedding_count": 0}, "document_count": 3}
-
-    import app.application.dataset_rag_app_service as app_svc
-
-    monkeypatch.setattr(app_svc, "get_dataset_rag_app_service", lambda: FakeSvc())
-    meta = _knowledge_index_meta(1)
+    meta = _knowledge_index_meta(_knowledge_receipt(0), 1)
     assert meta["rag_enabled"] is False
     assert meta["embedding_count"] == 0
-    # embedding_count=0 must not be interpreted here as "no documents"
-    assert isinstance(meta, dict)
+    legacy = _knowledge_receipt(0)
+    legacy.pop("index_receipt")
+    legacy["embedding_count"] = 99
+    assert _knowledge_index_meta(legacy, 1)["embedding_count"] is None
 
 
 def test_business_import_covers_every_unit_and_merges_by_coordinate(monkeypatch):

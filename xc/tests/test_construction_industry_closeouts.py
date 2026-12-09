@@ -298,3 +298,50 @@ def test_building_delivery_receipts_verified_and_replaceable(workspace):
     records = reopened.get(base + "/delivery_receipts").json()["records"]
     assert {r["code"]: r["stage"] for r in records} == {"R1": -1, "R2": 1, "R3": 1, winner: 1}
     assert reopened.get(base + "/projects").json()["records"][0]["stage"] == 2
+
+
+def test_legal_service_deadline_and_delivery_correction(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, base, sections = workspace("法律")
+
+    def create(section, code, **data):
+        return client.post(f"{base}/{section}", json=new_record(sections[section], code, **data))
+
+    def transition(section, code, revision=1, action="advance"):
+        return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
+
+    for code in ("M1", "M2"):
+        assert create("matters", code).status_code == 201
+    assert transition("matters", "M1").status_code == 200
+    for section in ("deadlines", "deliveries"):
+        data = {"matter": "M1"}
+        original = create(section, "OLD", **data)
+        assert original.status_code == 201
+        assert create(section, "OLD", **data).json() == original.json()
+        assert create(section, "DUP", **data).status_code == 409
+        assert transition(section, "OLD", 2, "cancel").status_code == 409
+        cancelled = transition(section, "OLD", action="cancel")
+        assert cancelled.status_code == 200
+        assert cancelled.json()["stage"] == -1
+        assert transition(section, "OLD", action="cancel").json() == cancelled.json()
+        assert create(section, "OLD", **data).json() == cancelled.json()
+        assert transition("matters", "M1", 2).status_code == 409
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda code: create(section, code, **data), ("A", "B")))
+        assert sorted(response.status_code for response in responses) == [201, 409]
+        winner = next(r.json()["code"] for r in responses if r.status_code == 201)
+        assert create(section, "OTHER", matter="M2").status_code == 201
+        assert transition("matters", "M1", 2).status_code == 409
+        assert transition(section, winner).status_code == 200
+        assert transition(section, winner, 2, "cancel").status_code == 409
+    assert transition("matters", "M1", 2).status_code == 200
+    reopened, _, _ = workspace("法律")
+    for section in ("deadlines", "deliveries"):
+        records = reopened.get(f"{base}/{section}").json()["records"]
+        assert len(records) == 3
+        assert next(r for r in records if r["code"] == "OLD")["stage"] == -1
+        assert sorted(r["stage"] for r in records) == [-1, 0, 1]
+    assert next(
+        r for r in reopened.get(f"{base}/matters").json()["records"] if r["code"] == "M1"
+    )["stage"] == 2
