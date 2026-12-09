@@ -131,9 +131,9 @@ class DocumentLifecycle:
             chunks = [
                 chunk
                 for chunk in state.chunks
-                if (chunk.metadata or {}).get("document_id") == document.document_id
-                and (chunk.metadata or {}).get("tenant_id") == document.tenant_id
-                and (chunk.metadata or {}).get("document_version") == document.version
+                if (meta := chunk.metadata or {}).get("document_id") == document.document_id
+                and meta.get("tenant_id") == document.tenant_id
+                and meta.get("document_version") == document.version
             ]
             embedding_count = (
                 sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in chunks)
