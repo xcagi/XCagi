@@ -135,6 +135,61 @@ def test_recover_if_corrupt_returns_ok_for_healthy_db(tmp_path, monkeypatch):
     assert db_path.stat().st_mtime == mtime_before
 
 
+@pytest.mark.parametrize("with_backup", [False, True])
+def test_locked_live_database_is_not_replaced(tmp_path, monkeypatch, with_backup):
+    _reset_desktop_env(monkeypatch)
+    dirs = ensure_desktop_dirs(tmp_path)
+    db = dirs["data"] / "xcagi.db"
+    _create_test_db(db)
+    if with_backup:
+        assert backup_database(tmp_path, version="before-lock") is not None
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("INSERT INTO orders (customer) VALUES ('carol')")
+        conn.commit()
+    original = db.read_bytes()
+    connect = sqlite3.connect
+
+    def fast_connect(*args, **kwargs):
+        kwargs.setdefault("timeout", 0.05)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", fast_connect)
+    with closing(connect(db)) as locker:
+        locker.execute("BEGIN EXCLUSIVE")
+        try:
+            assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+            with pytest.raises(RuntimeError, match="database health check unavailable"):
+                configure_desktop_environment(tmp_path)
+        finally:
+            locker.rollback()
+
+    assert db.read_bytes() == original
+    assert not list(dirs["data"].glob("xcagi.db.corrupt-*"))
+    assert not (tmp_path / "config" / "database-recovery-required").exists()
+    with closing(connect(db)) as verified:
+        assert verified.execute("SELECT customer FROM orders ORDER BY id").fetchall() == [
+            ("alice",), ("bob",), ("carol",),
+        ]
+    assert recover_if_corrupt(tmp_path)["action"] == "ok"
+
+
+def test_unavailable_health_check_preserves_database(tmp_path, monkeypatch):
+    from app.desktop_runtime import migrate
+
+    _reset_desktop_env(monkeypatch)
+    db = ensure_desktop_dirs(tmp_path)["data"] / "xcagi.db"
+    _create_test_db(db)
+    original = db.read_bytes()
+
+    def unavailable(_path):
+        raise PermissionError("cannot read database")
+
+    monkeypatch.setattr(migrate, "_quick_check_ok", unavailable)
+    assert recover_if_corrupt(tmp_path)["action"] == "check_unavailable"
+    assert db.read_bytes() == original
+    assert not list(db.parent.glob("xcagi.db.corrupt-*"))
+
+
 def test_recover_if_corrupt_recovers_from_backup(tmp_path, monkeypatch):
     """库损坏时能从最近的备份恢复。"""
     _reset_desktop_env(monkeypatch)
