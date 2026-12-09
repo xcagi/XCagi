@@ -5,7 +5,7 @@
       <label for="corp-handoff-draft">要带给小X的需求</label>
       <textarea id="corp-handoff-draft" ref="input" v-model="draft" :maxlength="MAX_ADVISOR_DRAFT"
         rows="2" placeholder="例如，我们做电商，希望减少订单重复录入。" />
-      <p>小X可以根据您的行业、流程和预算推荐方案。确认后仅把这段可编辑的需求草稿填入小X的对话框，不会自动发送或提交工单。</p>
+      <p>我把你刚才说的情况整理在这里，你可以核对或补充，不用再从头讲一遍。确认后只填入小X的对话框，由你决定是否发送，不会自动提交工单。</p>
       <p v-if="draft.trim().length > MAX_ADVISOR_DRAFT" role="alert">完整需求已保留，请精简到 {{ MAX_ADVISOR_DRAFT }} 字以内再确认，不会自动截断。</p>
       <p v-else-if="storageError" role="alert">浏览器暂时无法保存需求。您可以复制上面的文字，再直接进入咨询。</p>
       <div class="corp-handoff-actions">
