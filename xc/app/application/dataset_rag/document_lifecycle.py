@@ -48,6 +48,7 @@ from app.application.dataset_rag.repository import (
 from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
 from app.infrastructure.document_parsing.file_scan import FileScanBlocked, admit_file
 from app.infrastructure.rag import RetrievedChunk
+from app.infrastructure.rag.dataset_vector_index import _embedding_from_metadata
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
 
@@ -127,11 +128,24 @@ class DocumentLifecycle:
         def document_output(
             document: DatasetDocument, state: _DatasetState, **extra: Any
         ) -> dict[str, Any]:
+            chunks = [
+                chunk
+                for chunk in state.chunks
+                if (chunk.metadata or {}).get("document_id") == document.document_id
+                and (chunk.metadata or {}).get("tenant_id") == document.tenant_id
+                and (chunk.metadata or {}).get("document_version") == document.version
+            ]
+            embedding_count = (
+                sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in chunks)
+                if len(chunks) == document.chunk_count
+                else None
+            )
             return {
                 "success": True,
                 "dataset_id": dataset_key,
                 "document": document.to_dict(),
                 "chunk_count": document.chunk_count,
+                "document_embedding_count": embedding_count,
                 "document_persisted": True,
                 "vector_backend_sync_status": state.index.get(
                     "vector_backend_sync_status", "unverified"

@@ -7,39 +7,57 @@ from typing import Any
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _knowledge_index_meta(tenant_id: int | str) -> dict[str, Any]:
-    """Document write ≠ vector index. Never treat embedding_count=0 as missing docs."""
-    rag_enabled = False
-    embedding_count = 0
+def _knowledge_index_meta(kb_receipt: dict[str, Any], tenant_id: int | str) -> dict[str, Any]:
+    """Only the target document's committed receipt can establish vector coverage."""
+    rag_enabled = None
     try:
         from app.infrastructure.rag import is_rag_enabled
 
         rag_enabled = bool(is_rag_enabled())
     except RECOVERABLE_ERRORS:
-        rag_enabled = False
-    try:
-        from app.application.dataset_rag_app_service import (
-            DATASET_READ_PERMISSION,
-            DatasetAccessContext,
-            get_dataset_rag_app_service,
-        )
-
-        status = get_dataset_rag_app_service().status(
-            dataset_id="office-docking",
-            tenant_id=str(tenant_id),
-            access_context=DatasetAccessContext(
-                actor_id="",
-                tenant_id=str(tenant_id),
-                permissions=frozenset({DATASET_READ_PERMISSION}),
-            ),
-            include_documents=False,
-        )
-        index = status.get("index") if isinstance(status, dict) else {}
-        if isinstance(index, dict):
-            embedding_count = int(index.get("embedding_count") or 0)
-    except RECOVERABLE_ERRORS:
-        embedding_count = 0
-    return {"rag_enabled": rag_enabled, "embedding_count": embedding_count}
+        pass
+    meta = {
+        "rag_enabled": rag_enabled,
+        "embedding_count": None,
+        "embedding_chunk_count": None,
+        "index_status": "unknown",
+        "vector_backend_sync_status": "unverified",
+    }
+    if kb_receipt.get("action") not in {"new", "update"}:
+        meta["index_status"] = "not_written"
+        return meta
+    after = kb_receipt.get("after")
+    index = kb_receipt.get("index_receipt")
+    if not isinstance(after, dict) or not isinstance(index, dict):
+        return meta
+    doc_id = after.get("document_id")
+    version = after.get("version")
+    if (
+        not isinstance(doc_id, str)
+        or not doc_id
+        or doc_id != kb_receipt.get("match_ref")
+        or doc_id != index.get("document_id")
+        or index.get("tenant_id") != str(tenant_id)
+        or str(kb_receipt.get("tenant_id")) != str(tenant_id)
+        or type(version) is not int
+        or version < 1
+        or type(index.get("version")) is not int
+        or index["version"] != version
+    ):
+        return meta
+    count, total = index.get("embedding_count"), index.get("chunk_count")
+    if type(count) is not int or type(total) is not int or not 0 <= count <= total:
+        return meta
+    sync = index.get("vector_backend_sync_status")
+    meta.update(
+        embedding_count=count,
+        embedding_chunk_count=total,
+        index_status="none" if count == 0 else "complete" if count == total else "partial",
+        vector_backend_sync_status=(
+            sync if sync in ("synced", "failed", "disabled") else "unverified"
+        ),
+    )
+    return meta
 
 
 def enrich_knowledge_progress(
@@ -48,22 +66,30 @@ def enrich_knowledge_progress(
     progress_factory,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Split document write from vector index in receipt + progress payload."""
-    rag_meta = _knowledge_index_meta(tenant_id)
+    rag_meta = _knowledge_index_meta(kb_receipt, tenant_id)
     kb_receipt = {
         **kb_receipt,
         "document_written": kb_receipt.get("action") in {"new", "update"},
-        "rag_enabled": rag_meta["rag_enabled"],
-        "embedding_count": rag_meta["embedding_count"],
+        **rag_meta,
     }
     if kb_receipt.get("action") == "skip":
         kb_message = str(kb_receipt.get("reason") or "知识库跳过写入")
     elif kb_receipt.get("document_written"):
-        if rag_meta["rag_enabled"] and rag_meta["embedding_count"] > 0:
-            kb_message = "文档已写入；向量索引已建立"
-        elif rag_meta["rag_enabled"]:
-            kb_message = "文档已写入；向量索引尚未建立（不等于文档未写入）"
-        else:
+        status = rag_meta["index_status"]
+        if rag_meta["rag_enabled"] is False:
             kb_message = "文档已写入；语义检索未启用（不等于文档未写入）"
+        elif status == "unknown":
+            kb_message = "文档已写入；本次文档向量状态待核对"
+        elif status == "none":
+            kb_message = "文档已写入；本次文档尚未保存向量"
+        elif status == "partial":
+            kb_message = "文档已写入；本次文档仅部分分块保存向量"
+        else:
+            kb_message = "文档已写入；本次文档分块向量已保存"
+        if rag_meta["vector_backend_sync_status"] == "failed":
+            kb_message += "；向量后端同步失败"
+        if rag_meta["rag_enabled"] is None:
+            kb_message += "；语义检索配置待核对"
     else:
         kb_message = str(kb_receipt.get("reason") or "知识库未写入文档")
     kb_done = progress_factory(
@@ -72,8 +98,7 @@ def enrich_knowledge_progress(
         message=kb_message,
     )
     kb_done["document_written"] = bool(kb_receipt.get("document_written"))
-    kb_done["rag_enabled"] = bool(rag_meta["rag_enabled"])
-    kb_done["embedding_count"] = int(rag_meta["embedding_count"])
+    kb_done.update(rag_meta)
     return kb_receipt, kb_done, rag_meta
 
 
