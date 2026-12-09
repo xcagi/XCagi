@@ -81,8 +81,8 @@ class ProfileChange:
             else list(getattr(user, "entitled_industries", None) or [])
         )
         from app.mod_sdk.industry_baseline import (
+            industry_choice_error,
             is_legacy_only_industry,
-            is_new_industry_choice_allowed,
         )
 
         explicit_tier = self.tier or str(getattr(user, "tier", "") or "").strip().lower()
@@ -97,15 +97,16 @@ class ProfileChange:
         elif "管理端" in [self.industry_id, *(self.entitled_industries or [])]:
             return _invalid("管理端是平台账号身份，不是企业行业")
 
-        if self.industry_id and not is_new_industry_choice_allowed(self.industry_id, user):
-            return _invalid("考勤是系统 Mod，不能新增为账号行业")
+        if self.industry_id and not fixed_industry:
+            if error := industry_choice_error(self.industry_id, user):
+                return _invalid(error)
         active_industry = self.industry_id or str(getattr(user, "industry_id", "") or "")
         if self.entitled_industries is not None:
             for industry_id in entitled:
                 if is_legacy_only_industry(industry_id) and industry_id != active_industry:
-                    return _invalid("考勤是系统 Mod，不能新增行业授权")
-                if not is_new_industry_choice_allowed(industry_id, user):
-                    return _invalid("系统 Mod 应通过模块授权")
+                    return _invalid("历史系统行业不能新增授权")
+                if not fixed_industry and (error := industry_choice_error(industry_id, user)):
+                    return _invalid(error)
         elif self.industry_id and not is_legacy_only_industry(self.industry_id):
             entitled = [iid for iid in entitled if not is_legacy_only_industry(iid)]
 

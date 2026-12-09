@@ -89,16 +89,12 @@ class AccountEntitlements:
             profile_data.get("industry_id") or user_data.get("industry_id") or fixed_industry or "通用"
         ).strip()
         entitled_industries = self._clean_strings(profile_data.get("entitled_industries"))
-        from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+        from app.mod_sdk.industry_baseline import industry_choice_error
 
-        if not all(
-            is_new_industry_choice_allowed(iid, None)
-            for iid in [industry_id, *entitled_industries]
-        ):
-            return JSONResponse(
-                {"success": False, "message": "考勤是系统 Mod，请先保存实际所属行业，再同步权益"},
-                status_code=422,
-            )
+        if not fixed_industry:
+            for iid in (industry_id, *entitled_industries):
+                if error := industry_choice_error(iid, None):
+                    return JSONResponse({"success": False, "message": error}, status_code=422)
         if (
             fixed_industry
             and (

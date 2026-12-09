@@ -142,6 +142,15 @@ class Registration:
         if len(password) < 6:
             return JSONResponse(error_envelope(WEAK_PASSWORD, "密码至少 6 个字符"), status_code=400)
         sku = self.product_sku() or "generic"
+        if sku == "enterprise" and industry_id:
+            from app.mod_sdk.industry_baseline import industry_choice_error
+
+            error = industry_choice_error(industry_id, None)
+            if error or industry_id == "管理端":
+                return JSONResponse(
+                    error_envelope(INVALID_INPUT, error or "管理端是平台账号身份"),
+                    status_code=422,
+                )
         auth_app_service = self.backend()
         if sku == "enterprise":
             reg_email = email

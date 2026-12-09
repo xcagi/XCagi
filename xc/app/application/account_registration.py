@@ -48,15 +48,15 @@ def apply_account_profile_on_register(
             user = db.query(User).filter(User.username == uname).first()
             if user is None:
                 return
-            if user.tier not in {"enterprise", "admin"}:
-                user.tier = t
-            # Registration must not restore a retired system-module industry.
-            from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+            final_tier = user.tier if user.tier in {"enterprise", "admin"} else t
+            if final_tier in {"personal", "admin"}:
+                iid = "管理端" if final_tier == "admin" else "通用"
+            elif iid:
+                from app.mod_sdk.industry_baseline import industry_choice_error
 
-            if user.tier in {"personal", "admin"}:
-                iid = "管理端" if user.tier == "admin" else "通用"
-            elif iid and (iid == "管理端" or not is_new_industry_choice_allowed(iid, None)):
-                iid = ""
+                if iid == "管理端" or industry_choice_error(iid, None):
+                    return
+            user.tier = final_tier
             if iid:
                 user.industry_id = iid
             if budget:

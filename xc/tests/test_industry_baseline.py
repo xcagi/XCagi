@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -442,3 +443,40 @@ def test_pms_is_optional_system_not_an_industry_or_seed():
     assert resolve_industry_or_mod_id(mod_id) == (None, None)
     for industry in baseline["onboarding_open_industry_ids"]:
         assert mod_id not in build_industry_baseline_plan(industry)["required_mod_ids"]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        "{",
+        "[]",
+        '{"industries": {}}',
+        '{"industries": {}, "system_mod_ids": []}',
+        '{"industries": {}, "system_mod_ids": "xcagi-pms"}',
+        '{"industries": {}, "system_mod_ids": ["xcagi-pms", 123]}',
+        '{"industries": {}, "system_mod_ids": ["xcagi-pms"], "legacy_only_industry_ids": 123}',
+    ],
+)
+def test_industry_write_classification_fails_closed_and_recovers(tmp_path, monkeypatch, invalid):
+    from app.mod_sdk import industry_baseline as baseline
+
+    valid = baseline.load_industry_baseline_document()
+    path = tmp_path / "industry_baseline.json"
+    monkeypatch.setattr(baseline, "resolve_fhd_config_dir", lambda: tmp_path)
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    assert baseline.load_industry_baseline_document() == valid
+    assert baseline.is_new_industry_choice_allowed("电商", None)
+    if invalid is None:
+        path.unlink()
+    else:
+        path.write_text(invalid, encoding="utf-8")
+    for user in (None, {"industry_id": "电商"}, SimpleNamespace(industry_id="考勤")):
+        for iid in [*valid["system_mod_ids"], "电商", "考勤"]:
+            assert not baseline.is_new_industry_choice_allowed(iid, user)
+    baseline.load_industry_baseline_document()
+    path.write_text(json.dumps(valid), encoding="utf-8")
+    assert baseline.load_industry_baseline_document() == valid
+    assert baseline.is_new_industry_choice_allowed("电商", None)
+    assert not baseline.is_new_industry_choice_allowed("xcagi-pms", None)
+    assert baseline.is_new_industry_choice_allowed("考勤", SimpleNamespace(industry_id="考勤"))

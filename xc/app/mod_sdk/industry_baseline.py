@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, cast
 
 from app.infrastructure import mods
@@ -20,13 +21,31 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 _installed_mod_ids = mods.installed_mod_ids
 
 
+def _read_industry_baseline(path: Path) -> dict[str, Any] | None:
+    doc = _load_json(path)
+    return doc if doc and isinstance(doc.get("industries"), dict) else None
+
+
 @lru_cache(maxsize=1)
+def _load_industry_baseline_cached(path: Path, stamp: tuple[int, ...]) -> dict[str, Any] | None:
+    return _read_industry_baseline(path)
+
+
 def load_industry_baseline_document() -> dict[str, Any]:
     cfg = resolve_fhd_config_dir()
     if cfg:
-        doc = _load_json(cfg / "industry_baseline.json")
-        if doc and isinstance(doc.get("industries"), dict):
-            return doc
+        path = cfg / "industry_baseline.json"
+        try:
+            stat = path.stat()
+        except OSError:
+            pass
+        else:
+            doc = _load_industry_baseline_cached(
+                path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+            )
+            if doc is not None:
+                return doc
+            _load_industry_baseline_cached.cache_clear()
     return {
         "schema_version": 1,
         "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
@@ -53,18 +72,45 @@ def _dedupe(seq: list[str]) -> list[str]:
     return out
 
 
+def _is_legacy_only_industry(iid: str, doc: dict[str, Any]) -> bool:
+    legacy_ids = doc.get("legacy_only_industry_ids")
+    if not isinstance(legacy_ids, list) or not legacy_ids:
+        legacy_ids = ["考勤"]
+    return iid in legacy_ids
+
+
 def is_legacy_only_industry(industry_id: str) -> bool:
     """Legacy industry bindings may be read, but are not new industry choices."""
-    doc = load_industry_baseline_document()
-    return str(industry_id or "").strip() in (doc.get("legacy_only_industry_ids") or ["考勤"])
+    return _is_legacy_only_industry(
+        str(industry_id or "").strip(), load_industry_baseline_document()
+    )
+
+
+def industry_choice_error(industry_id: str, user: Any) -> str:
+    """Validate new enterprise identity writes against the current source classification."""
+    iid = str(industry_id or "").strip()
+    tier = user.get("tier") if isinstance(user, dict) else getattr(user, "tier", None)
+    if iid and iid == {"personal": "通用", "admin": "管理端"}.get(tier):
+        return ""
+    cfg = resolve_fhd_config_dir()
+    doc = _read_industry_baseline(cfg / "industry_baseline.json") if cfg else None
+    if not doc:
+        return "行业分类配置不可用，请恢复后重试"
+    systems = doc.get("system_mod_ids")
+    legacy = doc.get("legacy_only_industry_ids")
+    if not systems or not doc.get("industries") or any(
+        not isinstance(group, list) or
+        any(not isinstance(item, str) or not item or item != item.strip() for item in group)
+        for group in (systems, legacy)
+    ):
+        return "行业分类配置不可用，请恢复后重试"
+    if iid in systems or (iid in legacy and _user_industry_id(user) != iid):
+        return "系统 Mod 不能作为企业行业，请选择企业实际所属行业"
+    return ""
 
 
 def is_new_industry_choice_allowed(industry_id: str, user: Any) -> bool:
-    """Do not allow a system Mod to become a new business identity."""
-    iid = str(industry_id or "").strip()
-    if iid in (load_industry_baseline_document().get("system_mod_ids") or ["attendance-industry"]):
-        return False
-    return not is_legacy_only_industry(iid) or _user_industry_id(user) == iid
+    return not industry_choice_error(industry_id, user)
 
 
 def _industry_row(industry_id: str) -> dict[str, Any]:
@@ -129,8 +175,6 @@ def _read_mod_manifest_json(mod_id: str) -> dict[str, Any]:
         if not mod_path:
             return {}
         import json
-        from pathlib import Path
-
         mf = Path(mod_path) / "manifest.json"
         if not mf.is_file():
             return {}

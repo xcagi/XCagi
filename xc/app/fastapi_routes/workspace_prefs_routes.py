@@ -412,10 +412,10 @@ def _patch_local_prefs(body: WorkspacePrefsPatch, request: Request):
     )
     selected_industry_id = str(partial.get("selected_industry_id") or "").strip()
     if selected_industry_id:
-        from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+        from app.mod_sdk.industry_baseline import industry_choice_error
 
-        if not is_new_industry_choice_allowed(selected_industry_id, user):
-            raise HTTPException(status_code=422, detail="考勤是系统模块，请选择企业实际所属行业")
+        if error := industry_choice_error(selected_industry_id, user):
+            raise HTTPException(status_code=422, detail=error)
     if body.expected_revision is None:
         prefs = patch_workspace_prefs(owner_id, partial)
     else:
