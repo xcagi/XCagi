@@ -57,7 +57,41 @@ describe('market catalog tab selection boundary', () => {
         expect(stored).not.toHaveProperty('tab')
       }
     }
-    expect(persistedCatalogKeys()).toHaveLength(4)
-    expect(fetchMarketCatalog).toHaveBeenCalledTimes(4)
+    expect(persistedCatalogKeys()).toHaveLength(5)
+    expect(fetchMarketCatalog).toHaveBeenCalledTimes(5)
+  })
+
+  it('loads public modules from the market instead of hiding them behind the local catalog', async () => {
+    const state = useModStoreState()
+    const catalog = useModStoreCatalog(state)
+    state.marketType.value = 'module'
+    vi.mocked(fetchMarketCatalog).mockResolvedValueOnce({
+      items: [{
+        pkg_id: 'xcagi-bi', name: 'BI', version: '1.0.0', artifact: 'mod',
+        material_category: 'mod_asset', product_type: 'module',
+      } as never],
+      total: 1,
+      collection: '',
+    })
+
+    await catalog.switchTab('industry_mod')
+
+    expect(fetchMarketCatalog).toHaveBeenCalledWith({
+      material_category: 'mod_asset', q: undefined, limit: 200,
+    })
+    expect(state.filteredMods.value).toHaveLength(1)
+    expect(state.filteredMods.value[0].pkg_id).toBe('xcagi-bi')
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('keeps installed modules on the local catalog', async () => {
+    const state = useModStoreState()
+    const catalog = useModStoreCatalog(state)
+    state.marketType.value = 'module'
+
+    await catalog.switchTab('installed')
+
+    expect(fetchMarketCatalog).not.toHaveBeenCalled()
+    expect(apiFetch).toHaveBeenCalledWith('/api/mod-store/catalog', { timeoutMs: 90_000 })
   })
 })

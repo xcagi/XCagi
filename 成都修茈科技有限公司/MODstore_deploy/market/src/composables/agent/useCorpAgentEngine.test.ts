@@ -35,6 +35,7 @@ describe('useCorpAgentEngine', () => {
   })
 
   afterEach(() => {
+    delete window.XcContactIntake
     vi.unstubAllGlobals()
   })
 
@@ -166,6 +167,34 @@ describe('useCorpAgentEngine', () => {
       .toEqual([customerQuestion, firstRevision, lastRevision])
     expect(useAgentStore().messages.at(-1)?.manifestRequirements).toContain('> 5. 预算降到5000元！')
     expect(useAgentStore().messages.at(-1)?.isError).not.toBe(true)
+  })
+
+  it('uses only the current hand-edited business answers and verifies the plan against the submitted snapshot', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    const facts = { industry: '食品仓储', budget: '', needMobile: false, email: 'private@example.com' }
+    window.XcContactIntake = { applyDraft: vi.fn(), getAdvisorManualFacts: () => facts } as unknown as NonNullable<Window['XcContactIntake']>
+    const manual = '【客户当前手填的业务问卷】\n行业：食品仓储\n预算：客户已清空，待确认\n需要手机端：否'
+    const question = '帮我设计方案'
+    const clauses = [...manual.split('\n'), question].map((text, index) => `> ${index + 1}. ${text}`).join('\n')
+    vi.mocked(api.agentCorpChat).mockImplementationOnce(async () => {
+      facts.industry = '仓储配送'
+      return { ...semanticResponse, manifest_requirements: header + clauses + boundary + action }
+    })
+    const engine = useCorpAgentEngine()
+    await engine.handleInput(question)
+    expect(vi.mocked(api.agentCorpChat).mock.calls[0][0].messages).toEqual([
+      { role: 'user', content: manual }, { role: 'user', content: question },
+    ])
+    expect(useAgentStore().messages[0].content).toBe(question)
+    expect(useAgentStore().messages.at(-1)?.manifestRequirements).toContain('行业：食品仓储')
+
+    vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '收到。' })
+    await engine.handleInput('再看看')
+    const userMessages = vi.mocked(api.agentCorpChat).mock.calls[1][0].messages.filter(m => m.role === 'user')
+    expect(userMessages.map(m => m.content)).toEqual([question, manual.replace('食品仓储', '仓储配送'), '再看看'])
+    await useCorpAgentEngine({ publicSupport: () => true }).handleInput('怎么下载')
+    const support = vi.mocked(api.agentCorpChat).mock.calls[2][0]
+    expect(support.messages.some(m => String(m.content).startsWith('【客户当前手填的业务问卷】'))).toBe(false)
   })
 
   it('accepts the same validated semantic envelope before the answer_source field is deployed', async () => {

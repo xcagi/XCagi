@@ -32,14 +32,6 @@
           </svg>
           <span>AI 市场</span>
         </a>
-        <a href="/market/customer-service" class="wb-sidebar-mode-btn">
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-            <path d="M3 8a5 5 0 0110 0v2a1 1 0 01-1 1H4a1 1 0 01-1-1V8z" />
-            <path d="M6 13h4" />
-            <path d="M8 11v2" />
-          </svg>
-          <span>AI 客服</span>
-        </a>
         <a href="/market/ai-test" class="wb-sidebar-mode-btn">
           <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
             <path d="M2 5l6-3 6 3v6l-6 3-6-3V5z" />

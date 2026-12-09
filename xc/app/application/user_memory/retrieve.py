@@ -6,6 +6,16 @@ import logging
 from datetime import datetime
 from typing import Any
 
+from app.application.ai_feature_isolation import (
+    allows_channel,
+    channel_of,
+    current_ai_feature_channel,
+)
+from app.application.user_memory.lexical import (
+    _lexical_score,
+    _search_tokens,
+    exact_identifier_hit,
+)
 from app.application.user_memory.relation_retrieval import relation_paths, select_effective_records
 from app.application.user_memory.write import MemoryFactsStore
 from app.domain.user_memory.policy import (
@@ -18,9 +28,13 @@ logger = logging.getLogger(__name__)
 CONTEXT_HEADER = "【相关记忆】"
 
 
-def score_memory(query: str, record: dict[str, Any], now: datetime | str | None = None) -> float:
-    from app.application.persy_memory_utils import _lexical_score, _search_tokens
+def _authority_channel(record: dict[str, Any]) -> str | None:
+    return (
+        channel_of(record) or channel_of(record.get("metadata")) or channel_of(record.get("value"))
+    )
 
+
+def score_memory(query: str, record: dict[str, Any], now: datetime | str | None = None) -> float:
     return _lexical_score(
         query, _search_tokens(query), str(record.get("text") or memory_statement(record))
     )
@@ -80,7 +94,11 @@ def build_memory_context(
 
 
 def filter_recalled_memories(
-    user_id: str, hits: list[dict[str, Any]], *, memory_service: Any = None
+    user_id: str,
+    hits: list[dict[str, Any]],
+    *,
+    memory_service: Any = None,
+    capture_eligible: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Indexes propose matches; only the current authority revision supplies facts.
 
@@ -101,6 +119,8 @@ def filter_recalled_memories(
         for record in eligible
         if not is_erp_bound_memory(record)
     }
+    if capture_eligible is not None:
+        capture_eligible.extend(current.values())
     accepted: list[dict[str, Any]] = []
     for hit in hits:
         if not isinstance(hit, dict):
@@ -114,6 +134,13 @@ def filter_recalled_memories(
         record = current.get(source_id)
         if record is None:
             continue
+        if metadata.get("retrieval_mode") == "lexical_exact":
+            if record.get("source_owner_id", user_id) != user_id:
+                continue
+            channel = current_ai_feature_channel()
+            sources = (record, record.get("metadata"), record.get("value"))
+            if not all(allows_channel(source, channel) for source in sources):
+                continue
         try:
             revision = int(metadata.get("source_revision") or 0)
         except (TypeError, ValueError):
@@ -158,12 +185,26 @@ def filter_recalled_memories(
     return accepted
 
 
+def _lexical_hit(user_id: str, record: dict[str, Any], text: str, score: float) -> dict[str, Any]:
+    return {
+        "content": text,
+        "memory": text,
+        "score": score,
+        "chunk_id": str(record["memory_id"]),
+        "updated_at": str(record.get("updated_at") or ""),
+        "metadata": {
+            "source": "memory_v2",
+            "source_memory_id": record["memory_id"],
+            "source_revision": int(record.get("revision") or 1),
+            "source_owner_id": user_id,
+        },
+    }
+
+
 def _direct_authoritative_hits(
     user_id: str, query: str, authority: Any
 ) -> list[dict[str, Any]]:
     """Single lexical candidate implementation for compatibility and RAG recovery."""
-    from app.application.persy_memory_utils import _lexical_score, _search_tokens
-
     if not is_scoped_memory_owner(user_id):
         return []
     tokens = _search_tokens(query)
@@ -176,21 +217,7 @@ def _direct_authoritative_hits(
         score = _lexical_score(query, tokens, text)
         if score <= 0:
             continue
-        hits.append(
-            {
-                "content": text,
-                "memory": text,
-                "score": score,
-                "chunk_id": str(record["memory_id"]),
-                "updated_at": str(record.get("updated_at") or ""),
-                "metadata": {
-                    "source": "memory_v2",
-                    "source_memory_id": record["memory_id"],
-                    "source_revision": int(record.get("revision") or 1),
-                    "source_owner_id": user_id,
-                },
-            }
-        )
+        hits.append(_lexical_hit(user_id, record, text, score))
     return sorted(hits, key=lambda hit: hit["score"], reverse=True)
 
 
@@ -220,7 +247,6 @@ def recall_scoped_memories(
     The caller must resolve the authorized owner before invoking this function.
     The authority fallback is also used when the projection cannot initialize.
     """
-    from app.application.ai_feature_isolation import allows_channel, current_ai_feature_channel
     from app.application.user_memory_vector_app_service import get_user_memory_rag_app_service
     from app.utils.deployment import env_float
     from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -249,20 +275,33 @@ def relation_recall_hits(
     user_id: str, query: str, *, memory_service: Any = None
 ) -> list[dict[str, Any]]:
     """Use the same bounded relation traversal in the Agent's original recall path."""
+    return _authority_supplements(user_id, query, memory_service=memory_service)
+
+
+def _authority_supplements(
+    user_id: str,
+    query: str,
+    *,
+    memory_service: Any = None,
+    identifiers: set[str] | None = None,
+    lexical_budget: int = 0,
+    excluded: set[str] | None = None,
+    eligible_snapshot: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     if not is_scoped_memory_owner(user_id):
         return []
     if memory_service is None:
         from app.domain.shared_services.user_memory_service import get_user_memory_service
 
         memory_service = get_user_memory_service()
-    raw = memory_service.list_memories(user_id, status="active")
-    if not isinstance(raw, list):
-        return []
-    eligible, _, _ = select_effective_records(raw)
+    if eligible_snapshot is None:
+        raw = memory_service.list_memories(user_id, status="active")
+        if not isinstance(raw, list):
+            return []
+        eligible, _, _ = select_effective_records(raw)
+        eligible_snapshot = [row for row in eligible if not is_erp_bound_memory(row)]
     rows = [
-        {**row, "scope": "owner", "statement": memory_statement(row)}
-        for row in eligible
-        if not is_erp_bound_memory(row)
+        {**row, "scope": "owner", "statement": memory_statement(row)} for row in eligible_snapshot
     ]
     paths, _ = relation_paths(query, rows, max_hops=2)
     hits = []
@@ -287,7 +326,79 @@ def relation_recall_hits(
                 },
             }
         )
+    if identifiers:
+        # Use the relation traversal's existing authorized snapshot. Limit the
+        # extra lexical work before scoring; never perform a second candidate scan.
+        for row in rows[:lexical_budget]:
+            if excluded and row.get("memory_id") in excluded:
+                continue
+            text = row["statement"]
+            score = exact_identifier_hit(identifiers, text)
+            if not score:
+                continue
+            hit = _lexical_hit(user_id, row, text, score)
+            hit["metadata"].update(
+                retrieval_mode="lexical_exact", ai_feature_channel=_authority_channel(row)
+            )
+            hits.append(hit)
     return filter_recalled_memories(user_id, hits, memory_service=memory_service)
+
+
+def fill_governed_hits(
+    user_id: str,
+    query: str,
+    hits: list[dict[str, Any]],
+    *,
+    limit: int,
+    min_score: float,
+    lexical_budget: int,
+    channel: str | None,
+    excluded: set[str],
+    identifiers: set[str],
+    eligible_snapshot: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    if identifiers and len(hits) < limit and is_scoped_memory_owner(user_id):
+        supplements = _authority_supplements(
+            user_id,
+            query,
+            identifiers=identifiers,
+            lexical_budget=lexical_budget,
+            excluded=excluded,
+            eligible_snapshot=eligible_snapshot,
+        )
+    else:
+        supplements = relation_recall_hits(user_id, query)
+    relations, exact = [], []
+    for hit in supplements:
+        metadata = hit["metadata"]
+        if not allows_channel(metadata, channel):
+            continue
+        if metadata.get("retrieval_mode") == "lexical_exact":
+            if hit["score"] >= min_score:
+                exact.append(hit)
+        else:
+            relations.append(hit)
+    result = merge_relation_hits(hits, relations, limit=limit, min_score=min_score)
+    if not exact or len(result) >= limit:
+        return result
+
+    def source_revision(hit: dict[str, Any]) -> tuple[str, str, int]:
+        metadata = hit["metadata"]
+        return (
+            metadata["source_owner_id"],
+            metadata["source_memory_id"],
+            metadata["source_revision"],
+        )
+
+    seen = {source_revision(hit) for hit in result}
+    for hit in exact:
+        if len(result) >= limit:
+            break
+        identity = source_revision(hit)
+        if identity not in seen:
+            result.append(hit)
+            seen.add(identity)
+    return result
 
 
 def merge_relation_hits(

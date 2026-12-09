@@ -34,9 +34,37 @@ describe('public website conversation continuity', () => {
     const restored = open('reception')
     expect(restored.messages).toEqual([msg(1, 'user', '我做门店，想整理库存'), msg(2, 'assistant', '先整理商品清单')])
     expect(suggestCorpAdvisorDraft(restored.messages)).toBe('我做门店，想整理库存')
+    expect(suggestCorpAdvisorDraft([
+      msg(10, 'user', '我们是十几人的贸易公司，手工做出货单和考勤'),
+      msg(11, 'assistant', '先整理流程'),
+      msg(12, 'user', '库存也需要核对'),
+      msg(13, 'assistant', '继续说'),
+      msg(14, 'user', '我们用 Excel'),
+      msg(15, 'assistant', '了解'),
+      msg(16, 'user', '希望月底少加班'),
+    ])).toBe('我们是十几人的贸易公司，手工做出货单和考勤\n库存也需要核对\n我们用 Excel\n希望月底少加班')
     restored.clearMessages()
     expect(open('reception').messages).toEqual([])
     expect(sessionStorage.getItem(RECEPTION_SESSION_KEY)).toBeNull()
+  })
+
+  it('restores the questionnaire with its conversation and rejects delayed writes after account replacement', () => {
+    const advisor = open('advisor')
+    const original = window.XcAdvisorIntakeSession!
+    const intake = { fields: { industry: { value: '食品制造', source: 'manual' } } }
+    original.write(intake)
+    advisor.addMessage(msg(1, 'user', '帮我整理需求'))
+    open('reception').clearMessages()
+    open('advisor')
+    expect(window.XcAdvisorIntakeSession!.read()).toEqual(intake)
+    stop?.()
+    setAuthTokens({ access_token: 'account-b' })
+    open('advisor')
+    original.write(intake)
+    expect(window.XcAdvisorIntakeSession!.read()).toBeUndefined()
+    window.XcAdvisorIntakeSession!.write(intake)
+    open('advisor').clearMessages()
+    expect(window.XcAdvisorIntakeSession!.read()).toBeUndefined()
   })
 
   it('drops legacy assistant drafts and preserves complete long replies', () => {

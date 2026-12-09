@@ -390,6 +390,25 @@ PY
   deploy_emit pip ok "scope=vendored_langgraph"
 }
 
+install_service_requirements() {
+  local service_python="${FHD_SERVICE_PYTHON:-/usr/bin/python3}"
+  local requirements="$DEPLOY_ROOT/requirements.txt"
+  if [[ ! -x "$service_python" || ! -f "$requirements" ]]; then
+    log "ERROR: service interpreter or release requirements missing"
+    return 1
+  fi
+  deploy_emit pip started "scope=service_requirements"
+  if ! "$service_python" -m pip install --quiet --no-cache-dir -r "$requirements"; then
+    deploy_emit pip failed "scope=service_requirements"
+    return 1
+  fi
+  deploy_emit pip ok "scope=service_requirements"
+}
+
+if [[ "${FHD_SKIP_PIP:-0}" != "1" ]]; then
+  install_service_requirements
+fi
+
 if [[ "${FHD_SKIP_LANGGRAPH_BOOTSTRAP:-0}" != "1" ]]; then
   bootstrap_vendored_langgraph
 fi

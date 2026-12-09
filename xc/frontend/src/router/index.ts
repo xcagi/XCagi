@@ -36,6 +36,7 @@ import { BUSINESS_ROUTES } from './routes/business'
 import { SHELL_ROUTES } from './routes/shell'
 import { refreshDesktopSessionInBackground } from '@/utils/desktopSessionRestore'
 import { clearRouteChunkError, isChunkLoadError, markRouteChunkError } from '@/utils/routeLoadState'
+import { tryRecoverAdminRouteChunk } from '@/utils/adminRouteChunkRecovery'
 const DEFAULT_DUTY_ROSTER_GRAPH_VIEW = 'department'
 function normalizeDutyRosterGraphView(raw: unknown): string {
   const token = String(Array.isArray(raw) ? raw[0] : raw || '')
@@ -66,7 +67,9 @@ const router = createRouter({
   history: createWebHistory(getAppBase()),
   routes,
 })
+let latestRouteAttempt: { target: unknown; sidebarGeneration: number } | null = null
 router.beforeEach(async (to, _from, finish) => {
+  latestRouteAttempt = { target: to, sidebarGeneration: getSidebarNavigationGeneration() }
   // Route matching may have started with a previous account's Mod record.
   // Retire it before permission decisions; never follow a removed route.
   retireStaleRuntimeRoutes(router)
@@ -508,13 +511,30 @@ router.afterEach((to, _from, failure) => {
   if (nextTitle) document.title = nextTitle
 })
 
-// 管理端：懒加载页面文件失败时（断网 / 刚发版旧分包已下线）给出可见提示和刷新入口，
-// 不再停在原页面无反馈。只影响展示，不改守卫与权限。
+// 管理端生产构建：仅确认服务器入口哈希已换版时，自动恢复原目标地址一次。
+// 保留网络故障、同版缺包、重复失败的原有兜底；不改守卫与权限。
 router.onError((error, to) => {
-  if (isChunkLoadError(error)) markRouteChunkError(to?.fullPath)
+  if (!isChunkLoadError(error)) return
+  if (!import.meta.env.PROD || !isAdminConsoleSpa() || !to) {
+    markRouteChunkError(to?.fullPath)
+    return
+  }
+  const attempt = latestRouteAttempt
+  if (attempt && attempt.target !== to) return
+  if (!attempt) {
+    markRouteChunkError(to.fullPath)
+    return
+  }
+  const stillCurrent = () => latestRouteAttempt === attempt &&
+    attempt.sidebarGeneration === getSidebarNavigationGeneration()
+  const href = router.resolve(to.fullPath).href
+  void tryRecoverAdminRouteChunk(href, stillCurrent).then(recovered => {
+    if (!recovered && stillCurrent()) markRouteChunkError(to.fullPath)
+  })
 })
-// 加载失败只走 onError、不会触发 afterEach；之后任何一次导航（含点当前页）都收起提示
-router.afterEach(() => {
+// 加载失败只走 onError；后续导航使旧探测失效并收起提示。
+router.afterEach((to, _from, failure) => {
+  if (!failure || latestRouteAttempt?.target === to) latestRouteAttempt = null
   clearRouteChunkError()
 })
 
