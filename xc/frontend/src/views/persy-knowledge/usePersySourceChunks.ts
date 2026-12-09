@@ -1,4 +1,6 @@
-import { ref, type Ref } from 'vue'
+import { ref, watch, type Ref } from 'vue'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { knowledgeBaseApi, type KnowledgeBaseChunk, type KnowledgeBaseDocument } from '@/api/knowledgeBase'
 import { errorText } from '@/composables/persyKnowledgeFormatters'
 
@@ -33,6 +35,8 @@ export function usePersySourceChunks(options: { activeDatasetId: Ref<string> }) 
     loadingMore.value = false
     error.value = ''
   }
+
+  watch([() => options.activeDatasetId.value, getAuthSessionEpoch, productReadAccountEpoch], reset, { flush: 'sync' })
 
   async function open(doc: KnowledgeBaseDocument, sourceDataset = options.activeDatasetId.value): Promise<void> {
     const id = String(doc.document_id || '')

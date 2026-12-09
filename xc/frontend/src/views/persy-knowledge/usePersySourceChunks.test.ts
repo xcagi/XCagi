@@ -1,3 +1,5 @@
+import { ref } from 'vue'
+import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePersySourceChunks } from './usePersySourceChunks'
 import { knowledgeBaseApi } from '@/api/knowledgeBase'
@@ -76,6 +78,21 @@ describe('usePersySourceChunks', () => {
     await state.open({ document_id: 'shared-id' }, 'source-dataset')
     await state.loadMore()
     expect(documentChunks.mock.calls.map(call => call[0])).toEqual(['source-dataset', 'source-dataset'])
+    expect(state.canManage.value).toBe(false)
+  })
+
+  it.each(['space', 'session'])('drops a late source preview after a %s change', async kind => {
+    const dataset = ref('a')
+    const state = usePersySourceChunks({ activeDatasetId: dataset })
+    let finish!: (result: Awaited<ReturnType<typeof knowledgeBaseApi.documentChunks>>) => void
+    documentChunks.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = state.open({ document_id: 'original' }, 'external-source')
+    if (kind === 'space') { dataset.value = 'b'; dataset.value = 'a' }
+    else invalidateEnterpriseSessionCache()
+    finish({ success: true, total: 1, can_manage_chunks: true, chunks: [{ text: 'old space' }] })
+    await pending
+    expect(state.documentId.value).toBe('')
+    expect(state.chunks.value).toEqual([])
     expect(state.canManage.value).toBe(false)
   })
 

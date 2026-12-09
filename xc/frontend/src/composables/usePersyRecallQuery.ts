@@ -1,4 +1,6 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from 'vue'
+import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { PERSY_KNOWLEDGE_DATASET_ID, knowledgeBaseApi, type KnowledgeBaseChunk, type KnowledgeBaseCitation, type KnowledgeBaseQueryResponse } from '@/api/knowledgeBase'
 import type { PersyGraphRecall } from '@/components/persy/PersyKnowledgeGraph.vue'
 import { errorText, isMemoryChunk, normalizeAnswer } from '@/composables/persyKnowledgeFormatters'
@@ -52,6 +54,9 @@ export function usePersyRecallQuery(options: {
   const noAnswer = ref(false)
   const feedbackRating = ref<'up' | 'down' | ''>('')
   const feedbackMessage = ref('')
+  let activeRequest: AbortController | undefined
+  let committed: { datasetId: string; current: () => boolean } | undefined
+  let sendingFeedback = false
 
   const recallState = computed<PersyGraphRecall | null>(() =>
     lastQuery.value
@@ -63,6 +68,11 @@ export function usePersyRecallQuery(options: {
   )
 
   function resetRecall(): void {
+    activeRequest?.abort()
+    activeRequest = undefined
+    committed = undefined
+    sendingFeedback = false
+    querying.value = false
     answerText.value = ''
     answerSegments.value = []
     lastQuery.value = ''
@@ -76,6 +86,13 @@ export function usePersyRecallQuery(options: {
     feedbackMessage.value = ''
   }
 
+  watch([
+    activeDatasetId, getAuthSessionEpoch, productReadAccountEpoch,
+    adminOmniscient, omniscientQueryEnabled, crossDataset,
+    () => crossDataset.value ? JSON.stringify(options.crossDatasetIds?.value || []) : '',
+  ], resetRecall, { flush: 'sync' })
+  if (getCurrentScope()) onScopeDispose(resetRecall)
+
   async function queryKnowledge(): Promise<void> {
     if (querying.value) return
     const query = queryText.value.trim()
@@ -84,6 +101,11 @@ export function usePersyRecallQuery(options: {
       queryError.value = '请输入问题'
       return
     }
+    const datasetId = activeDatasetId.value
+    const request = activeRequest = new AbortController()
+    const sameSession = captureAuthSession()
+    const current = () => activeRequest === request && !request.signal.aborted &&
+      datasetId === activeDatasetId.value && sameSession()
     querying.value = true
     try {
       const boundedTopK = Math.max(1, Math.min(Number(topK.value) || 6, 20))
@@ -92,7 +114,7 @@ export function usePersyRecallQuery(options: {
       let knowledgeFailure: unknown = null
       let memoryFailure: unknown = null
       const payload = {
-        datasetId: activeDatasetId.value,
+        datasetId,
         query,
         topK: boundedTopK,
         rerank: rerank.value,
@@ -118,25 +140,28 @@ export function usePersyRecallQuery(options: {
           try {
             await knowledgeBaseApi.queryStream(payload, {
               onMeta: (data) => {
+                if (!current()) return
                 meta = data
                 if (data.success === true && Array.isArray(data.chunks)) {
                   resultChunks.value = data.chunks as KnowledgeBaseChunk[]
                 }
               },
               onDelta: (text) => {
+                if (!current()) return
                 streamed += text
                 if (meta.success === true) answerText.value = streamed
               },
               onDone: (data) => {
-                done = data
+                if (current()) done = data
               },
-            })
+            }, request.signal)
+            if (!current()) return
             const success = meta.success === true && done.success !== false
             knowledge = {
               ...(meta as unknown as KnowledgeBaseQueryResponse),
               ...(done as unknown as KnowledgeBaseQueryResponse),
               success,
-              dataset_id: activeDatasetId.value,
+              dataset_id: datasetId,
               chunks: Array.isArray(meta.chunks)
                 ? (meta.chunks as KnowledgeBaseChunk[])
                 : [],
@@ -148,6 +173,7 @@ export function usePersyRecallQuery(options: {
               } : {}),
             }
           } catch (error) {
+            if (!current()) return
             resultChunks.value = []
             answerText.value = ''
             if (meta.success === false) throw error
@@ -159,10 +185,11 @@ export function usePersyRecallQuery(options: {
       } catch (error) {
         knowledgeFailure = error
       }
-      if (activeDatasetId.value === PERSY_KNOWLEDGE_DATASET_ID && knowledge?.persy_memory === undefined) {
+      if (!current()) return
+      if (datasetId === PERSY_KNOWLEDGE_DATASET_ID && knowledge?.persy_memory === undefined) {
         try {
           memory = await knowledgeBaseApi.queryMemories({
-            datasetId: activeDatasetId.value,
+            datasetId,
             query,
             topK: boundedTopK,
             reinforce: true,
@@ -171,6 +198,7 @@ export function usePersyRecallQuery(options: {
           memoryFailure = error
         }
       }
+      if (!current()) return
       const knowledgeChunks = knowledge?.success && Array.isArray(knowledge.chunks) ? knowledge.chunks : []
       const memoryChunks = memory?.success && Array.isArray(memory.chunks) ? memory.chunks : []
       if ((!knowledge?.success || memoryFailure || (memory && !memory.success)) &&
@@ -206,26 +234,30 @@ export function usePersyRecallQuery(options: {
       queryMessage.value = !successfulKnowledge
         ? '知识库检索失败，以下仅为长期记忆召回结果。'
         : resultChunks.value.length ? '' : '未检索到相关知识'
+      committed = { datasetId, current }
       onRecallCommitted()
-      if (recalledMemoryCount) {
+      if (current() && recalledMemoryCount) {
         await Promise.allSettled([refreshMemories(), refreshGraph()])
       }
     } catch (error) {
+      if (!current()) return
       answerText.value = ''
       resultChunks.value = []
       answerSegments.value = []
       queryError.value = `知识检索失败：${errorText(error)}。请再次发送当前问题重试。`
     } finally {
-      querying.value = false
+      if (current()) querying.value = false
     }
   }
 
   async function submitAnswerFeedback(rating: 'up' | 'down'): Promise<void> {
-    if (feedbackRating.value || !lastQuery.value || !answerText.value) return
+    const origin = committed
+    if (!origin?.current() || sendingFeedback || feedbackRating.value || !lastQuery.value || !answerText.value) return
+    sendingFeedback = true
     feedbackMessage.value = ''
     try {
       const result = await knowledgeBaseApi.submitFeedback({
-        datasetId: activeDatasetId.value,
+        datasetId: origin.datasetId,
         rating,
         query: lastQuery.value,
         answer: answerText.value,
@@ -235,6 +267,7 @@ export function usePersyRecallQuery(options: {
           score: chunk.score,
         })),
       })
+      if (!origin.current()) return
       if (result.success) {
         feedbackRating.value = rating
         feedbackMessage.value = '感谢反馈'
@@ -242,7 +275,9 @@ export function usePersyRecallQuery(options: {
         feedbackMessage.value = result.message || '反馈未保存，请稍后重试'
       }
     } catch {
-      feedbackMessage.value = '反馈未保存，请稍后重试'
+      if (origin.current()) feedbackMessage.value = '反馈未保存，请稍后重试'
+    } finally {
+      if (origin.current()) sendingFeedback = false
     }
   }
 

@@ -4,6 +4,7 @@ import type { KnowledgeGraphNode, PersyMemoryRecord } from '@/api/knowledgeBase'
 import { usePersyKnowledgeData } from './usePersyKnowledgeData'
 import { usePersyMemoryGovernance } from './usePersyMemoryGovernance'
 import { usePersyRecallQuery } from './usePersyRecallQuery'
+import { updateProductReadAccountScope } from '@/utils/productReadAccountScope'
 
 const mocks = vi.hoisted(() => ({
   confirmMemory: vi.fn(),
@@ -192,6 +193,7 @@ describe('Persy knowledge composables', () => {
         mmrLambda: 0.5,
       }),
       expect.any(Object),
+      expect.any(AbortSignal),
     )
     expect(recall.answerText.value).toBe('退款流程')
     expect(recall.grounding.value).toBe(0.8)
@@ -225,18 +227,162 @@ describe('Persy knowledge composables', () => {
   })
 
   function receiptRecall(dataset = 'office-docking') {
+    const activeDatasetId = ref(dataset)
+    const refreshMemories = vi.fn().mockResolvedValue(undefined)
+    const refreshGraph = vi.fn().mockResolvedValue(undefined)
     const onRecallCommitted = vi.fn()
     const recall = usePersyRecallQuery({
-      activeDatasetId: ref(dataset),
+      activeDatasetId,
       adminOmniscient: computed(() => false),
       omniscientQueryEnabled: ref(false),
-      refreshMemories: vi.fn().mockResolvedValue(undefined),
-      refreshGraph: vi.fn().mockResolvedValue(undefined),
+      refreshMemories,
+      refreshGraph,
       onRecallCommitted,
     })
     recall.queryText.value = '退款流程'
-    return { recall, onRecallCommitted }
+    return { recall, activeDatasetId, onRecallCommitted, refreshGraph, refreshMemories }
   }
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason: Error) => void
+    const promise = new Promise<T>((accept, fail) => {
+      resolve = accept
+      reject = fail
+    })
+    return { promise, resolve, reject }
+  }
+
+  function queryResult(label: string) {
+    return { success: true, answer: label, chunks: [{ source: label + '.md', text: label }] }
+  }
+
+  it('discards all old SSE events and keeps the new query busy after A → B → A', async () => {
+    const first = deferred<void>()
+    const latest = deferred<void>()
+    mocks.queryStream.mockReturnValueOnce(first.promise).mockReturnValueOnce(latest.promise)
+    const { recall, activeDatasetId, onRecallCommitted } = receiptRecall('A')
+    const oldRequest = recall.queryKnowledge()
+    const [, oldEvents, oldSignal] = mocks.queryStream.mock.calls[0]
+    oldEvents.onMeta(queryResult('旧说明'))
+    oldEvents.onDelta('旧答案')
+    expect(recall.answerText.value).toBe('旧答案')
+
+    activeDatasetId.value = 'B'
+    activeDatasetId.value = 'A'
+    recall.queryText.value = '新问题'
+    const newRequest = recall.queryKnowledge()
+    expect(mocks.queryStream).toHaveBeenCalledTimes(2)
+    expect(oldSignal.aborted).toBe(true)
+    const [, newEvents, newSignal] = mocks.queryStream.mock.calls[1]
+    newEvents.onMeta(queryResult('新说明'))
+    newEvents.onDelta('新答案')
+    oldEvents.onMeta(queryResult('迟到说明'))
+    oldEvents.onDelta('迟到答案')
+    oldEvents.onDone(queryResult('迟到答案'))
+    first.resolve()
+    await oldRequest
+
+    expect(recall.answerText.value).toBe('新答案')
+    expect(recall.resultChunks.value).toEqual(queryResult('新说明').chunks)
+    expect(recall.queryError.value).toBe('')
+    expect(recall.querying.value).toBe(true)
+    expect(newSignal.aborted).toBe(false)
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+    newEvents.onDone(queryResult('最终新答案'))
+    latest.resolve()
+    await newRequest
+    expect(recall.lastQuery.value).toBe('新问题')
+    expect(recall.answerText.value).toBe('最终新答案')
+    expect(recall.querying.value).toBe(false)
+    expect(onRecallCommitted).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not start a fallback after a retired SSE stream fails', async () => {
+    const stream = deferred<void>()
+    mocks.queryStream.mockReturnValueOnce(stream.promise)
+    const { recall, activeDatasetId, onRecallCommitted } = receiptRecall('A')
+    const request = recall.queryKnowledge()
+    activeDatasetId.value = 'persy-knowledge'
+    stream.reject(new Error('connection closed for A'))
+    await request
+    expect(mocks.query).not.toHaveBeenCalled()
+    expect(mocks.queryMemories).not.toHaveBeenCalled()
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+    expect(recall.queryError.value).toBe('')
+    expect(recall.recallState.value).toBeNull()
+  })
+
+  it.each(['non-stream', 'active fallback'])('ignores a late %s response after switching to Persy', async mode => {
+    const response = deferred<ReturnType<typeof queryResult>>()
+    mocks.query.mockReturnValueOnce(response.promise)
+    if (mode === 'active fallback') mocks.queryStream.mockRejectedValueOnce(new Error('502'))
+    const { recall, activeDatasetId, onRecallCommitted } = receiptRecall('A')
+    recall.streaming.value = mode === 'active fallback'
+    const request = recall.queryKnowledge()
+    await vi.waitFor(() => expect(mocks.query).toHaveBeenCalledTimes(1))
+    expect(mocks.query.mock.calls[0][0].datasetId).toBe('A')
+    activeDatasetId.value = 'persy-knowledge'
+    response.resolve(queryResult('仅属于 A'))
+    await request
+    await recall.submitAnswerFeedback('up')
+
+    expect(recall.answerText.value).toBe('')
+    expect(recall.resultChunks.value).toEqual([])
+    expect(recall.recallState.value).toBeNull()
+    expect(mocks.queryMemories).not.toHaveBeenCalled()
+    expect(mocks.submitFeedback).not.toHaveBeenCalled()
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+  })
+
+  it('retires an in-flight Persy memory read on account switch without refreshing either graph', async () => {
+    const memories = deferred<{ success: boolean; chunks: { source: string; text: string }[] }>()
+    mocks.query.mockResolvedValueOnce(queryResult('原账号答案'))
+    mocks.queryMemories.mockReturnValueOnce(memories.promise)
+    const { recall, onRecallCommitted, refreshGraph, refreshMemories } = receiptRecall('persy-knowledge')
+    recall.streaming.value = false
+    const request = recall.queryKnowledge()
+    await vi.waitFor(() => expect(mocks.queryMemories).toHaveBeenCalledTimes(1))
+    updateProductReadAccountScope({ tenantId: 850, localUserId: 2 })
+    memories.resolve({ success: true, chunks: [{ source: 'memory', text: '原账号事实' }] })
+    await request
+
+    expect(recall.recallState.value).toBeNull()
+    expect(recall.resultChunks.value).toEqual([])
+    expect(recall.answerText.value).toBe('')
+    expect(refreshGraph).not.toHaveBeenCalled()
+    expect(refreshMemories).not.toHaveBeenCalled()
+    expect(onRecallCommitted).not.toHaveBeenCalled()
+  })
+
+  it.each(['dataset', 'account'])('keeps late feedback from changing the latest answer after a %s switch', async scope => {
+    const pending = deferred<{ success: boolean }>()
+    mocks.query.mockResolvedValueOnce(queryResult('原答案')).mockResolvedValueOnce(queryResult('新答案'))
+    mocks.submitFeedback.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ success: true })
+    const { recall, activeDatasetId } = receiptRecall('A')
+    recall.streaming.value = false
+    await recall.queryKnowledge()
+    const previous = recall.submitAnswerFeedback('up')
+    expect(mocks.submitFeedback.mock.calls[0][0]).toMatchObject({
+      datasetId: 'A', query: '退款流程', answer: '原答案', rating: 'up',
+    })
+    if (scope === 'dataset') activeDatasetId.value = 'B'
+    else updateProductReadAccountScope({ tenantId: 851, localUserId: 3 })
+    await recall.submitAnswerFeedback('down')
+    expect(mocks.submitFeedback).toHaveBeenCalledTimes(1)
+    recall.queryText.value = '新问题'
+    await recall.queryKnowledge()
+    await recall.submitAnswerFeedback('down')
+    expect(mocks.submitFeedback.mock.calls[1][0]).toMatchObject({
+      datasetId: activeDatasetId.value, query: '新问题', answer: '新答案', rating: 'down',
+    })
+    if (scope === 'dataset') pending.resolve({ success: true })
+    else pending.reject(new Error('原账号的网络错误'))
+    await previous
+    expect(recall.feedbackRating.value).toBe('down')
+    expect(recall.feedbackMessage.value).toBe('感谢反馈')
+    expect(recall.answerText.value).toBe('新答案')
+  })
 
   it.each([
     { name: 'permission refusal', meta: { success: false }, done: { answer: '权限不足', no_answer: true } },
