@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import copy
 from dataclasses import replace
 from unittest.mock import Mock
@@ -341,7 +343,9 @@ def test_account_qualification_is_never_borrowed_or_automatically_probed(account
     assert len(account.attempts) == 2
 
 
-def _refuse_new_primary_revision(account, monkeypatch):
+def _refuse_new_primary_revision(
+    account, monkeypatch, error_code="runtime_model_quota_exhausted"
+):
     # A new signed revision invalidates only the default route's earlier evidence.
     original = configuration.resolve_account_route
 
@@ -353,7 +357,7 @@ def _refuse_new_primary_revision(account, monkeypatch):
 
     monkeypatch.setattr(configuration, "resolve_account_route", resolve)
     account.succeeds = False
-    account.error_code = "runtime_model_quota_exhausted"
+    account.error_code = error_code
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings("41")
     return configuration.get_account_runtime_settings("41", qualify=False)
@@ -368,6 +372,122 @@ def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account
         configuration.get_account_runtime_settings(
             "41", previous=original_request.route.runtime_identity(), task_routing=True
         )
+    assert len(account.attempts) == 3
+
+
+def _pending_primary(account, monkeypatch):
+    account.pending_request_id = "a" * 32
+    account.receipt = {"client_request_id": account.pending_request_id, "state": "settling"}
+    return _refuse_new_primary_revision(
+        account, monkeypatch, error_code="runtime_qualification_receipt_pending"
+    )
+
+
+@pytest.mark.parametrize("expired", [False, True])
+def test_independent_new_task_avoids_unsettled_primary_and_preserves_original(
+    account, monkeypatch, expired
+):
+    _, alternate, discovery = qualified_routes(account, monkeypatch)
+    failed = _pending_primary(account, monkeypatch)
+    journal = failed.qualification_file.with_name("setup-attempt.json")
+    if expired:
+        attempt = json.loads(journal.read_text())
+        attempt["pending_receipt_until"] = 0
+        journal.write_text(json.dumps(attempt))
+    original = journal.read_bytes()
+    calls = len(account.calls)
+    request = RoutingRequest("查市场商品数量和客户交付中心统计")
+    staged = configuration.get_account_runtime_settings(
+        "41", qualify=False, task_routing=True, routing_request=request
+    )
+    assert staged.authorized_route_identities() == [alternate.route.identity]
+    frozen = staged.route.runtime_identity()
+    discovery.side_effect = AssertionError("A frozen task must not rediscover models")
+    resumed = configuration.get_account_runtime_settings(
+        "41", previous=frozen, task_routing=True, routing_request=request
+    )
+    assert resumed.authorized_route_identities() == [alternate.route.identity]
+    assert len(account.attempts) == 3
+    assert journal.read_bytes() == original
+    assert not any("/chat/requests/" in call.url.path for call in account.calls[calls:])
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings(
+            "41", previous=failed.route.runtime_identity(), task_routing=True
+        )
+    assert blocked.value.code == (
+        "runtime_qualification_receipt_unknown"
+        if expired
+        else "runtime_qualification_receipt_pending"
+    )
+    assert json.loads(journal.read_text())["pending_request_id"] == account.pending_request_id
+    assert len(account.attempts) == 3
+
+
+@pytest.mark.parametrize("restriction", ["pinned", "disabled", "stale_alternate"])
+def test_unsettled_primary_does_not_relax_new_task_authorization(
+    account, monkeypatch, restriction
+):
+    _, alternate, _ = qualified_routes(account, monkeypatch)
+    failed = _pending_primary(account, monkeypatch)
+    journal = failed.qualification_file.with_name("setup-attempt.json")
+    original = journal.read_bytes()
+    if restriction == "pinned":
+        monkeypatch.setattr(
+            configuration,
+            "enterprise_model_for_actor",
+            lambda _owner: ("litellm", "team-model", "platform"),
+        )
+    elif restriction == "disabled":
+        monkeypatch.setenv("FHD_MODEL_ROUTING_ENABLED", "0")
+        reset_model_router()
+    else:
+        expire_qualification(alternate)
+    with pytest.raises(configuration.RuntimeSetupError) as blocked:
+        configuration.get_account_runtime_settings(
+            "41", task_routing=True, routing_request=RoutingRequest("你好")
+        )
+    assert blocked.value.code == "runtime_qualification_receipt_pending"
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 3
+
+
+@pytest.mark.parametrize("blocked_primary", [False, True])
+def test_old_pass_cannot_put_unsettled_route_back_into_new_pool(
+    account, monkeypatch, blocked_primary
+):
+    primary, alternate, _ = qualified_routes(account, monkeypatch)
+    failed, healthy = (primary, alternate) if blocked_primary else (alternate, primary)
+    journal = failed.qualification_file.with_name("setup-attempt.json")
+    attempt = json.loads(journal.read_text())
+    attempt.update(
+        state="failed",
+        error_code="runtime_qualification_receipt_pending",
+        pending_request_id="a" * 32,
+        qualified_at=None,
+    )
+    journal.write_text(json.dumps(attempt))
+    original = journal.read_bytes()
+    monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
+    staged = configuration.get_account_runtime_settings(
+        "41", qualify=False, task_routing=True, routing_request=RoutingRequest("你好")
+    )
+    assert staged.authorized_route_identities() == [healthy.route.identity]
+    assert journal.read_bytes() == original
+    assert len(account.attempts) == 2
+
+
+def test_unsettled_primary_does_not_authorize_an_unaffordable_backup(account, monkeypatch):
+    qualified_routes(account, monkeypatch)
+    failed = _pending_primary(account, monkeypatch)
+    journal = failed.qualification_file.with_name("setup-attempt.json")
+    original = journal.read_bytes()
+    with pytest.raises(RuntimePolicyError, match="budget"):
+        configuration.get_account_runtime_settings(
+            "41",
+            task_routing=True,
+            routing_request=RoutingRequest("你好", cost_budget_units=0),
+        )
+    assert journal.read_bytes() == original
     assert len(account.attempts) == 3
 
 
