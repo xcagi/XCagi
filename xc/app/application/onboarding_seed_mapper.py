@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.mod_sdk.industry_seed import industry_mod_id_for
+from app.mod_source_layout import MOD_SOURCE_LAYERS
 
 _DEMO_PREFIX = "XC 演示"
 _FALLBACK_CUSTOMER = f"{_DEMO_PREFIX}客户"
@@ -49,7 +50,7 @@ def _fhd_mods_root() -> Path:
 
 
 def _resolve_mod_dir(mod_id: str) -> Path | None:
-    """先查 xc/mods（编辑源 SSOT，按 industry/bridge/employees/tools 分层），
+    """先查 xc/mods（编辑源 SSOT，按业务和技术职责分层），
     fallback 到 xc/XCAGI/mods（导出副本，平铺）。
 
     与 app/infrastructure/mods/mod_manager.py 双份 mods 查找一致；
@@ -60,7 +61,7 @@ def _resolve_mod_dir(mod_id: str) -> Path | None:
         direct = candidate / mod_id
         if (direct / "manifest.json").is_file():
             return direct
-        for layer in ("industry", "bridge", "employees", "tools"):
+        for layer in MOD_SOURCE_LAYERS:
             layered = candidate / layer / mod_id
             if (layered / "manifest.json").is_file():
                 return layered

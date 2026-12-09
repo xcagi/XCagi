@@ -7,8 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-# 编辑源分层容器；运行时导出目录仍为平铺。
-MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
+from app.mod_source_layout import MOD_SOURCE_LAYERS
 
 
 def mod_source_dir(mod_id: str, *, repo_root: Path | None = None) -> Path | None:

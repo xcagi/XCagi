@@ -29,8 +29,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-# 编辑源分层容器（运行时导出仍平铺）
-MOD_SOURCE_LAYERS = ("industry", "bridge", "employees", "tools")
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from app.mod_source_layout import MOD_SOURCE_LAYERS
+
 _ZIP_TIMESTAMP = (1980, 1, 1, 0, 0, 0)
 
 

@@ -9,6 +9,8 @@ $Root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $modsRoot = Join-Path $Root "mods"
 $stageDir = Join-Path $Root "build\staged-mods-$ProductSku"
 
+$sourceLayers = @(& python (Join-Path $Root "app/mod_source_layout.py"))
+if ($LASTEXITCODE -ne 0) { throw "mod_source_layout.py failed" }
 $readProfileScript = Join-Path $PSScriptRoot "read-host-profile-stage-ids.py"
 $idsJson = (& python $readProfileScript $ProductSku) -join "`n"
 if ($LASTEXITCODE -ne 0) { throw "read-host-profile-stage-ids.py failed" }
@@ -28,8 +30,7 @@ New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
 foreach ($modId in $ids) {
   if ($excludeAlways -contains $modId) { continue }
   $src = Join-Path $modsRoot $modId
-  # 编辑源按 industry/ bridge/ employees/ tools/ 分层
-  foreach ($layer in @("industry", "bridge", "employees", "tools")) {
+  foreach ($layer in $sourceLayers) {
     $layered = Join-Path (Join-Path $modsRoot $layer) $modId
     if (Test-Path $layered) { $src = $layered; break }
   }

@@ -58,6 +58,9 @@ def repository(tmp_path):
     [
         ("xc/mods/_employees/worker/backend/nested/task.py", "xc/mods/_employees/worker"),
         ("xc/mods/host-one/frontend/pages/index.vue", "xc/mods/host-one"),
+        ("xc/mods/foundation/docs/frontend/index.js", "xc/mods/foundation/docs"),
+        ("xc/mods/system/crm/backend/task.py", "xc/mods/system/crm"),
+        ("xc/mods/custom/customer-one/manifest.json", "xc/mods/custom/customer-one"),
         ("xc/mods_admin/_employees/worker/backend/task.py", "xc/mods_admin/_employees/worker"),
         ("xc/mods_admin/_employees/manifest.json", None),
         (
@@ -229,7 +232,8 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
         manifest.write_text(json.dumps(content))
 
     add("xc/mods/employees/Retired-One", artifact="employee_pack")
-    add("xc/mods/tools/public-mod")
+    add("xc/mods/foundation/public-mod")
+    add("xc/mods/custom/customer-path", customer_id="test-customer")
     add("xc/mods/_employees/duty-one", artifact="employee_pack")
     add("xc/mods/tools/customer-one", customer_id="test-customer")
     add("xc/mods_admin/_employees/internal-one", artifact="employee_pack")
@@ -248,7 +252,7 @@ def test_public_source_plan_covers_entire_push_without_authorizing_publication(r
     assert {row["id"] for row in result["include"]} == {"public-mod", "public-employee"}
     assert json.loads(run.stdout)["include"] == result["include"]
     output.unlink()
-    for forbidden in ("Retired-One", "duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
+    for forbidden in ("customer-path", "Retired-One", "duty-one", "customer-one", "internal-one", "mirror-one", "private-one", "no-explicit-consent"):
         result = subprocess.run(args + ["--mod-id", forbidden, "--plan-only"], cwd=repository, capture_output=True, text=True)
         assert result.returncode != 0
         assert "no eligible public canonical release" in result.stderr

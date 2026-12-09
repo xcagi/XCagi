@@ -7,12 +7,17 @@ import argparse
 import json
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
+XC_ROOT = Path(__file__).resolve().parents[2]
+if str(XC_ROOT) not in sys.path:
+    sys.path.insert(0, str(XC_ROOT))
+from app.mod_source_layout import MOD_SOURCE_LAYERS
+
 ROOTS = ("xc/mods/_employees", "xc/mods_admin/_employees", "xc/mods", "xc/XCAGI/mods")
-LAYERS = ("industry", "bridge", "employees", "tools")
 
 
 def run(root: Path, *command: str) -> str:
@@ -42,7 +47,7 @@ def source_root(path: str) -> str | None:
         if parts[: len(base)] != base or len(parts) <= len(base) + 1:
             continue
         index = len(base)
-        if parts[index] in LAYERS and len(parts) > index + 2:
+        if parts[index] in MOD_SOURCE_LAYERS and len(parts) > index + 2:
             layer = parts[index]
             mod_id = parts[index + 1]
             if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", mod_id):
@@ -60,7 +65,7 @@ def source_candidates(pkg_id: str) -> list[str]:
         for prefix in ROOTS
         for candidate in (
             f"{prefix}/{pkg_id}",
-            *(f"{prefix}/{layer}/{pkg_id}" for layer in LAYERS),
+            *(f"{prefix}/{layer}/{pkg_id}" for layer in MOD_SOURCE_LAYERS),
         )
     ]
 
@@ -69,7 +74,7 @@ def source_rank(source: str) -> int:
     for index, prefix in enumerate(ROOTS):
         if source == f"{prefix}/{PurePosixPath(source).name}":
             return index * 10
-        for layer_index, layer in enumerate(LAYERS):
+        for layer_index, layer in enumerate(MOD_SOURCE_LAYERS):
             if source == f"{prefix}/{layer}/{PurePosixPath(source).name}":
                 return index * 10 + layer_index + 1
     return 999

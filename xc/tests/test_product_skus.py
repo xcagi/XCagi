@@ -33,22 +33,55 @@ def test_kellai_is_a_bundled_product_module_visible_in_the_market():
     assert metadata.backend_entry == ""
 
 
-def test_staged_kellai_contains_the_physical_route_and_view(tmp_path):
+@pytest.mark.parametrize("shell", ["bash", "powershell"])
+def test_staged_kellai_contains_the_physical_route_and_view(tmp_path, shell):
+    import json
     import shutil
     import subprocess
     from pathlib import Path
 
+    from app.mod_sdk.client_private_mods import CUSTOMER_PRIVATE_MOD_IDS
     from scripts.dev.mods_ssot import find_source_dir, list_mod_ids
 
+    exe = (
+        shutil.which("pwsh") or shutil.which("powershell")
+        if shell == "powershell"
+        else shutil.which("bash")
+    )
+    if not exe:
+        pytest.skip(f"{shell} unavailable")
     root = Path(__file__).resolve().parents[1]
     assert list_mod_ids(root / "mods").count("kellai") == 1
     # Stage in an isolated copy. The script recreates its build output.
     for path in ("scripts/package", "config/host_profiles", "mods"):
         shutil.copytree(root / path, tmp_path / path)
-    subprocess.run(
-        ["bash", str(tmp_path / "scripts/package/stage-bundled-mods.sh"), "enterprise"],
-        check=True,
+    (tmp_path / "app").mkdir()
+    shutil.copy(root / "app/mod_source_layout.py", tmp_path / "app")
+    fixture_mods = tmp_path / "mods"
+    for mod_id, layer in (
+        ("xcagi-planner-excel-tools", "foundation"),
+        ("attendance-industry", "system"),
+        ("kellai", "custom"),
+    ):
+        source = find_source_dir(mod_id)
+        assert source is not None
+        target = fixture_mods / layer / mod_id
+        target.parent.mkdir(exist_ok=True)
+        (tmp_path / source.relative_to(root)).rename(target)
+    profile = tmp_path / "config/host_profiles/enterprise.json"
+    config = json.loads(profile.read_text())
+    configured = set(config["package_stage_ids"])
+    config["package_stage_ids"].extend(sorted(CUSTOMER_PRIVATE_MOD_IDS))
+    profile.write_text(json.dumps(config))
+    scripts = tmp_path / "scripts/package"
+    args = (
+        [exe, "-NoProfile", "-File", str(scripts / "stage-bundled-mods.ps1"), "enterprise"]
+        if shell == "powershell"
+        else [exe, str(scripts / "stage-bundled-mods.sh"), "enterprise"]
     )
+    subprocess.run(args, check=True)
+    staged_root = tmp_path / "build/staged-mods-enterprise"
+    assert {entry.name for entry in staged_root.iterdir()} == configured | {"_employees"}
     source = find_source_dir("kellai")
     assert source is not None
     staged = tmp_path / "build/staged-mods-enterprise/kellai/frontend"
