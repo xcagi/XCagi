@@ -45,9 +45,11 @@ describe('Mac control management contract', () => {
     const controller = new AbortController()
     await readTask('task / id', 200, controller.signal)
     await readTask('task / id', 0, controller.signal, 201)
+    await readTask('task / id', 200, controller.signal, undefined, 1)
     expect(fetchMock.mock.calls).toEqual([
       ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?after=200', { signal: controller.signal }],
       ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?before=201', { signal: controller.signal }],
+      ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?after=200&event_limit=1', { signal: controller.signal }],
     ])
   })
 })

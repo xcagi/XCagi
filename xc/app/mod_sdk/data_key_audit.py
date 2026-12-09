@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
 import json
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -175,6 +177,28 @@ def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
         result["duplicate_record_count"] != duplicates
         or result.get("verdict") != ("review_required" if seen else "pass")
     ):
+        raise AuditReceiptError(error)
+
+    # Verify CSV shape and cardinality without recomputing the key audit.
+    if len(raw) > 200_000 or len(set(keys)) != len(keys):
+        raise AuditReceiptError(error)
+    try:
+        reader = csv.reader(io.StringIO(raw.removeprefix("\ufeff"), newline=""), strict=True)
+        header = [cell.strip() for cell in next(reader, [])]
+        if (
+            not 1 <= len(header) <= 100
+            or not all(header)
+            or len(set(header)) != len(header)
+            or any(key not in header for key in keys)
+        ):
+            raise AuditReceiptError(error)
+        actual_count = 0
+        for actual_count, row in enumerate(reader, 1):
+            if actual_count > count or len(row) != len(header):
+                raise AuditReceiptError(error)
+    except csv.Error:
+        raise AuditReceiptError(error) from None
+    if actual_count != count:
         raise AuditReceiptError(error)
 
 

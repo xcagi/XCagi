@@ -36,6 +36,7 @@ export const useKellaiStore = defineStore('kellai', () => {
   let conversationRevision = 0
   let consumers = 0
   let deliveryScope = ''
+  let restoredSnapshot: { scope: string; raw: string | null; deliveries: Record<string, Delivery> } | undefined
   let receiptRecovery: (() => boolean) | undefined
   let timer: ReturnType<typeof setInterval> | undefined
   const copilot = useKellaiCopilot({ activeCustomerId, messages, error })
@@ -56,11 +57,14 @@ export const useKellaiStore = defineStore('kellai', () => {
   function saveRequests(): boolean {
     // Store only receipt identifiers, never message content or access tokens.
     try {
-      if (!deliveryStorageKey()) return false
-      localStorage.setItem(deliveryStorageKey(), JSON.stringify(Object.fromEntries(
+      const storageKey = deliveryStorageKey()
+      if (!storageKey) return false
+      const raw = JSON.stringify(Object.fromEntries(
         Object.values(deliveries.value).filter(item => item.receipt.status !== 'requires_desktop_execution')
           .map(item => [item.request_id, item.target_key]),
-      )))
+      ))
+      localStorage.setItem(storageKey, raw)
+      if (deliveryScope === storageKey) restoredSnapshot = { scope: storageKey, raw, deliveries: deliveries.value }
       return true
     } catch { return false }
   }
@@ -77,9 +81,19 @@ export const useKellaiStore = defineStore('kellai', () => {
   function restoreRequests(): boolean {
     const storageKey = deliveryStorageKey()
     if (!storageKey) return false
-    if (deliveryScope !== storageKey) { deliveries.value = {}; deliveryScope = storageKey }
+    if (deliveryScope !== storageKey) {
+      deliveries.value = {}
+      deliveryScope = storageKey
+      restoredSnapshot = undefined
+    }
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem(storageKey) || '{}')
+      const raw = localStorage.getItem(storageKey)
+      // Always read storage: another window may have added an unknown request.
+      // Only skip decoding the same validated ID map in the same live store.
+      if (restoredSnapshot?.scope === storageKey && restoredSnapshot.raw === raw
+        && restoredSnapshot.deliveries === deliveries.value) return true
+      restoredSnapshot = undefined
+      const saved: unknown = JSON.parse(raw || '{}')
       if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw new Error('Invalid request record')
       for (const [storedKey, storedValue] of Object.entries(saved)) {
         // Earlier candidates stored one request per target; keep that ID on migration.
@@ -98,8 +112,10 @@ export const useKellaiStore = defineStore('kellai', () => {
         }
         deliveries.value[requestId] = { request_id: requestId, target_key: targetKey, receipt: { request_id: requestId, status: 'unknown' }, checking: false, error: '' }
       }
+      restoredSnapshot = { scope: storageKey, raw, deliveries: deliveries.value }
       return true
     } catch {
+      restoredSnapshot = undefined
       error.value = '无法恢复原发送请求号，暂不能发送，请恢复本机存储后重试'
       return false
     }
@@ -121,6 +137,7 @@ export const useKellaiStore = defineStore('kellai', () => {
     activeCustomerId.value = null
     deliveries.value = {}
     deliveryScope = ''
+    restoredSnapshot = undefined
     busy.value = false
     customersLoading.value = false
     error.value = ''
@@ -183,6 +200,7 @@ export const useKellaiStore = defineStore('kellai', () => {
       if (changed) {
         clearConversation()
         deliveries.value = {}
+        restoredSnapshot = undefined
       }
       // Recover identifiers even when the first status after a restart is offline.
       if (nextBinding.connection?.connection_id) restoreRequests()

@@ -1,7 +1,7 @@
 {
   "id": "xcagi-workflow-employee-label-print",
   "name": "标签打印 AI 员工",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
   "description": "星标微信 → 意图命中「标签/打印」→ 对话执行打印。执行业务链在宿主；本 Mod 提供 run/status。",
   "primary": false,

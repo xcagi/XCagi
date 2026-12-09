@@ -226,3 +226,101 @@ def test_concurrent_order_redeliveries_survive_process_restart(tmp_path, monkeyp
     changed = dict(envelope, data={**envelope["data"], "total_amount": "11.50"})
     assert ingest_paid_event(changed)["reason"] == "event_identity_conflict"
     assert _pipeline_file(42).read_bytes() == original
+
+
+def test_receipt_lock_does_not_block_independent_http(tmp_path, monkeypatch) -> None:
+    import asyncio
+    from threading import Event, Thread
+
+    import httpx
+
+    from app.desktop_runtime.desktop_runtime_paths import get_desktop_data_dir
+    from app.domain.shared_services.user_cs_pipeline import _pipeline_file
+    from app.fastapi_routes import order_event_webhook
+    from app.neuro_bus import bus as bus_module
+    from app.utils.process_lock import exclusive_file_lock
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    secret = secrets.token_hex(32)
+    monkeypatch.setenv("MODSTORE_ORDER_WEBHOOK_SECRET", secret)
+    envelope = _envelope()
+    event_id = envelope["id"]
+    raw = json.dumps(envelope).encode()
+    timestamp = "1710000000"
+    digest = hmac.new(
+        secret.encode(), f"{timestamp}.{event_id}.".encode() + raw, hashlib.sha256
+    ).hexdigest()
+    headers = {
+        "Content-Type": "application/json",
+        "X-Modstore-Webhook-Id": event_id,
+        "X-Modstore-Webhook-Timestamp": timestamp,
+        "X-Modstore-Webhook-Signature": f"sha256={digest}",
+    }
+    lock_path = get_desktop_data_dir() / "data" / "order_event_receipts.init.lock"
+    held, entered, release, timed_out = (Event() for _ in range(4))
+    original_ingest = order_event_webhook.ingest_paid_event
+
+    def hold_lock():
+        with exclusive_file_lock(lock_path, blocking=True, timeout=5, reject_symlink=True):
+            held.set()
+            if not release.wait(3):
+                timed_out.set()
+
+    def observed_ingest(*args, **kwargs):
+        entered.set()
+        return original_ingest(*args, **kwargs)
+
+    monkeypatch.setattr(order_event_webhook, "ingest_paid_event", observed_ingest)
+    bus = bus_module.NeuroBus()
+    monkeypatch.setattr(bus_module, "_neuro_bus", bus)
+    app = FastAPI()
+    app.include_router(router)
+
+    @app.get("/independent")
+    async def independent():
+        release.set()
+        return {"ok": True}
+
+    async def run():
+        delivered = asyncio.Event()
+        deliveries = []
+
+        async def receive(event):
+            deliveries.append(event.payload["out_trade_no"])
+            delivered.set()
+
+        bus.subscribe("order.paid", receive)
+        await bus.start()
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                path = "/api/xcmax/webhooks/modstore/payment"
+                post = asyncio.create_task(client.post(path, content=raw, headers=headers))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 2)
+                    assert (await client.get("/independent")).json() == {"ok": True}
+                    assert (await post).status_code == 200
+                finally:
+                    release.set()
+                    await post
+                await asyncio.wait_for(delivered.wait(), timeout=5)
+                assert deliveries == ["MOD123"]
+                receipt_path = _pipeline_file(42)
+                original = receipt_path.read_bytes()
+                replay = await client.post(path, content=raw, headers=headers)
+                assert replay.status_code == 200 and replay.json()["data"]["deduped"]
+                assert receipt_path.read_bytes() == original
+        finally:
+            await bus.stop()
+
+    holder = Thread(target=hold_lock)
+    holder.start()
+    try:
+        assert held.wait(2)
+        asyncio.run(run())
+    finally:
+        release.set()
+        holder.join(6)
+    assert not holder.is_alive()
+    assert not timed_out.is_set()

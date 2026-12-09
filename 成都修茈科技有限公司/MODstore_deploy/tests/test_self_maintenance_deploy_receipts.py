@@ -545,6 +545,7 @@ def test_retry_repairs_missing_terminal_merge_row_after_verified_receipt() -> No
     assert result["idempotent"] is True
     assert [row["event"] for row in events] == ["merge_completed"]
 
+
 @pytest.mark.parametrize("phase,status", [("dispatch_failed", 200), ("freeze_manifest", 503)])
 def test_deploy_callback_uses_only_configured_ledger(monkeypatch, tmp_path, caplog, phase, status):
     calls = []
