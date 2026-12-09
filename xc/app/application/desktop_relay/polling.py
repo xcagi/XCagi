@@ -5,7 +5,9 @@ from __future__ import annotations
 import logging
 import os
 from _thread import LockType
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 import httpx
@@ -16,6 +18,7 @@ from app.application.desktop_relay.protocols import (
     ApiUrlCall,
     CompletionCall,
     ConditionalConfigUpdate,
+    HttpClient,
     HttpClientFactory,
     JsonObject,
     ReadConfig,
@@ -47,12 +50,70 @@ class PollingPorts:
     execute_task: Callable[[JsonObject], JsonObject]
 
 
+@dataclass
+class _PollConnection:
+    stack: ExitStack
+    identity: tuple[RelayBinding, str, str, float] | None = None
+    client: HttpClient | None = None
+
+    def discard(self) -> None:
+        self.identity = self.client = None
+        self.stack.close()
+
+
 class RelayTaskDelivery:
     def __init__(self, ports: PollingPorts, logger: logging.Logger) -> None:
         self.ports = ports
         self.logger = logger
         self._polling = False
         self._claims: dict[str, object] = {}
+        self._connection: ContextVar[_PollConnection | None] = ContextVar(
+            "relay_poll_connection", default=None
+        )
+
+    @contextmanager
+    def poll_session(self) -> Iterator[None]:
+        """Only the running poll loop owns a reusable connection."""
+        with ExitStack() as stack:
+            token = self._connection.set(_PollConnection(stack))
+            try:
+                yield
+            finally:
+                self._connection.reset(token)
+
+    def _discard_poll_connection(self) -> None:
+        connection = self._connection.get()
+        if connection is not None:
+            connection.discard()
+
+    @contextmanager
+    def _poll_client(self, binding: RelayBinding, config: JsonObject) -> Iterator[HttpClient]:
+        timeout = self.ports.timeout()
+        connection = self._connection.get()
+        if connection is None:
+            with self.ports.http_client(timeout) as client:
+                yield client
+            return
+        identity = (
+            binding,
+            str(config.get("mobile_user_id") or ""),
+            str(config.get("mobile_username") or ""),
+            timeout,
+        )
+        if connection.client is None or identity != connection.identity:
+            connection.discard()
+            connection.client = connection.stack.enter_context(self.ports.http_client(timeout))
+            connection.identity = identity
+        client = connection.client
+        try:
+            yield client
+        except BaseException:
+            connection.discard()
+            raise
+        finally:
+            # Each poll authenticates with the current binding in its JSON body.
+            # Preserve the stateless cookie behaviour of the former one-shot client.
+            client.cookies.clear()
 
     def poll_once(self) -> None:
         with self.ports.state_lock():
@@ -69,6 +130,7 @@ class RelayTaskDelivery:
         config = self.ports.read_config()
         binding = RelayBinding.from_config(config, self.ports.base_url())
         if not binding.valid:
+            self._discard_poll_connection()
             return
         for task_id, receipt in (config.get("pending_result_receipts") or {}).items():
             if "result" in receipt and self._receipt_expired(receipt):
@@ -77,7 +139,7 @@ class RelayTaskDelivery:
             free = max(0, self.ports.max_concurrent() - len(self.ports.inflight()))
         # A busy desktop is still online; zero capacity renews the same lease
         # without asking the relay to claim any tasks.
-        with self.ports.http_client(self.ports.timeout()) as client:
+        with self._poll_client(binding, config) as client:
             response = client.post(
                 self.ports.api_url("/api/mobile/v1/relay/desktop/poll", binding.base_url),
                 json={
@@ -91,6 +153,7 @@ class RelayTaskDelivery:
                     if receipt.get("state") == "pending":
                         self._stop_receipt(binding, task_id, receipt, "binding_unavailable")
                 if response.status_code == 404:
+                    self._discard_poll_connection()
                     return
             response.raise_for_status()
             body = response.json()
@@ -121,6 +184,7 @@ class RelayTaskDelivery:
                 changes["mobile_username"] = mobile_username
         updated = self.ports.update_config(binding, changes)
         if updated is None:
+            self._discard_poll_connection()
             return
         receipts = updated.get("pending_result_receipts") or {}
         if free and isinstance(tasks, list):

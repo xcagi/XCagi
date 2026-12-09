@@ -1058,6 +1058,7 @@ def test_reviewed_routing_release_uses_exact_evidence_and_separate_rollout_grant
     ledger, monkeypatch
 ):
     torch = pytest.importorskip("torch")
+    pytest.importorskip("torch.nn", reason="Real PyTorch NN backend is required")
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.neuro_bus.routing import online_learner, policy_nn, policy_release
     from app.neuro_bus.routing.policy_paths import writable_policies_dir

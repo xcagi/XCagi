@@ -93,35 +93,58 @@ def document_read_filter(
         return lambda metadata: document_visible_to(metadata, access_context)
 
     @lru_cache(maxsize=64)
-    def active_grants(tenant: int) -> frozenset[int]:
+    def source_grants(tenant: int) -> tuple[set[int], set[str]] | None:
+        from sqlalchemy import and_
         from sqlalchemy.exc import SQLAlchemyError
 
-        from app.db.models.local_file import LocalFileGrant
+        from app.db.models.local_file import LocalFileDocument, LocalFileGrant
         from app.db.session import get_db
         from app.infrastructure.tenant_scope import tenant_scope
 
         try:
             with tenant_scope(tenant), get_db() as db:
-                rows = db.query(LocalFileGrant.id).filter(
-                    LocalFileGrant.tenant_id == tenant, LocalFileGrant.is_active.is_(True)
-                )
-                return frozenset(row.id for row in rows)
+                rows = db.query(
+                    LocalFileGrant.id, LocalFileGrant.is_active, LocalFileDocument.document_id,
+                ).outerjoin(LocalFileDocument, and_(
+                    LocalFileGrant.is_active.is_(False),
+                    LocalFileDocument.grant_id == LocalFileGrant.id,
+                    LocalFileDocument.tenant_id == tenant,
+                    LocalFileDocument.owner_user_id == LocalFileGrant.owner_user_id,
+                )).filter(LocalFileGrant.tenant_id == tenant)
+                active: set[int] = set()
+                withdrawn: set[str] = set()
+                for grant_id, is_active, doc_id in rows:
+                    if is_active:
+                        active.add(grant_id)
+                    elif doc_id:
+                        withdrawn.add(doc_id)
+                return active, withdrawn
         except (SQLAlchemyError, OSError):
-            return frozenset()
+            return None
 
     def visible(metadata: dict[str, Any] | None) -> bool:
         if not document_visible_to(metadata, access_context):
             return False
-        if not metadata or metadata.get("local_file") is not True:
+        metadata = metadata or {}
+        marked = metadata.get("local_file") is True
+        doc_key = metadata.get("document_id")
+        if not marked and not doc_key:
             return True
         tenant = str(metadata.get("tenant_id", ""))
-        grant = metadata.get("grant_id")
         if not (tenant.isascii() and tenant.isdecimal() and 0 < len(tenant) <= 19):
-            return False
+            return not marked
         tenant_id = int(tenant)
-        return (
-            0 < tenant_id < 2**63 and type(grant) is int and grant in active_grants(tenant_id)
-        )
+        if not 0 < tenant_id < 2**63:
+            return not marked
+        scope = source_grants(tenant_id)
+        if scope is None:
+            return False
+        active, withdrawn = scope
+        # Legacy orphan chunks can lack source markers. Check their same-tenant
+        # index identity before deciding whether they are independent records.
+        if doc_key and (not isinstance(doc_key, str) or doc_key in withdrawn):
+            return False
+        return not marked or (type(metadata.get("grant_id")) is int and metadata["grant_id"] in active)
 
     return visible
 
