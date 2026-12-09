@@ -18,6 +18,13 @@ class TestIndustryNormalization:
     def test_object_falls_back_to_name(self):
         assert normalize_industry({"id": "", "name": "制造"}) == "制造"
 
+    def test_legacy_python_object_repr_is_parsed_as_data(self):
+        legacy = "{'id': '考勤', 'name': '通用考勤能力', 'units': {'primary': '天'}}"
+        assert normalize_industry(legacy) == "考勤"
+
+    def test_json_object_string_is_parsed(self):
+        assert normalize_industry('{"id": "制造", "name": "离散制造"}') == "制造"
+
     def test_blank_defaults_to_general(self):
         assert normalize_industry("  ") == "通用"
 

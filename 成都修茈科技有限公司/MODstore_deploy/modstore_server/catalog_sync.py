@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import ast
+import json
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -44,6 +46,17 @@ def _commerce_price(commerce: Any) -> float:
 
 def normalize_industry(raw: Any) -> str:
     """Keep the varchar(64) market facet bounded without truncating semantics."""
+    if isinstance(raw, str) and raw.strip().startswith("{"):
+        # Failed early clients persisted str(dict) in packages.json. Parse both
+        # JSON and Python literals as data; never evaluate the legacy value.
+        candidate = raw.strip()
+        try:
+            raw = json.loads(candidate)
+        except (json.JSONDecodeError, TypeError):
+            try:
+                raw = ast.literal_eval(candidate)
+            except (ValueError, SyntaxError):
+                pass
     if isinstance(raw, dict):
         raw = raw.get("id") or raw.get("name")
     value = str(raw or "通用").strip() or "通用"
