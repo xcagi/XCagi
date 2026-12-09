@@ -527,3 +527,39 @@ def test_handoff_read_exposes_only_controlled_errors(
     with get_session_factory()() as db:
         assert db.get(EmployeeSuggestion, state.suggestion_id).status == "pending"
         assert db.query(EmployeeExecutionMetric).count() == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (ValueError("PRIVATE internal candidate"), "curator_candidate_not_verified"),
+        (
+            CuratorCandidateDenied("PRIVATE internal candidate"),
+            "curator_candidate_not_verified",
+        ),
+        (
+            CuratorCandidateDenied("invalid_employee_pack_archive"),
+            "invalid_employee_pack_archive",
+        ),
+    ],
+)
+def test_candidate_denial_exposes_only_declared_error_codes(
+    tmp_path, monkeypatch, caplog, error, expected
+):
+    state = _evolution_case(tmp_path, monkeypatch)
+
+    def deny(*args):
+        raise error
+
+    monkeypatch.setattr("modstore_server.employee_evolution_dispatch._candidate_archive", deny)
+    with TestClient(state.app) as client:
+        response = client.post(state.route + "/approve", json={"dispatch_now": True})
+    assert response.status_code == 400 and response.json() == {"detail": expected}
+    assert "PRIVATE" not in response.text + caplog.text
+    assert state.artifact.read_bytes() == state.original
+    assert not [path for path in (state.runtime / "retort-evidence").rglob("*") if path.is_file()]
+    with get_session_factory()() as db:
+        suggestion = db.get(EmployeeSuggestion, state.suggestion_id)
+        assert suggestion.status == "approved"
+        assert "curator_handoff" not in json.loads(suggestion.payload_json)
+        assert db.query(EmployeeExecutionMetric).count() == 0

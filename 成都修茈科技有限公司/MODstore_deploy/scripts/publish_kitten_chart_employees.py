@@ -121,11 +121,11 @@ def main() -> int:
     ok = all(r.get("ok") for r in results)
     summary = [
         {
-            "pkg_id": meta["pkg_id"],
+            "item_index": index,
             "ok": bool(result.get("ok")),
             "error_count": len(result.get("errors") or []),
         }
-        for meta, result in zip(CHART_EMPLOYEES, results)
+        for index, result in enumerate(results, start=1)
     ]
     print(json.dumps({"ok": ok, "published": summary}, ensure_ascii=False, indent=2))
     return 0 if ok else 1
