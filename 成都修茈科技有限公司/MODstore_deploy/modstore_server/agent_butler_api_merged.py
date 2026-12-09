@@ -10,8 +10,15 @@ import importlib
 import re
 from typing import Any, Dict
 
-from modstore_server.account_license_plans import public_software_price_summary
+from modstore_server.account_license_plans import (
+    public_software_price_summary,
+    reject_conflicting_software_quote as _reject_conflicting_software_quote,
+)
 from modstore_server.agent_butler_models import (
+    _looks_like_public_draft,
+    _public_final_answer,
+    _public_reply_looks_cut_off,
+    _require_complete_butler_reply,
     _validate_public_corp_messages,
     AllHandsReportDTO,
     ButlerActionDTO,
@@ -877,91 +884,6 @@ async def butler_cs_ssot_retrieve(
     }
 
 
-_PUBLIC_DRAFT_MARKER = re.compile(
-    r"<\s*/?\s*(?:think|thinking|reasoning|analysis)\b|"
-    r"^\s*(?:we need (?:to )?(?:answer|respond|craft|provide)|"
-    r"let['’]s craft (?:a |the )?(?:reply|response|answer)|"
-    r"analysis\s*:|internal (?:reasoning|thoughts?)\s*:)",
-    re.I | re.M,
-)
-
-
-def _looks_like_public_draft(text: str) -> bool:
-    return bool(_PUBLIC_DRAFT_MARKER.search(text))
-
-
-def _public_reply_looks_cut_off(text: Any) -> bool:
-    if not isinstance(text, str):
-        return False
-    # Code examples can contain literal quotes. A Markdown fence closes only
-    # with the same delimiter and at least the opening width.
-    fence = ""
-    tail = ""
-    for line in text.splitlines():
-        match = re.match(r"^ {0,3}(\x60{3,}|~{3,})(.*)$", line)
-        if fence:
-            if match and match[1][0] == fence[0] and len(match[1]) >= len(fence) and not match[2].strip():
-                fence = ""
-                tail = ""
-        elif match and not (match[1][0] == "\x60" and "\x60" in match[2]):
-            fence = match[1]
-        elif line.strip():
-            tail = line
-    if fence:
-        return True
-    tail = re.sub(r"\x60+[^\x60\n]*\x60+", "", tail)
-    if tail.rstrip().endswith(("。", "！", "？", ".", "!", "?")):
-        return False
-    quotes = (("“", "”"), ("「", "」"), ("『", "』"))
-    return any(tail.rfind(left) > tail.rfind(right) for left, right in quotes)
-
-
-def _public_final_answer(response: dict[str, Any]) -> str:
-    """Only a completed, public-facing answer may cross the anonymous API boundary."""
-    if not response.get("ok"):
-        raise RuntimeError("模型未返回可用正文")
-    text = response.get("content")
-    _require_complete_butler_reply(text, [], response.get("finish_reason"))
-    text = text.strip()
-    trace = response.get("reasoning_trace")
-    if (
-        isinstance(trace, str) and trace.strip() and (
-            trace.strip() == text or (len(trace.strip()) >= 24 and trace.strip() in text)
-        )
-    ) or _looks_like_public_draft(text):
-        raise RuntimeError("模型返回非正式答复")
-    if _public_reply_looks_cut_off(text):
-        raise RuntimeError("模型回复在段落中途结束")
-    return text
-
-
-def _reject_conflicting_software_quote(text: str) -> None:
-    """Reject explicit model-generated software prices contradicting active terms.
-
-    This deliberately does not classify arbitrary amounts in a customer's budget.
-    The authoritative server-rendered section remains the source of price facts.
-    """
-    from decimal import Decimal
-    from modstore_server.account_license_plans import (
-        STANDARD_PLAN_ID, account_license_plan, public_commercial_terms,
-    )
-
-    plan = account_license_plan(STANDARD_PLAN_ID) or {}
-    terms = public_commercial_terms()
-    claims = (
-        (r"买断(?:价格|价|费用|收费)?", plan.get("amount_cents")),
-        (r"定制(?:服务)?(?:起价|价格|费用|收费)?", terms.get("customization_from_cents")),
-    )
-    for label, cents in claims:
-        for match in re.finditer(
-            label + r"\s*(?:为|是|[:：]|需|只需)?\s*[¥￥]?\s*(\d[\d,，]*(?:\.\d{1,2})?)\s*(?:元|人民币|起)",
-            text,
-        ):
-            amount = Decimal(match.group(1).replace(",", "").replace("，", ""))
-            if type(cents) is not int or amount * 100 != cents:
-                raise RuntimeError("模型报价与现售条款不一致")
-
-
 async def _semantic_solution_requirements(db, questions: list[str]) -> str:
     """Reuse public consultation credentials, never give the planner execution tools."""
     from modstore_server.solution_manifest import semantic_planning_messages, semantic_requirements
@@ -1440,18 +1362,6 @@ async def butler_corp_intake_fill(
             len(text),
         )
     return {"success": True, "reply": reply, "draft": draft}
-
-
-def _require_complete_butler_reply(
-    text: Any, tool_calls: list[dict[str, Any]], finish_reason: Any
-) -> None:
-    completed = {"stop", "end_turn", "stop_sequence"}
-    if tool_calls:
-        completed.update({"tool_calls", "function_call"})
-    if str(finish_reason or "").lower() not in completed:
-        raise RuntimeError("模型回复未完整结束，本轮未完成")
-    if not tool_calls and (not isinstance(text, str) or not text.strip()):
-        raise RuntimeError("模型未返回有效正文，本轮未完成")
 
 
 @_facade().router.post("/chat")
