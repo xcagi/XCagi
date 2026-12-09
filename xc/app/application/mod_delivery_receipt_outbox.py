@@ -8,6 +8,7 @@ import inspect
 import json
 import os
 import tempfile
+from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,9 @@ _DELIVERY_ERRORS: tuple[type[Exception], ...] = RECOVERABLE_ERRORS + (
     HTTPException,
     DeliveryRemoteError,
 )
+
+
+_INTERACTIVE_RETRY_SECONDS = 3.0
 
 
 def _digest(value: Any) -> str:
@@ -235,21 +239,28 @@ async def _runtime_payload(request: Request, row: dict[str, Any]) -> dict[str, A
     )
 
 
+def _retry_summary() -> dict[str, int]:
+    return {"installed_reported": 0, "runtime_reported": 0, "pending": 0}
+
+
 async def retry_delivery_receipts(request: Request, market_token: str) -> dict[str, int]:
+    return await _retry(request, market_token, _retry_summary())
+
+
+async def _retry(request: Request, market_token: str, summary: dict[str, int]) -> dict[str, int]:
     from app.application.tenant_workspace_prefs import resolve_workspace_owner_id
     from app.infrastructure.auth.dependencies import get_logged_in_user
     from app.infrastructure.mods.state_lock import state_lock
 
     owner = resolve_workspace_owner_id(request, get_logged_in_user(request))
-    summary = {"installed_reported": 0, "runtime_reported": 0, "pending": 0}
     if not owner or not market_token:
         return summary
     try:
         with state_lock(_directory(owner)):
-            return await _retry_owner_receipts(request, market_token, owner)
+            return await _retry_owner_receipts(request, market_token, owner, summary)
     except OSError:
         # A parallel refresh already owns the retry; leave durable rows intact.
-        summary["pending"] = 1
+        summary["pending"] += 1
         return summary
 
 
@@ -257,11 +268,14 @@ async def retry_delivery_receipts_best_effort(
     request: Request, market_token: str
 ) -> dict[str, int]:
 
+    summary = _retry_summary()
     try:
-        async with asyncio.timeout(3):
-            return await retry_delivery_receipts(request, market_token)
+        async with asyncio.timeout(_INTERACTIVE_RETRY_SECONDS):
+            return await _retry(request, market_token, summary)
     except _DELIVERY_ERRORS:
-        return {"installed_reported": 0, "runtime_reported": 0, "pending": 1}
+        summary["pending"] += 1
+        summary["incomplete"] = 1
+        return summary
 
 
 def _confirmed_record(response: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -276,14 +290,27 @@ def _confirmed_record(response: dict[str, Any], payload: dict[str, Any]) -> dict
     return record
 
 
-async def _retry_owner_receipts(request: Request, market_token: str, owner: str) -> dict[str, int]:
+async def _retry_owner_receipts(
+    request: Request, market_token: str, owner: str, summary: dict[str, int]
+) -> dict[str, int]:
     from app.application.private_mod_delivery_artifacts import (
         custom_delivery_remote_json,
     )
     from app.infrastructure.mods.install_receipts import read_verified_install
 
-    summary = {"installed_reported": 0, "runtime_reported": 0, "pending": 0}
-    for path in sorted(_directory(owner).glob("*.json")):
+    directory = _directory(owner)
+    paths = sorted(directory.glob("*.json"))
+    marker = directory / ".retry-after"
+    try:
+        saved = json.loads(marker.read_text(encoding="utf-8"))
+        after = saved.get("after") if isinstance(saved, dict) else None
+    except (FileNotFoundError, ValueError):
+        after = None
+    if isinstance(after, str):
+        # Compare names only. A removed receipt or obsolete marker still has a successor.
+        start = bisect_right(paths, after, key=lambda path: path.name)
+        paths = paths[start:] + paths[:start]
+    for path in paths:
         try:
             row = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(row, dict) or not isinstance(row.get("payload"), dict):
@@ -356,6 +383,11 @@ async def _retry_owner_receipts(request: Request, market_token: str, owner: str)
                 summary["runtime_reported"] += 1
             elif not row["failure_reported"]:
                 summary["pending"] += 1
+        except asyncio.CancelledError:
+            # Only the scheduling hint changes. Remote side effects remain unknown;
+            # replay uses the original signed receipt and existing confirmation state.
+            _save(marker, {"after": path.name})
+            raise
         except _DELIVERY_ERRORS as exc:
             row["last_error"] = type(exc).__name__
             _save(path, row)
@@ -373,8 +405,14 @@ async def retry_delivery_receipts_for_session(session_id: str, market_token: str
             "headers": [(b"x-session-id", session_id.encode("utf-8"))],
         }
     )
-    result = await retry_delivery_receipts(request, market_token)
     from app.application.shared_issue_runtime import report_ready_issue_identities
 
-    await report_ready_issue_identities(request)
-    return result
+    deadline = asyncio.get_running_loop().time() + _INTERACTIVE_RETRY_SECONDS
+    summary = await retry_delivery_receipts_best_effort(request, market_token)
+    if asyncio.get_running_loop().time() < deadline:
+        try:
+            async with asyncio.timeout_at(deadline):
+                await report_ready_issue_identities(request)
+        except TimeoutError:
+            pass  # The next authenticated refresh can report outstanding issue identities.
+    return summary
