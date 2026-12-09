@@ -195,6 +195,7 @@ jobs:
           tests/test_government_public_project_receipts.py
           tests/test_association_event_attendance.py
           tests/test_industrial_park_inspection_cancel.py
+          tests/test_public_facility_repair_closeout.py
           tests/test_deep_mods/test_technology_workspace.py
           tests/test_deep_mods/test_research_history_correction.py
           tests/test_industry_seed_business_lifecycle.py
@@ -929,6 +930,7 @@ jobs:
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
           tests/test_application/test_knowledge_context_budget.py
+          tests/test_application/test_document_acl.py
           tests/test_application/test_dataset_query_pool.py
           tests/test_application/test_dataset_query_pool_evidence.py
           tests/test_application/test_task_conversation_store.py::test_chat_evidence_reads_only_current_owner_and_tenant

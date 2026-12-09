@@ -646,3 +646,132 @@ def test_ingest_dedup_rechecks_original_object_acl(tmp_path, file_input, restric
                 first["document"]["document_id"]
             ]
             assert original.to_dict() == first["document"]
+
+
+@pytest.mark.parametrize("hidden_count", [399, 400, 500])
+@pytest.mark.parametrize("mode", ["vector", "hybrid"])
+def test_saturated_dense_window_recovers_authorized_chunks(tmp_path, hidden_count, mode):
+    from dataclasses import replace
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name="sqlite",
+        embedder=lambda text: [0.8, 0.6] if text == "visible passage" else [1.0, 0.0],
+        rebuild_workers_enabled=False,
+    )
+    for source, text, metadata in (
+        ("visible", "visible passage", {}),
+        ("hidden", "restricted passage", {"acl": {"allow_actors": ["alice"]}}),
+    ):
+        assert service.ingest_document(
+            dataset_id="kb",
+            source=source,
+            text=text,
+            tenant_id="t1",
+            chunk_strategy="fixed",
+            metadata=metadata,
+            access_context=_ctx("alice"),
+        )["success"]
+    # Expand the synthetic restricted document in a single isolated projection,
+    # avoiding hundreds of redundant full dataset writes during setup.
+    with service._repository.lock:
+        state = service._repository.datasets["kb"]
+        hidden = next(chunk for chunk in state.chunks if chunk.text == "restricted passage")
+        visible = next(chunk for chunk in state.chunks if chunk.text == "visible passage")
+        state.chunks = [visible] + [
+            replace(
+                hidden,
+                text=f"restricted passage {number}",
+                char_start=number * 100,
+                char_end=number * 100 + 50,
+                metadata=dict(hidden.metadata or {}),
+            )
+            for number in range(hidden_count)
+        ]
+        state.group_chunks(renumber=True)
+        service._vector._sync_vector_index_locked(state)
+        assert state.index["vector_backend_sync_status"] == "synced"
+
+    result = service.query(
+        dataset_id="kb",
+        query="needle",
+        tenant_id="t1",
+        access_context=_ctx("bob"),
+        retrieval_mode=mode,
+        top_k=5,
+        rerank=False,
+    )
+    assert result["success"] is True
+    assert [chunk["text"] for chunk in result["chunks"]] == ["visible passage"]
+    assert result["vector_backend_used"] is (hidden_count == 399)
+
+
+def test_saturated_dense_window_rejects_oversized_authorized_fallback(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    service = DatasetRagApplicationService(
+        storage_path=tmp_path / "datasets.json",
+        vector_index_path=tmp_path / "vectors.sqlite",
+        vector_index_backend_name="sqlite",
+        embedder=lambda text: [0.8, 0.6] if text == "visible passage" else [1.0, 0.0],
+        rebuild_workers_enabled=False,
+    )
+    for source, text, metadata in (
+        ("visible", "visible passage", {}),
+        ("hidden", "restricted passage", {"acl": {"allow_actors": ["alice"]}}),
+    ):
+        assert service.ingest_document(
+            dataset_id="kb",
+            source=source,
+            text=text,
+            tenant_id="t1",
+            chunk_strategy="fixed",
+            metadata=metadata,
+            access_context=_ctx("alice"),
+        )["success"]
+
+    gap_options = {"dataset_id": "kb", "tenant_id": "t1", "access_context": _ctx("bob")}
+    before_gaps = service.query_gaps(**gap_options)
+    assert before_gaps == {"success": True, "dataset_id": "kb", "gaps": [], "total": 0}
+    gap_path = tmp_path / "dataset_query_gaps.json"
+    before_gap_bytes = gap_path.read_bytes() if gap_path.exists() else None
+    with service._repository.lock:
+        state = service._repository.datasets["kb"]
+        visible = next(chunk for chunk in state.chunks if chunk.text == "visible passage")
+        hidden = next(chunk for chunk in state.chunks if chunk.text == "restricted passage")
+        state.chunks = [
+            replace(
+                chunk,
+                char_start=number * 100,
+                char_end=number * 100 + len(chunk.text),
+                metadata=dict(chunk.metadata or {}),
+            )
+            for chunk, count in ((visible, 10001), (hidden, 400))
+            for number in range(count)
+        ]
+        state.group_chunks(renumber=True)
+        service._vector._sync_vector_index_locked(state)
+        assert state.index["vector_backend_sync_status"] == "synced"
+
+    def unexpected_ranker(**_kwargs):
+        pytest.fail("over-budget authorized fallback must not construct a local retriever")
+
+    monkeypatch.setattr(service._retrieval, "_retriever_factory", unexpected_ranker)
+    result = service.query(
+        dataset_id="kb",
+        query="needle",
+        tenant_id="t1",
+        access_context=_ctx("bob"),
+        retrieval_mode="vector",
+        top_k=5,
+        rerank=False,
+    )
+    assert result == {
+        "success": False,
+        "dataset_id": "kb",
+        "chunks": [],
+        "message": "authorized vector fallback exceeds 10000 chunks",
+    }
+    assert service.query_gaps(**gap_options) == before_gaps
+    assert (gap_path.read_bytes() if gap_path.exists() else None) == before_gap_bytes
