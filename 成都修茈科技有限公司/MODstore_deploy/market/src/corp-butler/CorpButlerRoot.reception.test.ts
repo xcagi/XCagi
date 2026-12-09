@@ -154,6 +154,11 @@ describe('public reception', () => {
       expect(bubble().get('.career-advisor-streaming').text()).toBe('先看<img src="x">')
       expect(bubble().find('img').exists()).toBe(false)
       expect(bubble().find('button').exists()).toBe(false)
+      store.messages.at(-1)!.content = '## 当前官方收费与服务边界\n- **¥3,000** [买断](/pricing.html'
+      await nextTick()
+      expect(bubble().get('.career-advisor-streaming h2').text()).toBe('当前官方收费与服务边界')
+      expect(bubble().get('.career-advisor-streaming li strong').text()).toBe('¥3,000')
+      expect(bubble().get('.career-advisor-streaming').text()).not.toContain('[买断]')
       store.updateLastMessage({ content: '先看**订单**。', isLoading: false })
       await nextTick()
       expect(bubble().get('.career-advisor-markdown strong').text()).toBe('订单')
