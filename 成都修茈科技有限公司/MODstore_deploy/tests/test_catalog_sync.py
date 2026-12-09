@@ -1,11 +1,29 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+
 from modstore_server.catalog_sync import (
     _commerce_price,
     market_catalog_files_dir,
+    normalize_industry,
     upsert_catalog_item_from_xc_package_dict,
 )
+
+
+class TestIndustryNormalization:
+    def test_object_uses_id(self):
+        assert normalize_industry({"id": "考勤", "name": "通用考勤能力", "units": {}}) == "考勤"
+
+    def test_object_falls_back_to_name(self):
+        assert normalize_industry({"id": "", "name": "制造"}) == "制造"
+
+    def test_blank_defaults_to_general(self):
+        assert normalize_industry("  ") == "通用"
+
+    def test_oversized_value_is_rejected(self):
+        with pytest.raises(ValueError, match="at most 64"):
+            normalize_industry("行" * 65)
 
 
 class TestCommercePrice:
