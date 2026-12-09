@@ -12,6 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Header, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from app.application.order_event_app_service import ingest_paid_event
 
@@ -38,7 +39,8 @@ async def modstore_payment_webhook(
         x_modstore_webhook_id,
         (request.headers.get("X-Modstore-Webhook-Event") or ""),
     )
-    result = ingest_paid_event(
+    result = await run_in_threadpool(
+        ingest_paid_event,
         body,
         hmac_signature=x_modstore_webhook_signature,
         raw=raw,
