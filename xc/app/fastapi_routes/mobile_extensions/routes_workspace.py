@@ -273,7 +273,7 @@ class WorkspaceRoutes:
             if not is_new_industry_choice_allowed(industry_id, user):
                 return JSONResponse(
                     format_mobile_response(
-                        None, "考勤是系统模块，请选择企业实际所属行业", success=False, code=422
+                        None, "行业分类不可用或不允许选择该行业", success=False, code=422
                     ),
                     status_code=422,
                 )

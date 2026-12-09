@@ -91,12 +91,12 @@ class AccountEntitlements:
         entitled_industries = self._clean_strings(profile_data.get("entitled_industries"))
         from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
 
-        if not all(
+        if not fixed_industry and not all(
             is_new_industry_choice_allowed(iid, None)
             for iid in [industry_id, *entitled_industries]
         ):
             return JSONResponse(
-                {"success": False, "message": "考勤是系统 Mod，请先保存实际所属行业，再同步权益"},
+                {"success": False, "message": "行业分类不可用或不允许选择该行业，无法同步权益"},
                 status_code=422,
             )
         if (

@@ -52,12 +52,12 @@ from app.fastapi_routes import ai_assistant
 from app.mod_sdk import industry_baseline
 from app.mod_sdk.industry_baseline import (
     _custom_line_spec,
+    _load_industry_baseline_cached,
     build_industry_baseline_plan,
     build_industry_baseline_plan_for_request,
     build_onboarding_industry_catalog,
     filter_onboarding_catalog_for_entitlements,
     industry_entitled_for_client_mods,
-    load_industry_baseline_document,
 )
 from app.mod_sdk.planner_tools import (
     PLANNER_FACADE_MOD_ID,
@@ -147,9 +147,9 @@ def mock_bus() -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def _clear_industry_baseline_caches() -> Iterator[None]:
-    load_industry_baseline_document.cache_clear()
+    _load_industry_baseline_cached.cache_clear()
     yield
-    load_industry_baseline_document.cache_clear()
+    _load_industry_baseline_cached.cache_clear()
 
 
 @pytest.fixture(autouse=True)

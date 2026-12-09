@@ -30,6 +30,7 @@ from app.mod_sdk import industry_baseline
 from app.mod_sdk.industry_baseline import (
     _custom_employee_extension_ids,
     _custom_line_spec,
+    _load_industry_baseline_cached,
     _dedupe,
     _industry_mod_ids_for,
     _industry_package,
@@ -84,9 +85,9 @@ def _shared_setup_block_with_0(case_value_1):
 @pytest.fixture(autouse=True)
 def _clear_industry_baseline_caches() -> None:
     """Clear lru_caches so each test sees its own mocked config dir."""
-    load_industry_baseline_document.cache_clear()
+    _load_industry_baseline_cached.cache_clear()
     yield
-    load_industry_baseline_document.cache_clear()
+    _load_industry_baseline_cached.cache_clear()
 
 
 # industry_baseline._load_json
