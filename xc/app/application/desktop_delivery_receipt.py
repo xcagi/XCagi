@@ -41,7 +41,11 @@ async def report_desktop_login_delivery_receipt(market_token: str) -> dict[str, 
     token = str(market_token or "").strip()
     if not token:
         return {"reported": False, "reason": "missing_market_token"}
-    installation_id = desktop_installation_id()
+    try:
+        installation_id = desktop_installation_id()
+    except UnicodeError:
+        logger.warning("desktop login delivery receipt deferred: invalid installation identity encoding")
+        return {"reported": False, "reason": "installation_identity_invalid_encoding"}
     identity = build_identity()
     version = str(
         os.environ.get("XCAGI_VERSION")
