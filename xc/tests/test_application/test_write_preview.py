@@ -808,3 +808,67 @@ def test_mixed_newline_patch_preflight_matches_private_apply(tmp_path, body, aft
         )
         assert restored["ok"], restored
         assert target.read_bytes() == original
+
+
+@pytest.mark.parametrize(
+    ("original", "body", "after"),
+    [
+        (b"old\r\n", "-old\n+new\n", None),
+        (b"old\r\n", "-old\r\n+new\r\n", b"new\r\n"),
+        (b"old\n", "-old\n+new\n", b"new\n"),
+    ],
+    ids=["root-attributes-disagree", "exact-crlf", "exact-lf"],
+)
+def test_patch_preflight_uses_same_private_copy_as_apply(tmp_path, original, body, after):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / ".gitattributes").write_text("*.txt text eol=crlf\n", encoding="utf-8")
+    target = tmp_path / "notes.txt"
+    target.write_bytes(original)
+    ctx = {"workspace_root": str(tmp_path)}
+    patch = "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n" + body
+    calls = []
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        calls.append(cwd)
+        result = subprocess.run(
+            [args[0], "-c", "core.autocrlf=false", *args[1:]],
+            cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    params = {"confirm": True, "path": target.name}
+    ports = WorkspacePorts(root=tmp_path, run=git_run)
+    receipt = run(patch_file(ports, {**params, "patch": patch}, ctx))
+    assert calls and calls[0].resolve() != tmp_path.resolve()
+    assert not list(tmp_path.glob(".xc-patch-*"))
+    if after is None:
+        assert not receipt["ok"] and "patch 校验失败" in receipt["error"]
+        assert len(calls) == 1 and target.read_bytes() == original
+        assert not list(preview.snapshot_root(target, ctx).glob("*.bak"))
+    else:
+        assert receipt["ok"], receipt
+        assert len(calls) == 2 and calls[0] == calls[1]
+        assert target.read_bytes() == after
+        assert run(patch_file(ports, {**params, "undo_snapshot_id": receipt["snapshot_id"]}, ctx))["ok"]
+        assert target.read_bytes() == original
+
+
+def test_patch_rejects_noncanonical_target_before_staging(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    target = root / "notes.txt"
+    target.write_bytes(b"old\n")
+
+    async def unexpected_git(*args, **kwargs):
+        pytest.fail("noncanonical target must not reach Git or staging")
+
+    receipt = run(patch_file(
+        WorkspacePorts(root=root, run=unexpected_git),
+        {"confirm": True, "path": "../repo/notes.txt",
+         "patch": "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-old\n+new\n"},
+        {"workspace_root": str(root)},
+    ))
+    assert not receipt["ok"]
+    assert target.read_bytes() == b"old\n"
+    assert not list(root.glob(".xc-patch-*"))

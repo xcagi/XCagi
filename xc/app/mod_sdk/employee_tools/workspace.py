@@ -316,6 +316,10 @@ async def _patch_locked(
         before = target.read_bytes()
     except OSError as exc:
         return _err(f"读取原文件失败: {exc}")
+    if target.resolve() != target:
+        return _err("patch 只能修改 params.path 指定的单个文件")
+    if not stat.S_ISREG(expected.st_mode) or stat.S_IMODE(expected.st_mode) > 0o777:
+        return _err("patch 应用失败: 不支持此类文件或特殊权限")
     patch_tmp: Path | None = None
     after = None
     try:
@@ -330,25 +334,35 @@ async def _patch_locked(
         ) as stream:
             patch_tmp = Path(stream.name)
             stream.write(patch)
-        check = await ports.run(
-            [*_patch_git_args(before), "apply", "--check", "--numstat", "-z", str(patch_tmp)],
-            cwd=root,
-            timeout=15,
-            env={"GIT_CEILING_DIRECTORIES": str(root.parent)},
-        )
-        if not check.get("ok"):
-            return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
-        if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
-            return _err("patch 只能修改 params.path 指定的单个文件")
-        require_same_target(expected, single_link_stat(target))
-        prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
-        apply = await _apply_private_patch(ports, root, target, before, patch_tmp, expected)
-        if not apply.get("ok"):
-            return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
-        after = target.read_bytes() if target.is_file() else None
-        preview = snapshot_payload(
-            rel_path, before, after, target=target, context=ctx, prepared=prepared
-        )
+        # Preflight must see exactly the same isolated file and Git config as apply.
+        with tempfile.TemporaryDirectory(prefix=".xc-patch-", dir=target.parent) as name:
+            directory = Path(name)
+            staged = directory / target.relative_to(root)
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.write_bytes(before)
+            if os.name == "posix":
+                staged.chmod(stat.S_IMODE(expected.st_mode))
+            check = await ports.run(
+                [*_patch_git_args(before), "apply", "--check", "--numstat", "-z", str(patch_tmp)],
+                cwd=directory,
+                timeout=15,
+                env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
+            )
+            if not check.get("ok"):
+                return _err(f"patch 校验失败: {check.get('stderr', '')[:500]}")
+            if not _patch_targets_requested_file(str(check.get("stdout") or ""), root, target):
+                return _err("patch 只能修改 params.path 指定的单个文件")
+            require_same_target(expected, single_link_stat(target))
+            prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
+            apply = await _apply_private_patch(
+                ports, directory, staged, target, before, patch_tmp, expected
+            )
+            if not apply.get("ok"):
+                return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
+            after = target.read_bytes() if target.is_file() else None
+            preview = snapshot_payload(
+                rel_path, before, after, target=target, context=ctx, prepared=prepared
+            )
     finally:
         if patch_tmp is not None:
             try:
@@ -367,65 +381,57 @@ def _patch_git_args(before: bytes) -> list[str]:
 
 async def _apply_private_patch(
     ports: WorkspacePorts,
-    root: Path,
+    directory: Path,
+    staged: Path,
     target: Path,
     before: bytes,
     patch_file: Path,
     original: os.stat_result,
 ) -> Payload:
-    """Apply in private on the same filesystem and publish only the approved file mode."""
+    """Apply the preflighted private copy and publish only the approved file mode."""
     require_same_target(original, single_link_stat(target))
-    if not stat.S_ISREG(original.st_mode) or stat.S_IMODE(original.st_mode) > 0o777:
-        return {"ok": False, "stderr": "不支持此类文件或特殊权限"}
-    with tempfile.TemporaryDirectory(prefix=".xc-patch-", dir=target.parent) as name:
-        directory = Path(name)
-        staged = directory / target.relative_to(root)
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        staged.write_bytes(before)
-        if os.name == "posix":
-            staged.chmod(stat.S_IMODE(original.st_mode))
-        # A global autocrlf=true must not change an LF source into CRLF on checkout.
-        git = _patch_git_args(before)
-        result = await ports.run(
-            [*git, "apply", str(patch_file)],
-            cwd=directory,
-            timeout=15,
-            env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
-        )
-        if not result.get("ok"):
-            return result
-        require_same_target(original, single_link_stat(target))
-        if target.read_bytes() != before:
-            return {"ok": False, "stderr": "补丁准备期间原文件已更改"}
-        try:
-            replacement = staged.lstat()
-        except FileNotFoundError:
-            if os.name == "posix":
-                creator = directory.stat()
-                if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
-                    return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
-            require_same_target(original, single_link_stat(target))
-            target.unlink()
-            return result
-        if not stat.S_ISREG(replacement.st_mode):
-            return {"ok": False, "stderr": "补丁产物必须是普通文件"}
-        if os.name != "posix":
-            # Keep the original Windows file and its ACL. Git only sees the private copy.
-            write_snapshot_bytes(target, staged.read_bytes(), before=before, expected=original)
-            return result
-        if (replacement.st_uid, replacement.st_gid) != (original.st_uid, original.st_gid):
-            os.chown(staged, original.st_uid, original.st_gid)
-        # A directory default ACL can give a new file named entries absent from the original.
-        if hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(staged):
-            if "system.posix_acl_access" not in os.listxattr(target):
-                os.removexattr(staged, "system.posix_acl_access")
-        shutil.copystat(target, staged, follow_symlinks=False)
-        os.utime(staged, ns=(original.st_atime_ns, replacement.st_mtime_ns))
-        if stat.S_IMODE(staged.stat().st_mode) != stat.S_IMODE(original.st_mode):
-            return {"ok": False, "stderr": "补丁产物权限不匹配"}
-        require_same_target(original, single_link_stat(target))
-        os.replace(staged, target)
+    # A global autocrlf=true must not change an LF source into CRLF on checkout.
+    git = _patch_git_args(before)
+    result = await ports.run(
+        [*git, "apply", str(patch_file)],
+        cwd=directory,
+        timeout=15,
+        env={"GIT_CEILING_DIRECTORIES": str(directory.parent)},
+    )
+    if not result.get("ok"):
         return result
+    require_same_target(original, single_link_stat(target))
+    if target.read_bytes() != before:
+        return {"ok": False, "stderr": "补丁准备期间原文件已更改"}
+    try:
+        replacement = staged.lstat()
+    except FileNotFoundError:
+        if os.name == "posix":
+            creator = directory.stat()
+            if (creator.st_uid, creator.st_gid) != (original.st_uid, original.st_gid):
+                return {"ok": False, "stderr": "无法保证还原原文件的所属用户和组"}
+        require_same_target(original, single_link_stat(target))
+        target.unlink()
+        return result
+    if not stat.S_ISREG(replacement.st_mode):
+        return {"ok": False, "stderr": "补丁产物必须是普通文件"}
+    if os.name != "posix":
+        # Keep the original Windows file and its ACL. Git only sees the private copy.
+        write_snapshot_bytes(target, staged.read_bytes(), before=before, expected=original)
+        return result
+    if (replacement.st_uid, replacement.st_gid) != (original.st_uid, original.st_gid):
+        os.chown(staged, original.st_uid, original.st_gid)
+    # A directory default ACL can give a new file named entries absent from the original.
+    if hasattr(os, "listxattr") and "system.posix_acl_access" in os.listxattr(staged):
+        if "system.posix_acl_access" not in os.listxattr(target):
+            os.removexattr(staged, "system.posix_acl_access")
+    shutil.copystat(target, staged, follow_symlinks=False)
+    os.utime(staged, ns=(original.st_atime_ns, replacement.st_mtime_ns))
+    if stat.S_IMODE(staged.stat().st_mode) != stat.S_IMODE(original.st_mode):
+        return {"ok": False, "stderr": "补丁产物权限不匹配"}
+    require_same_target(original, single_link_stat(target))
+    os.replace(staged, target)
+    return result
 
 
 def _within(root: Path, name: str) -> Path | None:
