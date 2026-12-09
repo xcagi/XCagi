@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.mod_sdk.duty_roster import is_retired_duty_employee_id
+from app.mod_sdk.duty_roster import current_workflow_employees, is_retired_duty_employee_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 from .artifact_constants import ARTIFACT_EMPLOYEE_PACK, normalize_artifact
@@ -210,7 +210,7 @@ class EmployeeRegistry:
                     "primary": False,
                     "type": "employee_pack",
                     "menu": [],
-                    "workflow_employees": wf,
+                    "workflow_employees": current_workflow_employees(wf),
                     "comms_exports": [],
                 }
             )
