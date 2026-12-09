@@ -1,4 +1,5 @@
-import { req, authHeaders, requestBlob, requestStreamBlob } from './shared'
+import { req, authHeaders, requestBlob, requestStreamBlob, requestStreamResponse as authenticatedStreamResponse } from './shared'
+import { ApiError } from '../infrastructure/http/client'
 import type { OrchStepLike } from '../utils/orchestrationSteps'
 
 export interface WorkbenchSessionResponse {
@@ -334,15 +335,83 @@ export const customerService = {
     }),
 }
 
+type CorpChatPayload = {
+  messages: Array<{ role: string; content: unknown }>
+  page_id?: string
+  page_context?: string
+  max_tokens?: number
+  visitor_id?: string
+  visitor_label?: string
+}
+
+const CORP_PROGRESS_LABELS: Record<string, string> = {
+  connected: '咨询服务已连接',
+  received: '已收到需求，正在识别问题',
+  context: '正在查阅产品与业务资料',
+  planning: '正在分析需求并设计企业方案',
+  matching: '正在匹配模块、员工并核对配置',
+  answering: '正在生成答复',
+  retrying: '正在重新生成完整答复',
+  validating: '正在核对答复完整性',
+}
+
+async function corpChatWithProgress(payload: CorpChatPayload, onProgress: (message: string) => void): Promise<unknown> {
+  const controller = new AbortController()
+  const timeout = setTimeout(() => controller.abort(), 105_000)
+  try {
+    const response = await authenticatedStreamResponse('/api/agent/butler/corp-chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+    if (!response.headers.get('content-type')?.includes('text/event-stream') || !response.body) {
+      throw new ApiError('咨询服务没有返回事件流', 503)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        buffer += decoder.decode(value, { stream: !done })
+        let boundary: RegExpExecArray | null
+        while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+          const frame = buffer.slice(0, boundary.index)
+          buffer = buffer.slice(boundary.index + boundary[0].length)
+          const data = frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
+          if (!data) continue
+          const event = JSON.parse(data)
+          if (event.type === 'progress') {
+            const label = CORP_PROGRESS_LABELS[event.phase]
+            if (label && Number.isFinite(event.elapsed_seconds) && event.elapsed_seconds >= 0) {
+              onProgress(label + ' · ' + Math.floor(event.elapsed_seconds) + ' 秒')
+            }
+          } else if (event.type === 'result' && event.result && typeof event.result === 'object') {
+            return event.result
+          } else if (event.type === 'error') {
+            throw new ApiError('本轮咨询未完成', Number(event.status) || 503, { detail: event.detail })
+          }
+        }
+        if (done) break
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    throw new ApiError('本轮未收到完整答复，请重试。', 503, { detail: '本轮未收到完整答复，请重试。' })
+  } catch (error) {
+    if (controller.signal.aborted) throw new ApiError('本轮咨询超时，请重试。', 408)
+    throw error
+  } finally {
+    clearTimeout(timeout)
+    controller.abort()
+  }
+}
+
 export const butler = {
-  agentCorpChat: (payload: {
-    messages: Array<{ role: string; content: unknown }>
-    page_id?: string
-    page_context?: string
-    max_tokens?: number
-    visitor_id?: string
-    visitor_label?: string
-  }) => req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000 }),
+  agentCorpChat: (payload: CorpChatPayload, onProgress?: (message: string) => void) => onProgress
+    ? corpChatWithProgress(payload, onProgress)
+    : req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000 }),
   agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string }) =>
     req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload) }),
   agentButlerChat: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>
