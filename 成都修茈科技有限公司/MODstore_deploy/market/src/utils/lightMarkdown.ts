@@ -188,11 +188,13 @@ export function renderMarkdown(src: string, compactInline?: (text: string) => st
   let i = 0
   let inList: 'ul' | 'ol' | null = null
   let listIndent = 0
+  let listStart = 1
   let listBuf: string[] = []
 
   const flushList = () => {
     if (!inList) return
-    out.push(`<${inList} class="md-list">${listBuf.join('')}</${inList}>`)
+    const start = inList === 'ol' && listStart !== 1 ? ` start="${listStart}"` : ''
+    out.push(`<${inList} class="md-list"${start}>${listBuf.join('')}</${inList}>`)
     inList = null
     listBuf = []
   }
@@ -221,6 +223,17 @@ export function renderMarkdown(src: string, compactInline?: (text: string) => st
     if (!line.trim()) {
       flushParagraph(paraBuf)
       paraBuf = []
+      // Blank lines between same-kind list items form a loose list, not a new list.
+      // Look ahead only across whitespace; headings and other blocks still end it.
+      if (inList) {
+        let next = i + 1
+        while (next < lines.length && !lines[next].trim()) next += 1
+        const nextItem = lines[next]?.match(inList === 'ol' ? /^(\s*)\d+[.)]\s+.+$/ : /^(\s*)[-*+]\s+.+$/)
+        if (nextItem && nextItem[1].length === listIndent) {
+          i = next
+          continue
+        }
+      }
       flushList()
       i += 1
       continue
@@ -280,13 +293,16 @@ export function renderMarkdown(src: string, compactInline?: (text: string) => st
       paraBuf = []
       const indent = (ulMatch ? ulMatch[1] : (olMatch as RegExpMatchArray)[1]).length
       const kind: 'ul' | 'ol' = ulMatch ? 'ul' : 'ol'
+      if (inList && inList !== kind) flushList()
       if (!inList) {
         inList = kind
         listIndent = indent
+        const number = olMatch ? Number(olMatch[2]) : 1
+        // Use only a bounded integer in the HTML attribute, never raw model text.
+        listStart = Number.isSafeInteger(number) && number <= 2147483647 ? number : 1
       }
       const content = ulMatch ? ulMatch[3] : (olMatch as RegExpMatchArray)[3]
       listBuf.push(`<li class="md-li">${formatInline(content)}</li>`)
-      void listIndent
       i += 1
       continue
     } else if (inList) {
