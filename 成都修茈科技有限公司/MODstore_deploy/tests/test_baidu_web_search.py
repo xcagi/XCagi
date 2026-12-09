@@ -70,6 +70,49 @@ def test_contact_company_match_reads_current_and_previous_database_locations(
     assert _erp_company_names("归位验证", limit=3) == ["归位验证科技有限公司"]
 
 
+@pytest.mark.parametrize("metadata_operation", ["exists", "resolve", "is_file"])
+def test_contact_company_match_skips_inaccessible_optional_database_locations(
+    tmp_path, monkeypatch, metadata_operation
+):
+    import sqlite3
+    from pathlib import Path
+
+    from modstore_server.contact_company_match import _erp_company_names
+
+    database = tmp_path / "xc/mods/custom/taiyangniao-pro/mod_dbs/taiyangniao_pro.db"
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as connection:
+        connection.execute("CREATE TABLE customers (customer_name TEXT)")
+        connection.execute("INSERT INTO customers VALUES (?)", ("归位验证科技有限公司",))
+    original_bytes = database.read_bytes()
+    expected_uri = f"file:{database.resolve()}?mode=ro"
+    unavailable = tmp_path / "private-legacy.db"
+    unavailable.write_bytes(b"unavailable legacy database")
+    monkeypatch.setenv("MODSTORE_REPO_ROOT", str(tmp_path))
+    monkeypatch.setenv("XCAGI_COMPANY_MATCH_DB_PATHS", str(unavailable))
+    original_metadata = getattr(Path, metadata_operation)
+
+    def deny_optional_path(path, *args, **kwargs):
+        if path == unavailable:
+            raise PermissionError("optional legacy database is not accessible")
+        return original_metadata(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, metadata_operation, deny_optional_path)
+    original_connect = sqlite3.connect
+    attempted = []
+
+    def read_only_connect(database_uri, *args, **kwargs):
+        attempted.append((database_uri, kwargs.get("uri")))
+        return original_connect(database_uri, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", read_only_connect)
+
+    assert _erp_company_names("归位验证", limit=3) == ["归位验证科技有限公司"]
+    assert attempted == [(expected_uri, True)]
+    assert database.read_bytes() == original_bytes
+    assert unavailable.read_bytes() == b"unavailable legacy database"
+
+
 def test_contact_company_module_can_import_before_research_tools() -> None:
     result = subprocess.run(
         [

@@ -13,6 +13,12 @@ export default defineConfig({
       '@': path.resolve(__dirname, 'src'),
     },
   },
+  server: {
+    fs: {
+      // Shared assistant artwork lives in xc/frontend/public, outside market/.
+      allow: [path.resolve(__dirname, '../../..')],
+    },
+  },
   test: {
     environment: 'happy-dom',
     globals: true,

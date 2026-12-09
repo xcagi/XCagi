@@ -12,8 +12,10 @@ try:
     from app.ai_engines.bert.intent_service import BertIntentClassifier as _RealBertClassifier
 
     BertIntentClassifier = _RealBertClassifier
-except ModuleNotFoundError as exc:
-    if (exc.name or "").split(".", 1)[0] not in {"torch", "transformers"}:
+except (ModuleNotFoundError, OSError) as exc:
+    if isinstance(exc, ModuleNotFoundError) and (
+        (exc.name or "").split(".", 1)[0] not in {"torch", "transformers"}
+    ):
         raise
 
     class _FallbackBertClassifier:

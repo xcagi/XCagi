@@ -12,9 +12,9 @@ from fastapi import Request
 from langchain_core.messages import convert_to_openai_messages, trim_messages
 
 from app.application.dataset_rag.automatic_recall import (
-    DATASET_QUERY_POOL,
     dataset_selection,
     is_knowledge_question,
+    submit_dataset_query,
     visible_dataset_ids,
 )
 from app.infrastructure.rag import is_rag_enabled
@@ -246,6 +246,7 @@ def prepare_chat_evidence(
     result.pop("chat_knowledge_dataset_ids", None)
     result.pop("chat_clearable_dataset_ids", None)
     result.pop("chat_knowledge_evidence", None)
+    result.pop("chat_knowledge_incomplete", None)
     result.pop("chat_customer_evidence", None)
     result.pop("chat_memory_evidence", None)
     result.pop("_chat_memory_evidence_authorized", None)
@@ -422,7 +423,7 @@ def prepare_chat_evidence(
             )
             return dataset, response
 
-        futures = [DATASET_QUERY_POOL.submit(query_dataset, dataset) for dataset in eligible]
+        futures = [submit_dataset_query(query_dataset, dataset) for dataset in eligible]
         responses: dict[str, dict[str, Any]] = {}
         completed, pending = wait(futures, timeout=4.0)
         for future in pending:
@@ -434,6 +435,10 @@ def prepare_chat_evidence(
                 logger.warning("chat dataset query failed", exc_info=True)
                 continue
             responses[dataset] = response
+        result["chat_knowledge_incomplete"] = not catalog.get("success") or any(
+            not isinstance(responses.get(dataset), dict) or not responses[dataset].get("success")
+            for dataset in eligible
+        )
         for dataset in eligible:
             dataset_response = responses.get(dataset)
             if not isinstance(dataset_response, dict) or not dataset_response.get("success"):
@@ -490,6 +495,8 @@ def prepare_chat_evidence(
             )
         result["chat_knowledge_evidence"] = (memory_evidence + evidence)[:8]
     except RECOVERABLE_ERRORS:
+        if result.get("_chat_evidence_authorized") is True:
+            result["chat_knowledge_incomplete"] = True
         logger.warning("chat knowledge recall unavailable", exc_info=True)
     result["_chat_evidence_prepared_marker"] = _PREPARED_EVIDENCE
     return result

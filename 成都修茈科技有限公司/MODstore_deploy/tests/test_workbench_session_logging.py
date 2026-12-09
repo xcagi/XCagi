@@ -3,6 +3,8 @@
 import asyncio
 import json
 import logging
+import os
+import stat
 
 import pytest
 
@@ -40,7 +42,12 @@ async def test_session_failures_log_operation_without_identifiers_or_exception_p
             source.write_text(original)
             assert store.load(sid) == session
             assert source.read_text() == original
-        assert not list(runtime.iterdir())
+        lock_file = runtime / ".snapshot.lock"
+        assert set(runtime.iterdir()) <= {lock_file}
+        if lock_file.exists():
+            assert lock_file.read_bytes() == b""
+            if os.name == "posix":
+                assert stat.S_IMODE(lock_file.stat().st_mode) == 0o600
     elif operation == "task":
 
         async def broken_task():

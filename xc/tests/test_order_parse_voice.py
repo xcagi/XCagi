@@ -1,4 +1,39 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
+
+
+def test_optional_bert_shared_library_failure_does_not_block_core_services():
+    project_root = Path(__file__).resolve().parents[1]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(project_root), env.get("PYTHONPATH", "")])
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import builtins\n"
+                "original_import = builtins.__import__\n"
+                "def fail_torch(name, *args, **kwargs):\n"
+                "    if name == 'torch' or name.startswith('torch.'):\n"
+                "        raise OSError('libcudart.so.13: cannot open shared object file')\n"
+                "    return original_import(name, *args, **kwargs)\n"
+                "builtins.__import__ = fail_torch\n"
+                "import app.services\n"
+                "assert app.services.BertIntentClassifier().is_available() is False\n"
+                "assert callable(app.services.get_products_service)"
+            ),
+        ],
+        cwd=project_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr[-3000:]
 
 
 def test_parse_order_text_voice_shipment_generate():
