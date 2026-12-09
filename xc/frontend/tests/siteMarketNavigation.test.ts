@@ -148,6 +148,7 @@ it('developer center exposes real market routes and runnable examples without sc
     '/market/workbench/employee',
     '/market/dev?tab=tokens',
     '/market/dev?tab=webhooks',
+    '#api-docs',
     '/market/dev?tab=docs',
   ]) expect(hrefs).toContain(target)
   const router = readFileSync(join(site, 'MODstore_deploy/market/src/router/index.ts'), 'utf8')
@@ -155,14 +156,34 @@ it('developer center exposes real market routes and runnable examples without sc
   expect(router).toContain("path: 'repository'")
   expect(router).toContain("path: 'employee'")
   expect(router).toContain("path: 'unified'")
-  for (const target of ['quickstart', 'open-api', 'xcauto']) expect(page.getElementById(target)).not.toBeNull()
-  const examples = Array.from(main.querySelectorAll('pre code'), (code) => code.textContent ?? '')
+  for (const target of ['quickstart', 'open-api', 'xcauto', 'api-docs']) expect(page.getElementById(target)).not.toBeNull()
+  const examples = Array.from(main.querySelectorAll('#open-api pre code'), (code) => code.textContent ?? '')
   expect(examples).toHaveLength(3)
   expect(examples.every((example) => example.trim().startsWith('curl --fail-with-body'))).toBe(true)
   expect(examples.join('\n')).toContain('/v1/mod-sync/mods')
   expect(main.textContent).toContain('通用员工、工作流与管理接口不接受 PAT')
   expect(main.textContent).toContain('仅在专用计费服务明确启用时可用')
   expect(main.textContent).not.toContain('写操作走 PAT')
+})
+
+it('public API documentation stays in the static site and console links clearly require login', () => {
+  const page = parse(readFileSync(join(site, 'developer.html'), 'utf8'))
+  const publicLinks = Array.from(page.querySelectorAll('main a[href="#api-docs"]'))
+  expect(publicLinks).toHaveLength(2)
+  expect(publicLinks.every(link => link.textContent?.includes('免登录'))).toBe(true)
+  const docs = page.querySelector('#api-docs')!
+  expect(docs.textContent).toContain('无需注册或登录即可阅读')
+  for (const endpoint of ['/api/market/catalog', '/v1/mod-sync/mods', '/v1/mod-sync/export-zip/{mod_id}', '/v1/models', '/v1/chat/completions']) {
+    expect(docs.textContent).toContain(endpoint)
+  }
+  expect(docs.textContent).toContain('Python / TypeScript')
+  expect(docs.textContent).toContain('错误码、限流与重试')
+  expect(docs.querySelectorAll('pre code')).toHaveLength(2)
+  const protectedLinks = Array.from(page.querySelectorAll('main a[href^="/market/dev?tab="]'))
+  expect(protectedLinks.length).toBeGreaterThan(0)
+  expect(protectedLinks.every(link => link.textContent?.includes('需登录'))).toBe(true)
+  const router = readFileSync(join(site, 'MODstore_deploy/market/src/router/index.ts'), 'utf8')
+  expect(router).toMatch(/path: '\/dev',[\s\S]*?meta: \{ auth: true \}/)
 })
 
 it('desktop and website mount the same market presentation rather than maintaining two market pages', () => {
