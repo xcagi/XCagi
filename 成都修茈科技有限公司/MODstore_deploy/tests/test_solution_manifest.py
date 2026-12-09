@@ -109,22 +109,35 @@ def test_owner_bound_custom_reused_only_for_exact_subject(catalogue, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_public_goal_and_followup_use_verified_planner_without_issuing_codes(catalogue, monkeypatch):
+async def test_public_goal_and_followup_use_semantic_planner_without_issuing_codes(catalogue, monkeypatch):
     import modstore_server.agent_butler_api as facade
+    from modstore_server.solution_manifest import planning_sources
+
     monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
     monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
-    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: pytest.fail("planner needs no LLM"))
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
     for turns in (["每天做订单对账并找出少收的款项"], ["每天做订单对账并找出少收的款项", "请给我流程设计和模块清单"]):
+        plan = {"context_sources": list(range(1, len(planning_sources(turns)) + 1)), "steps": [
+            {"action": "准备订单和实收记录", "input": "订单及回款明细", "output": "标准化数据",
+             "acceptance": "订单编号完整", "search_terms": ["订单明细"], "sources": [1], "requires": []},
+            {"action": "按订单编号计算应收实收差额", "input": "标准化数据", "output": "差额清单",
+             "acceptance": "金额计算正确", "search_terms": ["对账专员"], "sources": [1], "requires": [1]},
+            {"action": "标出未匹配记录并登记处理结果", "input": "差额清单", "output": "异常清单",
+             "acceptance": "异常有处理结果", "search_terms": ["异常登记"], "sources": [1], "requires": [2]},
+        ]}
+        dispatch = AsyncMock(return_value={"ok": True, "finish_reason": "stop",
+                                          "content": json.dumps(plan, ensure_ascii=False)})
+        monkeypatch.setattr(facade, "chat_dispatch", dispatch)
         request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=t) for t in turns])
         result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
-        assert result["manifest_requirements"] == turns[0]
+        assert all(turn in result["manifest_requirements"] for turn in turns)
+        assert result["answer_source"] == "semantic_solution"
         assert build_solution_manifest(catalogue, result["manifest_requirements"]) == result["manifest_draft"]
         steps = result["manifest_draft"]["steps"]
-        assert len(steps) == 4 and steps[0]["action"] == turns[0]
-        assert all(step["action"].startswith("小X建议") for step in steps[1:])
-        assert "订单编号" in steps[2]["action"] and "未匹配" in steps[3]["action"]
+        assert len(steps) == 3
+        assert "订单编号" in steps[1]["action"] and "未匹配" in steps[2]["action"]
         assert "MXE1-" not in result["content"] and "领取本方案对应的企业邀请码" in result["content"]
-        assert "对账专员" not in result["content"]
+        dispatch.assert_awaited_once()
 
 
 def test_long_or_ambiguous_workflow_never_silently_truncated():
@@ -364,3 +377,66 @@ async def test_technical_handoff_is_replanned_before_client_receives_it(catalogu
     assert dispatch.await_count == 2
     assert reply["manifest_draft"]["steps"]
     assert "请您核对是否需要定制开发" not in reply["content"]
+
+
+# Exact customer wording from the failed production screenshot, plus the
+# factory sample. Neither may reach the legacy delimiter parser.
+SCREENSHOT_QUESTION = (
+    "我做服装电商的，有3家网店、20个员工和一个仓库，"
+    "想让AI帮我管订单、库存、采购、财务和客服。预算1万，"
+    "你帮我设计一套适合我们公司的方案，需要买哪些模块和AI员工？"
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question", [
+    SCREENSHOT_QUESTION,
+    "我开了一家食品加工厂，有50个员工，主要做采购、生产、质检、仓储和销售。现在都是用Excel管理，经常出错。我想用AI管理整个工厂，预算2万，你帮我出一套方案。",
+    "三家网店需要把订单、采购、库存和财务连起来，需要买哪些模块？",
+])
+async def test_every_public_planning_signal_uses_semantic_planner(catalogue, monkeypatch, question):
+    import modstore_server.agent_butler_api as facade
+    import modstore_server.solution_manifest as planner
+
+    monkeypatch.setattr(facade, "_corp_chat_rate_allow", lambda *_: None)
+    monkeypatch.setattr(facade, "_public_contact_client_key", lambda *_: "fixture")
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "example", "", None))
+    monkeypatch.setattr(planner, "workflow_actions", lambda *_: pytest.fail("public plan used raw splitter"))
+    assert planner.requests_workflow(question)
+    dispatch = AsyncMock(return_value={"ok": True, "finish_reason": "stop",
+                                      "content": json.dumps(_semantic_fixture([question]), ensure_ascii=False)})
+    monkeypatch.setattr(facade, "chat_dispatch", dispatch)
+    request = CorpChatDTO(page_id="solutions", messages=[ButlerMessageDTO(role="user", content=question)])
+    result = await butler_corp_chat(SimpleNamespace(), request, db=catalogue, authorization=None)
+    assert result["answer_source"] == "semantic_solution"
+    assert question.split("。")[0] in result["manifest_requirements"]
+    assert len(result["manifest_draft"]["steps"]) == 5
+    assert "1. 我做服装电商的" not in result["content"]
+    assert "2. 有3家网店" not in result["content"]
+    if question == SCREENSHOT_QUESTION:
+        assert "客户预算 ¥10000.00" in result["content"]
+    dispatch.assert_awaited_once()
+
+
+@pytest.mark.parametrize("background", ["我做服装电商的", "有3家网店", "20个员工和一个仓库", "预算1万"])
+def test_model_cannot_turn_company_background_into_installation_step(background):
+    from modstore_server.solution_manifest import semantic_requirements
+
+    plan = _semantic_fixture([SCREENSHOT_QUESTION])
+    plan["steps"][0]["action"] = background
+    with pytest.raises(ValueError, match="企业背景或预算不能作为实施步骤"):
+        semantic_requirements([SCREENSHOT_QUESTION], json.dumps(plan, ensure_ascii=False))
+
+
+@pytest.mark.parametrize(("requirement", "expected"), [
+    ("预算1万", "10000"),
+    ("预算2万，你帮我出一套方案", "20000"),
+    ("预算1万元左右。预算也降到5000元了", "5000"),
+    ("预算2万元，预算也降到1万了", "10000"),
+    ("预算5000", "5000"),
+])
+def test_budget_shorthand_and_revision(requirement, expected):
+    from decimal import Decimal
+    from modstore_server.solution_manifest import _budget_amount
+
+    assert _budget_amount(requirement) == Decimal(expected)
