@@ -143,7 +143,7 @@
               <div class="mod-card-compact">
                 <div class="store-card__avatar">
                   <i :class="modIconClass(mod)" aria-hidden="true"></i>
-                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
+                  <img v-if="cardAvatarFor(mod)" :key="cardAvatarFor(mod)" :src="cardAvatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
                 </div>
                 <div class="mod-compact-body">
                   <h3 class="card-title">{{ mod.name }}</h3>
@@ -156,7 +156,7 @@
               <header class="store-card__head">
                 <div class="store-card__avatar">
                   <i :class="modIconClass(mod)" aria-hidden="true"></i>
-                  <img v-if="isEmployeePackItem(mod)" :src="avatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
+                  <img v-if="cardAvatarFor(mod)" :key="cardAvatarFor(mod)" :src="cardAvatarFor(mod)" alt="" loading="lazy" @error="hideAvatar" />
                 </div>
                 <div class="store-card__titles">
                   <div class="store-card__title-line">
@@ -191,6 +191,7 @@
 
 <script setup lang="ts" generic="T extends { id?: string | number; pkg_id?: string; name?: string; description?: string; author?: string; version?: string; is_installed?: boolean }">
 import { computed } from 'vue'
+import { systemModIconUrl } from '../../utils/systemModIcon'
 import { ElSegmented } from 'element-plus'
 import 'element-plus/theme-chalk/base.css'
 import 'element-plus/theme-chalk/el-segmented.css'
@@ -276,6 +277,9 @@ function onSearchInput(event: Event) {
 }
 function onSortChange(event: Event) {
   emit('update:sortBy', (event.target as HTMLSelectElement).value)
+}
+function cardAvatarFor(item: T) {
+  return props.isEmployeePackItem(item) ? props.avatarFor(item) : systemModIconUrl(item)
 }
 function hideAvatar(event: Event) {
   if (event.target instanceof HTMLImageElement) event.target.style.display = 'none'
