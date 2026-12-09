@@ -116,9 +116,15 @@ async def test_public_demo_and_free_entry_do_not_require_market_or_model(monkeyp
     body = CorpChatDTO(page_id=page_id, messages=[ButlerMessageDTO(role="user", content=question)])
     result = await butler_corp_chat(SimpleNamespace(), body, db=None, authorization=None)
     content = result["content"]
-    assert "¥0" in content and "不含企业业务模块" in content
+    assert "¥0" in content and "个人版不能使用企业业务模块" in content
+    assert "也不能使用任何 Mod" in content and "付费 Mod 需要另购" in content
+    assert "基础聊天和记忆功能" in content
+    assert "验证邮箱后，如果活动还有预算" in content and "5 元 AI 额度" in content
+    assert "桌面端基础功能" not in content and "工作台原图" not in content
     assert "saas-personal-free" in content and "/#home-workspace-preview" in content
-    assert "播放演示" in content and "不等同于" in content
+    assert "播放演示" in content and "不是已通过验收的无剪辑业务演示" in content
+    assert "用自己的数据试跑，还需要另行确认能否安排" in content
+    assert "如果视频暂时打不开" in content
     assert "待市场目录核实" not in content and "9800" not in content
 
 
@@ -133,6 +139,10 @@ def test_public_price_summary_and_advisor_prompt_cover_official_entries():
         "saas-trial-30", "saas-permanent-standard",
     ):
         assert item in summary
+    reception = xiaoc_system_prompt(mode="corp")
+    assert "不像系统公告或产品说明书" in reception
+    assert "先用一两句接住具体的困难" in reception
+    assert "不因语气自然省略费用、条件、限制或不确定性" in reception
     prompt = xiaoc_system_prompt(mode="corp_advisor")
     assert "不依赖员工或 Mod 市场单品目录" in prompt
     assert "一律明确待确认并指向/market/" not in prompt
