@@ -32,10 +32,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
+          ref: '23744e77e9e9ecd0d1a4cb80259e54f4b2bf0251'
           persist-credentials: false
       - name: Verify exact source revision
-        run: test "$(git rev-parse HEAD)" = '89e1b9552ca7e98cb7199e432acb900d3d8a1600'
+        run: test "$(git rev-parse HEAD)" = '23744e77e9e9ecd0d1a4cb80259e54f4b2bf0251'
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -48,6 +48,176 @@ jobs:
             sudo apt-get install -y --no-install-recommends libreoffice-calc
           fi
           soffice --version
+      - name: Verify execution, diagnostics and task persistence
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_task_cost_budget.py
+          tests/test_application/test_replanning_evolution.py
+          tests/test_neuro_bus/test_replanning_experience.py::test_verified_experience_reaches_next_runtime_and_withdrawal_is_respected
+          tests/test_application/test_change_request_auditor_status.py
+          tests/test_ci/test_retort_verification_discovery.py
+          tests/test_application/test_jsonl_encoder_convergence.py
+          tests/test_application/test_xiaox_model_gateway.py::test_budget_denies_before_network_or_wallet_debit
+          tests/test_application/test_goal_verification_budget.py::test_corrupt_review_reserve_cannot_offset_model_charge
+          tests/test_scripts/test_task_benchmark_assertions.py
+          tests/test_windows_controls.py
+          tests/test_macos_controls.py
+          tests/test_computer_use_focus.py
+          tests/test_computer_use_sales_readback.py
+          tests/test_computer_use_output_file.py
+          tests/test_computer_use_desktop.py
+          tests/test_computer_use_visual_grounding.py
+          tests/test_computer_use_reapproval.py
+          tests/test_computer_use_service.py
+          tests/test_computer_use_agent.py
+          tests/test_dev/test_push_preflight.py
+          tests/test_dev/test_regenerate_requirements_lock.py
+          tests/test_dev/test_version_sync.py
+          tests/test_dev/test_version_single_source.py
+          tests/release_gate/test_para_nightly_release.py
+          tests/release_gate/test_nightly_prepare_isolation.py
+          tests/test_dev/test_nightly_push_preflight.py
+          tests/test_dev/test_ios_nightly_dispatch.py
+          tests/test_dev/test_ios_candidate_signing.py
+          tests/test_dev/test_harmony_hap_candidate.py
+          tests/test_dev/test_build_all_candidate_version.py
+          tests/test_dev/test_release_inventory_contract.py
+          tests/test_dev/test_signed_mod_build.py
+          tests/test_application/test_xiaox_account_configuration.py
+          tests/test_application/test_xiaox_model_routing.py
+          tests/test_services/test_conversation_api.py
+          tests/test_services/test_conversation_intent.py
+          tests/test_application/test_planner_compat_offline_boundary.py
+          tests/test_application/test_knowledge_query_gaps.py
+          tests/test_application/test_conversation_recovery_frozen_scope.py
+          tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
+          tests/test_application/test_dataset_rag_component_boundaries.py::test_agent_rebuild_consumes_the_configured_foreground_store
+          tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary
+          tests/test_application/test_dataset_rag_cov.py::TestPersistenceRoundTrip
+          tests/test_application/test_knowledge_export_import.py
+          tests/test_application/test_knowledge_feedback.py
+          tests/test_application/test_knowledge_api_keys.py
+          tests/test_ai_engines/test_intent_engines_unit.py::test_history_dependent_intents_do_not_share_the_public_message_cache
+          tests/test_services/test_deepseek_intent_service.py
+          tests/test_infrastructure/test_user_memory_vector_store.py
+          tests/test_infrastructure/test_semantic_chunker.py
+          tests/test_product_skus.py
+          tests/test_mod_sdk/test_frozen_dynamic_import_coverage.py
+          tests/test_routes/test_employee_directory_scope.py
+          tests/test_attendance/test_account_isolation_routes.py
+          tests/test_attendance/test_upgrade_owner_constraints.py
+          tests/test_routes/test_attendance_industry_management.py
+          tests/test_scripts/test_structure_gates.py
+          tests/test_scripts/test_task_benchmark_execution.py::test_greetings_reject_planned_and_executed_product_reads
+          tests/test_application/test_holdout_response_evidence.py
+          tests/test_dev/test_ssot_plugins.py::test_ci_workflows_adapter_run_check
+          tests/test_dev/test_ssot_plugins.py::test_ci_workflow_rejects_missing_entry_trigger_or_jobs
+          tests/test_dev/test_ssot_plugins.py::test_host_account_contract_uses_product_files
+          tests/test_db/test_sqlite_concurrent_bootstrap.py
+          tests/test_services/test_xcmax_sync_dal_boundary.py
+          tests/test_services/test_xcmax_sync_service.py
+          tests/test_phase4_p16_backend.py::test_push_outbox_sends_item
+          tests/test_im_sync.py
+          tests/test_services/test_xcmax_sync_pull_page.py
+          tests/test_services/test_xcmax_sync_service.py::TestPullFromRemote
+          tests/test_phase4_p16_backend.py::test_pull_from_remote_with_changes
+          tests/test_routes/test_mobile_sync_ai_changes.py
+          tests/test_security/test_public_exception_boundaries.py::test_sync_failure_stays_visible_without_exposing_database_error
+          tests/routes/test_xcmax_admin.py::TestSyncChanges
+          tests/test_routes/test_xcmax_admin_ext3.py::TestSyncChanges
+          tests/test_phase5_routes.py::test_xcmax_sync_changes_empty
+          tests/test_routes/test_mobile_component_boundaries.py
+          tests/test_routes/test_mobile_api_extensions.py::TestServiceBridgeRoutes::test_service_bridge_reply_is_visible_to_both_clients
+          tests/test_ci/test_workflow_trigger_lanes.py
+          tests/test_ci/test_self_heal_freshness.py
+          tests/test_ci/test_workflow_gate_contracts.py
+          tests/test_ci/test_android_candidate_workflows.py
+          tests/test_ci/test_security_daily_evidence.py
+          tests/test_ci/test_business_contract_evidence.py
+          tests/test_dev/test_evidence_asset_materialization.py
+          tests/test_dev/test_base_login_evidence_redaction.py
+          tests/test_security/test_log_redaction.py
+          tests/test_desktop/test_support_bundle_customer_redaction.py
+          tests/test_ci/test_browser_workflow_evidence.py
+          tests/test_ci/test_frontend_workflow_deduplication.py
+          tests/test_dev/test_service_topology_ssot.py::test_local_web_and_desktop_processes_use_separate_data_roots
+          tests/test_utils/test_listen_port.py
+          tests/release_gate/test_upgrade_rollback_evidence.py
+          tests/test_application/test_run_trace_quality.py
+          tests/test_application/test_loop_observation.py
+          tests/test_application/test_terminal_metric_persistence.py
+          tests/test_application/test_xiaox_goal_source_evidence.py
+          tests/test_application/test_verified_result_feedback.py
+          tests/test_application/test_agent_runtime_pipeline.py
+          tests/test_application/test_terminal_memory_recall.py
+          tests/test_application/test_terminal_memory_recovery.py
+          tests/domain/test_hierarchical_plan.py
+          tests/test_agent_runtime_hierarchy_integration.py::test_three_level_refinement_executes_original_sql_children_once
+          tests/test_application/test_xiaox_goal_admission.py::test_memory_rag_invalid_or_failed_response_records_unavailable
+          tests/test_application/test_agent_run_diagnostics.py
+          tests/test_application/test_agent_diagnostic_evidence.py
+          tests/test_application/test_task_execution_repository.py
+          tests/test_application/test_etl_preview_task_boundaries.py::test_no_account_or_app_configuration_still_finishes_preview
+          tests/test_application/test_etl_preview_task_boundaries.py::test_real_csv_preview_preserves_owner_and_deterministic_rows
+          tests/test_application/test_task_execution_queue_sql.py
+          tests/test_application/test_agent_run_repository.py
+          tests/test_application/test_agent_run_repository_complexity.py
+          tests/test_application/test_chat_stream_replay.py::test_local_replay_expires_without_new_writes
+          tests/test_application/test_chat_stream_replay.py::test_local_unknown_reads_do_not_create_replay_state
+          tests/test_application/test_chat_stream_replay.py::test_local_expiry_preserves_running_producer
+          tests/test_application/test_chat_stream_replay.py::test_redis_claim_does_not_accumulate_local_timestamps
+          tests/test_application/test_worker_repository.py::test_late_worker_cleanup_keeps_replacement_heartbeat
+          tests/test_application/test_task_dispatcher.py::test_stop_drains_original_worker_lease_without_claiming_new_work
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_serializes_coordinator_startup
+          tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_start_after_thread_creation_fails
+          tests/test_application/test_subtask_contract_admission.py
+          tests/test_application/test_subtask_contract_group_dispatch.py
+          tests/test_routes/test_im_group_employee_authority.py
+          tests/test_routes/test_mobile_employee_authority.py
+          tests/test_application/test_plan_live_preflight.py
+          tests/test_application/test_xiaox_gateway.py::test_parent_insert_audits_initial_state_once_and_keeps_duplicate_identity
+          tests/test_application/test_xiaox_gateway.py::test_parent_queue_rollback_removes_audit_and_allows_same_object_retry
+          tests/test_application/test_xiaox_gateway.py::test_gateway_admission_preserves_orphaned_original_execution
+          tests/test_application/test_workflow_plan_store.py
+          tests/test_application/test_plan_revision_storage.py
+          tests/test_application/test_continuity_canonical.py
+          tests/test_application/test_core_execution_reliability.py
+          tests/test_application/test_cross_module_execution_contracts.py
+          tests/application/test_employee_runtime_triggers_unit.py
+          tests/test_application/test_employee_pack_http_admission.py
+          tests/test_mod_sdk/test_customer_service_bridge_routes.py
+          tests/test_mod_sdk/test_customer_service_external_crm.py
+          tests/test_top_architect_blueprints.py
+          tests/test_core_workflow_mod.py
+          tests/test_routes/test_agent_workspace_authority.py::test_unsigned_trigger_cannot_select_a_workspace_or_start_an_employee
+          tests/test_mod_sdk/test_customer_service_notice_delivery.py
+          tests/test_mod_sdk/test_customer_service_finalize_delivery.py
+          tests/test_application/test_approval_transaction.py
+          tests/test_application/test_xiaox_plan_revision_development.py
+          tests/test_application/test_xiaox_admin_engineering.py
+          tests/test_application/test_engineering_worktree.py
+          tests/test_application/test_approval_session_renewal.py
+          tests/test_application/test_approval_submission_receipt.py
+          tests/test_application/test_verification_recovery.py
+          tests/test_application/test_verification_observer.py
+          tests/test_application/test_cross_module_recovery_faults.py
+          tests/test_application/test_queue_approval_expiry.py
+          tests/test_application/test_native_task_recovery.py::test_restart_preserves_exact_queued_approval_before_first_write
+          tests/test_application/test_native_task_recovery.py::test_process_exit_real_startup_resumes_native_checkpoint_without_repeating_receipt
+          tests/test_application/test_observation_automation.py
+          tests/test_application/test_agent_task_admission.py::test_observation_fence_serializes_queue_claim
+          tests/test_routes/test_agent_routes.py
+          tests/test_application/test_workflow_state_update.py
+          tests/test_routes/test_admin_employee_admission.py
+          tests/test_routes/test_admin_employee_recovery.py
+          tests/test_routes/test_admin_employee_child_receipts.py
+          tests/test_routes/test_admin_employee_control.py
+          tests/test_routes/test_private_employee_admission.py
+          tests/test_application/test_memory_relation_policy.py
+          tests/test_application/test_memory_v2_agent_routes.py::test_memory_readback_survives_service_restart_without_initializing_or_writing
+          tests/test_application/test_memory_v2_agent_routes.py::test_memory_noop_confirmation_deduplication_and_delete_keep_original_record
+          tests/neuro/test_finance_report_registration.py
+          tests/test_domain
       - name: Verify governed knowledge routes and persisted approvals
         run: >-
           uv run --no-sync pytest -q
