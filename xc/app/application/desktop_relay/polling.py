@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from _thread import LockType
@@ -27,6 +28,17 @@ from app.application.desktop_relay.protocols import (
     WorkerFactory,
 )
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+
+
+def _valid_result_envelope(value: object) -> bool:
+    if not isinstance(value, dict) or not e2ee.is_envelope(value, require_epk=False):
+        return False
+    try:
+        nonce = base64.b64decode(value["nonce"], validate=True)
+        ciphertext = base64.b64decode(value["ct"], validate=True)
+    except ValueError:
+        return False
+    return len(nonce) == 12 and len(ciphertext) >= 16
 
 
 @dataclass(frozen=True)
@@ -148,7 +160,7 @@ class RelayTaskDelivery:
                     and type(row.get("owner")) is int and row["owner"] > 0
                     and isinstance(row.get("status"), str) and row["status"].strip()
                     and all(type(t) in (int, float) and 0 <= t <= 2**63 - 1 for t in timestamps)
-                    and e2ee.is_envelope(row.get("result"), require_epk=False)
+                    and _valid_result_envelope(row.get("result"))
                 ):
                     valid[task_id] = row
                     continue

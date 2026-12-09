@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import threading
@@ -8,7 +9,10 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
+from app.application.desktop_relay import e2ee
 from app.application.desktop_relay.polling import RelayTaskDelivery
+
+_SEALED_RESULT = e2ee.seal_result({"ok": True}, b"x" * 32)
 
 
 def receipt(**changes):
@@ -17,7 +21,7 @@ def receipt(**changes):
         "state": "pending",
         "created_at": 100,
         "status": "completed",
-        "result": {"v": 1, "nonce": "synthetic-nonce", "ct": "synthetic-ciphertext"},
+        "result": dict(_SEALED_RESULT),
         **changes,
     }
 
@@ -84,6 +88,10 @@ def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
         receipt(owner=True),
         receipt(status=1),
         receipt(result={"plaintext": "not a sealed result"}),
+        receipt(result={**_SEALED_RESULT, "nonce": "synthetic-nonce"}),
+        receipt(result={**_SEALED_RESULT, "ct": "synthetic-ciphertext"}),
+        receipt(result={**_SEALED_RESULT, "nonce": base64.b64encode(b"x" * 11).decode()}),
+        receipt(result={**_SEALED_RESULT, "ct": base64.b64encode(b"x" * 15).decode()}),
         receipt(created_at=float("inf")),
         receipt(state=[]),
     ],

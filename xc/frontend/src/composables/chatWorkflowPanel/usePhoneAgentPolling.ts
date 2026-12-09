@@ -3,6 +3,7 @@
  */
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
+import { captureAuthSession } from '@/utils/authSessionCache'
 import { listPhoneAgentEmployeeIds } from '@/utils/modWorkflowEmployees'
 import type { useModsStore } from '@/stores/mods'
 import type { PhoneAgentStatusPayload } from './phoneAgentStatus'
@@ -30,6 +31,8 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
 
   const PHONE_AGENT_POLL_MS = 2000
   let phoneAgentPollTimer: number | null = null
+  let generation = 0
+  let pollInFlight = false
 
   /** 所有已启用的电话类员工（manifest 含 phone_agent API）；无 manifest 时不算启用 */
   function getEnabledPhoneEmployeeIds(): string[] {
@@ -86,7 +89,7 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
     try {
       const r = await fetchPhoneEndpoint(`${base}/status?channel=${ch}`)
       const j = await r.json().catch(() => ({}))
-      if (j?.success && j?.data && typeof j.data === 'object') {
+      if (r.ok && j?.success === true && j?.data && typeof j.data === 'object' && !Array.isArray(j.data)) {
         return { ...j.data, lastPolledAt } as PhoneAgentStatusPayload
       }
       const msg =
@@ -105,28 +108,46 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
   }
 
   function stopPhoneAgentStatusPoll() {
-    if (phoneAgentPollTimer) {
+    generation++
+    if (phoneAgentPollTimer != null) {
       window.clearInterval(phoneAgentPollTimer)
       phoneAgentPollTimer = null
     }
   }
 
   async function pollPhoneAgentStatusForEnabledEmployees(): Promise<void> {
-    const ids = getEnabledPhoneEmployeeIds()
-    if (ids.length === 0) {
-      stopPhoneAgentStatusPoll()
-      return
-    }
-    const enabled = readWorkflowEmployeeEnabledMap()
-    for (const empId of ids) {
-      if (!enabled[empId]) continue
-      await requestPhoneAgentStart(empId)
-      let ps = await fetchPhoneAgentStatusPayload(empId)
-      if (!ps.fetchError && !ps.running) {
-        await requestPhoneAgentStart(empId)
-        ps = await fetchPhoneAgentStatusPayload(empId)
+    if (pollInFlight || phoneAgentPollTimer == null) return
+    pollInFlight = true
+    const round = generation
+    const isSessionCurrent = captureAuthSession()
+    try {
+      const ids = getEnabledPhoneEmployeeIds()
+      if (ids.length === 0) {
+        stopPhoneAgentStatusPoll()
+        return
       }
-      deps.onStatusUpdate(empId, ps)
+      for (const empId of ids) {
+        const base = getPhoneAgentApiBase(empId).replace(/\/+$/, '')
+        const ch = resolvePhoneChannelByEmployee(empId)
+        const isCurrent = () => round === generation && phoneAgentPollTimer != null &&
+          isSessionCurrent() &&
+          getEnabledPhoneEmployeeIds().includes(empId) &&
+          getPhoneAgentApiBase(empId).replace(/\/+$/, '') === base &&
+          resolvePhoneChannelByEmployee(empId) === ch
+        if (!isCurrent()) continue
+        let ps = await fetchPhoneAgentStatusPayload(empId)
+        if (!isCurrent()) continue
+        // Only an explicit, healthy stopped receipt can trigger recovery.
+        if (!ps.fetchError && ps.running === false && !ps.phone_agent_manager_load_failed &&
+          !ps.phone_agent_get_status_failed && !ps.phone_agent_status_route_failed) {
+          await requestPhoneAgentStart(empId)
+          if (!isCurrent()) continue
+          ps = await fetchPhoneAgentStatusPayload(empId)
+        }
+        if (isCurrent()) deps.onStatusUpdate(empId, ps)
+      }
+    } finally {
+      pollInFlight = false
     }
   }
 
@@ -134,10 +155,10 @@ export function usePhoneAgentPolling(deps: PhoneAgentPollingDeps) {
   function startPhoneAgentStatusPoll() {
     if (phoneHiddenByLeave) return
     stopPhoneAgentStatusPoll()
-    void pollPhoneAgentStatusForEnabledEmployees()
     phoneAgentPollTimer = window.setInterval(() => {
       void pollPhoneAgentStatusForEnabledEmployees()
     }, PHONE_AGENT_POLL_MS)
+    void pollPhoneAgentStatusForEnabledEmployees()
   }
 
   function isPollActive(): boolean {
