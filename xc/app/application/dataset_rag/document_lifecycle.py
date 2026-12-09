@@ -135,11 +135,14 @@ class DocumentLifecycle:
                 and meta.get("tenant_id") == document.tenant_id
                 and meta.get("document_version") == document.version
             ]
-            embedding_count = (
-                sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in chunks)
-                if len(chunks) == document.chunk_count
-                else None
-            )
+            try:
+                embedding_count = (
+                    sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in chunks)
+                    if len(chunks) == document.chunk_count
+                    else None
+                )
+            except OverflowError:
+                embedding_count = None
             return {
                 "success": True,
                 "dataset_id": dataset_key,

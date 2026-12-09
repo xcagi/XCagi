@@ -70,6 +70,36 @@ def test_ingest_receipt_counts_only_target_document_vectors(tmp_path) -> None:
     assert new["document_persisted"] is True
 
 
+def test_ingest_receipt_overflow_preserves_committed_document(tmp_path, monkeypatch) -> None:
+    from app.application.dataset_rag import document_lifecycle
+
+    service = _service(tmp_path)
+    kwargs = {
+        "dataset_id": "kb",
+        "source": "receipt.md",
+        "text": "receipt overflow",
+        "tenant_id": "t1",
+        "idempotency_key": "receipt-overflow",
+        "access_context": _ctx(),
+    }
+    parse = document_lifecycle._embedding_from_metadata
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            document_lifecycle, "_embedding_from_metadata",
+            lambda metadata: parse({**metadata, "_embedding": [10**400]}),
+        )
+        first = service.ingest_document(**kwargs)
+        retry = service.ingest_document(**kwargs)
+    assert first["success"] and first["document_persisted"]
+    assert retry["success"] and retry["document_persisted"]
+    assert first["document_embedding_count"] is None
+    assert retry["document_embedding_count"] is None
+    assert first["document"] == retry["document"]
+    restored = _service(tmp_path).ingest_document(**kwargs)
+    assert restored["document"] == first["document"]
+    assert restored["document_embedding_count"] > 0
+
+
 def test_chunks_are_paginated_in_document_order(tmp_path) -> None:
     service = _service(tmp_path)
     document_id = _ingest(service)
