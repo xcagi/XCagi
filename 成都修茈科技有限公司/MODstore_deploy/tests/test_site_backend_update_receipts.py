@@ -1,9 +1,11 @@
 """Exercise the cron entry point against a local Git origin and separate live root."""
+import hashlib
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -270,7 +272,7 @@ def test_moving_last_manifest_out_of_catalog_removes_published_entry(tmp_path, s
     assert (pointer / "config/industry_baseline.json").is_file()
     assert all((state / name).read_text().strip() == target for name in RECEIPTS)
 
-@pytest.mark.parametrize("fault", ["maven", "pom"])
+@pytest.mark.parametrize("fault", ["maven", "pom", "no_jar"])
 @pytest.mark.parametrize("first_sync", [False, True], ids=["previous", "first"])
 def test_java_build_failure_preserves_receipts_and_retries(tmp_path, site, fault, first_sync):
     previous, _, live, state, run = site
@@ -283,18 +285,25 @@ def test_java_build_failure_preserves_receipts_and_retries(tmp_path, site, fault
     git(source, "commit", "-qm", "java payment change")
     target = git(source, "rev-parse", "HEAD")
     java = live / "java_payment_service"
-    put(java / "target/payment.jar", "old")
+    artifact = java / "target/payment-service-1.0.0.jar"
+    put(artifact, "old")
     if fault != "pom":
-        put(java / "pom.xml", "<project/>")
+        put(java / "pom.xml", "<stale-live-project/>")
     put(tmp_path / "bin/mvn", """#!/bin/sh
 echo java-build >> "$TEST_CALLS"
 test "$FAULT" != maven || exit 42
-printf new > target/payment.jar
+test "$FAULT" != no_jar || exit 0
+mkdir -p target
+exec "$TEST_PYTHON" - <<'PY'
+from zipfile import ZipFile
+with ZipFile("target/payment-service-1.0.0.jar", "w") as jar:
+    jar.write("pom.xml", "META-INF/build-pom.xml")
+PY
 """, True)
 
     failed = run(fault, skip_java=False)
     assert failed.returncode != 0
-    assert (java / "target/payment.jar").read_text() == "old"
+    assert artifact.read_text() == "old"
     for name in RECEIPTS:
         if first_sync:
             assert not (state / name).exists()
@@ -305,10 +314,13 @@ printf new > target/payment.jar
     assert "Java payment-service 已构建" not in log.read_text()
     assert "自动更新完成" not in log.read_text()
 
-    put(java / "pom.xml", "<project/>")
+    put(java / "pom.xml", "<stale-live-project/>")
     recovered = run(skip_java=False)
     assert recovered.returncode == 0, (recovered.stderr, log.read_text())
-    assert (java / "target/payment.jar").read_text() == "new"
+    with ZipFile(artifact) as jar:
+        assert jar.read("META-INF/build-pom.xml") == b"<project/>"
+    digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+    assert f"git={target} jar_sha256={digest}" in log.read_text()
     assert all((state / name).read_text().strip() == target for name in RECEIPTS)
     calls = (tmp_path / "calls").read_text()
     assert run(skip_java=False).returncode == 0
