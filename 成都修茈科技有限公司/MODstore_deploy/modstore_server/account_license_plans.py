@@ -210,10 +210,20 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
     plan = account_license_plan(STANDARD_PLAN_ID)
     terms = public_commercial_terms()
     parts = ["可以直接在以下官方购买页开通，无需先填写业务需求表或等待人工回访。"] if for_checkout else []
+    trial = account_license_plan("saas-trial-30")
+    if trial and all(
+        isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
+    ):
+        parts.append(
+            f"**{trial['duration_days']} 天全功能体验，{trial['amount_cents'] / 100:,g} 元**\n\n"
+            f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。\n\n"
+            f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
+            f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
+        )
     if plan:
         parts.append(
-            f"XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元，一次付费，永久使用已购标准功能，"
-            "含客户、商品、订单与出货管理及 AI 入口。"
+            f"**XCAGI 标准软件买断为 {plan['amount_cents'] / 100:,g} 元**\n\n"
+            "一次付费，永久使用已购标准功能，含客户、商品、订单与出货管理及 AI 入口。\n\n"
             f"[购买 ¥{plan['amount_cents'] / 100:,g} 软件买断]"
             f"(/market/account-plans?plan={plan['id']}&source=official-site)。"
         )
@@ -230,16 +240,6 @@ def public_software_price_summary(*, for_checkout: bool = False) -> str:
         parts.append(terms.get("ai_description") or "AI 使用费按实际用量另计。")
     if not for_checkout:
         parts.append(public_personal_experience_summary())
-    trial = account_license_plan("saas-trial-30")
-    if trial and all(
-        isinstance(trial.get(key), int) for key in ("amount_cents", "duration_days", "quota_cents")
-    ):
-        parts.append(
-            f"{trial['duration_days']} 天全功能体验 {trial['amount_cents'] / 100:,g} 元，"
-            f"含 {trial['quota_cents'] / 100:,g} 元 AI 使用额度。"
-            f"[购买 ¥{trial['amount_cents'] / 100:,g} 企业体验]"
-            f"(/market/account-plans?plan={trial['id']}&source=official-site)。"
-        )
     if for_checkout:
         parts.append(
             "**付款与开通**：打开对应购买页，确认所选方案；未登录时先登录或注册，"
