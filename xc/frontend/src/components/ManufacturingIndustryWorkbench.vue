@@ -21,7 +21,7 @@ const ops: Record<string, Operation[]> = {
   'food-beverage-industry': [material,trace,expiry,gaps([batch,formula,field('ingredient_trace_id','原料追溯记录 ID'),quality,field('expire_date','有效期','date')])],
   'textile-apparel-industry': [{key:'variant-plan',title:'款色码 SKU 计划',fields:[field('style','款式编码')],rows:{key:'variants',fields:[field('color','颜色编码'),field('size','尺码编码'),field('quantity','数量','int')]}},material],
   'pharma-medical-industry': [trace,expiry,gaps([batch,quality,field('release_review_id','放行审核 ID'),field('trace_record_id','追溯记录 ID'),field('expire_date','有效期','date')])],
-  'packaging-printing-industry': [{key:'production-estimate',title:'印刷报价及设备工时估算',fields:[field('quantity','成品数量','int'),field('pieces_per_sheet','每张拼版数','int'),field('waste_sheets','损耗张数','int','0'),field('paper_cost_per_sheet','纸张单价','decimal'),field('press_cost_per_sheet','每张印刷成本','decimal'),field('finishing_cost_per_piece','单件后道成本','decimal'),field('setup_cost','开机准备成本','decimal'),field('setup_minutes','准备分钟','int'),field('sheets_per_hour','每小时印张数','int'),field('markup_percent','成本加价率 (%)','decimal','0')]}],
+  'packaging-printing-industry': [{key:'production-estimate',title:'印刷报价及设备工时估算',fields:[field('quantity','成品数量','int'),field('pieces_per_sheet','每张拼版数','int'),field('waste_sheets','损耗张数','int','0'),field('paper_cost_per_sheet','纸张单价','decimal'),field('press_cost_per_sheet','每张印刷成本','decimal'),field('finishing_cost_per_piece','单件后道成本','decimal'),field('setup_cost','开机准备成本','decimal'),field('setup_minutes','准备分钟','int'),field('sheets_per_hour','每小时印张数','int'),field('markup_percent','成本加价率 (%)','decimal','0')]}, {key:'delivery-cost-review',title:'完结交付成本复核',fields:[field('handover_code','原交接单号'),field('source_ref','印刷生产单号'),field('revision','预期交接版本（可选）','int',undefined,true),field('planned_cost','计划成本（元）','decimal'),field('actual_cost','凭证所载实际成本（元）','decimal'),field('cost_evidence_ref','成本凭证编号')]}],
   'home-furniture-industry': [{key:'material-estimate',title:'尺寸及板材封边用量',fields:[field('allowance_percent','损耗余量 (%)','decimal','0')],rows:{key:'parts',fields:[field('part_code','部件编码'),field('length_mm','长度 (mm)','decimal'),field('width_mm','宽度 (mm)','decimal'),field('quantity','数量','int'),field('length_edges','长度边封边数','int','0'),field('width_edges','宽度边封边数','int','0')]}}]
 }
 const operations = computed(() => ops[props.modId] ?? [])
@@ -62,7 +62,7 @@ function collect(fields:Field[], source:Record<string,string>) {
     if(!value && f.optional) continue
     if(!value) throw new Error(f.label+'不能为空')
     if(f.kind==='int') {
-      if(!/^\\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(f.label+'需要非负整数')
+      if(!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) throw new Error(f.label+'需要非负整数')
       data[f.key]=Number(value)
     } else data[f.key]=value
   }
@@ -97,7 +97,7 @@ async function submit() {
     if(active===controller) { busy.value=false; active=undefined }
   }
 }
-const labels:Record<string,string>={product_id:'产品 ID',warehouse_id:'仓库 ID',batch_no:'批次号',quantity:'数量',unit:'单位',sku:'SKU',style:'款式',color:'颜色',size:'尺码',missing_fields:'缺失资料字段',references_verified:'引用已核验',release_authorized:'已批准放行',ledger_id:'库存台账 ID',transaction_id:'库存流水 ID',expire_date:'有效期',formula_revision_id:'配方版本 ID',sds_document_id:'SDS 安全资料 ID',warehouse_review_id:'仓储审核 ID',ingredient_trace_id:'原料追溯 ID',quality_record_id:'质量记录 ID',release_review_id:'放行审核 ID',trace_record_id:'追溯记录 ID'}
+const labels:Record<string,string>={handover_code:'交接单号',source_ref:'生产单号',revision:'交接版本',recorded_accepted:'原记录验收量',recorded_rejected:'原记录差异量',cost_evidence_ref:'人工登记成本凭证',planned_cost:'计划成本（元）',actual_cost:'人工登记实际成本（元）',cost_variance:'实际减计划（元）',cost_evidence_verified:'成本凭证已独立核验',financial_posted:'已财务过账',product_id:'产品 ID',warehouse_id:'仓库 ID',batch_no:'批次号',quantity:'数量',unit:'单位',sku:'SKU',style:'款式',color:'颜色',size:'尺码',missing_fields:'缺失资料字段',references_verified:'引用已核验',release_authorized:'已批准放行',ledger_id:'库存台账 ID',transaction_id:'库存流水 ID',expire_date:'有效期',formula_revision_id:'配方版本 ID',sds_document_id:'SDS 安全资料 ID',warehouse_review_id:'仓储审核 ID',ingredient_trace_id:'原料追溯 ID',quality_record_id:'质量记录 ID',release_review_id:'放行审核 ID',trace_record_id:'追溯记录 ID'}
 const label=(key:string)=>labels[key]??key
 const isRecord=(value:unknown):value is Record<string,unknown>=>typeof value==='object' && value!==null && !Array.isArray(value)
 const sections=computed(()=>isRecord(result.value)?Object.entries(result.value):[['计算结果',result.value]] as [string,unknown][])
