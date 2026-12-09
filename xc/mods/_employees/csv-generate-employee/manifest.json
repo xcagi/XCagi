@@ -1,7 +1,7 @@
 {
   "id": "csv-generate-employee",
   "name": "CSV 生成员",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "CSV生成员工：上传 .json（含 columns 与 rows）写出 outputs/output.csv，使用 direct_python，禁止编造表格数据",
   "artifact": "employee_pack",
@@ -120,5 +120,6 @@
       "default_template_relpath": "",
       "default_use_personnel_roster": false
     }
-  }
+  },
+  "public_listing": true
 }

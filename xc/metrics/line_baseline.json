@@ -1,5 +1,5 @@
 {
-  "lines": 3011251,
+  "lines": 3011228,
   "updated": "2026-12-09",
-  "note": "官网默认员工 tab 修复新增 1 行注释/语句：登录用户默认 host_foundation 时保持标题、筛选和 collection 一致，避免误显 0（#1863）"
+  "note": "恢复 10 个已公开员工包：每个 manifest 仅增加 public_listing 一行并升级版本，共净增 10 行；原商品零已支付订单/权益（#998）"
 }
