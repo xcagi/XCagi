@@ -211,9 +211,9 @@ class UserMemoryRagApplicationService:
         bounded = max(1, min(20, int(top_k)))
         employee_recall = is_employee_memory_owner(user_id) and self._recall_validator is not None
         governed_only = self._recall_validator is None or employee_recall
-        # Employee authority validation runs before the final result limit.
-        # Unlinked legacy vectors cannot crowd out current observations.
-        candidate_limit = max_chunks if employee_recall else bounded
+        # Governed authority validation runs before the final result limit.
+        # Stale or unauthorized candidates cannot crowd out current observations.
+        candidate_limit = max_chunks if governed_only else bounded
         hits = None
         if self._use_semantic_projection:
             from app.infrastructure.memory.semantic_projection import query_semantic_projection
@@ -252,7 +252,7 @@ class UserMemoryRagApplicationService:
         def meets_floor(hit: dict[str, Any]) -> bool:
             return not (floor > 0) or float(hit.get("score") or 0.0) >= floor
 
-        hits = [hit for hit in hits if isinstance(hit, dict) and meets_floor(hit)]
+        hits = [hit for hit in hits if isinstance(hit, dict) and meets_floor(hit)][:bounded]
         if self._recall_validator is None and not hits:
             hits = retrieve.recall_authoritative_memories(
                 user_id, query_text, bounded, min_score=floor

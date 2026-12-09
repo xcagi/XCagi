@@ -669,6 +669,7 @@ class RebuildCoordinator:
                         self._vector._sync_vector_index_locked(state)
                         raise ValueError("dataset rebuild vector index sync unverified")
                 state.chunks = staged.chunks
+                state.chunks_by_document = staged.chunks_by_document
                 state.index = staged.index
                 job.status = "completed"
                 job.error = ""

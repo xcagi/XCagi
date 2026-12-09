@@ -563,22 +563,32 @@ class DatasetRetrieval:
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             document = state.documents.get(doc_key) if state is not None else None
-            chunks = list(state.chunks) if state is not None else []
-        if (
-            document is None
-            or (tenant_key and document.tenant_id != tenant_key)
-            or not document_visible_to(document.metadata, access_context)
-        ):
-            return {
-                "success": False,
-                "dataset_id": dataset_key,
-                "document_id": doc_key,
-                "message": "document not found",
-                "error_code": "dataset_document_not_found",
-                "document": None,
-                "chunks": [],
-                "total": 0,
-            }
+            if (
+                state is None
+                or document is None
+                or (tenant_key and document.tenant_id != tenant_key)
+                or not document_visible_to(document.metadata, access_context)
+            ):
+                return {
+                    "success": False,
+                    "dataset_id": dataset_key,
+                    "document_id": doc_key,
+                    "message": "document not found",
+                    "error_code": "dataset_document_not_found",
+                    "document": None,
+                    "chunks": [],
+                    "total": 0,
+                }
+            if state.chunks_by_document is None:
+                state.group_chunks()
+            # Take a self-consistent preview at this lock acquisition. Later
+            # renumbering, ACL updates and rebuilds can mutate the live objects.
+            document = replace(document, metadata=dict(document.metadata or {}))
+            chunks = [
+                replace(chunk, metadata=dict(chunk.metadata or {}))
+                for chunk in state.chunks_by_document.get(doc_key, ())
+                if document_visible_to(chunk.metadata, access_context)
+            ]
         can_manage = (
             (context := _coerce_access_context(access_context)) is not None
             and bool(context.actor_id)
@@ -589,12 +599,7 @@ class DatasetRetrieval:
             is None
         )
         selected = sorted(
-            (
-                chunk
-                for chunk in chunks
-                if str((chunk.metadata or {}).get("document_id") or "") == doc_key
-                and document_visible_to(chunk.metadata, access_context)
-            ),
+            chunks,
             key=lambda item: (item.char_start, item.chunk_index),
         )
         start = max(0, int(offset))

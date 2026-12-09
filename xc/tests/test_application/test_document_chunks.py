@@ -30,11 +30,13 @@ def _ctx(actor: str = "alice", *, tenant: str = "t1", admin: bool = False) -> Da
     )
 
 
-def _ingest(service: DatasetRagApplicationService, *, metadata=None, ctx=None) -> str:
+def _ingest(
+    service: DatasetRagApplicationService, *, metadata=None, ctx=None, source="preview.md", text=_TEXT
+) -> str:
     result = service.ingest_document(
         dataset_id="kb",
-        source="preview.md",
-        text=_TEXT,
+        source=source,
+        text=text,
         tenant_id="t1",
         chunk_strategy="fixed",
         chunk_size=50,
@@ -82,6 +84,91 @@ def test_acl_restricted_chunks_hidden_from_other_actors(tmp_path) -> None:
     assert allowed["success"] is True and allowed["chunks"]
     assert denied["error_code"] == "dataset_document_not_found"
     assert admin["success"] is True and admin["chunks"]
+
+
+@pytest.mark.parametrize(
+    ("document_id_override", "actor", "tenant"),
+    [("doc_missing", "alice", "t1"), (None, "alice", "t2"), (None, "bob", "t1")],
+)
+def test_denied_preview_does_not_iterate_chunks(
+    tmp_path, monkeypatch, document_id_override, actor, tenant
+) -> None:
+    service = _service(tmp_path)
+    document_id = _ingest(service, metadata={"acl": {"allow_actors": ["alice"]}})
+
+    class UnreadableChunks(list):
+        def __iter__(self):
+            raise AssertionError("denied preview must not iterate dataset chunks")
+
+    # Exercise the production preview method without a persistence refresh
+    # interfering with the deliberately unreadable in-memory chunk collection.
+    from threading import RLock
+    from types import SimpleNamespace
+
+    state = service._repository.datasets["kb"]
+    monkeypatch.setattr(state, "chunks", UnreadableChunks())
+    monkeypatch.setattr(
+        service._retrieval, "_repository", SimpleNamespace(lock=RLock(), datasets={"kb": state})
+    )
+    result = service.document_chunks(
+        "kb", document_id_override or document_id, access_context=_ctx(actor, tenant=tenant)
+    )
+    assert result["error_code"] == "dataset_document_not_found"
+    assert result["document"] is None and result["chunks"] == [] and result["total"] == 0
+
+
+def test_preview_ignores_unrelated_document_chunks(tmp_path) -> None:
+    service = _service(tmp_path)
+    document_id = _ingest(service)
+    first = service.document_chunks("kb", document_id, offset=0, limit=2, access_context=_ctx())
+    second = service.document_chunks("kb", document_id, offset=2, limit=2, access_context=_ctx())
+    other = _ingest(service, source="other.md", text="另一个文档。")
+    assert other != document_id
+    assert service.document_chunks(
+        "kb", document_id, offset=0, limit=2, access_context=_ctx()
+    ) == first
+    assert service.document_chunks(
+        "kb", document_id, offset=2, limit=2, access_context=_ctx()
+    ) == second
+
+
+def test_authorized_preview_uses_only_the_current_document_group(tmp_path, monkeypatch) -> None:
+    service = _service(tmp_path)
+    document_id = _ingest(service)
+    state = service._repository.datasets["kb"]
+    original = service.document_chunks("kb", document_id, access_context=_ctx())
+
+    class NoFullScan(list):
+        def __iter__(self):
+            raise AssertionError("preview scanned the entire dataset")
+
+    monkeypatch.setattr(state, "chunks", NoFullScan(state.chunks))
+    assert service.document_chunks("kb", document_id, access_context=_ctx()) == original
+
+
+def test_another_writer_revokes_then_deletes_a_previously_previewed_document(tmp_path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    reader = _service(tmp_path)
+    document_id = _ingest(reader)
+    writer = _service(tmp_path)
+    assert reader.document_chunks("kb", document_id, access_context=_ctx("bob"))["chunks"]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        revoked = pool.submit(
+            writer.update_document_acl, "kb", document_id,
+            acl={"allow_actors": ["alice"]}, access_context=_ctx(),
+        ).result()
+        assert revoked["success"]
+        assert reader.document_chunks("kb", document_id, access_context=_ctx("bob"))[
+            "error_code"
+        ] == "dataset_document_not_found"
+        assert reader.document_chunks("kb", document_id, access_context=_ctx())["chunks"]
+        assert pool.submit(writer.delete_document, "kb", document_id, access_context=_ctx()).result()[
+            "success"
+        ]
+    assert reader.document_chunks("kb", document_id, access_context=_ctx())[
+        "error_code"
+    ] == "dataset_document_not_found"
 
 
 def test_route_passes_pagination_to_views() -> None:
