@@ -132,15 +132,20 @@ async function ensureModRoutesRegisteredUnlessStale(
   if (isStale()) return
   const pending = ensureModRoutesRegistered(router, getModRoutes)
   let timer: ReturnType<typeof setInterval> | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
       pending,
-      new Promise<void>((resolve) => {
+      new Promise<void>((resolve, reject) => {
         timer = globalThis.setInterval(() => { if (isStale()) resolve() }, 40)
+        if (isAdminConsoleSpa()) {
+          deadline = globalThis.setTimeout(() => reject(new Error('管理端路由准备超时，可重试')), 8_000)
+        }
       }),
     ])
   } finally {
     globalThis.clearInterval(timer)
+    globalThis.clearTimeout(deadline)
   }
 }
 
@@ -199,6 +204,16 @@ async function performSidebarNavigation(
   const routeName = typeof viewKey === 'string' ? resolveNavRouteName(viewKey, modItem?.path) || viewKey : viewKey
 
   const nameCandidate = typeof routeName === 'string' ? routeName.replace(/^mod-/, '') : routeName
+
+  // Registered administration pages use their authoritative host route. A
+  // customer Mod menu with the same key must not shadow or delay that page.
+  // router.push still executes the ordinary administrator/session guards.
+  if (isAdminConsoleSpa() && typeof nameCandidate === 'string' && router.hasRoute(nameCandidate)) {
+    const record = router.resolve({ name: nameCandidate })
+    if (record.meta?.hostAdmin === true || record.meta?.requiresAdminAccount === true) {
+      return pushSidebarRoute(router, { name: nameCandidate }, isStale, intentId, viewKey)
+    }
+  }
 
   if (typeof nameCandidate === 'string' && preferHostSidebarRoute(router, nameCandidate)) {
     return pushSidebarRoute(router, { name: nameCandidate }, isStale, intentId, viewKey)

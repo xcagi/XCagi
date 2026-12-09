@@ -124,6 +124,19 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
       // Another mount-time profile refresh can supersede the helper's request.
       // Its early return does not mean the current workspace has finished hydrating.
       if (!await waitForWorkspace(current, signal)) return
+      if (isAdminConsoleSpa()) {
+        // Admin navigation is defined by the authenticated administrator menu,
+        // not by a customer's Mod catalog. Keep business reads in their own
+        // pages; a stalled catalog or chunk must not make the whole shell inert.
+        void modsStore.initialize(false, {
+          entitledModIds: auth.entitledModIds,
+          forceFromEntitlements: auth.entitledModIds.length > 0,
+          accountUsername: auth.accountUsername,
+        }).catch(error => { if (current()) console.warn('[startup] admin Mod catalog unavailable', error) })
+        void accountRuntime.start()
+        await nextTick()
+        return
+      }
       stage('正在准备侧栏…')
       // Drain any mount-time initialization before requesting this account's own result.
       // A shared request from an earlier account must not satisfy a new startup attempt.
@@ -174,7 +187,7 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   // Scope-generation bumps and in-splash route changes must not restart this gate.
   // Those restarts kept the overlay up while chat assets loaded, then a slow
   // hydration was treated as logout. A real login/logout still changes the auth epoch.
-  watch(() => [getAuthSessionEpoch(), publicEntry.value], () => {
+  watch([getAuthSessionEpoch, publicEntry], () => {
     if (publicEntry.value) {
       splash.dismissStartupSplashImmediate()
       accountRuntime.stop()

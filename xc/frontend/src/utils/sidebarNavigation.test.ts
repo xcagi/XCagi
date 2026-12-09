@@ -18,8 +18,9 @@ vi.mock('@/constants/platformShellMode', () => ({
   INDUSTRY_DELIVERY_ERP_MENU_KEYS: ['print', 'products', 'customers'],
 }))
 
+const adminMode = vi.hoisted(() => ({ active: false }))
 vi.mock('@/utils/adminConsoleUrl', () => ({
-  isAdminConsoleSpa: () => false,
+  isAdminConsoleSpa: () => adminMode.active,
 }))
 
 vi.mock('@/utils/hostBusinessPageRedirect', () => ({
@@ -55,11 +56,33 @@ function makeRouter(hasRoutes: string[] = ['print', 'employee-workbench', 'workf
 describe('sidebarNavigation', () => {
   beforeEach(() => {
     resetSidebarNavigationForTests()
+    adminMode.active = false
     vi.clearAllMocks()
   })
 
   afterEach(() => {
     vi.restoreAllMocks()
+  })
+
+  it('opens authoritative admin market and delivery host routes instead of conflicting Mod routes', async () => {
+    adminMode.active = true
+    const router = makeRouter(['market-overview', 'delivery-center'])
+    const resolve = vi.fn((location: unknown) => {
+      if (typeof location === 'object') return { meta: { hostAdmin: true, requiresAdminAccount: true }, matched: [{}] }
+      return { matched: [] }
+    })
+    Object.assign(router, { resolve })
+    const modMenuItems = [
+      { key: 'market-overview', path: '/mod/old-market' },
+      { key: 'delivery-center', path: '/mod/old-delivery' },
+    ]
+    await expect(navigateFromSidebarKey(router, 'market-overview', { modMenuItems })).resolves.toBe(true)
+    await expect(navigateFromSidebarKey(router, 'delivery-center', { modMenuItems })).resolves.toBe(true)
+    expect(router.push).toHaveBeenNthCalledWith(1, { name: 'market-overview' })
+    expect(router.push).toHaveBeenNthCalledWith(2, { name: 'delivery-center' })
+    expect(resolve).not.toHaveBeenCalledWith('/mod/old-market')
+    expect(resolve).not.toHaveBeenCalledWith('/mod/old-delivery')
+    expect(isSidebarNavigationPending()).toBe(false)
   })
 
   it('employee-workflow maps to the task workbench host route', async () => {
