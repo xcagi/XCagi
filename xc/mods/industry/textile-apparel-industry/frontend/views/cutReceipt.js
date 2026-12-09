@@ -1,0 +1,17 @@
+function count(x){if(typeof x!=='string'||!/^(0|[1-9]\d{0,9})$/.test(x))throw Error('数量须为非负整数');return Number(x)}
+
+function id(x){return typeof x==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(x)}
+
+function label(x,max){if(typeof x!=='string'||!x||x!==x.trim()||Array.from(x).length>max||/[\u0000-\u001f\u007f]/.test(x))throw Error('标签或凭证无效');return x}
+
+function verifyTag(row,reason,good,bad){let a;try{a=JSON.parse(reason.slice(4))}catch{throw Error('分项回执格式无效')}if(!Array.isArray(a)||a.length!==4||Array.from(reason).length>300)throw Error('分项回执格式无效');const actual=label(a[0],200),[damage,stain,cut]=a.slice(1);if(![damage,stain,cut].every(x=>Number.isSafeInteger(x)&&x>=0&&x<=9999999999))throw Error('差异分类数量无效');if(actual!==row.subject?(good!==0||damage+stain+cut!==0):damage+stain+cut!==bad)throw Error('错款不得记合格，质量差异分类须与差异量一致');return {actual,damage,stain,cut,matched:actual===row.subject}}
+
+function validateDetail(row,code){if(!row||!id(code)||row.code!==code||!['件','包'].includes(row.unit)||!Array.isArray(row.receipts)||row.revision!==row.receipts.length+1)throw Error('原单身份或版本无效');for(const k of ['subject','source_ref','receiver'])label(row[k],200);const expected=count(row.expected),accepted=count(row.accepted),rejected=count(row.rejected),outstanding=count(row.outstanding);if(!expected||expected!==accepted+rejected+outstanding)throw Error('原单数量不平衡');let a=0,b=0;const ids=new Set(),proofs=new Set();for(const e of row.receipts){if(!e||!id(e.code)||ids.has(e.code)||proofs.has(e.evidence)||typeof e.reason!=='string'||typeof e.recorded_at!=='string'||!e.recorded_at)throw Error('原回执无效');label(e.evidence,200);ids.add(e.code);proofs.add(e.evidence);const good=count(e.accepted),bad=count(e.rejected);if((!good&&!bad)||(bad&&!e.reason.trim()))throw Error('原回执数量无效');if(e.reason.startsWith('TX1|'))verifyTag(row,e.reason,good,bad);a+=good;b+=bad;if(a>accepted||b>rejected)throw Error('原回执汇总不符')}if(a!==accepted||b!==rejected)throw Error('原回执汇总不符');return row}
+
+function buildReceipt(row,form){validateDetail(row,row?.code);if(!id(form.code))throw Error('回执编号无效');const evidence=label(form.evidence,200),actual=label(form.label,200);if(row.receipts.some(e=>e.code===form.code||e.evidence===evidence))throw Error('原编号或凭证已使用');const total=count(form.total),damage=count(form.damage),stain=count(form.stain),cut=count(form.cut),sum=damage+stain+cut;if(!total||total>count(row.outstanding)||sum>total||actual!==row.subject&&sum!==0)throw Error('实到量或互斥差异数量无效');const bad=actual===row.subject?sum:total,good=total-bad;const reason='TX1|'+JSON.stringify([actual,damage,stain,cut]);verifyTag(row,reason,good,bad);return {code:form.code,evidence,accepted:String(good),rejected:String(bad),reason,revision:row.revision}}
+
+function receiptMatches(detail,prior,body){try{validateDetail(detail,prior.code);if(!['subject','source_ref','receiver','unit','expected'].every(k=>detail[k]===prior[k])||detail.revision<=prior.revision)return false;return detail.receipts.some(e=>['code','evidence','accepted','rejected','reason'].every(k=>e[k]===body[k]))}catch{return false}}
+
+function recovery(detail,prior,body){validateDetail(detail,prior.code);if(receiptMatches(detail,prior,body))return 'confirmed';if(!['subject','source_ref','receiver','unit','expected'].every(k=>detail[k]===prior[k])||detail.revision!==prior.revision||detail.receipts.some(e=>e.code===body.code||e.evidence===body.evidence))return 'conflict';return 'retry'}
+
+export { count, verifyTag, validateDetail, buildReceipt, receiptMatches, recovery }

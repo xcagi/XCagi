@@ -166,6 +166,31 @@ def _validate_automotive_label(current: dict, body: Receipt, accepted: int, reje
         raise HTTPException(422, "线边点收数量须为整数件或箱")
 
 
+def _validate_textile_cut(current: dict, body: Receipt, accepted: int, rejected: int):
+    """Validate tagged cut-piece counts inside the original receipt transaction."""
+    if not body.reason.startswith("TX1|"):
+        return
+    try:
+        fields = json.loads(body.reason[4:])
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(422, "裁片分项回执格式无效") from exc
+    if not isinstance(fields, list) or len(fields) != 4:
+        raise HTTPException(422, "裁片分项回执格式无效")
+    actual, damage, stain, cut = fields
+    if (not isinstance(actual, str) or not actual or len(actual) > 200
+            or actual != actual.strip() or any(ord(c) < 32 or ord(c) == 127 for c in actual)
+            or any(type(n) is not int or not 0 <= n <= 9999999999
+                   for n in (damage, stain, cut))):
+        raise HTTPException(422, "裁片标签或分项数量无效")
+    if (current["unit"] not in {"件", "包"} or accepted % 1000 or rejected % 1000
+            or any(units(current[k]) % 1000 for k in ("expected", "accepted", "rejected", "outstanding"))):
+        raise HTTPException(422, "裁片点收须为整数件或包")
+    defects = (damage + stain + cut) * 1000
+    if (actual != current["subject"] and (accepted or defects)
+            or actual == current["subject"] and defects != rejected):
+        raise HTTPException(422, "错款不得记合格，质量差异分类须与差异量一致")
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -251,6 +276,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 _validate_electronics_serial(conn, current, body, accepted, rejected)
             if mod_id == "automotive-components-industry":
                 _validate_automotive_label(current, body, accepted, rejected)
+            if mod_id == "textile-apparel-industry":
+                _validate_textile_cut(current, body, accepted, rejected)
             if current["revision"] != body.revision or accepted + rejected > units(current["outstanding"]):
                 raise HTTPException(409, "单据已变更或本次确认量超过未交接量")
             conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
