@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from _thread import LockType
@@ -27,6 +28,17 @@ from app.application.desktop_relay.protocols import (
     WorkerFactory,
 )
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+
+
+def _valid_result_envelope(value: object) -> bool:
+    if not isinstance(value, dict) or not e2ee.is_envelope(value, require_epk=False):
+        return False
+    try:
+        nonce = base64.b64decode(value["nonce"], validate=True)
+        ciphertext = base64.b64decode(value["ct"], validate=True)
+    except ValueError:
+        return False
+    return len(nonce) == 12 and len(ciphertext) >= 16
 
 
 @dataclass(frozen=True)
@@ -126,17 +138,49 @@ class RelayTaskDelivery:
             with self.ports.state_lock():
                 self._polling = False
 
+    def _receipt_rows(self, config: JsonObject) -> JsonObject | None:
+        rows = config.get("pending_result_receipts")
+        if rows is None:
+            return {}
+        if not isinstance(rows, dict):
+            self.logger.warning("mobile relay receipt queue malformed; new tasks blocked")
+            return None
+        return rows
+
+    def _valid_receipts(self, rows: JsonObject) -> dict[str, JsonObject]:
+        valid = {}
+        for task_id, row in rows.items():
+            if isinstance(row, dict):
+                state = row.get("state")
+                if state in ("expired", "binding_unavailable") and "result" not in row:
+                    continue
+                timestamps = (row.get("created_at"), row.get("last_attempt", 0))
+                if (
+                    state in ("pending", "receipt_mismatch", "reconciliation_required")
+                    and type(row.get("owner")) is int and row["owner"] > 0
+                    and isinstance(row.get("status"), str) and row["status"].strip()
+                    and all(type(t) in (int, float) and 0 <= t <= 2**63 - 1 for t in timestamps)
+                    and _valid_result_envelope(row.get("result"))
+                ):
+                    valid[task_id] = row
+                    continue
+            self.logger.warning("mobile relay receipt malformed; reconciliation required")
+        return valid
+
     def _fetch_tasks(self) -> None:
         config = self.ports.read_config()
         binding = RelayBinding.from_config(config, self.ports.base_url())
         if not binding.valid:
             self._discard_poll_connection()
             return
-        for task_id, receipt in (config.get("pending_result_receipts") or {}).items():
+        rows = self._receipt_rows(config)
+        for task_id, receipt in self._valid_receipts(rows or {}).items():
             if "result" in receipt and self._receipt_expired(receipt):
                 self._stop_receipt(binding, task_id, receipt, "expired")
         with self.ports.inflight_lock():
             free = max(0, self.ports.max_concurrent() - len(self.ports.inflight()))
+        if rows is None:
+            free = 0
         # A busy desktop is still online; zero capacity renews the same lease
         # without asking the relay to claim any tasks.
         with self._poll_client(binding, config) as client:
@@ -149,7 +193,7 @@ class RelayTaskDelivery:
                 },
             )
             if response.status_code in {401, 403, 404}:
-                for task_id, receipt in (config.get("pending_result_receipts") or {}).items():
+                for task_id, receipt in self._valid_receipts(rows or {}).items():
                     if receipt.get("state") == "pending":
                         self._stop_receipt(binding, task_id, receipt, "binding_unavailable")
                 if response.status_code == 404:
@@ -186,7 +230,9 @@ class RelayTaskDelivery:
         if updated is None:
             self._discard_poll_connection()
             return
-        receipts = updated.get("pending_result_receipts") or {}
+        receipts = self._receipt_rows(updated)
+        if receipts is None:
+            return
         if free and isinstance(tasks, list):
             for task in tasks:
                 if isinstance(task, dict):
@@ -202,7 +248,7 @@ class RelayTaskDelivery:
         with self.ports.inflight_lock():
             pending = [
                 (key, row)
-                for key, row in receipts.items()
+                for key, row in self._valid_receipts(receipts).items()
                 if row.get("state") == "pending" and key not in self.ports.inflight()
             ]
         # Limit recovery to one network timeout per heartbeat. Rotate past an

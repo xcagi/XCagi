@@ -44,18 +44,29 @@ async function refresh(older = false): Promise<void> {
   loading.value = true
   error.value = ''
   try {
-    const result = await api.get<ApiResponse<InboxPage>>(
-      path + '/inbox',
-      { limit: 50, before_id: older ? nextBeforeId.value : undefined },
-      { signal: controller.signal },
-    )
-    if (epoch !== generation) return
-    if (!result.success || !Array.isArray(result.data?.notifications)) throw new Error(result.message || '无法核对通知')
-    const rows = result.data.notifications
+    // Revalidate the visible range through the same authorized endpoint, rather than
+    // retaining unchecked history or resetting it to the first 50 notifications.
     const merged = new Map<number, InboxItem>()
-    for (const row of older ? [...items.value, ...rows] : rows) merged.set(row.id, row)
+    if (older) for (const row of items.value) merged.set(row.id, row)
+    let remaining = older ? 50 : Math.max(50, items.value.length)
+    let before = older ? nextBeforeId.value : null
+    do {
+      const limit = Math.min(200, remaining)
+      const result = await api.get<ApiResponse<InboxPage>>(
+        path + '/inbox',
+        { limit, before_id: before ?? undefined },
+        { signal: controller.signal },
+      )
+      if (epoch !== generation) return
+      if (!result.success || !Array.isArray(result.data?.notifications)) throw new Error(result.message || '无法核对通知')
+      for (const row of result.data.notifications) merged.set(row.id, row)
+      const next = result.data.next_before_id
+      if (next !== null && before !== null && next >= before) throw new Error('通知分页游标未推进')
+      before = next
+      remaining -= limit
+    } while (remaining > 0 && before !== null)
     items.value = [...merged.values()]
-    nextBeforeId.value = result.data.next_before_id
+    nextBeforeId.value = before
   } catch {
     if (epoch === generation) error.value = '通知同步失败，请重新核对服务端状态。'
   } finally {
