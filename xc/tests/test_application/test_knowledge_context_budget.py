@@ -193,9 +193,7 @@ async def test_citations_only_bind_emitted_evidence(
         ]
         result = events[-1]["data"]
     else:
-        result = service._synthesize_answer(
-            source, llm_call=model, max_context_chars=budget
-        )
+        result = service._synthesize_answer(source, llm_call=model, max_context_chars=budget)
 
     visible = [int(i) for i in re.findall(r"(?m)^  \[(\d+)\]", prompts[0])]
     assert visible
@@ -235,7 +233,9 @@ async def test_empty_model_preserves_deterministic_evidence(tmp_path, monkeypatc
         )
     ]
     assert result["answer_citation_occurrences"] == [{"index": 1, "offset": len(result["answer"])}]
-    assert events[-1]["data"]["answer_citation_occurrences"] == result["answer_citation_occurrences"]
+    assert (
+        events[-1]["data"]["answer_citation_occurrences"] == result["answer_citation_occurrences"]
+    )
     assert [item["index"] for item in events[-1]["data"]["citations"]] == [1]
     assert events[-1]["data"]["citations"][0]["text"] == source["chunks"][0]["text"]
 
@@ -263,3 +263,161 @@ def test_single_chunk_beyond_120_chars_and_long_source_url_preserve_facts(tmp_pa
     assert result["context_chars"] == len(long_fact_text)
     assert [item["index"] for item in result["citations"]] == [1]
 
+
+async def _capture_budgeted_answer(service, source, monkeypatch, streaming):
+    prompts = []
+
+    def model(_query, prompt):
+        prompts.append(prompt)
+        return "只引用第二块的事实 [2]"
+
+    async def stream(query, prompt):
+        yield model(query, prompt)
+
+    if streaming:
+        monkeypatch.setattr(service, "query", lambda **_: source)
+        events = [
+            event
+            async for event in service.stream_answer(
+                dataset_id="kb",
+                query="证据",
+                max_context_chars=501,
+                llm_stream=stream,
+            )
+        ]
+        answer = events[-1]["data"]
+    else:
+        answer = service._synthesize_answer(source, llm_call=model, max_context_chars=501)
+    return prompts, answer
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("single_character", [False, True])
+@pytest.mark.asyncio
+async def test_one_remaining_character_cannot_authorize_an_ellipsis_only_citation(
+    tmp_path,
+    monkeypatch,
+    streaming,
+    single_character,
+):
+    source = _citation_budget_result(2)
+    text = "是" if single_character else "第二块唯一事实未进入剩余的一字预算"
+    source["chunks"][1]["text"] = source["chunks"][1]["metadata"]["context"] = text
+    prompts, answer = await _capture_budgeted_answer(
+        _service(tmp_path), source, monkeypatch, streaming
+    )
+    assert len(prompts) == 1
+    assert ("\n  [2]" in prompts[0]) is single_character
+    assert [c["index"] for c in answer["citations"]] == ([2] if single_character else [])
+    assert answer["context_chars"] == (501 if single_character else 500)
+    assert answer["context_truncated"] is (not single_character)
+    if not single_character:
+        assert answer["answer_citation_occurrences"] == []
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+@pytest.mark.parametrize("empty_formatter", [False, True])
+@pytest.mark.asyncio
+async def test_no_visible_body_refuses_without_model_and_reports_actual_budget(
+    tmp_path,
+    monkeypatch,
+    streaming,
+    empty_formatter,
+):
+    source = _citation_budget_result(1)
+    if empty_formatter:
+        from app.infrastructure.rag.citation_tracker import CitationTracker
+
+        monkeypatch.setattr(
+            CitationTracker,
+            "format_for_prompt_with_stats",
+            lambda *_a, **_kw: ("", 0, 0, True),
+        )
+    else:
+        source["chunks"][0]["text"] = source["chunks"][0]["metadata"]["context"] = ""
+    prompts, answer = await _capture_budgeted_answer(
+        _service(tmp_path), source, monkeypatch, streaming
+    )
+    assert prompts == []
+    assert answer["no_answer"] is True
+    assert answer["answer_grounded"] is False
+    assert answer["context_chars"] == 0
+    assert answer["context_truncated"] is empty_formatter
+    assert answer["citations"] == answer["answer_citation_occurrences"] == []
+
+
+@pytest.mark.parametrize("mode", ["sync", "stream", "multi"])
+@pytest.mark.parametrize("expand_section", [False, True])
+@pytest.mark.parametrize("budget", [500, 6000, 200_000])
+@pytest.mark.asyncio
+async def test_real_retrieval_emits_actual_budgeted_body_in_each_answer_mode(
+    tmp_path,
+    mode,
+    expand_section,
+    budget,
+):
+    service = _service(tmp_path)
+    fact = "最终批准金额：379元"
+    section_start = "章节首部唯一标记。"
+    source_url = "https://example.com/" + "a" * 3100
+    ingested = service.ingest_document(
+        dataset_id="kb",
+        document_id="approved-amount",
+        source=source_url,
+        text="## 批准规则\n" + section_start + "背景说明。" * 600 + fact,
+        tenant_id="t1",
+        chunk_strategy="fixed",
+        chunk_size=1024,
+        chunk_overlap=0,
+        access_context=_ctx(),
+    )
+    assert ingested["success"] is True
+    if mode == "multi":
+        other = service.ingest_document(
+            dataset_id="other-kb",
+            source="设备维护.md",
+            text="每日检查设备。",
+            tenant_id="t1",
+            access_context=_ctx(),
+        )
+        assert other["success"] is True
+    prompts = []
+
+    def model(_query, prompt):
+        prompts.append(prompt)
+        return "仅据已提供正文回答 [1]"
+
+    async def stream(query, prompt):
+        yield model(query, prompt)
+
+    args = {
+        "query": "批准金额",
+        "top_k": 1,
+        "tenant_id": "t1",
+        "access_context": _ctx(),
+        "retrieval_mode": "keyword",
+        "min_relevance": 0,
+        "expand_section": expand_section,
+        "max_context_chars": budget,
+    }
+    if mode == "sync":
+        answer = service.answer(dataset_id="kb", **args, llm_call=model)
+    elif mode == "multi":
+        answer = service.multi_answer(dataset_ids=["kb", "other-kb"], **args, llm_call=model)
+    else:
+        events = [
+            event
+            async for event in service.stream_answer(dataset_id="kb", **args, llm_stream=stream)
+        ]
+        answer = events[-1]["data"]
+    assert len(prompts) == 1
+    bodies = re.findall(r"(?m)^  \[\d+\] .*?: (.*)$", prompts[0])
+    assert bodies and answer["context_chars"] == sum(map(len, bodies))
+    assert 0 < answer["context_chars"] <= budget
+    assert len(prompts[0]) <= budget + 384
+    assert answer["context_truncated"] is (budget == 500)
+    if budget > 500:
+        assert fact in prompts[0]
+        assert (section_start in prompts[0]) is expand_section
+    assert [c["document_id"] for c in answer["citations"]] == ["approved-amount"]
+    assert [c["source_url"] for c in answer["citations"]] == [source_url]
