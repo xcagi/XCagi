@@ -792,8 +792,10 @@ def _build_corp_messages(
             market_context = "已核实的匹配单品：" + _facade().json.dumps(listings, ensure_ascii=False)
         system_content += (
             "\n\n以下市场目录只涵盖员工与 Mod 单品。官网软件价格及权益独立于市场单品查询。"
-            "只推荐实际列出的单品，企业项目总价按实施范围确认。\n" + market_context
-            + "\n若用户的实际意图是设计、修改或补充完整企业实施方案，而不是普通答疑或单品询价，"
+            "只对实际核实的单品提供商品事实和标价；企业业务方案不受此单品检索结果限制。"
+            "企业项目总价按实施范围确认。\n" + market_context
+            + "\n若用户的实际意图是解决企业业务问题、设计、修改或补充实施方案，而不是普通答疑或单品询价，"
+            "即使单品匹配结果为空，也必须进入完整能力规划，不能直接回答找不到商品。"
             '只返回路由JSON {"intent":"enterprise_plan"}，服务端将转入完整规划和商品核验。'
             "不要直接输出只有原则性建议的企业方案；普通咨询仍正常回答。"
         )
@@ -964,9 +966,10 @@ def _reject_conflicting_software_quote(text: str) -> None:
 
 async def _semantic_solution_requirements(db, questions: list[str]) -> str:
     """Reuse public consultation credentials, never give the planner execution tools."""
+    from modstore_server.solution_capabilities import public_capability_context
     from modstore_server.solution_manifest import semantic_planning_messages, semantic_requirements
 
-    messages = semantic_planning_messages(questions)
+    messages = semantic_planning_messages(questions, capabilities=public_capability_context(db, questions))
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with asyncio.timeout(90):
