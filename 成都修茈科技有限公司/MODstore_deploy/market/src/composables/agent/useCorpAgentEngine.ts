@@ -58,6 +58,9 @@ export function useCorpAgentEngine(options?: { publicSupport?: () => boolean }) 
       const result = intake ? await executeCorpIntakeMatch(intake, context) : null
       const reply = result?.assistantReply ? { content: result.assistantReply } : await tryCorpLlmChat(
         text || '请根据我附带的图片说明一下', pageId, context.pageSummary, context.history, imageDataUrl,
+        pageId === 'solutions' || publicSupport ? message => {
+          if (generation === agentStore.conversationGeneration) agentStore.updateMessage(pending.id, { content: message })
+        } : undefined,
       )
       if (generation !== agentStore.conversationGeneration) return
       agentStore.updateMessage(pending.id, { ...reply, isLoading: false })
@@ -218,6 +221,7 @@ async function tryCorpLlmChat(
   pageContext: string,
   history: AgentMessage[],
   imageDataUrl?: string | null,
+  onProgress?: (message: string) => void,
 ): Promise<Pick<AgentMessage, 'content' | 'manifestRequirements'>> {
   const userSize = Array.from(userText).length
   if (userSize > MAX_PUBLIC_QUESTION_LENGTH || (imageDataUrl?.length || 0) > 7 * 1024 * 1024) {
@@ -233,7 +237,7 @@ async function tryCorpLlmChat(
     page_id: pageId,
     page_context: pageContext,
     visitor_id: visitorId,
-  })) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
+  }, onProgress)) as { content?: string; message?: string; success?: boolean; manifest_draft?: unknown; manifest_requirements?: unknown; answer_source?: unknown }
 
   const text = (res?.content || res?.message || '').trim()
   if (res?.success === false || !text || isPublicAssistantDraft(text)) throw new Error(INCOMPLETE_REPLY)
