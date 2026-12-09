@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any, Callable
 
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from modstore_server.account_license_plans import (
+    STANDARD_PLAN_ID,
+    account_license_plan,
+    public_commercial_terms,
     public_personal_experience_summary,
     public_site_demo_summary,
     public_software_checkout_blocks,
@@ -227,10 +231,96 @@ _SERVICE_CLAIM = re.compile(
 _HEADING = re.compile(r"^\s*#{1,6}\s+")
 
 
+# Only explicit customer budget amounts and recognizable business needs are
+# used for this preliminary, non-installable calculation.
+_BUDGET_AMOUNT = r"(?:\d{1,3}(?:[,，]\d{3})+|\d{1,9})(?:\.\d{1,2})?"
+_BUSINESS_BUDGET = re.compile(
+    rf"(?:预算\s*(?:约|大概|为|是|上限)?\s*[:：]?\s*[¥￥]?\s*(?P<after>{_BUDGET_AMOUNT})"
+    rf"(?![\d.]|[,，]\d)\s*(?:元|人民币)?"
+    rf"|(?<![\d.,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})\s*(?:元|人民币)?\s*(?:的)?预算)"
+)
+_BUDGET_RANGE = re.compile(r"\d\s*(?:元)?\s*[-~～至到]\s*[¥￥]?\s*\d")
+_BUSINESS_WORK = (
+    (r"五金|批发|贸易|商贸", "商品、订单与出货管理：先整理商品编码、客户和出货单字段，再核对订单与实际出货。"),
+    (r"库存|进销存|盘点|仓库|五金|批发", "库存：按商品编码核对期初、入库、出库和结存，先用脱敏样表验证差异。"),
+    (r"考勤|打卡|排班", "考勤：先核对人员、班次和异常记录，再确认现有考勤数据是否需要单独对接。"),
+    (r"对账|应收|回款|算账", "对账：按订单号核对应收和实收，输出差额与异常清单；规则和数据来源需确认。"),
+    (r"Excel|表格|单据|出货单", "表格：保留现有模板与原始记录，先验证导入字段和输出格式，不直接覆盖业务数据。"),
+)
+
+
+def _business_budget_context(question: str) -> tuple[Decimal, list[str]] | None:
+    if _BUDGET_RANGE.search(question):
+        return None
+    amounts = {
+        Decimal((match.group("after") or match.group("before")).replace(",", "").replace("，", ""))
+        for match in _BUSINESS_BUDGET.finditer(question)
+    }
+    work = [advice for pattern, advice in _BUSINESS_WORK if re.search(pattern, question, re.I)]
+    if len(amounts) != 1 or not work:
+        return None
+    budget = next(iter(amounts))
+    return (budget, work) if budget > 0 else None
+
+
+def has_business_budget_context(question: str) -> bool:
+    return _business_budget_context(question) is not None
+
+
+def _business_budget_advice(question: str) -> str:
+    context = _business_budget_context(question)
+    if context is None:
+        return ""
+    budget, work = context
+
+    def money(value: Decimal) -> str:
+        return format(value, ",.2f").rstrip("0").rstrip(".")
+
+    team = re.search(r"(?<!\d)(\d{1,4})\s*(?:名|个)?(?:人|员工)", question)
+    team_note = f"按您提到的 {int(team.group(1))} 人团队，" if team else ""
+    lines = [
+        "### 先按您的业务做初步配置",
+        f"{team_note}如果 {money(budget)} 元是首期总预算，建议先验证最耗时的业务，再决定是否购买额外模块或定制。",
+        *[f"- {item}" for item in work],
+    ]
+    plan = account_license_plan(STANDARD_PLAN_ID) or {}
+    amount = plan.get("amount_cents")
+    if type(amount) is int and amount > 0:
+        license_cost = Decimal(amount) / 100
+        remaining = budget - license_cost
+        if remaining >= 0:
+            lines.append(
+                f"**预算核算**：{money(budget)} − {money(license_cost)}（标准软件买断）"
+                f" = {money(remaining)} 元，余款用于待确认的模块、定制及 AI 用量。"
+            )
+            minimum = public_commercial_terms().get("customization_from_cents")
+            if type(minimum) is int and minimum > 0:
+                minimum_cost = Decimal(minimum) / 100
+                if remaining >= minimum_cost:
+                    lines.append(
+                        f"若确需一项定制且最终报价恰好等于官方起价 {money(minimum_cost)} 元，"
+                        f"则还剩 {money(remaining - minimum_cost)} 元；这不是实际定制报价。"
+                    )
+                else:
+                    lines.append("现有余款低于官方定制起价，建议先核实标准功能是否满足需求。")
+        else:
+            lines.append(
+                f"按当前标准软件买断金额，首期预算还差 {money(-remaining)} 元；"
+                "可以先了解企业体验，不建议在范围和总价未确认前承诺完整实施。"
+            )
+    lines.append(
+        "以上是依据已提供需求和官方收费事实的初步估算，不是已核实的安装方案或正式报价。"
+        "可先提供脱敏样表及希望得到的结果，核对模块可用性、费用和验收范围；无需重述本轮需求。"
+    )
+    return "\n\n".join(lines)
+
+
 def asks_software_terms(recent: list[str]) -> bool:
     if not recent:
         return False
     question = recent[-1].strip()
+    if has_business_budget_context(question):
+        return True
     if _SOFTWARE_SUBJECT.search(question):
         return bool(
             wants_catalog_price(question)
@@ -477,7 +567,16 @@ def public_terms_fallback(question: str) -> dict[str, Any]:
             "按订单号关联两张表，用应收减去实收。预期输出为 DEMO-017 少收 25 元（120 − 95 = 25）。"
             "把实收改为 120 元重算，预期差额为 0 元。"
         )
-    text = "个性化业务分析本轮暂时不可用。\n\n" + public_commercial_answer(advice, question)
+    budget_advice = _business_budget_advice(question)
+    if budget_advice:
+        text = (
+            "本轮未完成模型详细分析，先依据您提供的需求和已确认的官方收费做初步核算。\n\n"
+            + budget_advice
+            + "\n\n"
+            + public_commercial_answer(advice, question)
+        )
+    else:
+        text = "个性化业务分析本轮暂时不可用。\n\n" + public_commercial_answer(advice, question)
     return {
         "success": True,
         "content": text,
