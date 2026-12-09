@@ -390,6 +390,25 @@ PY
   deploy_emit pip ok "scope=vendored_langgraph"
 }
 
+install_service_requirements() {
+  local service_python="${FHD_SERVICE_PYTHON:-/usr/bin/python3}"
+  local requirements="$DEPLOY_ROOT/requirements.txt"
+  if [[ ! -x "$service_python" || ! -f "$requirements" ]]; then
+    log "ERROR: service interpreter or release requirements missing"
+    return 1
+  fi
+  deploy_emit pip started "scope=service_requirements"
+  if ! "$service_python" -m pip install --quiet --no-cache-dir -r "$requirements"; then
+    deploy_emit pip failed "scope=service_requirements"
+    return 1
+  fi
+  deploy_emit pip ok "scope=service_requirements"
+}
+
+if [[ "${FHD_SKIP_PIP:-0}" != "1" ]]; then
+  install_service_requirements
+fi
+
 if [[ "${FHD_SKIP_LANGGRAPH_BOOTSTRAP:-0}" != "1" ]]; then
   bootstrap_vendored_langgraph
 fi
@@ -408,30 +427,6 @@ if [[ "${FHD_SKIP_PIP:-0}" != "1" ]]; then
     pip install -q -r "$DEPLOY_ROOT/requirements.txt"
   fi
   deploy_emit pip ok
-fi
-
-# 服务解释器（ExecStart 使用系统 python）也必须具备运行依赖，
-# 只装 venv 会导致升级后缺新模块。
-if [[ -f "$DEPLOY_ROOT/requirements.txt" ]]; then
-  "${FHD_SERVICE_PYTHON:-/usr/bin/python3}" -m pip install --quiet --no-cache-dir \
-    -r "$DEPLOY_ROOT/requirements.txt"
-fi
-
-# 旧库没有 alembic 版本表，重启前按 ORM 模型幂等补齐缺失的表、列和索引。
-if [[ -f "$DEPLOY_ROOT/scripts/deploy/sync_orm_schema.py" ]]; then
-  if [[ -r /root/fhd-full.env ]]; then
-    set -a
-    # shellcheck disable=SC1091
-    . /root/fhd-full.env
-    set +a
-  fi
-  deploy_emit schema_sync started "python=${FHD_SERVICE_PYTHON:-/usr/bin/python3}"
-  if ! PYTHONPATH="$DEPLOY_ROOT" "${FHD_SERVICE_PYTHON:-/usr/bin/python3}" \
-      "$DEPLOY_ROOT/scripts/deploy/sync_orm_schema.py"; then
-    deploy_emit schema_sync failed
-    exit 1
-  fi
-  deploy_emit schema_sync ok
 fi
 
 if [[ "${FHD_RUN_MIGRATIONS:-0}" == "1" && -f "$DEPLOY_ROOT/alembic.ini" ]]; then
