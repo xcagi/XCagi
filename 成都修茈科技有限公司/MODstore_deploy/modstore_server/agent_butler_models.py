@@ -94,6 +94,7 @@ class CorpIntakeFillDTO(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     current_draft: Optional[Dict[str, Any]] = None
     page_summary: Optional[str] = Field(None, max_length=3500)
+    advisor_context: Optional[str] = Field(None, min_length=1, max_length=24000)
 
 
 class AllHandsReportDTO(BaseModel):

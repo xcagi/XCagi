@@ -164,7 +164,8 @@ import { renderMarkdown } from '../utils/lightMarkdown'
 import { storeToRefs } from 'pinia'
 import { useAgentStore } from '../stores/agent'
 import { saveCorpBallPosition } from './corpBallPosition'
-import { getBridge } from './contactIntakeBridge'
+import { getBridge, type ContactIntakeState } from './contactIntakeBridge'
+import { api } from '../api'
 import { bindCorpReceptionSession, claimCorpReceptionGreeting, MAX_PUBLIC_REPLY_LENGTH, takeCorpAdvisorDraft } from './corpReceptionSession'
 import { initialConsultationRole, supportLoginHref, type ConsultationRole } from './consultationRole'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
@@ -400,6 +401,7 @@ const reviewingPlan = ref(false)
 const planSummary = ref('')
 const planPresentation = ref('')
 const reviewingWorkflow = ref(false)
+let reviewedCustomerContext = ''
 const planLength = computed(() => Array.from(planSummary.value.trim()).length)
 const planInput = ref<HTMLTextAreaElement | null>(null)
 const planView = ref<HTMLElement | null>(null)
@@ -420,6 +422,12 @@ function clearAdvisor() {
 }
 
 async function reviewAdvisorPlan(message: AgentMessage) {
+  // Snapshot only customer-authored turns preceding the reviewed reply; never
+  // treat the advisor's proposed workflow as an existing customer fact.
+  const index = agentStore.messages.findIndex(turn => turn.id === message.id)
+  reviewedCustomerContext = index < 0 ? '' : agentStore.messages.slice(0, index)
+    .filter(turn => turn.role === 'user' && !turn.isError && !turn.isLoading)
+    .map(turn => turn.content.trim()).filter(Boolean).join('\n\n')
   reviewingWorkflow.value = Boolean(message.manifestRequirements)
   planSummary.value = message.manifestRequirements || message.content
   planPresentation.value = reviewingWorkflow.value ? message.content : ''
@@ -462,6 +470,18 @@ function transferAdvisorPlan() {
   }
   handoffError.value = ''
   reviewingPlan.value = false
+  const context = reviewedCustomerContext
+  if (context && form.prefillAdvisorDraft) {
+    void form.prefillAdvisorDraft(async () => {
+      if (Array.from(context).length > MAX_PUBLIC_REPLY_LENGTH) throw new Error('咨询内容超出预填容量')
+      const res = await api.agentCorpIntakeFill({
+        message: '从客户已提供的信息整理业务问卷',
+        advisor_context: context,
+      }) as { success?: boolean; draft?: Partial<ContactIntakeState> }
+      if (res.success !== true || !res.draft) throw new Error('预填未完成')
+      return res.draft
+    })
+  }
 }
 
 async function submitAdvisor() {

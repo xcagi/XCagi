@@ -299,6 +299,22 @@ it('preserves the advisor-owned workflow and posts customer notes separately', a
     extraNote.value = '已有客户补充说明'
     expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
     expect(extraNote.value).toBe('已有客户补充说明')
+    const industry = form.querySelector<HappyInput>('[name="industry"]')!
+    const roleSummary = form.querySelector<HappyInput>('[name="roleSummary"]')!
+    industry.value = '手动修订的行业'
+    let resolveDraft!: (draft: Partial<ContactIntakeState>) => void
+    const pending = bridge.prefillAdvisorDraft!(() => new Promise(resolve => { resolveDraft = resolve }))
+    expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('正在根据')
+    roleSummary.value = '客户亲自填写'
+    roleSummary.dispatchEvent(new browser.Event('input', { bubbles: true }))
+    resolveDraft({ industry: '电商', roleSummary: 'AI 整理的描述', manualSteps: '每天人工核对订单与回款', name: '不能自动填写', extraNote: '不能覆盖原始需求' })
+    await pending
+    expect(industry.value).toBe('手动修订的行业')
+    expect(roleSummary.value).toBe('客户亲自填写')
+    expect(form.querySelector<HappyInput>('[name="manualSteps"]')!.value).toBe('每天人工核对订单与回款')
+    expect(form.querySelector<HappyInput>('[name="name"]')!.value).toBe('')
+    expect(extraNote.value).toBe('已有客户补充说明')
+    expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('已预填 1 项')
     for (const name of ['userRole', 'primaryGoal', 'desktopOs']) form.querySelector<HappyInput>(`input[name="${name}"]`)!.checked = true
     for (const [name, value] of Object.entries({
       roleSummary: '每周财务核对', manualSteps: '手工比对订单号', painGoals: '客户回款漏记', name: '会计',

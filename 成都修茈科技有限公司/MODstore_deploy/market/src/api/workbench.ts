@@ -343,7 +343,7 @@ export const butler = {
     visitor_id?: string
     visitor_label?: string
   }) => req('/api/agent/butler/corp-chat', { method: 'POST', body: JSON.stringify(payload), timeoutMs: 100_000 }),
-  agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string }) =>
+  agentCorpIntakeFill: (payload: { message: string; current_draft?: Record<string, unknown>; page_summary?: string; advisor_context?: string }) =>
     req('/api/agent/butler/corp-intake-fill', { method: 'POST', body: JSON.stringify(payload) }),
   agentButlerChat: (payload: { messages: unknown[]; request_id: string; conversation_id?: number | null; page_context?: string }, signal?: AbortSignal) =>
     req('/api/agent/butler/chat', { method: 'POST', body: JSON.stringify(payload), signal }),
