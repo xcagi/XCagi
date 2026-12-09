@@ -67,20 +67,6 @@
     })
   }
 
-  function bindBackToTop() {
-    var backToTop = document.getElementById('back-to-top')
-    if (!backToTop || backToTop.dataset.bound === '1') return
-    backToTop.dataset.bound = '1'
-    var update = function () {
-      backToTop.classList.toggle('visible', window.scrollY > 420)
-    }
-    update()
-    window.addEventListener('scroll', update, { passive: true })
-    backToTop.addEventListener('click', function () {
-      window.scrollTo({ top: 0, behavior: 'smooth' })
-    })
-  }
-
   function loadPartial(url) {
     return fetch(url, { credentials: 'same-origin', cache: 'no-cache' }).then(function (res) {
       if (!res.ok) {
@@ -113,7 +99,6 @@
           inject('#site-footer', html)
           var year = document.getElementById('year')
           if (year) year.textContent = String(new Date().getFullYear())
-          bindBackToTop()
         }),
       )
     }
