@@ -456,6 +456,7 @@ def test_chat_evidence_reads_only_current_owner_and_tenant(store, monkeypatch, t
     assert not other.get("chat_knowledge_evidence")
 
     mixed = SimpleNamespace(
+        recall_revision=lambda: (1, 2, 3, 4),
         status=lambda **_: {
             "success": True,
             "datasets": {"business-documents": {"document_count": 1}},

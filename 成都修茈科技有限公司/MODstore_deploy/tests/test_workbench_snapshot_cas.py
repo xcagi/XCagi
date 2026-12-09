@@ -17,15 +17,26 @@ def _store(root):
     return SessionStore({}, asyncio.Lock(), lambda sid: Path(root) / session_filename(sid))
 
 
-def _late_progress(root, ready, release, queue):
+def _late_progress(root, ready, release, queue, operation):
     store = _store(root)
     store.hydrate(SID)
     ready.set()
     assert release.wait(10)
     emitted = []
     progress = SessionProgress(store, lambda *args: emitted.append(args))
-    asyncio.run(progress.set_step(SID, "work", "running"))
-    asyncio.run(progress.set_step(SID, "work", "skipped"))
+    if operation == "failure":
+        from modstore_server import craft_failure_signals
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(
+                craft_failure_signals,
+                "emit_craft_step_failure",
+                lambda **event: emitted.append(event),
+            )
+            asyncio.run(progress.fail(SID, "workflow_sandbox", "late rejected failure"))
+    else:
+        asyncio.run(progress.set_step(SID, "work", "running"))
+        asyncio.run(progress.set_step(SID, "work", "skipped"))
     queue.put(len(emitted))
 
 
@@ -33,18 +44,26 @@ def _late_progress(root, ready, release, queue):
     "terminal,evidence",
     [("done", {"artifact": {"id": "original"}}), ("error", {"error": "original"})],
 )
-def test_stale_worker_does_not_replace_terminal_snapshot(tmp_path, terminal, evidence):
+@pytest.mark.parametrize("operation", ["progress", "failure"])
+def test_stale_worker_does_not_replace_terminal_snapshot(tmp_path, terminal, evidence, operation):
     store = _store(tmp_path)
     store.data[SID] = {
         "id": SID,
         "user_id": 1,
         "status": "running",
-        "steps": [{"id": "work", "status": "running"}],
+        "steps": [
+            {
+                "id": "workflow_sandbox" if operation == "failure" else "work",
+                "status": "running",
+            }
+        ],
     }
     assert store.persist(SID)
     ctx = mp.get_context("spawn")
     ready, release, queue = ctx.Event(), ctx.Event(), ctx.Queue()
-    child = ctx.Process(target=_late_progress, args=(str(tmp_path), ready, release, queue))
+    child = ctx.Process(
+        target=_late_progress, args=(str(tmp_path), ready, release, queue, operation)
+    )
     child.start()
     try:
         assert ready.wait(10)
@@ -66,6 +85,52 @@ def test_stale_worker_does_not_replace_terminal_snapshot(tmp_path, terminal, evi
             child.terminate()
         child.join(10)
         queue.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_fails", [False, True])
+async def test_owned_failure_signal_requires_a_committed_snapshot(
+    tmp_path, monkeypatch, write_fails
+):
+    from modstore_server import craft_failure_signals
+
+    store = _store(tmp_path)
+    store.data[SID] = {
+        "id": SID,
+        "user_id": 17,
+        "status": "running",
+        "steps": [{"id": "workflow_sandbox", "status": "running"}],
+    }
+    assert store.persist(SID, required=True)
+    path = tmp_path / session_filename(SID)
+    before = path.read_bytes()
+    emitted = []
+    monkeypatch.setattr(
+        craft_failure_signals,
+        "emit_craft_step_failure",
+        lambda **event: emitted.append(event),
+    )
+    if write_fails:
+
+        def fail_write(*args):
+            raise OSError("synthetic rejected write")
+
+        monkeypatch.setattr(SessionStore, "_write", staticmethod(fail_write))
+    await SessionProgress(store, lambda *args: None).fail(SID, "workflow_sandbox", "owned failure")
+    if write_fails:
+        assert path.read_bytes() == before
+        assert store.data[SID]["_snapshot_revision"] == 1
+        assert emitted == []
+    else:
+        saved = _store(tmp_path).load(SID)
+        assert (
+            saved["user_id"],
+            saved["status"],
+            saved["error"],
+            saved["_snapshot_revision"],
+        ) == (17, "error", "owned failure", 2)
+        assert saved["steps"][0]["status"] == "error"
+        assert emitted == [{"step_id": "workflow_sandbox", "error": "owned failure", "user_id": 17}]
 
 
 def test_same_worker_updates_and_legacy_snapshot(tmp_path):
