@@ -583,6 +583,14 @@ def enrich_model_messages(
                 lambda match: f"{match.group(1) or match.group(3)}[已隐藏]", memory_evidence
             )
             evidence_blocks.append("已授权的个人记忆：\n" + memory_evidence[:3000])
+        if (
+            context.get("_chat_evidence_authorized") is True
+            and context.get("chat_knowledge_incomplete") is True
+        ):
+            evidence_blocks.append(
+                "本轮部分知识库检索不可用或超时，不能将缺失证据解释为无匹配；"
+                "请明确告知资料不完整。"
+            )
         knowledge = context.get("chat_knowledge_evidence")
         if context.get("_chat_evidence_authorized") is True and isinstance(knowledge, list):
             rows = []
