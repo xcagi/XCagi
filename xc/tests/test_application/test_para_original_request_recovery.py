@@ -291,3 +291,68 @@ def test_restart_after_last_device_ack_only_finalizes_original_receipt(
     assert resumed["dispatch"]["accepted"] is True
     assert resumed["dispatch"]["devices"][0]["subtask_id"] == "sub-1"
     assert requests.count(("POST", "para.test", "/api/tasks")) == 1
+
+
+@pytest.mark.parametrize("device_count,confirmed", [(2, 1), (3, 1), (3, 2)])
+def test_restart_after_intermediate_device_ack_resumes_only_unsent_suffix(
+    tmp_path, monkeypatch, approved, core, device_count, confirmed
+):
+    create, requests, created, _ = server(tmp_path, monkeypatch, devices=device_count, lost_index=0)
+    first = create()
+    persist = first._dispatching._persist_receipt
+    native = first._invoke_native
+    context = {
+        "request_id": f"intermediate-ack-{device_count}-{confirmed}",
+        "mode": "code",
+        "para_tier": 2,
+        "max_devices": device_count,
+    }
+
+    def stop_after_ack(request, result):
+        saved = persist(request, result)
+        if (
+            result.get("status") == "dispatching"
+            and not result.get("pending_request_id")
+            and len(result.get("devices", [])) == confirmed
+        ):
+            raise SystemExit("intermediate acknowledgement saved")
+        return saved
+
+    def restart_within_approved_attempt(**bound):
+        with pytest.raises(SystemExit, match="intermediate acknowledgement saved"):
+            native(**bound)
+        original = first._messages.read_dispatch_request(core.actor.user_id, context["request_id"])
+        saved = original["dispatch_receipt"]
+        assert saved["status"] == "dispatching"
+        assert "pending_request_id" not in saved
+        assert len(saved["devices"]) == confirmed == len(created)
+        for _ in range(2):
+            observed = create().read_dispatch_receipt(
+                user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+            )
+            assert observed["dispatch"]["status"] == "dispatch_pending"
+            assert observed["dispatch"]["accepted"] is False
+            assert observed["dispatch"]["reconciliation_required"] is False
+            assert len(created) == confirmed
+        reconciled = first._messages.read_dispatch_request(
+            core.actor.user_id, context["request_id"]
+        )["dispatch_receipt"]
+        assert reconciled["plan"] == saved["plan"]
+        assert reconciled["plan_sha256"] == saved["plan_sha256"]
+        assert reconciled["devices"] == saved["devices"]
+        assert reconciled["task_id"] == saved["task_id"]
+        monkeypatch.setenv("MODSTORE_PARA_BASE_BRANCH", "changed-after-restart")
+        return create()._invoke_native(**bound)
+
+    monkeypatch.setattr(first._dispatching, "_persist_receipt", stop_after_ack)
+    monkeypatch.setattr(first, "_invoke_native", restart_within_approved_attempt)
+    final = approved(first, context)
+    assert final["dispatch"]["accepted"] is True
+    bodies = [entry[0] for entry in created.values()]
+    assert [body["device_id"] for body in bodies] == [
+        f"device-{index}" for index in range(device_count)
+    ]
+    assert all(body["task_id"] == "task-original" for body in bodies[1:])
+    assert all(body["branch"] == bodies[0]["branch"] for body in bodies)
+    assert requests.count(("POST", "para.test", "/api/tasks")) == device_count
+    assert not any(host == "hook.test" for _, host, _ in requests)
