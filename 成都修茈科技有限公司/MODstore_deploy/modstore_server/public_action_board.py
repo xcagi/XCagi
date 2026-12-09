@@ -478,6 +478,7 @@ def _github_issue_projection(
         "breakpoints": board("断点清单", "patch", patches),
         "goals": board("工作目标", "update", goals),
         "trajectory_source": "github_recent_updates",
+        "trajectory_status": "available" if recent_rows is not None else "unavailable",
         "trajectory": _github_recent_trajectory(recent_rows or []),
     }
 
@@ -552,6 +553,9 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
         if _github_issue_cache is not None and now < stale_until and now < _github_issue_retry_at:
             return {**_github_issue_cache, "stale": True}
         stage = "open_issues"
+        data: Dict[str, Any] = {}
+        snapshot_at = now
+        fresh_issues = False
         try:
             async with asyncio.timeout(15.0):
                 async with httpx.AsyncClient(
@@ -564,13 +568,20 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                     },
                 ) as client:
                     rows = await _fetch_public_github_issues(client)
+                    # Validate the complete public lists before the optional read.
+                    # The shared timeout can expire while only activity is pending.
+                    stage = "projection"
+                    data = _github_issue_projection(rows)
+                    snapshot_at = time.monotonic()
                     stage = "recent_updates"
                     recent_rows = await _fetch_public_github_recent_updates(client)
                 stage = "projection"
-                data = _github_issue_projection(rows, recent_rows=recent_rows)
+                data["trajectory"] = _github_recent_trajectory(recent_rows)
+                data["trajectory_status"] = "available"
         except (httpx.HTTPError, ValueError, TimeoutError) as exc:
             now = time.monotonic()
             transient = _github_issue_transient(exc)
+            fresh_issues = transient and stage == "recent_updates"
             stale_cache = _github_issue_cache if transient and now < stale_until else None
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             request_id, _ = current_trace_ids()
@@ -585,20 +596,25 @@ async def build_public_github_issue_board() -> Dict[str, Any]:
                 type(exc).__name__,
                 status,
                 transient and status in (403, 429),
-                "stale" if stale_cache is not None else "unavailable",
+                (
+                    "fresh_issues"
+                    if fresh_issues
+                    else "stale" if stale_cache is not None else "unavailable"
+                ),
                 extra={"request_id": request_id or None},
             )
-            if stale_cache is not None:
+            if not fresh_issues and stale_cache is not None:
                 _github_issue_retry_at = now + _GITHUB_ISSUE_RETRY_DELAY
                 return {**stale_cache, "stale": True}
             # Fail closed on authorization/visibility changes, invalid data,
             # or expired snapshots. Never read the private engineering token.
-            _github_issue_cache = None
-            _github_issue_expires = 0.0
-            _github_issue_retry_at = 0.0
-            raise
+            if not fresh_issues:
+                _github_issue_cache = None
+                _github_issue_expires = 0.0
+                _github_issue_retry_at = 0.0
+                raise
         data["stale"] = False
         _github_issue_cache = data
-        _github_issue_expires = time.monotonic() + _GITHUB_ISSUE_CACHE_TTL
+        _github_issue_expires = snapshot_at + _GITHUB_ISSUE_CACHE_TTL
         _github_issue_retry_at = 0.0
         return data

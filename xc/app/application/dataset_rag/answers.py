@@ -461,11 +461,20 @@ class DatasetAnswers:
                 )
             )
             used += len(text)
-        result["context_chars"] = used
-        prompt, visible_count = CitationTracker(
+        prompt_max_chars = budget + len(budgeted) * 320 + 64
+        prompt, visible_count, emitted_chars, format_truncated = CitationTracker(
             retrieved_chunks=budgeted
-        ).format_for_prompt_with_count()
-        result["context_truncated"] = truncated or visible_count < len(budgeted)
+        ).format_for_prompt_with_stats(
+            max_chars=prompt_max_chars,
+            max_excerpt_chars=None,
+            max_source_chars=256,
+        )
+        result["context_chars"] = emitted_chars
+        result["context_truncated"] = (
+            truncated or format_truncated or visible_count < len(budgeted)
+        )
+        if visible_count == 0 or not prompt.strip():
+            return None
         tracker = CitationTracker(retrieved_chunks=retrieved[:visible_count])
         return prompt, tracker, retrieved
 

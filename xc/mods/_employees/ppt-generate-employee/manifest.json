@@ -1,7 +1,7 @@
 {
   "id": "ppt-generate-employee",
   "name": "PPT 生成员",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "PPT 生成员：LLM 编排 + OOXML 执行。支持从零 compose 多页演示、基于上传 pptx 增强（图片+动画）。输出 output.pptx，禁止纯文字冒充动效作业。",
   "artifact": "employee_pack",
@@ -125,5 +125,6 @@
       "default_template_relpath": "",
       "default_use_personnel_roster": true
     }
-  }
+  },
+  "public_listing": true
 }

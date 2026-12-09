@@ -21,19 +21,19 @@ ORIGINAL_MANIFESTS = Path(__file__).parent / "fixtures/workflow_employee_manifes
 # SHA-256 of manifest.json followed by the declared backend entry at the pinned revision.
 BLUEPRINTS = {
     "xcagi-workflow-employee-label-print": (
-        "2b1b4f0afb52a4ee620658be5fffc8dd18e0175f3df3a99e2177cddf0229f04e",
+        "6af71e6f3c3ba0f59e50f5733b40974b4d4fc73922028f0fea49bfef2d075af6",
         "61d46979589cf590612271212c520daf3340bf6915985b581a5a03057ea1f59f",
     ),
     "xcagi-workflow-employee-real-phone": (
-        "a2028bd0103851b72ccfb1314695dcbff8ae3cf7780a6e4d336c8f6780ced8ee",
+        "8e472d1b76968d6e255890b256cfd3b18d5978835b3e4047b6d4a7e160e88add",
         "53bb33d25cdbcc17654ff5799941961c2add49400fc8efb499bc54e8bb5456d8",
     ),
     "xcagi-workflow-employee-receipt-confirm": (
-        "3cb0ed5b8af7c96d09c44c1e7b374b38b9f6ec39c1a69ffa84f0f78f8831b52f",
+        "71e40dcbd908fa87f9977fb45fe75e8b3d7e799d4690c11f89651797b39a3aec",
         "8cd237d43e6f3fe6cf665a3d5e7a2e61b41012aa9320e785d0f3011558351c53",
     ),
     "xcagi-workflow-employee-shipment-mgmt": (
-        "02f146c7f1d482788fb118daedd8fb6f72a376eba0f0d13cb5f57b33d201f70c",
+        "8e80aa03d3cdfb0d8be9b8c0dd791acd8684140eb936fc1cf5e4d82c2b10a8a7",
         "a063b0bfbf7c9755040b63ef4eab98b6eefb2350805d6b27c628e6106da9743b",
     ),
 }
@@ -42,10 +42,10 @@ BLUEPRINTS = {
 # Release content hashes for the seven original files of each package at
 # XCMAX fe71b166845b80b6b13dd9f0fb9436925790167c, using the host signature format.
 SOURCE_HASHES = {
-    "xcagi-workflow-employee-label-print": "dc876443e06d35c7e732ac3a7f1dca897fe0f13ad2fc410de905be5253bb97ae",
-    "xcagi-workflow-employee-real-phone": "fdbacdc1297f40fb6c0af95fa4ca7e71e5f389e27a1e77b18564ff2fc102021c",
-    "xcagi-workflow-employee-receipt-confirm": "08a950c96b325653fcdaec9ca0520cb6a1aa6a45cb65c7ae431eb3b94ae51fc2",
-    "xcagi-workflow-employee-shipment-mgmt": "3e0885ca9de97a380f1d7f8ccb4d769050c2edc55282793e2287572230090384",
+    "xcagi-workflow-employee-label-print": "5c1677ed14419c656980d26cd0eb7161a1eed47be36b132e8fec5bedb1a89faa",
+    "xcagi-workflow-employee-real-phone": "8f157a50bdfb35e9c707f9d04f44a2cb1836b339c57907138e9e413633ee2074",
+    "xcagi-workflow-employee-receipt-confirm": "18a6e3dc8ed5994d01cf92946c6ad826bd91dd7fc263ef297aa09685859ca6cb",
+    "xcagi-workflow-employee-shipment-mgmt": "73596c541e1dd6340c6ff3e199f4572b828e225a465a73f7a51e57e7e6b2c251",
 }
 
 

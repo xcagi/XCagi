@@ -104,6 +104,8 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Modal from '@/components/Modal.vue'
 import { xcmaxAdminApi, type DeployCheckData, type DeployJobData } from '@/api/xcmaxAdmin'
+import { getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [boolean]; done: [] }>()
@@ -118,6 +120,7 @@ const jobError = ref('')
 const pollTimer = ref<number | null>(null)
 let observation = 0
 let pollRequest: AbortController | null = null
+let checkRequest: AbortController | null = null
 let disposed = false
 
 function isCurrent(epoch: number) {
@@ -178,8 +181,20 @@ function stopPoll() {
 function endObservation() {
   observation++
   stopPoll()
+  checkRequest?.abort()
+  checkRequest = null
+  checkLoading.value = false
   pushing.value = false
 }
+
+watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
+  endObservation()
+  checkData.value = null
+  checkError.value = ''
+  jobSteps.value = []
+  jobError.value = ''
+  emit('update:modelValue', false)
+}, { flush: 'sync' })
 
 onBeforeUnmount(() => {
   disposed = true
@@ -187,22 +202,30 @@ onBeforeUnmount(() => {
 })
 
 async function runCheck(epoch = observation) {
+  if (!isCurrent(epoch)) return
+  checkRequest?.abort()
+  const request = new AbortController()
+  checkRequest = request
+  const current = () => isCurrent(epoch) && checkRequest === request && !request.signal.aborted
   checkLoading.value = true
   checkError.value = ''
   try {
-    const res = (await xcmaxAdminApi.checkDeployUpdates()) as {
+    const res = (await xcmaxAdminApi.checkDeployUpdates(undefined, request.signal)) as {
       data?: DeployCheckData
       message?: string
     }
-    if (!isCurrent(epoch)) return
+    if (!current()) return
     if (!res?.data) throw new Error(res?.message || '检测失败')
     checkData.value = res.data
   } catch (e) {
-    if (!isCurrent(epoch)) return
+    if (!current()) return
     checkError.value = e instanceof Error ? e.message : String(e)
     checkData.value = null
   } finally {
-    if (isCurrent(epoch)) checkLoading.value = false
+    if (checkRequest === request) {
+      checkRequest = null
+      if (isCurrent(epoch)) checkLoading.value = false
+    }
   }
 }
 
@@ -243,9 +266,8 @@ function pollJob(jobId: string, epoch: number) {
 
 async function startPush(openCustom: boolean) {
   if (disposed || !props.modelValue || pushing.value) return
-  const epoch = ++observation
-  stopPoll()
-  checkLoading.value = false
+  endObservation()
+  const epoch = observation
   if (openCustom) customOpen.value = true
   pushing.value = true
   jobError.value = ''

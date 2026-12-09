@@ -54,31 +54,36 @@ def test_tabular_diagnostics_do_not_disclose_results(monkeypatch, capsys, ok, co
         "outputs": [{"output": PRIVATE}],
     }
     original = copy.deepcopy(result)
-    monkeypatch.setattr(script, "_fixture_bytes", lambda kind: b"local fixture")
-    monkeypatch.setattr(script, "_simulate_execute_file", Mock(return_value=result))
+    fixture = Mock(return_value=b"local fixture")
+    execute = Mock(return_value=result)
+    monkeypatch.setattr(script, "_fixture_bytes", fixture)
+    monkeypatch.setattr(script, "_simulate_execute_file", execute)
     assert script.main() == (0 if ok else 1)
     output = _output(capsys)
-    assert output["ok"] is ok
-    assert len(output["rows"]) == len(script.READ_PACKS)
-    for row, (pack_id, _, _) in zip(output["rows"], script.READ_PACKS):
-        assert row == {
-            "pack_id": pack_id,
-            "ok": ok,
-            "llm_context_chars": context_chars if type(context_chars) is int else 0,
-            "downloads": 1,
-            "error": None if ok else "employee_execution_failed",
-        }
+    assert output == {
+        "ok": ok,
+        "event": "tabular_read_smoke_completed" if ok else "tabular_read_smoke_failed",
+    }
+    assert execute.call_count == len(script.READ_PACKS)
+    assert [call.args for call in execute.call_args_list] == [
+        (pack_id, b"local fixture", name) for pack_id, name, _ in script.READ_PACKS
+    ]
+    assert [call.args for call in fixture.call_args_list] == [
+        (kind,) for _, _, kind in script.READ_PACKS
+    ]
     assert result == original
 
 
 def test_tabular_fixture_error_does_not_disclose_exception(monkeypatch, capsys):
     script = _load_script(monkeypatch, "smoke_tabular_read_employees")
-    monkeypatch.setattr(script, "_fixture_bytes", Mock(side_effect=ValueError(PRIVATE)))
+    fixture = Mock(side_effect=ValueError(PRIVATE))
+    monkeypatch.setattr(script, "_fixture_bytes", fixture)
     execution = Mock(side_effect=AssertionError("must not execute after fixture failure"))
     monkeypatch.setattr(script, "_simulate_execute_file", execution)
     assert script.main() == 1
     output = _output(capsys)
-    assert all(row["error"] == "fixture_failed" for row in output["rows"])
+    assert output == {"ok": False, "event": "tabular_read_smoke_failed"}
+    assert fixture.call_count == len(script.READ_PACKS)
     execution.assert_not_called()
 
 
@@ -371,13 +376,15 @@ def test_chart_publisher_does_not_dump_private_results(monkeypatch, capsys, ok):
     output = _output(capsys)
     assert output == {
         "ok": ok,
-        "published": [
-            {"item_index": index, "ok": ok, "error_count": 1}
-            for index in range(1, len(script.CHART_EMPLOYEES) + 1)
-        ],
+        "event": (
+            "chart_employee_publication_completed" if ok else "chart_employee_publication_failed"
+        ),
     }
     assert result == original
     assert publish.call_count == len(script.CHART_EMPLOYEES)
+    assert [call.args for call in publish.call_args_list] == [
+        (meta,) for meta in script.CHART_EMPLOYEES
+    ]
 
 
 def test_chart_publisher_keeps_metadata_out_of_diagnostics(monkeypatch, capsys):
@@ -394,7 +401,7 @@ def test_chart_publisher_keeps_metadata_out_of_diagnostics(monkeypatch, capsys):
     assert script.main() == 0
     assert _output(capsys) == {
         "ok": True,
-        "published": [{"item_index": 1, "ok": True, "error_count": 0}],
+        "event": "chart_employee_publication_completed",
     }
     publish.assert_called_once_with(metadata)
     assert metadata == original

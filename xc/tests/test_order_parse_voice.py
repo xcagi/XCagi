@@ -9,9 +9,7 @@ import pytest
 def test_optional_bert_shared_library_failure_does_not_block_core_services():
     project_root = Path(__file__).resolve().parents[1]
     env = dict(os.environ)
-    env["PYTHONPATH"] = os.pathsep.join(
-        [str(project_root), env.get("PYTHONPATH", "")]
-    )
+    env["PYTHONPATH"] = os.pathsep.join([str(project_root), env.get("PYTHONPATH", "")])
     result = subprocess.run(
         [
             sys.executable,

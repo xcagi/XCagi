@@ -18,6 +18,7 @@ class PostgresAuthBootstrap:
     inspect: InspectorFactory
     seed: Callable[[Engine], None]
     logger: Logger
+    seed_rbac: Callable[[Engine], None] | None = None
 
     def ensure(self, real_engine: Engine | None) -> None:
         if real_engine is None or real_engine.dialect.name != "postgresql":
@@ -55,6 +56,8 @@ class PostgresAuthBootstrap:
                         )
                     )
             self.seed(real_engine)
+            if self.seed_rbac is not None:
+                self.seed_rbac(real_engine)
         except RECOVERABLE_ERRORS as exc:
             self.logger.warning(
                 "ensure_postgresql_auth_bootstrap 失败（可改用手工 alembic）：%s",
