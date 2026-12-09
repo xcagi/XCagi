@@ -628,3 +628,68 @@ def test_revoked_purge_checks_document_grant_before_deleting(tmp_path, monkeypat
             expected_metadata={"grant_id": grant_id + 1}, access_context=access,
         )
         assert other["success"]
+
+
+def test_revoked_file_source_is_hidden_while_cleanup_is_pending(tmp_path, monkeypatch):
+    from app.application.dataset_rag_app_service import (
+        DATASET_READ_PERMISSION, DatasetAccessContext, DatasetRagApplicationService,
+    )
+
+    storage = dict(storage_path=tmp_path / "dataset.json", embedder=lambda _: [1.0],
+                   rebuild_workers_enabled=False, vector_index_backend_name="none")
+    dataset = DatasetRagApplicationService(**storage)
+    monkeypatch.setattr("app.application.dataset_rag_app_service.get_dataset_rag_app_service",
+                        lambda: dataset)
+    monkeypatch.setattr(indexer, "request_purge", lambda *_: True)
+    monkeypatch.setattr(indexer, "_on_current_device", lambda _: True)
+    with tenant_scope(1):
+        root = tmp_path / "documents"
+        root.mkdir()
+        grant = service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(root))
+        source = _write(root / "manual.txt", "sample text for local search")
+        indexer._sync_grant(grant["id"], 7, 1)
+        document = indexer._existing_document(grant["id"], 7, 1, str(source.resolve()))
+        read = DatasetAccessContext(actor_id="7", tenant_id="1",
+                                    permissions=frozenset({DATASET_READ_PERMISSION}))
+
+        def preview(rag, document_id):
+            return rag.document_chunks(indexer.DATASET_ID, document_id, access_context=read)
+
+        assert preview(dataset, document.document_id)["total"] > 0
+        separate = dataset.ingest_document(
+            dataset_id=indexer.DATASET_ID, source="independent.txt", text="independent sample",
+            tenant_id="1", access_context=indexer._access_context(7, 1),
+        )
+        independent = separate["document"]["document_id"]
+        service.revoke_grant(owner_id=7, tenant=1, grant_id=grant["id"])
+        with pytest.raises(service.LocalFileAccessError, match="清理"):
+            service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(root))
+
+        reopened = DatasetRagApplicationService(**storage)
+        assert preview(reopened, document.document_id)["total"] == 0
+        assert preview(reopened, independent)["total"] > 0
+        for mode in ("keyword", "vector", "hybrid"):
+            result = reopened.query(
+                dataset_id=indexer.DATASET_ID, query="sample", retrieval_mode=mode, access_context=read,
+            )
+            assert result["success"]
+            hits = {item["metadata"]["document_id"] for item in result["chunks"]}
+            assert independent in hits and document.document_id not in hits
+        status = reopened.status(indexer.DATASET_ID, access_context=read)
+        assert [item["document_id"] for item in status["documents"]] == [independent]
+
+        monkeypatch.setattr("app.application.dataset_rag_app_service.get_dataset_rag_app_service",
+                            lambda: reopened)
+        indexer._purge_grant(grant["id"], 7, 1)
+        assert indexer.status_snapshot(grant["id"], 7, 1)["scan_status"] == "revoked"
+        assert service.create_grant(owner_id=7, tenant=1, mode="folder", root_path=str(root))["is_active"]
+        assert source.is_file()
+        assert preview(DatasetRagApplicationService(**storage), independent)["total"] > 0
+
+        # A write-authorized full cleanup must still enumerate withdrawn documents.
+        indexer._sync_grant(grant["id"], 7, 1)
+        service.revoke_grant(owner_id=7, tenant=1, grant_id=grant["id"])
+        cleared = reopened.clear_dataset(
+            indexer.DATASET_ID, tenant_id="1", access_context=indexer._access_context(7, 1),
+        )
+        assert cleared["success"] and cleared["deleted_documents"] == 2
