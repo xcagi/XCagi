@@ -1,5 +1,5 @@
 {
-  "lines": 3012490,
+  "lines": 3012496,
   "updated": "2026-12-09",
-  "note": "历史 str(dict) 行业兼容与 2 项测试，在 #2005/#2006 后较 main 净增 20 行；修复 attendance 发布（#998）"
+  "note": "在 #2032 增加 4 行 vitest fs.allow：共享头像位于 xc/frontend/public，修复 main 既有 web-builds Denied ID；连同行业兼容共净增 24 行（#998）"
 }
