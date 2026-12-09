@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Callable
 
 from fastapi import HTTPException, Request
@@ -82,6 +84,74 @@ def employee_admission_denial(
     return None
 
 
+class AuditReceiptError(ValueError):
+    """The installed module returned an unverifiable audit result."""
+
+
+def _receipt_source(payload: dict) -> tuple[str, list[str]] | None:
+    if not isinstance(payload, dict):
+        return None
+    raw, keys = payload.get("csv_text"), payload.get("key_columns")
+    if (
+        not isinstance(raw, str)
+        or not isinstance(keys, list)
+        or not 1 <= len(keys) <= 5
+        or any(not isinstance(key, str) for key in keys)
+    ):
+        return None
+    return raw, [key.strip() for key in keys]
+
+
+def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
+    error = "审计回执与本次输入或结果契约不匹配"
+    if source is None or not isinstance(result, dict):
+        raise AuditReceiptError(error)
+    raw, keys = source
+    try:
+        expected = hashlib.sha256(
+            json.dumps([raw, keys], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    except UnicodeError:
+        raise AuditReceiptError(error) from None
+    count = result.get("record_count")
+    missing = result.get("missing_key_records")
+    groups = result.get("duplicate_groups")
+    if (
+        result.get("schema") != "business_key_audit.v1"
+        or result.get("source_sha256") != expected
+        or result.get("key_columns") != keys
+        or result.get("source_modified") is not False
+        or type(result.get("record_index_base")) is not int
+        or result["record_index_base"] != 1
+        or type(count) is not int
+        or not 1 <= count <= 2000
+        or not isinstance(missing, list)
+        or not isinstance(groups, list)
+        or type(result.get("duplicate_record_count")) is not int
+    ):
+        raise AuditReceiptError(error)
+    seen: set[int] = set()
+
+    def check_records(records: list) -> None:
+        for record in records:
+            if type(record) is not int or not 1 <= record <= count or record in seen:
+                raise AuditReceiptError(error)
+            seen.add(record)
+
+    check_records(missing)
+    duplicates = 0
+    for group in groups:
+        if not isinstance(group, list) or len(group) < 2:
+            raise AuditReceiptError(error)
+        check_records(group)
+        duplicates += len(group)
+    if (
+        result["duplicate_record_count"] != duplicates
+        or result.get("verdict") != ("review_required" if seen else "pass")
+    ):
+        raise AuditReceiptError(error)
+
+
 def run_installed(payload: dict, *, context: dict, employee: bool) -> dict:
     from app.infrastructure.mods.install_receipts import _root, _state_dir, state_lock
     from app.mod_sdk.mods_bus import import_mod_backend_py
@@ -95,7 +165,12 @@ def run_installed(payload: dict, *, context: dict, employee: bool) -> dict:
         module = import_mod_backend_py(install["installed_root"], MODULE_ID, "audit")
         if module is None or not callable(getattr(module, "audit", None)):
             raise PermissionError("数据主键审计模块后端不可用")
-        return module.audit(payload)
+        # Snapshot the request before dispatch; a stale or malformed result must
+        # never become a successful manual or employee business receipt.
+        source = _receipt_source(payload)
+        result = module.audit(payload)
+        _verify_receipt(source, result)
+        return result
 
 
 def employee_audit_runner(context: dict) -> Callable[[dict], dict]:
@@ -111,6 +186,8 @@ def audit_request(request: Request, payload: dict) -> dict:
 
     try:
         return run_installed(payload, context=request_runtime_context(request), employee=False)
+    except AuditReceiptError as exc:
+        raise HTTPException(502, str(exc)) from exc
     except PermissionError as exc:
         raise HTTPException(403, "当前账号无权使用该模块或模块未启用") from exc
     except OSError as exc:
