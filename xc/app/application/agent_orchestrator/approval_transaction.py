@@ -411,6 +411,12 @@ def _consume_and_enqueue(
     )
     if changed != 1:
         raise ApprovalGrantError("审批任务已变化")
+    if runtime_context.get("source") != "chat_approval_full_auto":
+        from app.application.agent_orchestrator.registered_approval import (
+            settle_registered_write_approval,
+        )
+
+        settle_registered_write_approval(db, run, principal_id)
     _apply_signed_approval(run, token, claims, principal_id, runtime_context)
     runs.save_in_session(db, run)
     queue.enqueue_in_session(db, run, requested_by=principal_id, require_new=require_new)
