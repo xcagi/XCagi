@@ -281,6 +281,47 @@ def test_compound_question_publishes_official_terms_and_preserves_workflow(monke
     assert "无剪辑演示的可用性待确认" in content
 
 
+
+def test_filtered_checkout_copy_keeps_both_authoritative_paid_entries():
+    from modstore_server.solution_advisor_catalog import (
+        public_business_advice,
+        public_commercial_answer,
+        stream_commercial_advice,
+    )
+
+    question = "¥99 体验版或 ¥3,000 买断在哪里购买？特殊格式对账能当天用吗？"
+    raw = (
+        "可以，直接通过下面两个官方入口购买，不需要先提交企业需求表：\n"
+        "### 30 天全功能体验，¥99\n"
+        "[购买 30 天企业体验版](/market/account-plans?plan=saas-trial-30&source=official-site)\n"
+        "### 企业永久买断，¥3,000\n"
+        "[购买企业永久买断](/market/account-plans?plan=saas-permanent-standard&source=official-site)\n"
+        "没有软件续租费\n"
+        "### 对账规则\n"
+        "请先核对订单编号和回款数据。\n"
+        "| 订单金额 | ¥99 |\n"
+    )
+    advice = public_business_advice(raw, question)
+    answer = public_commercial_answer(advice, question)
+    assert "下面两个官方入口" not in advice
+    assert "全功能体验" not in advice
+    assert "/market/account-plans" not in advice
+    assert "没有软件续租费" not in advice
+    assert "### 对账规则" in advice
+    assert "| 订单金额 | ¥99 |" in advice
+    trial = "/market/account-plans?plan=saas-trial-30&source=official-site"
+    buyout = "/market/account-plans?plan=saas-permanent-standard&source=official-site"
+    assert answer.count(trial) == answer.count(buyout) == 1
+    assert "**30 天全功能体验，99 元**" in answer
+    assert "**XCAGI 标准软件买断为 3,000 元**" in answer
+    assert answer.index(trial) < answer.index(buyout)
+    shown = [public_commercial_answer("", question)]
+    accept = stream_commercial_advice(question, shown.append)
+    for line in raw.splitlines(keepends=True):
+        accept(line)
+    assert "".join(shown) == answer
+
+
 def test_market_quote_outage_remains_distinct_from_an_empty_market(monkeypatch, public_client):
     import modstore_server.agent_butler_api as facade
     import modstore_server.solution_advisor_catalog as market
