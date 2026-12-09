@@ -72,18 +72,8 @@ _MODE_TRANSITION = re.compile(r"但是|不过|但|然后|并(?:且)?(?=请|立�
 _MODE_CLAUSE = re.compile(r"[^，。；！？,;!?\n]+[！？?]?")
 _WAIT_FOR_AUTHORIZATION = re.compile(r"(?:等待?|待).{0,10}(?:确认|同意|授权|批准|审批)")
 _CURRENT_AUTHORIZATION = re.compile(r"现在|本轮|本次|这次|确认|同意|授权|批准")
-_DEFERRED_SUFFIX = (
-    "前",
-    "之前",
-    "方案前",
-    "方案之前",
-    "的话",
-    "时",
-    "还是",
-    "或者",
-    "怎么",
-    "如何",
-)
+# Require a complete, bounded directive instead of guessing from arbitrary prose.
+_EXECUTE_SUFFIX = re.compile(r"(?:(?:这个|当前|该|本)?(?:方案|计划))?\s*(?:吧)?[！!]?")
 
 
 def requests_plan_document(text: str) -> bool:
@@ -98,7 +88,7 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
         if any(_EXECUTE_ACTION.search(quote) for quote in _QUOTED_TEXT.findall(body))
         else None
     )
-    unquoted = _MODE_TRANSITION.sub("，", _QUOTED_TEXT.sub(" ", body))
+    unquoted = _MODE_TRANSITION.sub("，", _QUOTED_TEXT.sub("\uFFFC", body))
     waiting = False
     for part in _MODE_CLAUSE.findall(unquoted):
         clause = part.strip()
@@ -114,7 +104,7 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
             imperative = (
                 _EXECUTE_PREFIX.fullmatch(prefix)
                 and not clause.endswith(("?", "？", "吗", "么"))
-                and not suffix.startswith(_DEFERRED_SUFFIX)
+                and _EXECUTE_SUFFIX.fullmatch(suffix)
             )
             # A later directive may override a real wait only if it explicitly authorizes action now.
             if imperative and (not waiting or _CURRENT_AUTHORIZATION.search(prefix)):
@@ -122,8 +112,10 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
             else:
                 mode = "plan"
         elif _PLAN_REQUEST.search(clause) or any(phrase in clause for phrase in _PLAN_PHRASES):
-            if mode is None or clause.lstrip("请 ").startswith(("只", "仅")):
-                mode = "plan"
+            mode = "plan"
+        elif mode == "execute" and clause:
+            # Unclassified trailing prose may qualify or retract the directive.
+            mode = "plan"
     return mode
 
 
