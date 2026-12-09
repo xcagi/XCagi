@@ -51,6 +51,26 @@ describe('useCorpAgentEngine', () => {
     expect(useAgentStore().messages.at(-1)?.content).toBe('公开咨询答复')
   })
 
+  it('exposes actual server progress before the validated answer without completing the turn', async () => {
+    vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
+    let resolveReply!: (reply: unknown) => void
+    let progress!: (message: string) => void
+    vi.mocked(api.agentCorpChat).mockImplementationOnce((_payload, onProgress) => {
+      progress = onProgress!
+      return new Promise(resolve => { resolveReply = resolve })
+    })
+    const work = useCorpAgentEngine().handleInput('帮我设计企业方案')
+    const store = useAgentStore()
+    await Promise.resolve()
+    progress('正在分析需求并设计企业方案 · 4 秒')
+    expect(store.messages.at(-1)).toMatchObject({ content: '正在分析需求并设计企业方案 · 4 秒', isLoading: true })
+    expect(store.isLoading).toBe(true)
+    resolveReply({ success: true, content: '核验后的完整答复' })
+    await work
+    expect(store.messages.at(-1)).toMatchObject({ content: '核验后的完整答复', isLoading: false })
+    expect(store.isLoading).toBe(false)
+  })
+
   it('uses only the existing public reception path for guest customer support on solutions', async () => {
     vi.stubGlobal('location', { pathname: '/solutions.html', origin: 'https://example.com' } as Location)
     vi.mocked(api.agentCorpChat).mockResolvedValue({ success: true, content: '公开客服答复' })

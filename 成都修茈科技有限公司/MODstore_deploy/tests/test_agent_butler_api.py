@@ -1177,3 +1177,59 @@ def test_public_automation_capability_does_not_require_market_or_model(client, m
     })
     assert response.status_code == 200
     assert response.json()["content"] == PUBLIC_AUTOMATION_FACTS
+
+
+@pytest.mark.asyncio
+async def test_public_consultation_progress_arrives_before_checked_result(monkeypatch, mock_db):
+    from fastapi import Request
+    from modstore_server import agent_butler_api_merged as implementation
+
+    release = asyncio.Event()
+
+    async def pending(request, body, db, authorization, progress):
+        progress("planning")
+        await release.wait()
+        progress("matching")
+        return {"success": True, "content": "核验后的方案"}
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat", pending)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "设计方案"}])
+    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    assert response.headers["x-accel-buffering"] == "no"
+    events = response.body_iterator
+
+    def decode(frame):
+        return json.loads(frame.removeprefix("data: "))
+
+    try:
+        assert decode(await anext(events))["phase"] == "connected"
+        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "planning"
+        assert not release.is_set()
+        release.set()
+        assert decode(await asyncio.wait_for(anext(events), 1))["phase"] == "matching"
+        assert decode(await asyncio.wait_for(anext(events), 1)) == {
+            "type": "result", "result": {"success": True, "content": "核验后的方案"},
+        }
+        with pytest.raises(StopAsyncIteration):
+            await anext(events)
+    finally:
+        release.set()
+        await events.aclose()
+
+
+@pytest.mark.asyncio
+async def test_public_consultation_stream_failure_has_no_result(monkeypatch, mock_db):
+    from fastapi import HTTPException, Request
+    from modstore_server import agent_butler_api_merged as implementation
+
+    async def fail(*args):
+        raise HTTPException(429, "咨询过于频繁")
+
+    monkeypatch.setattr(implementation, "_run_public_corp_chat", fail)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 1)})
+    body = implementation.CorpChatDTO(messages=[{"role": "user", "content": "设计方案"}])
+    response = await implementation.butler_corp_chat_stream(request, body, db=mock_db, authorization=None)
+    frames = [json.loads(frame.removeprefix("data: ")) async for frame in response.body_iterator]
+    assert frames[-1] == {"type": "error", "status": 429, "detail": "咨询过于频繁"}
+    assert not any(frame["type"] == "result" for frame in frames)
