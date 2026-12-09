@@ -107,6 +107,7 @@ def task_detail(
     task_id: str,
     after: int | None = Query(None, ge=0),
     before: int | None = Query(None, ge=1),
+    event_limit: int = Query(200, ge=1, le=200),
     user: User = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -121,7 +122,7 @@ def task_detail(
         if before is not None
         else history.filter(MacControlEvent.id > (after or 0)).order_by(MacControlEvent.id)
     )
-    events = window.limit(200).all()
+    events = window.limit(event_limit).all()
     if before is not None:
         events.reverse()
     has_previous = (

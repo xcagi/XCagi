@@ -331,6 +331,8 @@ def _seed_postgresql_rbac_defaults(real_engine: Engine) -> None:
     if selected.tables and hasattr(real_engine, "_run_ddl_visitor"):
         with _serialized_schema_bind(real_engine) as bind:
             Base.metadata.create_all(bind, tables=list(selected.tables), checkfirst=True)
+            seeding.seed_rbac(bind, logger=logger)
+        return
     seeding.seed_rbac(real_engine, logger=logger)
 
 

@@ -247,8 +247,12 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (!response.success || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
           updated.attention_state !== '') return
       const summary = tasks.value.find((task) => task.task_id === id)
-      if (summary?.result_read_version && summary.result_read_version !== observedVersion) return
-      if (summary?.active_run_id && summary.active_run_id !== updated.active_run_id) return
+      for (const current of [summary, selectedTask.value]) {
+        if (current?.task_id !== id) continue
+        if (current.result_read_version && current.result_read_version !== observedVersion) return
+        if (current.active_run_id && current.active_run_id !== updated.active_run_id) return
+        if (current.attempt !== updated.attempt) return
+      }
       const task = mergeTaskSnapshot(mergeTaskSnapshot(updated, summary), selectedTask.value)
       tasks.value = tasks.value.map((current) => (current.task_id === id ? { ...current, ...task } : current))
       if (selectedTaskId.value === id) selectedTask.value = task

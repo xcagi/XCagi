@@ -794,7 +794,7 @@ def test_corp_site_deploy_publishes_and_verifies_world_will_ticker() -> None:
     assert "grep -F -q '/api/public/action-board' /tmp/xc-world-will-ticker.js" in workflow
     for page in (homepage, visualization):
         assert 'href="/world-will-ticker.css?v=20261208customer"' in page
-        assert 'src="/world-will-ticker.js?v=20261208customer"' in page
+        assert 'src="/world-will-ticker.js?v=20261209board1176"' in page
 
 
 def test_fixed_release_guard_rejects_production_advance(tmp_path: Path) -> None:

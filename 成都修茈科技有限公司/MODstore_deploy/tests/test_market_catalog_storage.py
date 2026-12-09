@@ -4,20 +4,42 @@ import hashlib
 import json
 import uuid
 
+import pytest
+
 from modstore_server import catalog_store
 from modstore_server.auth_service import decode_access_token
 from modstore_server.models import CatalogItem, Purchase, User, get_session_factory
 
 
-def test_named_host_foundation_download_precedes_item_id_route(
-    client, auth_headers, monkeypatch, tmp_path
-):
+@pytest.fixture
+def foundation_download_context(monkeypatch, request, tmp_path):
+    """Isolate the fixed catalog identity while preserving the shared database."""
+    from modstore_server import models
+    from modstore_server.db import db_base
+
+    with monkeypatch.context() as isolated:
+        isolated.setenv("MODSTORE_DB_PATH", str(tmp_path / "foundation.db"))
+        isolated.setenv("MODSTORE_PYTEST_USE_SQLITE", "1")
+        isolated.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+        for module in (db_base, models):
+            isolated.setattr(module, "_engine", None)
+            isolated.setattr(module, "_SessionFactory", None)
+        isolated.setattr(db_base, "_compatibility_engine_override", None)
+        engine = models.get_engine()
+        try:
+            models.init_db()
+            yield request.getfixturevalue("client"), request.getfixturevalue("auth_headers")
+        finally:
+            engine.dispose()
+
+
+def test_named_host_foundation_download_precedes_item_id_route(foundation_download_context):
     from modstore_server.host_foundation_pack import (
         BUNDLE_ARCHIVE_NAME,
         HOST_FOUNDATION_EMPLOYEE_PACK_ID,
     )
 
-    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    client, auth_headers = foundation_download_context
     raw = b"PK\x03\x04host-foundation-archive"
     archive = catalog_store.files_dir() / BUNDLE_ARCHIVE_NAME
     archive.write_bytes(raw)
