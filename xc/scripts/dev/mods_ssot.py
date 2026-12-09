@@ -25,6 +25,7 @@ import json
 import shutil
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -179,45 +180,44 @@ def _skip_path(rel: Path) -> bool:
     return any(part in SKIP_DIR_NAMES for part in rel.parts)
 
 
-def list_mod_ids(root: Path) -> list[str]:
-    """列出 Mod id。
-
-    编辑源按 ``industry/ bridge/ employees/ tools/`` 分层，导出目录保持平铺，
-    两种布局都要能枚举（id 仍是 Mod 目录名）。
-    """
+def _mod_directories(root: Path) -> Iterator[Path]:
+    """Enumerate editable packages or flat projections, excluding employee packs."""
     if not root.is_dir():
-        return []
-    out: list[str] = []
+        return
     for entry in sorted(root.iterdir()):
         if not entry.is_dir() or entry.name.startswith(("_", ".")):
             continue
         if (entry / "manifest.json").is_file():
-            out.append(entry.name)
-            continue
-        for sub in sorted(entry.iterdir()):
-            if (
-                sub.is_dir()
-                and not sub.name.startswith(("_", "."))
-                and (sub / "manifest.json").is_file()
-            ):
-                out.append(sub.name)
-    return out
+            yield entry
+        else:
+            for child in sorted(entry.iterdir()):
+                if not child.name.startswith(("_", ".")) and (child / "manifest.json").is_file():
+                    yield child
+
+
+def list_mod_ids(root: Path) -> list[str]:
+    return [path.name for path in _mod_directories(root)]
+
+
+def _source_index() -> dict[str, Path]:
+    sources: dict[str, Path] = {}
+    for path in _mod_directories(SSOT_ROOT):
+        mod_id = path.name
+        if mod_id in sources:
+            raise ValueError(f"Mod {mod_id} 有多个编辑源: {sources[mod_id]}、{path}")
+        manifest = path / "manifest.json"
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+        except (UnicodeError, ValueError) as exc:
+            raise ValueError(f"无法读取 Mod 清单: {manifest}") from exc
+        if not isinstance(data, dict) or data.get("id") != mod_id:
+            raise ValueError(f"Mod 清单 ID 与源码目录不符: {manifest}")
+        sources[mod_id] = path
+    return sources
 
 
 def find_source_dir(mod_id: str) -> Path | None:
-    """在编辑源中定位 Mod 目录（平铺或分层容器下一层）。"""
-    direct = SSOT_ROOT / mod_id
-    if (direct / "manifest.json").is_file():
-        return direct
-    if not SSOT_ROOT.is_dir():
-        return None
-    for entry in sorted(SSOT_ROOT.iterdir()):
-        if not entry.is_dir() or entry.name.startswith(("_", ".")):
-            continue
-        candidate = entry / mod_id
-        if (candidate / "manifest.json").is_file():
-            return candidate
-    return None
+    return _source_index().get(mod_id)
 
 
 def iter_relative_files(root: Path) -> dict[str, Path]:
@@ -242,8 +242,10 @@ def file_digest(path: Path) -> str:
     return h.hexdigest()
 
 
-def compare_mod(mod_id: str, *, export_root: Path = EXPORT_ROOT) -> list[str]:
-    src = find_source_dir(mod_id)
+def compare_mod(
+    mod_id: str, *, export_root: Path = EXPORT_ROOT, sources: dict[str, Path] | None = None
+) -> list[str]:
+    src = (sources if sources is not None else _source_index()).get(mod_id)
     dst = export_root / mod_id
     issues: list[str] = []
     if src is None or not src.is_dir():
@@ -277,13 +279,18 @@ def compare_mod(mod_id: str, *, export_root: Path = EXPORT_ROOT) -> list[str]:
 
 
 def sync_mod(
-    mod_id: str, *, dry_run: bool, prune: bool, export_root: Path = EXPORT_ROOT
+    mod_id: str,
+    *,
+    dry_run: bool,
+    prune: bool,
+    export_root: Path = EXPORT_ROOT,
+    sources: dict[str, Path] | None = None,
 ) -> None:
     if mod_id in SOURCE_ONLY_MODS:
         raise SystemExit(f"独立安装的 Mod 不允许导出到 XCAGI/mods: {mod_id}")
     if mod_id in NO_XCAGI_EXPORT_MODS:
         raise SystemExit(f"debt19: Mod 不允许导出到 XCAGI/mods: {mod_id}")
-    src = find_source_dir(mod_id)
+    src = (sources if sources is not None else _source_index()).get(mod_id)
     dst = export_root / mod_id
     if src is None or not src.is_dir():
         raise SystemExit(f"SSOT 中无 Mod 目录: {mod_id}")
@@ -319,11 +326,11 @@ def sync_mod(
                 extra.unlink()
 
 
-def cmd_check(mod_ids: list[str]) -> int:
+def cmd_check(mod_ids: list[str], sources: dict[str, Path]) -> int:
     if not SSOT_ROOT.is_dir():
         print(f"SSOT 根目录不存在: {SSOT_ROOT}", file=sys.stderr)
         return 2
-    targets = mod_ids or sorted(set(list_mod_ids(SSOT_ROOT)) | ON_DEMAND_EXPORT_MODS)
+    targets = mod_ids or sorted(sources.keys() | ON_DEMAND_EXPORT_MODS)
     issues: list[str] = []
     with tempfile.TemporaryDirectory() as temporary:
         for mod_id in targets:
@@ -336,13 +343,11 @@ def cmd_check(mod_ids: list[str]) -> int:
                 # Git can leave bytecode behind when updating an old checkout.
                 # Any actual package files still require in-place verification.
                 root = Path(temporary)
-                if find_source_dir(mod_id) is not None:
-                    sync_mod(mod_id, dry_run=False, prune=False, export_root=root)
-            issues.extend(compare_mod(mod_id, export_root=root))
+                if mod_id in sources:
+                    sync_mod(mod_id, dry_run=False, prune=False, export_root=root, sources=sources)
+            issues.extend(compare_mod(mod_id, export_root=root, sources=sources))
 
-    export_only = sorted(
-        set(list_mod_ids(EXPORT_ROOT)) - set(list_mod_ids(SSOT_ROOT))
-    )
+    export_only = sorted(set(list_mod_ids(EXPORT_ROOT)) - sources.keys())
     for mod_id in export_only:
         issues.append(f"{mod_id}: 仅存在于 XCAGI/mods（SSOT 中无此 Mod，应删除或移回 mods/）")
 
@@ -358,17 +363,19 @@ def cmd_check(mod_ids: list[str]) -> int:
     return 0
 
 
-def cmd_sync(mod_ids: list[str], *, dry_run: bool, prune: bool) -> int:
+def cmd_sync(mod_ids: list[str], sources: dict[str, Path], *, dry_run: bool, prune: bool) -> int:
     if not SSOT_ROOT.is_dir():
         print(f"SSOT 根目录不存在: {SSOT_ROOT}", file=sys.stderr)
         return 2
-    targets = mod_ids or [mid for mid in list_mod_ids(SSOT_ROOT) if mid not in SOURCE_ONLY_MODS and mid not in NO_XCAGI_EXPORT_MODS]
+    targets = mod_ids or [
+        mid for mid in sources if mid not in SOURCE_ONLY_MODS and mid not in NO_XCAGI_EXPORT_MODS
+    ]
     if not targets:
         print("SSOT 下未发现带 manifest.json 的 Mod", file=sys.stderr)
         return 2
 
     for mod_id in targets:
-        sync_mod(mod_id, dry_run=dry_run, prune=prune)
+        sync_mod(mod_id, dry_run=dry_run, prune=prune, sources=sources)
 
     if dry_run:
         print(f"[dry-run] 将同步 {len(targets)} 个 Mod")
@@ -402,10 +409,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     mod_ids = list(args.mods or [])
 
+    try:
+        sources = _source_index()
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
     if args.command == "check":
-        return cmd_check(mod_ids)
+        return cmd_check(mod_ids, sources)
     if args.command == "sync":
-        return cmd_sync(mod_ids, dry_run=args.dry_run, prune=args.prune)
+        return cmd_sync(mod_ids, sources, dry_run=args.dry_run, prune=args.prune)
     return 2
 
 
