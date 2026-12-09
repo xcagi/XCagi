@@ -200,13 +200,16 @@ def test_late_payments_and_refunds_across_persisted_cycles(tmp_path, monkeypatch
     }
     assert preview["activity_totals"] == expected
     assert {row["out_trade_no"] for row in preview["anomalies"]} == {"stale", "legacy"}
-    assert json.loads(checkpoint.read_text())["last_run"]["period_end"] == first["period_end"]
+    assert (
+        json.loads(checkpoint.read_text(encoding="utf-8"))["last_run"]["period_end"]
+        == first["period_end"]
+    )
 
     # Independent scheduler invocations share the durable cursor.
     with ThreadPoolExecutor(max_workers=2) as workers:
         runs = list(workers.map(lambda _: scheduler.run_reconciliation_full_cycle(), range(2)))
     assert sorted((run["activity_totals"] for run in runs), key=len) == [{}, expected]
-    local = json.loads(checkpoint.read_text())["last_activity"]
+    local = json.loads(checkpoint.read_text(encoding="utf-8"))["last_activity"]
     assert {(e["kind"], e["source_id"]) for e in local["events"]} == {
         ("payment_observed", "test-late"),
         ("refund_confirmed", "r1"),
@@ -251,7 +254,7 @@ def test_old_checkpoint_and_failed_write_do_not_rebook_older_evidence(tmp_path, 
             scheduler.run_reconciliation_full_cycle()["error"]
             == "reconciliation_state_write_failed"
         )
-    assert checkpoint.read_text() == original
+    assert checkpoint.read_text(encoding="utf-8") == original
     result = scheduler.run_reconciliation_full_cycle()
     assert result["activity_totals"] == {}
     assert result["legacy_activity_review"]["observed_counts"] == {"payment_observed": 1}
@@ -349,7 +352,12 @@ def test_unavailable_order_source_preserves_cursor_and_replays_window(tmp_path, 
     assert recovered["success"] is True
     assert recovered["period_start"] == first["period_end"]
     assert recovered["activity_totals"] == expected
-    assert json.loads(checkpoint.read_text())["last_activity"]["events"][0]["source_id"] == "T1"
+    assert (
+        json.loads(checkpoint.read_text(encoding="utf-8"))["last_activity"]["events"][0][
+            "source_id"
+        ]
+        == "T1"
+    )
     Clock.instant += timedelta(hours=1)
     assert scheduler.run_reconciliation_full_cycle()["activity_totals"] == {}
 

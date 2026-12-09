@@ -271,8 +271,12 @@ def test_dashboard_unbound_admin_cannot_send_or_report_outbox_success(platform_c
     fallback.assert_not_awaited()
 
 
-@pytest.mark.parametrize("session,status", [("admin", 200), ("enterprise", 403), ("impersonating", 403)])
-def test_original_control_request_lookup_uses_only_the_bound_market_admin(platform_client, session, status):
+@pytest.mark.parametrize(
+    "session,status", [("admin", 200), ("enterprise", 403), ("impersonating", 403)]
+)
+def test_original_control_request_lookup_uses_only_the_bound_market_admin(
+    platform_client, session, status
+):
     client, upstream, bound, fallback, _ = platform_client
     response = client.get(
         "/api/xcmax/admin/mac-control/task-requests",
@@ -284,7 +288,10 @@ def test_original_control_request_lookup_uses_only_the_bound_market_admin(platfo
     if status == 200:
         assert "no-store" in response.headers["cache-control"]
         bound.assert_awaited_once()
-        assert upstream.call_args.args == ("GET", "/api/admin/mac-control/task-requests?request_key=original+%2F+key")
+        assert upstream.call_args.args == (
+            "GET",
+            "/api/admin/mac-control/task-requests?request_key=original+%2F+key",
+        )
         assert upstream.call_args.kwargs["authorization"] == "Bearer synthetic-session-token"
     else:
         bound.assert_not_awaited()

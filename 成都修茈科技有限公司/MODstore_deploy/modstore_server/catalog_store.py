@@ -18,6 +18,7 @@ from modstore_server.catalog_archive_integrity import archive_path as _archive_p
 from modstore_server.catalog_archive_integrity import sha256_file
 from modstore_server.catalog_publication_policy import stable_version
 from modstore_server.duty_roster import is_retired_duty_employee_id
+from modstore_server.host_foundation_pack import HOST_FOUNDATION_EMPLOYEE_PACK_ID
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 _lock = threading.Lock()
@@ -247,7 +248,14 @@ def package_manifest_alignment_errors(record: Dict[str, Any], archive_path: Path
         employee = inner.get("employee")
         if isinstance(employee, dict):
             employee_id = norm_pkg_id(employee.get("id"))
-            if expected_id and employee_id and employee_id != expected_id:
+            foundation_alias = (
+                expected_id == inner_id == HOST_FOUNDATION_EMPLOYEE_PACK_ID
+                and employee_id == "host_foundation"
+                and inner.get("artifact") == "employee_pack"
+                and isinstance(inner.get("config"), dict)
+                and inner["config"].get("host_foundation_pack") is True
+            )
+            if expected_id and employee_id and employee_id != expected_id and not foundation_alias:
                 errors.append(f"metadata.id={expected_id} 与包内 employee.id={employee_id} 不一致")
         workflow_employees = inner.get("workflow_employees")
         if isinstance(workflow_employees, list):

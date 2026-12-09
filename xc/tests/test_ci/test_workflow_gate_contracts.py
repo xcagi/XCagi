@@ -41,9 +41,14 @@ def test_root_runtime_checks_run_the_host_archive_and_postgres_suites():
     assert "XCAGI_TEST_AGENT_POSTGRES_URL=" in commands
     assert 'XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"' in commands
     selected = next(
-        line for line in commands.splitlines() if line.startswith("uv run --no-sync pytest -q ")
+        line
+        for line in commands.replace("\\\n", " ").splitlines()
+        if line.startswith("uv run --no-sync pytest -q ")
     )
-    targets = [directory / path for path in selected.split()[5:]]
+    arguments = shlex.split(selected)[5:]
+    junit_option = "--junitxml=$RUNNER_TEMP/postgres-bootstrap.xml"
+    assert arguments.count(junit_option) == 1
+    targets = [directory / path for path in arguments if path != junit_option]
     assert targets and all(path.exists() for path in targets)
     for required in (
         "tests/test_application/test_cross_module_execution_transactions.py",

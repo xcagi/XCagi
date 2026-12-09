@@ -57,6 +57,7 @@ jobs:
           tests/test_application/test_write_approval_flow.py
           tests/test_application/test_approval_transaction.py
           tests/application/test_employee_runtime.py
+          tests/application/test_employee_runtime_write_approval.py
           tests/domain/test_autonomy_guard.py
           --deselect=tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence
           --junitxml="${{ runner.temp }}/enterprise-autonomy-grants.xml"
@@ -184,10 +185,14 @@ jobs:
           tests/test_consumer_service_bookings.py
           tests/test_business_services_industries.py
           tests/test_construction_industry_closeouts.py
+          tests/test_building_materials_delivery_host.py
+          tests/test_construction_renovation_host.py
           tests/test_installation_maintenance_receipts.py
           tests/test_real_estate_collection_limits.py
           tests/test_property_management_records.py
+          tests/test_property_management_host.py
           tests/test_civic_service_workflows.py
+          tests/test_government_public_project_receipts.py
           tests/test_deep_mods/test_technology_workspace.py
           tests/test_deep_mods/test_research_history_correction.py
           tests/test_industry_seed_business_lifecycle.py
@@ -400,7 +405,12 @@ jobs:
           path: ${{ runner.temp }}/product-batch-authority.xml
           if-no-files-found: warn
       - name: Verify signed order intake and reconciliation
-        run: uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py tests/test_routes/test_order_event_webhook.py
+        run: >-
+          uv run --no-sync pytest -q tests/test_services/test_order_event_bridge.py
+          tests/test_routes/test_order_event_webhook.py
+          tests/test_services/test_fhd_payment_reconciliation.py
+          tests/test_infrastructure/test_payment_order_store_concurrency.py
+          tests/test_phase6_p21_order_store.py
       - name: Verify private delivery state authority and account readback
         run: >-
           uv run --no-sync pytest -q
@@ -427,6 +437,13 @@ jobs:
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_cli_successful_backup_allows_upgrade
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_publishes_only_after_integrity_check
           tests/test_infrastructure/test_packaged_desktop_runtime_recovery.py::test_hot_backup_io_failure_keeps_existing_snapshot
+      - name: Verify desktop relay recovery and confirmed execution contracts
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_services/test_mobile_relay_desktop_components.py
+          tests/test_services/test_mobile_relay_config_recovery.py
+          tests/test_mobile_relay_desktop_client.py
+          tests/test_mobile_relay_http_e2e.py::test_paired_relay_git_writes_require_a_typed_request_and_original_branch
       - name: Verify office import selection, approval and original contract previews
         run: >-
           uv run --no-sync pytest -q
@@ -447,6 +464,7 @@ jobs:
           uv run --no-sync pytest -q
           tests/test_application/test_para_original_request_recovery.py
           tests/test_application/test_super_employee_dispatch_recovery.py
+          tests/test_application/test_super_employee_ack_fairness.py
           tests/test_application/test_super_employee_canonical_para.py
           tests/test_application/test_super_employee_canonical.py
           tests/test_application/test_para_lost_ack_verification.py
@@ -469,6 +487,7 @@ jobs:
         run: >-
           uv run --no-sync pytest -q tests/test_routes/test_legacy_compat.py
           tests/test_routes/test_route_registry.py
+          tests/test_routes/test_platform_model_proxy.py
       - name: Check that the standalone product test suite collects
         run: |
           if ! uv run --no-sync pytest --collect-only -q tests > "$RUNNER_TEMP/test-collection.log" 2>&1; then
@@ -490,7 +509,39 @@ jobs:
           unset DATABASE_URL
           export XCAGI_TEST_AGENT_POSTGRES_URL="postgresql+psycopg://$PGUSER:$PGPASSWORD@$PGHOST:$PGPORT/xcagi_agent_test"
           export XCAGI_TEST_POSTGRES_URL="$XCAGI_TEST_AGENT_POSTGRES_URL"
-          uv run --no-sync pytest -q tests/test_application/test_cross_module_execution_transactions.py tests/test_application/test_agent_resume_state_machine.py tests/test_db tests/test_application/test_payment_service_authority.py
+          uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/postgres-bootstrap.xml" \
+            tests/test_application/test_cross_module_execution_transactions.py \
+            tests/test_application/test_agent_resume_state_machine.py tests/test_db \
+            tests/test_application/test_payment_service_authority.py \
+            tests/test_application/test_monthly_report_pipeline.py \
+            tests/test_application/test_monthly_report_scheduler_contract.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          required = {
+              "test_postgresql_rbac_fresh_bootstrap_is_atomic_and_repeatable[postgresql]",
+              "test_postgresql_rbac_existing_roles_keep_tenant_permission_boundaries[postgresql]",
+              "test_postgresql_runtime_bootstrap_serializes_independent_processes[False]",
+              "test_postgresql_runtime_bootstrap_serializes_independent_processes[True]",
+              "test_postgresql_seed_keeps_stricter_lock_budget_and_recovers",
+              "test_monthly_orm_uses_existing_owned_tenant[postgres]",
+              "test_monthly_background_does_not_override_owned_tenant[postgres]",
+              "test_monthly_scope_is_restored_after_success_and_failure[postgres]",
+              "test_monthly_consumers_inside_existing_owned_scope[postgres-handler]",
+              "test_monthly_consumers_inside_existing_owned_scope[postgres-celery_inline]",
+              "test_untrusted_background_tenant_cannot_create_scope[postgres-direct]",
+              "test_untrusted_background_tenant_cannot_create_scope[postgres-neurobus]",
+              "test_untrusted_background_tenant_cannot_create_scope[postgres-celery]",
+          }
+          report = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "postgres-bootstrap.xml")
+          cases = [case for case in report.iter("testcase") if case.get("name") in required]
+          assert len(cases) == len(required) and {case.get("name") for case in cases} == required
+          for case in cases:
+              assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+              print(f"PASS {case.get('classname')}.{case.get('name')}")
+          PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
             tests/test_application/test_agent_run_repository.py \
@@ -549,6 +600,7 @@ jobs:
         with:
           name: refund-employee-workbook-${{ github.sha }}
           path: |
+            ${{ runner.temp }}/postgres-bootstrap.xml
             ${{ runner.temp }}/refund-employee-workbook.xml
             ${{ runner.temp }}/task-scope-snapshot.xml
           if-no-files-found: error
@@ -874,6 +926,11 @@ jobs:
           tests/test_routes/test_knowledge_persistence_processes.py
           tests/test_application/test_tool_spec_v2.py::test_dataset_retrieval_only_requires_a_string_answer_but_accepts_empty_text
           tests/test_application/test_dataset_rag_agent_routes.py
+          tests/test_application/test_knowledge_context_budget.py
+          tests/test_application/test_dataset_query_pool.py
+          tests/test_application/test_dataset_query_pool_evidence.py
+          tests/test_application/test_task_conversation_store.py::test_chat_evidence_reads_only_current_owner_and_tenant
+          tests/test_enterprise/test_mod_entitlement_session_isolation.py
           tests/test_application/test_xiaox_knowledge_authority.py
           tests/test_application/test_enterprise_cs_knowledge.py
           tests/test_application/test_partial_empty_withdraw.py
@@ -985,8 +1042,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           node --check ../../contact-intake.js
-          npx --no-install vitest run src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts src/router/index.test.ts src/router/guards.test.ts src/api/catalog.test.ts src/App.test.ts src/coverage.store-script-extra.test.ts src/views/AdminEmployeeAutonomyView.handoff.test.ts src/corp-butler/advisorProfileFromContext.test.ts
-          npx --no-install vitest run src/corp-butler/CorpButlerRoot.reception.test.ts src/corp-butler/corpReceptionSession.test.ts src/composables/agent/useCorpAgentEngine.test.ts src/utils/lightMarkdown.test.ts src/utils/butlerBubbleText.test.ts src/components/floating-agent/AgentMessageBubble.test.ts src/components/floating-agent/AgentChatHistory.test.ts
+          npx --no-install vitest run src/components/EnterpriseSolutionOffers.test.ts src/coverage.contact-intake-bridge.test.ts src/router/index.test.ts src/router/guards.test.ts src/api/catalog.test.ts src/App.test.ts src/coverage.store-script-extra.test.ts src/views/AdminEmployeeAutonomyView.handoff.test.ts src/corp-butler/advisorProfileFromContext.test.ts src/api/employees.test.ts src/components/admin/AdminDutyEmployeeGraph.refresh.test.ts
+          npx --no-install vitest run src/corp-butler/CorpButlerRoot.reception.test.ts src/corp-butler/corpReceptionSession.test.ts src/corp-butler/assistantAvatar.test.ts src/composables/agent/useCorpAgentEngine.test.ts src/utils/lightMarkdown.test.ts src/utils/butlerBubbleText.test.ts src/components/floating-agent/AgentMessageBubble.test.ts src/components/floating-agent/AgentChatHistory.test.ts
           npm run build:corp-butler
       - name: Verify the public website and guest storefront in Chrome
         working-directory: 成都修茈科技有限公司/MODstore_deploy/market
@@ -997,6 +1054,20 @@ jobs:
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
         working-directory: xc/frontend
+      - name: Verify shell admission and device page lifecycle
+        working-directory: xc/frontend
+        run: >-
+          npm test -- tests/macControlPanel.test.ts tests/macControlPanel.keepAlive.test.ts
+          tests/macControlPanel.events.test.ts
+          src/api/macControl.test.ts src/composables/useAppBoot.test.ts
+          src/utils/sidebarNavigation.test.ts src/views/LoginView.functions.test.ts
+          src/views/login-view/useLoginViewQr.test.ts src/views/login-view/loginIndustryBootstrap.test.ts
+          src/api/auth.test.ts src/api/core.accountSwitch.test.ts
+          src/api/xcmaxMarketProxy.admin-console.test.ts
+          src/components/DutyRosterRefresh.admin-console.test.ts
+          src/stores/kellai.test.ts src/components/im/KellaiCustomerInbox.test.ts
+          src/views/KellaiModule.test.ts src/api/kellaiBinding.test.ts
+          src/stores/agentTaskCenter.test.ts --maxWorkers=2
       - name: Verify furniture receipt timeouts and original acknowledgement recovery
         run: npm test -- src/components/industry/FurnitureInstallationReceipt.test.js src/components/industry/FurnitureInstallationReceipt.lifecycle.test.js --maxWorkers=2
         working-directory: xc/frontend
