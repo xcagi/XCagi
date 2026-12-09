@@ -854,3 +854,36 @@ def test_public_employee_name_in_configuration(
     lines = caps._configuration_lines({"steps": [step]}, {}, {}, candidates=candidates)
     assert any(f"- {expected} · 现有配置候选" in line for line in lines)
     assert "仅内部可见的岗位" not in str(candidates) + str(lines)
+
+
+
+def test_budget_fallback_uses_business_facts_and_catalog_prices():
+    from modstore_server.solution_advisor_catalog import (
+        asks_software_terms,
+        public_terms_fallback,
+    )
+
+    question = "我们是15人五金批发公司，出货单用Excel，还要核对库存和考勤，5,000预算。"
+    assert asks_software_terms([question])
+    result = public_terms_fallback(question)
+    content = result["content"]
+    assert result["answer_source"] == "official_terms_fallback"
+    assert "15 人团队" in content
+    assert "5,000 − 3,000" in content and "= 2,000 元" in content
+    assert "1,001 元" in content and "不是实际定制报价" in content
+    assert "出货管理" in content and "库存：" in content and "考勤：" in content
+    assert content.index("初步配置") < content.index("当前官方收费")
+    assert "saas-trial-30" in content and "saas-permanent-standard" in content
+    assert "manifest_draft" not in result
+
+
+@pytest.mark.parametrize(
+    "question",
+    ["库存预算 3000-5000 元", "五金批发预算 3000 元，考勤预算 5000 元", "只有预算 5000 元"],
+)
+def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(question):
+    from modstore_server.solution_advisor_catalog import public_terms_fallback
+
+    result = public_terms_fallback(question)
+    assert "初步配置" not in result["content"]
+    assert "个性化业务分析本轮暂时不可用" in result["content"]

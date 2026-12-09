@@ -1131,6 +1131,7 @@ async def _run_public_corp_chat_impl(
         asks_software_terms,
         catalog_quote,
         direct_software_answer,
+        has_business_budget_context,
         market_price_clause,
         needs_consultation,
         public_business_advice,
@@ -1246,6 +1247,12 @@ async def _run_public_corp_chat_impl(
         msgs[0][
             "content"
         ] += "\n\n服务端将在正式答复前展示当前软件收费事实。请重点回答其余实际业务问题，不重复报价，不承诺未知服务。"
+    if commerce_question and has_business_budget_context(commerce_question):
+        msgs[0]["content"] += (
+            "\n请优先在本轮简洁完成：复述已知业务与人数、按首期预算核算剩余金额、"
+            "列出优先配置及验收步骤。使用已确认价格，明确区分定制起价与实际报价；"
+            "缺少数据时列假设，不必展开长篇推理或重复收费总表。"
+        )
     preview_sent = False
 
     def publish(piece: str) -> None:
@@ -1323,11 +1330,13 @@ async def _run_public_corp_chat_impl(
             text = _public_final_answer(raw_response)
     except _facade().HTTPException as exc:
         if exc.status_code == 503 and commerce_question:
+            _facade().logger.warning("corp-chat commercial fallback: http_503")
             reset_preview()
             return public_terms_fallback(commerce_question)
         raise
     except TimeoutError as exc:
         if commerce_question:
+            _facade().logger.warning("corp-chat commercial fallback: model_budget_exhausted")
             reset_preview()
             return public_terms_fallback(commerce_question)
         raise _facade().HTTPException(504, "本轮咨询超时，请重试。") from exc
