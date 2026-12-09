@@ -398,6 +398,7 @@ def test_inventory_reconciles_short_pages_and_real_empty_category():
 
 
 @pytest.mark.parametrize("bad", [
+    {"ok": False, "total": 0, "items": []},
     {"total": 1, "items": []},
     {"total": 0},
     {"total": True, "items": []},

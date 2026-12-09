@@ -292,6 +292,8 @@ def read_public_category(
             "material_category": category, "limit": 100, "offset": len(rows)
         })
         page = read_json(f"{base}/api/market/catalog?{query}")
+        if page.get("ok") is False:
+            raise ValueError("catalog request reported failure")
         reported, items = page.get("total"), page.get("items")
         if (
             type(reported) is not int
