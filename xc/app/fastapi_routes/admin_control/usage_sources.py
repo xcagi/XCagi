@@ -235,10 +235,14 @@ class UsageSources:
         totals = [0, 0, 0, 0, 0]
         by_model: dict[str, dict[str, Any]] = {}
         session_count = 0
-        for fpath in jsonl_files:
+        # Keep a stable window during oversized sequential scans. Admitting every
+        # file would evict each cached digest just before its next observation.
+        cache_from = max(0, len(jsonl_files) - _CODEX_CACHE_MAX_ENTRIES)
+        for file_index, fpath in enumerate(jsonl_files):
             try:
                 with open(fpath, encoding="utf-8") as f:
-                    file_totals, file_models, has_token, _complete = self._read_codex_file(f)
+                    read_usage = self._read_codex_file if file_index >= cache_from else self._parse_codex_lines
+                    file_totals, file_models, has_token, _complete = read_usage(f)
                     for index, value in enumerate(file_totals):
                         totals[index] += value
                     for model, values in file_models.items():
