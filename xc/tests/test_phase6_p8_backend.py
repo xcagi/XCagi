@@ -30,7 +30,6 @@ from app.mod_sdk import industry_baseline
 from app.mod_sdk.industry_baseline import (
     _custom_employee_extension_ids,
     _custom_line_spec,
-    _load_industry_baseline_cached,
     _dedupe,
     _industry_mod_ids_for,
     _industry_package,
@@ -38,6 +37,7 @@ from app.mod_sdk.industry_baseline import (
     _installed_mod_ids,
     _label_for_custom_mod,
     _label_for_mod,
+    _load_industry_baseline_cached,
     _load_json,
     _mod_installed,
     _onboarding_package_row,

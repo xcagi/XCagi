@@ -45,6 +45,7 @@ def load_industry_baseline_document() -> dict[str, Any]:
             )
             if doc is not None:
                 return doc
+            _load_industry_baseline_cached.cache_clear()
     return {
         "schema_version": 1,
         "core_mod_ids": ["xcagi-planner-bridge", "xcagi-neuro-bus-bridge"],
@@ -72,7 +73,10 @@ def _dedupe(seq: list[str]) -> list[str]:
 
 
 def _is_legacy_only_industry(iid: str, doc: dict[str, Any]) -> bool:
-    return iid in (doc.get("legacy_only_industry_ids") or ["考勤"])
+    legacy_ids = doc.get("legacy_only_industry_ids")
+    if not isinstance(legacy_ids, list) or not legacy_ids:
+        legacy_ids = ["考勤"]
+    return iid in legacy_ids
 
 
 def is_legacy_only_industry(industry_id: str) -> bool:
