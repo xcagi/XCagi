@@ -399,6 +399,8 @@ describe('MainLayout.vue – component structure', () => {
 describe('MainLayout.vue – sidebar behavior', () => {
   it('keeps administrator navigation open across routes and idle periods, and honors explicit collapse', async () => {
     adminShell.enabled = true
+    setRuntimeTenantStorageScopeInput({ tenantId: 1, localUserId: 1900 })
+    const key = workspaceCommandStorageKey()
     const { wrapper, router } = await mountMainLayout()
     try {
       wrapper.vm.isSidebarFeatureEnabled = true
@@ -408,7 +410,8 @@ describe('MainLayout.vue – sidebar behavior', () => {
       await router.push('/settings')
       await router.push('/')
       expect(wrapper.vm.sidebarCollapsed).toBe(false)
-      wrapper.vm.sidebarCollapsed = true
+      wrapper.getComponent(TopQuickNav).vm.$emit('command', 'sidebar')
+      expect(readWorkspaceCommandPreferences(key).sidebarCollapsed).toBe(true)
       wrapper.vm.scheduleSidebarAutoCollapse()
       await wrapper.vm.$nextTick()
       await wrapper.find('.sidebar-hover-trigger').trigger('mouseenter')
@@ -416,9 +419,12 @@ describe('MainLayout.vue – sidebar behavior', () => {
       expect(wrapper.vm.sidebarHoverTimer).toBeNull()
       await wrapper.find('.sidebar-peek-button').trigger('click')
       expect(wrapper.vm.sidebarCollapsed).toBe(false)
+      expect(readWorkspaceCommandPreferences(key).sidebarCollapsed).toBe(false)
       expect(wrapper.vm.sidebarCollapseTimer).toBeNull()
     } finally {
       wrapper.unmount()
+      localStorage.removeItem(key)
+      setRuntimeTenantStorageScopeInput(null)
       adminShell.enabled = false
     }
   })
