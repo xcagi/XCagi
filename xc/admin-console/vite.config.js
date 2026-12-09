@@ -5,9 +5,8 @@
 import { materializeMediaAssets } from '../scripts/dev/materialize_media_assets.mjs'
 import { createVitePlugins } from '../frontend/vite/plugins.js'
 import path from 'path'
-import fs from 'fs'
 import { fileURLToPath } from 'url'
-import { createAdminConsoleAtAliasPlugin, createWorkflowComponentsAliasPlugin } from '../frontend/vite.shared-alias.js'
+import { createAdminConsoleAtAliasPlugin, createWorkflowComponentsAliasPlugin, modViewsDir } from '../frontend/vite.shared-alias.js'
 import { resolveViteGitSha } from '../frontend/vite/build.js'
 import { resolveApiBase } from '../frontend/vite/resolveApiBase.js'
 
@@ -22,14 +21,7 @@ const configuredBase = process.env.VITE_API_BASE || (process.env.ADMIN_API_PORT 
 const API_BASE = resolveApiBase(configuredBase, { portFile: 'admin-api.port', defaultPort: 42422 })
 const devPort = Number(process.env.VITE_DEV_PORT || 5011)
 
-const ADMIN_MODS_ROOT = path.resolve(hostRoot, '../mods')
-
-function modViewsDir(modId) {
-  const rel = path.join(modId, 'frontend', 'views')
-  const p = path.join(ADMIN_MODS_ROOT, rel)
-  if (fs.existsSync(p)) return p
-  return p
-}
+const editableModViewsDir = modId => modViewsDir(hostRoot, modId, { installedFallback: false })
 
 const adminModuleAliases = [
   'constants/adminOperatorNav.ts',
@@ -167,39 +159,39 @@ export default ({ command }) => ({
       },
       {
         find: '@mod-views/xcagi-lan-license-bridge',
-        replacement: modViewsDir('xcagi-lan-license-bridge'),
+        replacement: editableModViewsDir('xcagi-lan-license-bridge'),
       },
       {
         find: '@mod-views/xcagi-customer-service-bridge',
-        replacement: modViewsDir('xcagi-customer-service-bridge'),
+        replacement: editableModViewsDir('xcagi-customer-service-bridge'),
       },
       {
         find: '@mod-views/xcagi-approval-bridge',
-        replacement: modViewsDir('xcagi-approval-bridge'),
+        replacement: editableModViewsDir('xcagi-approval-bridge'),
       },
       {
         find: '@mod-views/xcagi-planner-bridge',
-        replacement: modViewsDir('xcagi-planner-bridge'),
+        replacement: editableModViewsDir('xcagi-planner-bridge'),
       },
       {
         find: '@mod-views/xcagi-model-payment-bridge',
-        replacement: modViewsDir('xcagi-model-payment-bridge'),
+        replacement: editableModViewsDir('xcagi-model-payment-bridge'),
       },
       {
         find: '@mod-views/xcagi-erp-domain-bridge',
-        replacement: modViewsDir('xcagi-erp-domain-bridge'),
+        replacement: editableModViewsDir('xcagi-erp-domain-bridge'),
       },
       {
         find: '@mod-views/xcagi-office-employee-pack-bridge',
-        replacement: modViewsDir('xcagi-office-employee-pack-bridge'),
+        replacement: editableModViewsDir('xcagi-office-employee-pack-bridge'),
       },
       {
         find: '@mod-views/xcagi-workflow-visualization-bridge',
-        replacement: modViewsDir('xcagi-workflow-visualization-bridge'),
+        replacement: editableModViewsDir('xcagi-workflow-visualization-bridge'),
       },
       {
         find: '@mod-views/xcagi-core-workflow-employees',
-        replacement: modViewsDir('xcagi-workflow-visualization-bridge'),
+        replacement: editableModViewsDir('xcagi-workflow-visualization-bridge'),
       },
       { find: 'vue', replacement: path.join(hostRoot, 'node_modules/vue') },
       { find: 'xlsx', replacement: path.join(hostRoot, 'node_modules/xlsx') },

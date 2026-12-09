@@ -40,7 +40,7 @@ class DatasetTransfer:
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Export a portable dataset snapshot (documents, chunks, synonyms)."""
-        from app.application.dataset_rag.document_acl import document_visible_to
+        from app.application.dataset_rag.document_acl import document_read_filter
 
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
@@ -53,6 +53,7 @@ class DatasetTransfer:
         )
         if denied is not None:
             return denied
+        visible = document_read_filter(dataset_key, context)
         with self._repository.lock:
             state = self._repository.datasets.get(dataset_key)
             if state is None:
@@ -65,13 +66,13 @@ class DatasetTransfer:
             restricted = {
                 (chunk.metadata or {}).get("document_id")
                 for chunk in state.chunks
-                if not document_visible_to(chunk.metadata, context)
+                if not visible(chunk.metadata)
             }
             documents = [
                 doc.to_dict()
                 for doc in state.documents.values()
                 if (not tenant_key or doc.tenant_id == tenant_key)
-                and document_visible_to(doc.metadata, context)
+                and visible(doc.metadata)
             ]
             visible_ids = {row["document_id"] for row in documents}
             if restricted.intersection(visible_ids):
@@ -94,9 +95,7 @@ class DatasetTransfer:
                         chunks.append(_chunk_to_dict(chunk, public=True))
                     continue
                 owner = metadata.get("tenant_id")
-                if (tenant_key and tenant_key != owner) or not document_visible_to(
-                    metadata, context
-                ):
+                if (tenant_key and tenant_key != owner) or not visible(metadata):
                     continue
                 if not isinstance(owner, str) or not owner.strip():
                     return {

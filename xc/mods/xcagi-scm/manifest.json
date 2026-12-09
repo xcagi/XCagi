@@ -1,7 +1,7 @@
 {
   "id": "xcagi-scm",
   "name": "SCM 供应链管理",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "按企业库存和采购订单计算净补货量，核对逾期与单位差异，经确认向 ERP 提交采购草稿。",
   "scope": "global",

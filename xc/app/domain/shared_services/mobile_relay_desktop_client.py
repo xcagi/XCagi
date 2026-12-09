@@ -270,6 +270,7 @@ _collector = WorkspaceCollector(
 )
 _gc_orphan_workspaces = _collector.collect
 
+
 def handle_git_op(kind: str, payload: JsonObject) -> JsonObject:
     return get_service_registry().execute_relay_git_operation(kind, payload)
 
@@ -337,6 +338,12 @@ _lifecycle = RelayLifecycle(
     ),
     logger,
 )
-_poll_loop: Callable[[], None] = _lifecycle.poll_loop
+
+
+def _poll_loop() -> None:
+    with _delivery.poll_session():
+        _lifecycle.poll_loop()
+
+
 start_desktop_relay_poller: Callable[[], bool] = _lifecycle.start
 stop_desktop_relay_poller = _lifecycle.stop
