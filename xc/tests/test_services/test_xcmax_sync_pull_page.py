@@ -124,3 +124,119 @@ def test_remote_pull_rejects_unconfirmed_pages_and_replays_after_recovery(store)
         finally:
             server.shutdown()
             worker.join()
+
+
+def test_push_identity_survives_reopen_and_distinct_identical_events(store, monkeypatch):
+    db, _ = store
+    monkeypatch.setenv("XCMAX_NODE_ID", "source-a")
+    db.append_change("ecosystem", "same", "sync", {"enabled": True})
+    db.append_change("ecosystem", "same", "sync", {"enabled": True})
+    original = db.get_pending_outbox()[0]
+    monkeypatch.setenv("XCMAX_NODE_ID", "renamed-after-enqueue")
+    assert xcmax_sync.SyncDb().get_pending_outbox()[0]["delivery_id"] == original["delivery_id"]
+    assert xcmax_sync.SyncDb().get_pending_outbox()[0]["delivery_origin"] == "source-a"
+    db.mark_outbox_sent(original["id"])
+    assert db.get_pending_outbox()[0]["delivery_id"] != original["delivery_id"]
+
+
+def test_pushed_batch_replay_and_content_conflict_are_atomic(store):
+    from uuid import uuid4
+
+    db, path = store
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "same",
+        "origin_node": "node",
+        "payload": {"enabled": True},
+    }
+    distinct = {**event, "delivery_id": str(uuid4())}
+    assert db.enqueue_inbox([event, event, distinct]) == 3
+    assert xcmax_sync.SyncDb().enqueue_inbox([event, distinct]) == 2
+    changed = {**event, "payload": {"enabled": False}}
+    with pytest.raises(xcmax_sync.DeliveryConflict, match="收件记录 1"):
+        db.enqueue_inbox([{**event, "delivery_id": str(uuid4())}, changed])
+    with pytest.raises(xcmax_sync.InvalidDeliveryId):
+        db.enqueue_inbox([{**event, "delivery_id": ""}])
+    assert db.enqueue_inbox([{**event, "origin_node": "another-peer"}]) == 1
+    legacy = {k: v for k, v in event.items() if k != "delivery_id"}
+    assert db.enqueue_inbox([legacy, legacy]) == 2
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("select count(*) from sync_push_receipts").fetchone()[0] == 3
+    assert _physical_state(path) == (["same"] * 5, 0)
+
+
+def test_restarted_consumer_retains_unconfirmed_nonreplayable_effect(store, monkeypatch):
+    from app.domain.shared_services import xcmax_sync_service as svc
+    from unittest.mock import Mock
+
+    db, _ = store
+    db.enqueue_inbox([{"entity_type": "synthetic_effect", "entity_id": "same", "payload": {}}])
+    assert db.begin_inbox_effect(1)
+    apply = Mock()
+    monkeypatch.setitem(svc._ENTITY_APPLIERS, "synthetic_effect", apply)
+    assert svc.apply_inbox() == {"applied": 0, "errors": 1, "conflicts": 1}
+    assert "前次应用中断" in db.list_conflicts(1)[0]["conflict_note"]
+    apply.assert_not_called()
+
+
+def _push_worker(path, barrier, event):
+    from app.domain.shared_services.xcmax_sync_service import apply_inbox
+
+    xcmax_sync._db_path = path
+    db = xcmax_sync.SyncDb()
+    barrier.wait(timeout=20)
+    acknowledged = db.enqueue_inbox([event])
+    return acknowledged, apply_inbox()["applied"]
+
+
+def test_two_push_consumers_replay_one_business_effect(store):
+    from uuid import uuid4
+
+    _, path = store
+    event = {
+        "entity_type": "ecosystem",
+        "entity_id": "probe",
+        "delivery_id": str(uuid4()),
+        "payload": {"enabled": True},
+        "origin_node": "peer",
+    }
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(
+            "CREATE TABLE observed_writes (id INTEGER PRIMARY KEY);"
+            "CREATE TRIGGER writes AFTER INSERT ON sync_meta WHEN NEW.key='ecosystem:probe' "
+            "BEGIN INSERT INTO observed_writes VALUES (NULL); END;"
+        )
+    ctx = multiprocessing.get_context("spawn")
+    with ctx.Manager() as manager, ProcessPoolExecutor(max_workers=2, mp_context=ctx) as pool:
+        barrier = manager.Barrier(2)
+        workers = [pool.submit(_push_worker, path, barrier, event) for _ in range(2)]
+        assert sorted(worker.result(timeout=30) for worker in workers) == [(1, 0), (1, 1)]
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT status FROM sync_inbox").fetchall() == [("applied",)]
+        assert conn.execute("SELECT count(*) FROM observed_writes").fetchone() == (1,)
+
+
+def test_mismatched_echoed_id_keeps_outbox_pending(store, monkeypatch):
+    from io import BytesIO
+    from app.domain.shared_services import xcmax_sync_service as service
+    from uuid import uuid4
+
+    db, _ = store
+    db.append_change("ecosystem", "same", "sync", {"enabled": True})
+    event_id = db.get_pending_outbox()[0]["delivery_id"]
+    echoed = str(uuid4())
+
+    def peer(opener, request, *, timeout):
+        if request.get_method() == "GET":
+            return BytesIO(b"{}")
+        assert json.loads(request.data)["delivery_id"] == event_id
+        return BytesIO(
+            json.dumps({"success": True, "received": 1, "delivery_ids": [echoed]}).encode()
+        )
+
+    monkeypatch.setattr(service, "_open_sync_request", peer)
+    assert service.push_outbox(remote_host="127.0.0.1", remote_port=9999)["sent"] == 0
+    assert db.get_pending_outbox()[0]["delivery_id"] == event_id
+    echoed = event_id
+    assert service.push_outbox(remote_host="127.0.0.1", remote_port=9999)["sent"] == 1

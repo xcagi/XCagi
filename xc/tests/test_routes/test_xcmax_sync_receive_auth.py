@@ -44,3 +44,34 @@ def test_sync_receive_checks_shared_secret(monkeypatch) -> None:
     assert ok.status_code == 200
     assert ok.json()["received"] == 1
     assert batch.status_code == 200
+
+
+def test_scoped_transport_receipt_and_collision_survive_peer_retry(monkeypatch, tmp_path):
+    from uuid import uuid4
+    from app.db import xcmax_sync
+
+    monkeypatch.setattr(xcmax_sync, "_db_path", tmp_path / "peer.db")
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic")
+    headers = {"X-XCMAX-Sync-Token": "synthetic"}
+    event = {
+        "delivery_id": str(uuid4()),
+        "origin_node": "peer",
+        "entity_type": "invalid-kind",
+        "entity_id": "record",
+        "payload": {"tenant_id": "tenant-a"},
+    }
+    client = _client()
+    with patch("app.mod_sdk.audit.write_audit_event"):
+        assert client.post(URL, json=event).status_code == 401
+        first = client.post(URL, json=event, headers=headers)
+        replay = client.post(URL, json=event, headers=headers)
+        mismatch = client.post(
+            URL, json={**event, "payload": {"tenant_id": "tenant-b"}}, headers=headers
+        )
+        invalid = client.post(URL, json={**event, "delivery_id": None}, headers=headers)
+    assert first.json()["delivery_ids"] == replay.json()["delivery_ids"] == [event["delivery_id"]]
+    assert first.json()["apply_result"]["conflicts"] == 1
+    assert replay.json()["apply_result"]["conflicts"] == 0
+    assert mismatch.status_code == 409 and "收件记录 1" in mismatch.json()["message"]
+    assert invalid.status_code == 400
+    assert xcmax_sync.SyncDb().get_conflict(1)["payload_json"] == '{"tenant_id": "tenant-a"}'
