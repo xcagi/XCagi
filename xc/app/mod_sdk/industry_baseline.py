@@ -86,26 +86,31 @@ def is_legacy_only_industry(industry_id: str) -> bool:
     )
 
 
-def is_new_industry_choice_allowed(industry_id: str, user: Any) -> bool:
-    """Do not authorize industry writes using a missing or stale classification."""
+def industry_choice_error(industry_id: str, user: Any) -> str:
+    """Validate new enterprise identity writes against the current source classification."""
     iid = str(industry_id or "").strip()
+    tier = user.get("tier") if isinstance(user, dict) else getattr(user, "tier", None)
+    if iid and iid == {"personal": "通用", "admin": "管理端"}.get(tier):
+        return ""
     cfg = resolve_fhd_config_dir()
     doc = _read_industry_baseline(cfg / "industry_baseline.json") if cfg else None
-    if doc is None:
-        return False
-    system_ids = doc.get("system_mod_ids")
-    if not isinstance(system_ids, list) or not system_ids or not all(
-        isinstance(mid, str) and mid and mid == mid.strip() for mid in system_ids
+    if not doc:
+        return "行业分类配置不可用，请恢复后重试"
+    systems = doc.get("system_mod_ids")
+    legacy = doc.get("legacy_only_industry_ids")
+    if not systems or not doc.get("industries") or any(
+        not isinstance(group, list) or
+        any(not isinstance(item, str) or not item or item != item.strip() for item in group)
+        for group in (systems, legacy)
     ):
-        return False
-    legacy_ids = doc.get("legacy_only_industry_ids")
-    if legacy_ids is not None and (
-        not isinstance(legacy_ids, list) or not all(isinstance(mid, str) for mid in legacy_ids)
-    ):
-        return False
-    if iid in system_ids:
-        return False
-    return not _is_legacy_only_industry(iid, doc) or _user_industry_id(user) == iid
+        return "行业分类配置不可用，请恢复后重试"
+    if iid in systems or (iid in legacy and _user_industry_id(user) != iid):
+        return "系统 Mod 不能作为企业行业，请选择企业实际所属行业"
+    return ""
+
+
+def is_new_industry_choice_allowed(industry_id: str, user: Any) -> bool:
+    return not industry_choice_error(industry_id, user)
 
 
 def _industry_row(industry_id: str) -> dict[str, Any]:

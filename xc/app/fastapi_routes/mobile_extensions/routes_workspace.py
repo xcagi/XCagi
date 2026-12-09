@@ -268,12 +268,12 @@ class WorkspaceRoutes:
                     format_mobile_response(None, "缺少 industry_id", success=False, code=400),
                     status_code=400,
                 )
-            from app.mod_sdk.industry_baseline import is_new_industry_choice_allowed
+            from app.mod_sdk.industry_baseline import industry_choice_error
 
-            if not is_new_industry_choice_allowed(industry_id, user):
+            if error := industry_choice_error(industry_id, user):
                 return JSONResponse(
                     format_mobile_response(
-                        None, "行业分类不可用或不允许选择该行业", success=False, code=422
+                        None, error, success=False, code=422
                     ),
                     status_code=422,
                 )
