@@ -14,6 +14,7 @@ from app.application.dataset_rag.access_policy import (
     DATASET_READ_PERMISSION,
     _has_dataset_permission,
 )
+from app.application.dataset_rag.models import DatasetAccessContext
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -65,9 +66,10 @@ def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> F
             if monotonic() >= deadline:
                 future.set_exception(TimeoutError("dataset query expired before execution"))
                 return
+            # Executor boundary: future.result() must re-raise every worker failure.
             try:
                 result = fn(*args, **kwargs)
-            except BaseException as exc:
+            except BaseException as exc:  # noqa: BLE001
                 future.set_exception(exc)
             else:
                 future.set_result(result)
@@ -80,6 +82,19 @@ def submit_dataset_query(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> F
         _DATASET_QUERY_SLOTS.release()
         raise
     return future
+
+
+def require_unchanged_recall_access(
+    original: DatasetAccessContext, current: DatasetAccessContext | None
+) -> DatasetAccessContext:
+    """Waiting work may use only the same live host principal and grants."""
+    if (
+        current is None
+        or current != original
+        or current.source_authorization != original.source_authorization
+    ):
+        raise PermissionError("dataset recall authority changed while waiting")
+    return current
 
 
 def is_knowledge_question(message: str, *, for_goal: bool = False) -> bool:
@@ -170,6 +185,7 @@ def goal_dataset_evidence(
         scope: dict[str, Any] = {"tenant_id": tenant, "access_context": access}
         service = get_dataset_rag_app_service()
         if selected:
+            source_revision = service.recall_revision()
             result = service.query(dataset_id=selected, query=query, top_k=5, **scope)
         else:
             catalog = service.status(include_documents=False, **scope)
@@ -178,16 +194,32 @@ def goal_dataset_evidence(
             targets = visible_dataset_ids(catalog.get("datasets"))
             if not targets:
                 return []
+
             # One fused top-five across the visible catalog limits prompt size.
             # The existing service applies document ACLs inside every dataset.
-            future = submit_dataset_query(
-                service.multi_query, dataset_ids=targets, query=query[:4000], top_k=5, **scope
-            )
+            def query_datasets():
+                current = require_unchanged_recall_access(
+                    access, agent_dataset_access_context(context)
+                )
+                revision = service.recall_revision()
+                response = service.multi_query(
+                    dataset_ids=targets,
+                    query=query[:4000],
+                    top_k=5,
+                    tenant_id=tenant,
+                    access_context=current,
+                )
+                return response, revision
+
+            future = submit_dataset_query(query_datasets)
             try:
-                result = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
+                result, source_revision = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
             except TimeoutError:
                 future.cancel()
                 raise
+        require_unchanged_recall_access(access, agent_dataset_access_context(context))
+        if service.recall_revision() != source_revision:
+            raise PermissionError("dataset evidence changed before publication")
     except RECOVERABLE_ERRORS:
         logger.warning("Xiaox original goal knowledge recall unavailable", exc_info=True)
         result = {}
