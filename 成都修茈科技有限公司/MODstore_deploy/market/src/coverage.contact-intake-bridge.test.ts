@@ -309,6 +309,23 @@ it('preserves the advisor-owned workflow and posts customer notes separately', a
     expect(industry.value).toBe('电商')
     expect(roleSummary.value).toBe('每天人工核对订单与回款')
     expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('已预填 2 项')
+    // The extraction model may return the industry and explicit business pains but omit the required summary.
+    roleSummary.value = ''
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    await bridge.prefillAdvisorDraft!(async () => ({ industry: '制造业' }))
+    expect(roleSummary.value).toBe('') // Industry alone is not a description of the customer's actual work.
+    const pains = '出货单 Excel、库存核对、月底考勤'
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    await bridge.prefillAdvisorDraft!(async () => ({ roleSummary: '跟单', painGoals: pains }))
+    expect(roleSummary.value).toBe(`主要关注：${pains}`)
+    expect(form.querySelector<HappyInput>('[name="painGoals"]')!.value).toBe(pains)
+    roleSummary.value = ''
+    form.querySelector<HappyInput>('[name="painGoals"]')!.value = ''
+    expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
+    await bridge.prefillAdvisorDraft!(async () => ({ manualSteps: '整理出货单 Excel、核对库存', painGoals: '月底考勤统计耗时' }))
+    expect(roleSummary.value).toBe('日常工作：整理出货单 Excel、核对库存；主要关注：月底考勤统计耗时')
+    form.querySelector<HappyInput>('[name="manualSteps"]')!.value = ''
+    form.querySelector<HappyInput>('[name="painGoals"]')!.value = ''
     expect(bridge.applyAdvisorSummary?.(original, 'workflow')).toBe(true)
     industry.value = '手动修订的行业'
     roleSummary.value = ''
@@ -317,7 +334,7 @@ it('preserves the advisor-owned workflow and posts customer notes separately', a
     expect(browser.document.getElementById('advisor-intake-notice')?.textContent).toContain('正在根据')
     roleSummary.value = '客户亲自填写'
     roleSummary.dispatchEvent(new browser.Event('input', { bubbles: true }))
-    resolveDraft({ industry: '电商', roleSummary: 'AI 整理的描述', manualSteps: '每天人工核对订单与回款', name: '不能自动填写', extraNote: '不能覆盖原始需求' })
+    resolveDraft({ industry: '电商', manualSteps: '每天人工核对订单与回款', name: '不能自动填写', extraNote: '不能覆盖原始需求' })
     await pending
     expect(industry.value).toBe('手动修订的行业')
     expect(roleSummary.value).toBe('客户亲自填写')

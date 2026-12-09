@@ -219,6 +219,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     return true
   }
 
+  function advisorRoleSummary(draft) {
+    const text = (value) => {
+      const s = typeof value === 'string' ? value.trim() : ''
+      return /^(?:无|未知|暂无|不详|未提供|待补充|不确定|暂无信息|未明确)[。.]?$/.test(s) ? '' : s
+    }
+    const direct = text(draft?.roleSummary)
+    if (direct.length >= 4) return direct
+    const compact = (value) => Array.from(text(value).replace(/\s+/g, ' ')).slice(0, 240).join('')
+    const steps = compact(draft?.manualSteps)
+    const pains = compact(draft?.painGoals)
+    return [
+      steps ? `日常工作：${steps}` : '',
+      pains && pains !== steps ? `主要关注：${pains}` : '',
+    ].filter(Boolean).join('；')
+  }
+
   // Only fill unanswered business facts. The original advisor source remains
   // separate, and a late response must never undo a customer's edits.
   async function prefillAdvisorDraft(loadDraft) {
@@ -243,9 +259,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         'manualSteps', 'painGoals', 'sampleDesc', 'company', 'timeline', 'budget',
         'needIntegration', 'integrationNote']
       const patch = {}
+      const roleSummary = advisorRoleSummary(draft)
       for (const key of allowed) {
         if (touched.has(key) || (Array.isArray(state[key]) ? state[key].length : state[key])) continue
-        const value = draft?.[key]
+        const value = key === 'roleSummary' ? roleSummary : draft?.[key]
         if (key === 'directions') {
           if (Array.isArray(value) && value.length && value.every(v => typeof v === 'string')) patch[key] = value
         } else if (typeof value === 'string' && value.trim()) {

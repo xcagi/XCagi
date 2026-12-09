@@ -31,6 +31,11 @@ def _host_source_root() -> Path | None:
     configured = resolved_xcagi(cfg())
     server_root = Path(__file__).resolve().parent.parent
     canonical = server_root.parent.parent / "xc"
+    # The systemd hot updater atomically publishes metadata alongside the running API.
+    published = server_root / "advisor_source.current"
+    if published.is_symlink():
+        root = published.resolve()
+        return root if (root / "mods").is_dir() else None
     for root in (canonical, configured, server_root / "advisor_source"):
         if root is not None and (root / "mods").is_dir():
             return root
@@ -57,6 +62,23 @@ def public_system_ids() -> frozenset[str]:
     return frozenset(v for v in values if isinstance(v, str)) if isinstance(values, list) else frozenset()
 
 
+# Conventional business names are not separate catalogue entries.
+_SYSTEM_NAMES = {
+    "xcagi-mes": ("MES", "生产管理", "生产执行管理", "生产计划", "生产工单"),
+    "xcagi-qms": ("QMS", "质量管理", "质检管理", "食品质检", "质量检验", "来料检验", "成品检验"),
+    "xcagi-wms": ("WMS", "仓储管理", "仓库管理", "仓储作业", "库存盘点", "批次库存"),
+    "xcagi-scm": ("SCM", "供应链管理", "供应链协同", "净补货", "补货计划"),
+    "xcagi-crm": ("CRM", "客户管理", "客户关系管理"),
+    "xcagi-fms": ("FMS", "财务管理", "财务核算"),
+    "xcagi-hrm": ("HRM", "人力资源管理"),
+    "xcagi-bi": ("BI", "商业智能分析"),
+    "xcagi-tms": ("TMS", "运输管理"),
+    "xcagi-oa": ("OA", "办公自动化"),
+    "xcagi-eam": ("EAM", "设备资产管理"),
+    "xcagi-pms": ("PMS", "项目管理"),
+}
+
+
 def public_configuration_aliases() -> dict[str, str]:
     """Resolve precise business names against the existing system/industry IDs.
 
@@ -72,26 +94,11 @@ def public_configuration_aliases() -> dict[str, str]:
         if isinstance(alias, str) and isinstance(pid, str) and len(alias.strip()) >= 2:
             matches.setdefault(alias.strip().casefold(), set()).add(pid)
 
-    # Conventional business names are not separate catalogue entries.
-    names = {
-        "xcagi-mes": ("MES", "生产管理", "生产执行管理", "生产计划", "生产工单"),
-        "xcagi-qms": ("QMS", "质量管理", "质检管理", "食品质检", "质量检验", "来料检验", "成品检验"),
-        "xcagi-wms": ("WMS", "仓储管理", "仓库管理", "仓储作业", "库存盘点", "批次库存"),
-        "xcagi-scm": ("SCM", "供应链管理", "供应链协同", "净补货", "补货计划"),
-        "xcagi-crm": ("CRM", "客户管理", "客户关系管理"),
-        "xcagi-fms": ("FMS", "财务管理", "财务核算"),
-        "xcagi-hrm": ("HRM", "人力资源管理"),
-        "xcagi-bi": ("BI", "商业智能分析"),
-        "xcagi-tms": ("TMS", "运输管理"),
-        "xcagi-oa": ("OA", "办公自动化"),
-        "xcagi-eam": ("EAM", "设备资产管理"),
-        "xcagi-pms": ("PMS", "项目管理"),
-    }
     allowed = baseline.get("system_mod_ids") or []
     for pid in allowed:
         if not isinstance(pid, str):
             continue
-        for name in names.get(pid, ()):
+        for name in _SYSTEM_NAMES.get(pid, ()):
             add(name, pid)
         add(pid, pid)
     industries = baseline.get("industry_packages") or {}
@@ -204,6 +211,15 @@ def _source_manifests(root: Path | None = None) -> dict[str, dict]:
     return {pid: manifest for pid, manifest in result.items() if pid not in conflicts}
 
 
+def _readable_name(pid: str, *names: str | None) -> str:
+    """Select a human-readable title from approved public metadata."""
+    for name in names:
+        if isinstance(name, str) and (title := name.strip()) and title.casefold() != pid.casefold():
+            if not re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", title):
+                return title
+    return ""
+
+
 def _summary(record: dict, kind: str | None, source: str) -> dict:
     tags = record.get("tags")
     return {
@@ -292,7 +308,11 @@ def public_planning_catalog(db) -> tuple[dict[str, dict], bool]:
                 continue
             # Public listing metadata is only a planning hint. Selected items
             # are re-read and signature-verified by build_manifest.
-            metadata = {**record, "name": row.name, "description": record.get("description") or row.description}
+            public_name = _readable_name(
+                row.pkg_id, row.name, record.get("name"), source.get(row.pkg_id, {}).get("name"),
+                canonical_display_name(row.pkg_id) if row.artifact == "employee_pack" else None,
+            ) or row.pkg_id
+            metadata = {**record, "name": public_name, "description": record.get("description") or row.description}
             kind = _kind(metadata, row.artifact, system_ids=system_ids)
             if kind is not None or row.pkg_id not in candidates:
                 candidates[row.pkg_id] = _summary(metadata, kind, "公开商品候选，待核验制品与权益")
@@ -334,7 +354,49 @@ def public_capability_context(db, questions: list[str], *, catalog=None) -> dict
     }
 
 
-def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidates: dict | None = None) -> list[str]:
+def _configuration_candidate(term: str, candidates: dict, term_index: dict) -> str | None:
+    if term in term_index:
+        return term_index[term]
+    # The model sometimes joins the product family and operation it saw in the
+    # conversation. Both parts must identify the same known system. Never treat
+    # a qualified business phrase as a signed product selection.
+    match = re.fullmatch(r"([a-z]{2,5})[\s·-]*([\u3400-\u9fff]{2,32})", term)
+    if match:
+        pid = "xcagi-" + match[1]
+        if candidates.get(pid, {}).get("type") == "system" and match[2] in _SYSTEM_NAMES.get(pid, ()):
+            return pid
+    return None
+
+
+def _requested_employee_ids(customer_text: str, candidates: dict) -> set[str]:
+    """Recover named, publicly listed roles explicitly requested in the customer's own words."""
+    if not customer_text:
+        return set()
+    names: dict[str, list[str]] = {}
+    for pid, row in candidates.items():
+        if row["type"] == "employee" and row["name"].casefold() != pid.casefold():
+            name = "".join(row["name"].casefold().split())
+            if len(name) >= 2:
+                names.setdefault(name, []).append(pid)
+    requested = set()
+    normalized = re.sub(r"[^\S\n]+", "", customer_text.casefold())
+    for clause in re.split(r"[，。！？；,;!?\n]|但是|不过", normalized):
+        for name, ids in names.items():
+            if len(ids) != 1 or name not in clause:
+                continue
+            before, _, after = clause.partition(name)
+            if re.search(r"不要|不用|不需要|不想用|无需|不选|不考虑|取消|排除|已经有|已有", before) or re.match(
+                r"(?:先|暂时)?(?:不要|不用|不需要|取消|已有)", after
+            ):
+                requested.discard(ids[0])
+            elif re.search(r"想用|希望用|希望使用|需要|想要|请用|请配|选用|加上|新增|改用|配置", before):
+                requested.add(ids[0])
+    return requested
+
+
+def _configuration_lines(
+    manifest: dict, selected: dict, pins: dict, *, candidates: dict | None = None, customer_text: str = "",
+) -> list[str]:
     """Describe coverage for planning. Only verified public pins have market prices."""
     from modstore_server.solution_manifest import (
         _LABELS, _SAFE_ID, _SPECIAL_RULE, _customer_step, _customer_text, _semantic_terms, _yuan,
@@ -352,10 +414,12 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
     candidate_names = []
     custom_names = []
 
-    def display_name(name: str, pid: str, fallback: str) -> str:
-        if not name or name.casefold() == pid.casefold() or re.fullmatch(r"[a-z0-9]+(?:[-_.][a-z0-9]+)+", name):
-            return fallback
-        return _customer_text(name)
+    def display_name(name: str, pid: str, kind: str) -> str:
+        public_title = candidates.get(pid, {}).get("name") if kind != "custom" else None
+        title = _readable_name(pid, name, public_title)
+        if title:
+            return _customer_text(title)
+        return "岗位名称待核实的 AI 员工" if kind == "employee" else "名称待核实的模块"
 
     for step in manifest["steps"]:
         for item in step["items"]:
@@ -365,7 +429,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
             if pid in seen:
                 continue
             kind = item["kind"]
-            name = display_name(item["name"], pid, "AI 员工" if kind == "employee" else "模块")
+            name = display_name(item["name"], pid, kind)
             ready_names.update((pid.casefold(), item["name"].casefold()))
             seen.add(pid)
             if kind == "custom":
@@ -378,7 +442,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
 
     for step in manifest["steps"]:
         for term in _semantic_terms(step["action"]):
-            pid = term_index.get(term)
+            pid = _configuration_candidate(term, candidates, term_index)
             if term in ready_names:
                 continue
             label = standard_erp_capability(term)
@@ -390,7 +454,7 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
                 if pid not in seen:
                     row = candidates[pid]
                     kind = row["type"]
-                    name = display_name(row["name"], pid, "AI 员工" if kind == "employee" else "模块")
+                    name = display_name(row["name"], pid, kind)
                     groups[kind].append(f"- {name} · 现有配置候选，可交付版本及费用待核实")
                     candidate_names.append(name)
                     seen.add(pid)
@@ -408,6 +472,13 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
                 work, _ = _customer_step(step["action"])
                 unresolved[_customer_text(work) + "（专属规则）"] = None
 
+    # The model can omit an explicitly requested office role. A public name
+    # can restore the planning suggestion, never an installation or price pin.
+    for pid in sorted(_requested_employee_ids(customer_text, candidates) - seen):
+        name = _customer_text(candidates[pid]["name"])
+        groups["employee"].append(f"- {name} · 您点名的岗位，可交付版本及费用待核实")
+        candidate_names.append(name)
+
     lines = ["", "## 系统配置清单", "", "**标准基础系统**",
              "- 标准版自带轻量 ERP，可管理采购、销售、产品、客户、供应商和基础库存。"]
     if standard:
@@ -424,6 +495,9 @@ def _configuration_lines(manifest: dict, selected: dict, pins: dict, *, candidat
     if not candidates and not seen and _host_source_root() is None:
         lines.extend(["", "**目录状态**",
                       "- 本轮未取得 MOD 和 AI 员工候选。业务需求已保留，重新匹配后再确认选配、费用和工期。"])
+    elif unresolved and _host_source_root() is None:
+        lines.extend(["", "**目录状态**",
+                      "- 本轮仅核对了可读取的市场条目。完整模块与岗位目录暂未载入，其余需求待目录恢复后复核。"])
     elif unresolved:
         lines.extend(["", "**待确认范围**",
                       f"- 有 {len(unresolved)} 项业务能力需核实覆盖范围。小X会核对现有系统能否完成，确需开发的部分单独报价。"])
