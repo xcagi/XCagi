@@ -27,12 +27,14 @@ _PLAN_REQUEST = re.compile(
 # Explicit enterprise planning and revisions use the existing model runtime.
 _ENTERPRISE_REQUEST = re.compile(
     r"(?:设计|规划|制定|提供|生成|做|出|给|推荐).{0,16}(?:企业解决方案|解决方案|一套方案|整体方案|实施方案|业务方案)|"
-    r"(?:设计|规划|制定).{0,8}方案|(?:帮我|请|能否|可以).{0,12}(?:企业解决方案|解决方案)|"
+    r"(?:设计|规划|制定|给出|出一套|出个|提供|生成|推荐).{0,40}方案|"
+    r"(?:帮我|请|能否|可以).{0,12}(?:企业解决方案|解决方案)|"
     r"如何.{0,12}(?:组合|配置).{0,12}(?:模块|mod|AI员工)", re.I,
 )
 _PLAN_REVISION = re.compile(
     r"预算|重新(?:设计|规划|配置)|(?:另外|还有|再加|新增|改成|减少|不要|不想|已有|已经有|接入|对接|换成)|"
-    r"安装清单|全部模块|邀请码|(?:流程|方案).{0,8}(?:调整|修改|优化)", re.I,
+    r"安装清单|全部模块|邀请码|(?:怎么|如何)(?:配置|安装)|(?:需要|应该)买什么|完整报价|"
+    r"(?:流程|方案).{0,8}(?:调整|修改|优化)", re.I,
 )
 _PLAN_HEADER = "【小X企业方案草稿 v1】"
 _PLAN_STEPS = "【待确认实施步骤】"
@@ -117,7 +119,7 @@ _WORKFLOWS = (
 def requests_enterprise_plan(question: str, previous: list[str] | None = None) -> bool:
     if _ENTERPRISE_REQUEST.search(question):
         return True
-    return bool(previous and any(_ENTERPRISE_REQUEST.search(turn) for turn in previous)
+    return bool(previous and any(_ENTERPRISE_REQUEST.search(turn) or _PLAN_REQUEST.search(turn) for turn in previous)
                 and (_PLAN_REVISION.search(question) or _PLAN_REQUEST.search(question)))
 
 
@@ -155,7 +157,8 @@ def semantic_planning_messages(questions: list[str]) -> list[dict]:
             "search_terms(1至8个具体业务能力/岗位关键词),sources(引用原需求编号),"
             "requires(引用较早的步骤编号)。context_sources为适用于整体方案的原需求编号，"
             "包括规模、预算和既有系统等约束。所有原需求编号必须被steps.sources或context_sources覆盖，"
-            "不能将需要完成的业务目标仅放进约束。编号从1开始。"
+            "不能将需要完成的业务目标仅放进约束。行业、店铺数、员工数、仓库数、预算等是背景约束，绝不是实施步骤。"
+            "每个action必须是具体的业务操作或实施动作，不得将客户原话分段复述、把企业背景作为交付缺口。编号从1开始。"
             "各文字字段使用单行短句，每个字段不超过80字，关键词2至32字。"
             "如客户只说想要方案但尚未说明行业或业务目标，先返回仅含clarifying_question的JSON，"
             "提出一个关于客户业务事实的必要问题（例如正在使用的软件、业务输入或预期结果）；"
@@ -215,9 +218,16 @@ def semantic_requirements(questions: list[str], answer: str) -> str:
         terms = [_plan_text(term, 32) for term in terms]
         if any(len(term) < 2 or re.search(r"[；、，,：:]", term) for term in terms):
             raise ValueError("规划能力检索词无效")
+        action_text = _plan_text(step["action"], 80)
+        if re.match(
+            r"^(?:我(?:们)?(?:做|是|开|经营|主营|有)|(?:现有|拥有|有)?\d+\s*(?:家|个|名|间|座|台)"
+            r"|预算(?:也|仅|为|约|只有|是|降到|降至|调整为|改成|\s)*[¥￥]?\s*\d)",
+            action_text,
+        ):
+            raise ValueError("企业背景或预算不能作为实施步骤")
         parts = [
             "能力：" + "、".join(terms),
-            "工作：" + _plan_text(step["action"], 80),
+            "工作：" + action_text,
             "输入：" + _plan_text(step["input"], 80),
             "产出：" + _plan_text(step["output"], 80),
             "验收：" + _plan_text(step["acceptance"], 80),
@@ -426,7 +436,7 @@ def build_manifest(db, requirements: str, *, owner_id: int | None = None) -> dic
 def _budget_amount(requirements: str) -> Decimal | None:
     source = requirements.split("\n" + _PLAN_STEPS + "\n", 1)[0]
     matches = list(re.finditer(
-        r"预算(?:只有|大约|约|控制在|为|是|改成|不超过|：|:|\s)*\s*[¥￥]?\s*((?:[0-9]{1,3}(?:[,，][0-9]{3}){1,3}|[0-9]{1,12})(?:\.[0-9]{1,2})?)\s*(万)?(?:元|块)(?![0-9])",
+        r"预算(?:也|只有|只剩|大约|约|控制在|为|是|改成|改为|降到|降至|调整为|调整到|提高到|不超过|：|:|\s)*\s*[¥￥]?\s*((?:[0-9]{1,3}(?:[,，][0-9]{3}){1,3}|[0-9]{1,12})(?:\.[0-9]{1,2})?)\s*(?:(万)(?:元|块)?|(?:元|块)|(?=$|[，,。！？?；;\s]))(?![0-9])",
         source,
     ))
     if not matches:
