@@ -134,3 +134,36 @@ it('shows degraded runtime and unknown job counts when the scheduler ledger coul
     runtime.mockRestore()
   }
 })
+
+it('distinguishes registered cron receipts from the entire workforce capability proof', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValue({
+    ok: false, status: 'degraded', jobs: [], summary: { actionable_never_run: 0 },
+    employee_duty: { registered_cron_count: 4, observed_cron_count: 4 },
+    employee_duty_details: { never_run_employee_ids: [] },
+  })
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage').mockResolvedValue({
+    planned_count: 12, proven_count: 8, unproven_employee_ids: ['a', 'b', 'c', 'd'],
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    const cards = wrapper.findAll('.metric-card')
+    expect(cards[1].text()).toContain('定时岗位回执')
+    expect(cards[1].get('strong').text()).toBe('4 / 4')
+    expect(cards[1].text()).toContain('仅统计已注册定时岗位')
+    expect(cards[2].get('strong').text()).toBe('8 / 12')
+    expect(wrapper.text()).toContain('定时调度回执不等于任务成功或全量员工能力证明（全部 12 岗）')
+    runtime.mockResolvedValue({
+      ok: true, jobs: [], summary: {}, employee_duty: { registered_cron_count: 0, observed_cron_count: 0 },
+      employee_duty_details: { never_run_employee_ids: [] },
+    })
+    await wrapper.get('.page-header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂无已注册定时岗位')
+    expect(wrapper.text()).not.toContain('所有已注册定时岗位均有运行回执')
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+    coverage.mockRestore()
+  }
+})
