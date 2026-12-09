@@ -532,9 +532,9 @@ class TraceStore:
             return None
 
     def _get_otlp_exporter(self, endpoint: str) -> SpanExporter:
-        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from app.infrastructure.llm.otlp_http_ack import AcknowledgedOTLPSpanExporter
 
-        return OTLPSpanExporter(endpoint=endpoint, timeout=5)
+        return AcknowledgedOTLPSpanExporter(endpoint=endpoint, timeout=5)
 
 
 def _otel_attributes(attributes: dict[str, Any]) -> BoundedAttributes:

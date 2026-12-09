@@ -3,7 +3,9 @@
 The pinned SDK still owns batching, OTLP encoding and HTTP retries. This adapter
 keeps its sanitized export projection until acknowledgement. Ambiguous remote
 acknowledgements may resend the same trace/span IDs; consumers must deduplicate
-those identities. SQL run/audit evidence is independent of this bounded spool.
+those identities on retryable transport failures. A partial, unreadable or
+interrupted acknowledgement parks the whole batch without replay. SQL run/audit
+evidence is independent of this bounded spool.
 """
 
 from __future__ import annotations
@@ -172,6 +174,14 @@ def _write(path: Path, value: Any) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
+class UnconfirmedBatch(Exception):
+    """A collector accepted the request but did not confirm all submitted identities."""
+
+    def __init__(self, rejected: int | None) -> None:
+        self.rejected = rejected
+        super().__init__("partial_ack" if rejected is not None else "unknown_ack")
+
+
 class _DeliveryExporter(SpanExporter):
     def __init__(
         self,
@@ -200,6 +210,45 @@ class _DeliveryExporter(SpanExporter):
             raise ValueError("invalid delivery checkpoint")
         return data
 
+    def _unconfirmed(self) -> list[dict[str, Any]]:
+        path = self.base / "unconfirmed.json"
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
+
+    def _park_batch(self, ids: list[str], rejected: int | None) -> None:
+        # One atomic, bounded batch receipt. Members are not individually classified.
+        records = self._unconfirmed()
+        existing = next((record for record in records if record["members"] == ids), None)
+        if existing is not None:
+            rejected = existing["rejected"]
+        else:
+            records.append({"members": ids, "rejected": rejected, "at": time.time()})
+            _write(self.base / "unconfirmed.json", records[-MAX_QUARANTINE_FILES:])
+        for identity in ids:
+            (self.base / (identity + ".pending")).unlink(missing_ok=True)
+        self.last_error = (
+            "collector_partial_ack" if rejected is not None else "collector_unknown_ack"
+        )
+
+    def _recover_interrupted_batch(self, marker: Path, acknowledged: dict[str, Any]) -> None:
+        if not marker.exists():
+            return
+        ids = json.loads(marker.read_text(encoding="utf-8"))
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or len(ids) > MAX_PENDING
+            or any(
+                not isinstance(value, str)
+                or len(value) != 64
+                or any(c not in "0123456789abcdef" for c in value)
+                for value in ids
+            )
+        ):
+            raise ValueError("invalid in-flight delivery marker")
+        if not all(identity in acknowledged for identity in ids):
+            self._park_batch(ids, None)
+        marker.unlink()
+
     def enqueue(self, span: ReadableSpan) -> bool:
         if not span.context or not span.context.trace_flags.sampled:
             return False
@@ -207,7 +256,9 @@ class _DeliveryExporter(SpanExporter):
         identity = hashlib.sha256(f"{item['trace_id']}:{item['span_id']}".encode()).hexdigest()
         path = self.base / f"{identity}.pending"
         with self.lock:
-            if identity in self._acknowledged():
+            if identity in self._acknowledged() or any(
+                identity in record["members"] for record in self._unconfirmed()
+            ):
                 return False
             if path.exists():
                 if json.loads(path.read_text(encoding="utf-8")) != item:
@@ -254,10 +305,13 @@ class _DeliveryExporter(SpanExporter):
                 content_authorized = env_flag("XCAGI_OTLP_CONTENT_AUTHORIZED")
                 with self.lock:
                     acknowledged = self._acknowledged()
+                    marker = self.base / "inflight.json"
+                    self._recover_interrupted_batch(marker, acknowledged)
+                    parked = {key for record in self._unconfirmed() for key in record["members"]}
                     paths = sorted(self.base.glob("*.pending"), key=lambda p: p.stat().st_mtime)
                     pending = []
                     for path in paths[: self.batch]:
-                        if path.stem in acknowledged:
+                        if path.stem in acknowledged or path.stem in parked:
                             path.unlink(missing_ok=True)
                             continue
                         try:
@@ -291,25 +345,40 @@ class _DeliveryExporter(SpanExporter):
                     pending = sanitized
                 # Lock contention and disk decoding may outlive a revocation.
                 # Recheck immediately before starting the external request.
+                ids = [path.stem for path, _ in pending]
+                _write(marker, ids)
                 policy = delivery_policy()
                 if not policy["authorized"] or policy["endpoint"] != self.endpoint:
+                    marker.unlink()
                     self.last_error = "export_authorization_revoked"
                     return SpanExportResult.FAILURE
                 self.last_attempt = time.monotonic()
-                result = self.exporter.export(tuple(span for _, span in pending))
+                # A process death after dispatch has unknown remote side effects.
+                # The next lock holder parks these exact identities before another send.
+                try:
+                    result = self.exporter.export(tuple(span for _, span in pending))
+                except UnconfirmedBatch as receipt:
+                    with self.lock:
+                        self._park_batch(ids, receipt.rejected)
+                        marker.unlink()
+                    self.failures += 1
+                    return SpanExportResult.FAILURE
                 if result != SpanExportResult.SUCCESS:
+                    marker.unlink()
                     self.failures += 1
                     self.last_error = "collector_unavailable"
                     return SpanExportResult.FAILURE
-                self.last_success, self.last_error = time.time(), ""
+                completed = time.time()
                 with self.lock:
                     acknowledged = self._acknowledged()
-                    acknowledged.update({p.stem: self.last_success for p, _ in pending})
+                    acknowledged.update({p.stem: completed for p, _ in pending})
                     # Deduplication checkpoint has a bounded retention window.
                     acknowledged = dict(sorted(acknowledged.items(), key=lambda p: p[1])[-10000:])
                     _write(self.base / "acknowledged.json", acknowledged)
                     for path, _ in pending:
                         path.unlink(missing_ok=True)
+                    marker.unlink()
+                    self.last_success, self.last_error = completed, ""
                 return SpanExportResult.SUCCESS
         except Timeout:
             return SpanExportResult.FAILURE
@@ -323,6 +392,7 @@ class _DeliveryExporter(SpanExporter):
             files = list(self.base.glob("*.pending"))
             oldest = min((p.stat().st_mtime for p in files), default=time.time())
             acknowledged = self._acknowledged()
+            unconfirmed = self._unconfirmed()
             persisted_success = max(
                 (
                     float(value)
@@ -337,6 +407,9 @@ class _DeliveryExporter(SpanExporter):
             "pending": len(files),
             "oldest_pending_seconds": max(0, time.time() - oldest),
             "last_success": max(self.last_success, persisted_success),
+            "unconfirmed_batches": len(unconfirmed),
+            "collector_rejected_spans": sum(record["rejected"] or 0 for record in unconfirmed),
+            "unknown_ack_batches": sum(record["rejected"] is None for record in unconfirmed),
             "failures": self.failures,
             "dropped": self.dropped,
             "error": self.last_error,
