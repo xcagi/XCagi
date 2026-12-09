@@ -18,7 +18,7 @@ jobs:
       matrix:
         include:
           - suite: release
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: >-
               tests/release_gate/test_approved_website_downloads.py
               tests/release_gate/test_public_release_transaction.py
@@ -28,7 +28,7 @@ jobs:
               tests/release_gate/test_publish_release_handshake.py
             frontend: ''
           - suite: history
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: >-
               tests/test_application/test_super_employee_ack_fairness.py
               tests/test_application/test_super_employee_dispatch_recovery.py
@@ -38,7 +38,7 @@ jobs:
               tests/test_routes/test_mobile_super_employee_receipts.py
             frontend: ''
           - suite: admin
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: >-
               tests/test_services/test_xcmax_sync_service.py
               tests/test_services/test_xcmax_sync_dal_boundary.py
@@ -55,7 +55,7 @@ jobs:
               src/composables/adminStatusObservation.test.js
               src/components/XCmaxAdminOpsTab.admin-console.test.ts
           - suite: scm
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: >-
               tests/test_deep_mods/test_scm_procurement.py
               tests/test_deep_mods/test_scm_workspace.py
@@ -63,7 +63,7 @@ jobs:
             frontend: >-
               tests/scmSupplyPlanPage.test.js
           - suite: workbench
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: >-
               tests/test_dev/test_para_issue_dispatch.py
               tests/test_dev/test_original_pr_promotion.py
@@ -73,19 +73,16 @@ jobs:
               src/components/chat/chatFailureRecovery.test.ts
               src/api/agentRuns.test.ts
           - suite: durable
-            head: 'c24a47bd3f5e2537af136ccd1b9d716d9422b377'
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
             backend: tests/test_routes/test_platform_model_proxy.py
             frontend: >-
               src/api/macControl.test.ts
               tests/macControlPanel.test.ts
               src/components/MacControlPanel.admin-console.test.ts
-          - suite: market-head
-            head: '2a2cc82136d98e2bb284dde89308e70a7400ac10'
-            backend: tests/test_routes/test_platform_model_proxy.py
-            frontend: >-
-              src/api/macControl.test.ts
-              tests/macControlPanel.test.ts
-              src/components/MacControlPanel.admin-console.test.ts
+          - suite: solution
+            head: '6a3b0fc5fe1cededbb05c3a7a86c578f7eea3d90'
+            backend: tests/integration/test_enterprise_solution_chain.py
+            frontend: ''
     steps:
       - uses: actions/checkout@v4
         with:
@@ -110,12 +107,20 @@ jobs:
           read -ra targets <<< "$PYTHON_TESTS"
           uv run --no-sync pytest -q --tb=short --junitxml="$RUNNER_TEMP/backend.xml" "${targets[@]}"
       - name: Verify pinned market sources and run market receipt tests
-        if: ${{ !cancelled() && (matrix.suite == 'durable' || matrix.suite == 'market-head') }}
+        if: ${{ !cancelled() && matrix.suite == 'durable' }}
         run: |
           xc/.venv/bin/python xc/scripts/dev/modstore_contract.py --verify-repo .
           venv_python="$GITHUB_WORKSPACE/xc/.venv/bin/python"
           cd '成都修茈科技有限公司/MODstore_deploy'
           "$venv_python" -m pytest -q --tb=short tests/test_mac_control.py
+      - name: Verify repository size guard and original market regressions
+        if: ${{ !cancelled() && matrix.suite == 'solution' }}
+        run: |
+          xc/.venv/bin/python xc/scripts/ci/check_structure_gates.py --repo . --fail-on-warn
+          xc/.venv/bin/python xc/scripts/dev/modstore_contract.py --verify-repo .
+          venv_python="$GITHUB_WORKSPACE/xc/.venv/bin/python"
+          cd '成都修茈科技有限公司/MODstore_deploy'
+          "$venv_python" -m pytest --override-ini addopts= -q --tb=short tests/test_agent_butler_api.py tests/test_solution_advisor_catalog.py tests/test_solution_manifest.py tests/test_xiaoc_cs_ssot.py
       - uses: actions/setup-node@v4
         if: ${{ !cancelled() && matrix.frontend != '' }}
         with:
