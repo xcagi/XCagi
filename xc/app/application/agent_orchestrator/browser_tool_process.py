@@ -522,6 +522,23 @@ class _BrowserReadbackExecutor:
             if run
             else None
         )
+        from app.domain.autonomy.browser_policy import browser_action_allowed
+        from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+
+        arguments = {}
+        if request.get("original_observation") is True:
+            contract = (call.metadata.get("verification_contract") or {}) if call else {}
+            if (
+                call is None
+                or call.action != "browser_snapshot"
+                or contract.get("read_only") is not True
+                or (contract.get("surface_acceptance") or {}).get("scope") != "live_page_observation"
+                or contract.get("input_sha256") != canonical_digest(call.params)
+                or not browser_action_allowed("browser_snapshot", call.params)
+            ):
+                return _failure("surface_readback_not_authorized", unknown=False)
+            arguments = dict(call.params)
+
         spec = get_tool_action_spec(step.tool_id, "browser_snapshot")
         if (
             call is None
@@ -533,15 +550,15 @@ class _BrowserReadbackExecutor:
             or spec is None
             or not spec.read_only
             or actor_tool_denial(step.tool_id, step.action, context, step.params)
-            or actor_tool_denial(step.tool_id, "browser_snapshot", context, {})
+            or actor_tool_denial(step.tool_id, "browser_snapshot", context, arguments)
         ):
             return _failure("surface_readback_not_authorized", unknown=False)
         context = {**context, "node_outputs": {item.node_id: item.output for item in run.steps}}
-        result = call_mcp_tool(step.tool_id, "browser_snapshot", {}, runtime_context=context)
+        result = call_mcp_tool(step.tool_id, "browser_snapshot", arguments, runtime_context=context)
         return {**result, "observed_at": time.time()}
 
 
-def read_browser_snapshot(run, step, call, context, config):
+def read_browser_snapshot(run, step, call, context, config, *, original_observation=False):
     """Read only the same live browser generation; never start a replacement worker."""
     from app.application.tool_execution_deadline import (
         check_invocation_deadline,
@@ -563,6 +580,7 @@ def read_browser_snapshot(run, step, call, context, config):
             "_surface_readback": {
                 "call_id": call.call_id,
                 "contract_sha256": call.metadata["verification_contract"]["contract_sha256"],
+                "original_observation": original_observation,
                 "session_id": call.output.get("session_id"),
             },
         }

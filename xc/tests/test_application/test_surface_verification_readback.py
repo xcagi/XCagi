@@ -551,6 +551,55 @@ def test_existing_worker_read_port_accepts_only_original_contract(
     assert reads == ([("mcp__browser", "browser_snapshot", {})] if change == "none" else [])
 
 
+@pytest.mark.parametrize(
+    "mode,expected",
+    [
+        ("observation", {"target": "e9", "depth": 1, "boxes": True}),
+        ("write_precondition", {}),
+        ("modified_original", None),
+        ("forbidden_file", None),
+    ],
+)
+def test_worker_uses_persisted_scope_only_for_read_only_observations(
+    owner, mcp_config, monkeypatch, mode, expected
+):
+    from app.application.agent_orchestrator.browser_tool_process import _BrowserReadbackExecutor
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.application.tools.mcp import registry
+
+    args = {"target": "e9", "depth": 1, "boxes": True}
+    if mode == "forbidden_file":
+        args["filename"] = "unexpected.txt"
+    item = case(
+        owner,
+        "mcp__browser",
+        "browser_snapshot",
+        args,
+        spec=get_tool_action_spec("mcp__browser", "browser_snapshot"),
+    )
+    complete(item, {"success": True, "session_id": "original"})
+    if mode == "modified_original":
+        item.call.params["target"] = item.step.params["target"] = "e99"
+    repository = InMemoryAgentRunRepository()
+    repository.save(item.run)
+    monkeypatch.setattr("app.application.agent_orchestrator.run_repository.get_agent_run_repository", lambda: repository)
+    reads = []
+    def read(tool, action, params, *, runtime_context):
+        reads.append(params)
+        return {"success": True, "session_id": "original"}
+
+    monkeypatch.setattr(registry, "call_mcp_tool", read)
+    context = {**item.context, "_surface_readback": {
+        "call_id": item.call.call_id, "session_id": "original",
+        "contract_sha256": item.call.metadata["verification_contract"]["contract_sha256"],
+        "original_observation": mode != "write_precondition", "params": {"target": "untrusted"},
+    }}
+    result = _BrowserReadbackExecutor().execute(item.step, runtime_context=context)
+    assert result["success"] is (expected is not None)
+    assert reads == ([] if expected is None else [expected])
+
+
 def test_current_permission_loss_never_invokes_surface_probe(mcp_navigation, monkeypatch):
     item = mcp_navigation
     complete(item, {"success": True, "server": "browser", "session_id": "generation-1"})
