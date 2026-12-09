@@ -223,6 +223,7 @@ describe('reachable production view matrix', () => {
   ])('keeps floating assistant labels consistent: $expected', async ({ expected, ...props }) => {
     const ball = await mountSurface(FloatingAgentBall, '/', props)
     expect(ball.get('.butler-ball__label').text()).toBe(expected)
+    expect(ball.get('.butler-ball__logo').attributes('src')).toContain('ai-butler-female-avatar-v1')
     expect(ball.attributes('aria-label')).toBe(expected)
     expect(ball.attributes('title')).toBe(expected)
     ball.unmount()
