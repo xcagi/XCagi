@@ -99,6 +99,7 @@ def read_local_employee_manifest(employee_id: str) -> dict[str, Any] | None:
     if not pid:
         return None
     try:
+        from app.infrastructure.mods.employee_pack_runtime import employee_pack_manifest_matches
         from app.infrastructure.mods.mod_manager import get_mod_manager
 
         mgr = get_mod_manager()
@@ -132,6 +133,8 @@ def read_local_employee_manifest(employee_id: str) -> dict[str, Any] | None:
                 with open(mf_path, encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
+                    if not employee_pack_manifest_matches(data, pid, allow_untyped=True):
+                        return None
                     return {
                         "employee_id": pid,
                         "manifest": data,
