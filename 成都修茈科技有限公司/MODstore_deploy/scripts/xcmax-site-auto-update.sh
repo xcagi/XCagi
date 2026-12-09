@@ -531,6 +531,42 @@ publish_backend_source_to_live() {
   log "后端源码已同步"
 }
 
+# This checkout and the live Python service can belong to different releases.
+# Build the same read-only projection used in the API image from committed inputs.
+publish_advisor_source_to_live() (
+  local live="$MODSTORE_ROOT" git_deploy="$XCMAX_ROOT/$MODSTORE_PREFIX"
+  local snapshots="$live/.advisor-sources" sha="$NEW_XCMAX_SHA" stage previous generation
+  if [[ "$(readlink -f "$git_deploy")" == "$(readlink -f "$live")" ]]; then
+    return 0
+  fi
+  mkdir -p "$snapshots" || return 1
+  stage="$(mktemp -d "$snapshots/.build.XXXXXXXX")" || return 1
+  trap 'rm -rf -- "$stage"' EXIT
+  if [[ ! -d "$snapshots/$sha" ]]; then
+    # An isolated index limits lazy fetches in partial clones to the selected blobs.
+    mkdir -p "$stage/xc/mods" || return 1
+    export GIT_INDEX_FILE="$stage/source.index"
+    git -C "$XCMAX_ROOT" read-tree "$sha" || return 1
+    git -C "$XCMAX_ROOT" ls-files --cached -z -- ':(glob)xc/mods/**/manifest.json' \
+      xc/config/industry_baseline.json xc/config/industry_presets.json | \
+      git -C "$XCMAX_ROOT" checkout-index --ignore-skip-worktree-bits -z --stdin --prefix="$stage/" || return 1
+    (cd "$git_deploy" && "$live/.venv/bin/python" -m scripts.package_advisor_source \
+      "$stage/xc" "$stage/public") || return 1
+    [[ -d "$stage/public/mods" && -f "$stage/public/config/industry_baseline.json" &&
+       -f "$stage/public/config/industry_presets.json" ]] || return 1
+    mv -T "$stage/public" "$snapshots/$sha" || return 1
+  fi
+  previous="$(readlink "$live/advisor_source.current" || true)"
+  [[ "$previous" != ".advisor-sources/$sha" ]] || return 0
+  ln -s ".advisor-sources/$sha" "$stage/next" || return 1
+  mv -Tf "$stage/next" "$live/advisor_source.current" || return 1
+  # Keep the previous snapshot for requests already in progress.
+  for generation in "$snapshots"/*; do
+    [[ -d "$generation" && "${generation##*/}" =~ ^[0-9a-f]{40}$ ]] || continue
+    [[ "$generation" == "$snapshots/$sha" || ".advisor-sources/${generation##*/}" == "$previous" ]] || rm -rf -- "$generation"
+  done
+)
+
 pip_sync() {
   local venv="${MODSTORE_ROOT}/.venv"
   local py="${venv}/bin/python"
@@ -687,7 +723,7 @@ if [[ -z "$OLD_XCMAX_SHA" || "$OLD_XCMAX_SHA" != "$NEW_XCMAX_SHA" ]]; then
   if [[ -z "$OLD_XCMAX_SHA" ]] || ! GIT_NO_LAZY_FETCH=1 git -C "$XCMAX_ROOT" cat-file -e "${OLD_XCMAX_SHA}^{commit}" 2>/dev/null; then
     all_paths_changed=true
   else
-    changed_paths="$(git -C "$XCMAX_ROOT" -c core.quotePath=false diff --name-only "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA")"
+    changed_paths="$(git -C "$XCMAX_ROOT" -c core.quotePath=false diff --no-renames --name-only "$OLD_XCMAX_SHA" "$NEW_XCMAX_SHA")"
   fi
 fi
 
@@ -731,6 +767,11 @@ if paths_changed "^${MODSTORE_PREFIX}/(modstore_server/|pyproject\.toml$|require
   backend_changed=true
   publish_backend_source_to_live || { log "ERROR: 后端源码同步失败，保留旧 SHA 并等待重试"; exit 1; }
   pip_sync || { log "ERROR: 后端依赖同步失败，保留旧 SHA 并等待重试"; exit 1; }
+fi
+
+if [[ "$backend_changed" == true ]] || paths_changed \
+  "^(xc/mods/.+/manifest\.json$|xc/config/industry_(baseline|presets)\.json$|${MODSTORE_PREFIX}/scripts/package_advisor_source\.py$)"; then
+  publish_advisor_source_to_live || { log "ERROR: 方案能力目录发布失败，保留旧 SHA 并等待重试"; exit 1; }
 fi
 
 if paths_changed "^${MODSTORE_PREFIX}/java_payment_service/"; then
