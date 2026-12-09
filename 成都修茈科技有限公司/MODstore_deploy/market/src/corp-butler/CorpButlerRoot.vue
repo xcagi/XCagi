@@ -137,7 +137,7 @@
         </div>
       </aside>
     </section>
-    <dialog v-if="publicRole === 'x' && configurationMessage" ref="configurationDialog" class="career-configuration-dialog"
+    <dialog v-if="activeRole === 'x' && publicRole === 'x' && configurationMessage" ref="configurationDialog" class="career-configuration-dialog"
       aria-labelledby="career-configuration-title" @close="configurationMessage = null">
       <header class="career-configuration-header">
         <h2 id="career-configuration-title">企业系统配置方案</h2>
@@ -234,8 +234,8 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
+  closeSystemConfiguration()
   if (nextPublicRole !== publicRole.value) {
-    closeSystemConfiguration()
     publicHistories[publicRole.value] = agentStore.messages.slice()
     stopPublicBinding?.()
     agentStore.messages = []
@@ -302,7 +302,7 @@ async function openSystemConfiguration(message: AgentMessage) {
   const dialog = configurationDialog.value
   if (!dialog || dialog.open) return
   if (typeof dialog.showModal === 'function') {
-    try { dialog.showModal(); return } catch { /* fall back for embedded browsers */ }
+    try { dialog.showModal(); if (dialog.open) return } catch { /* fall back for embedded browsers */ }
   }
   dialog.setAttribute('open', '')
   dialog.querySelector<HTMLElement>('button')?.focus()
@@ -485,7 +485,7 @@ async function sendAdvisorQuestion(message: string, replacedFailureId: string) {
   scrollAdvisorLog()
   await request
   const reply = agentStore.messages.at(-1)
-  if (publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
+  if (activeRole.value === 'x' && publicRole.value === 'x' && reply && reply.id === pendingId && configurationFor(reply)) {
     await openSystemConfiguration(reply)
   }
 }
