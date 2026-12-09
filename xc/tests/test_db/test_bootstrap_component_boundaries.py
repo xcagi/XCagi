@@ -423,3 +423,58 @@ def test_benchmark_identity_and_session_share_one_sqlite_transaction(tmp_path, m
             assert receipt.user_id == actor.id
     finally:
         engine.dispose()
+
+
+def test_postgresql_auth_bootstrap_seeds_rbac_idempotently_and_preserves_custom_roles(
+    monkeypatch, tmp_path
+):
+    """Issue #2014: PostgreSQL startup bootstrap must seed RBAC defaults idempotently."""
+    from sqlalchemy.orm import Session
+
+    from app.db.models.permission import DEFAULT_PERMISSIONS, DEFAULT_ROLES, Permission, Role
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'pg-rbac-bootstrap.sqlite3'}")
+    try:
+        # Simulate a PostgreSQL dialect on a real SQLAlchemy Engine so create_all + ORM seeding run.
+        monkeypatch.setattr(engine.dialect, "name", "postgresql")
+        monkeypatch.setattr(init_db, "_resolve_auth_bootstrap_engine", lambda *a, **kw: engine)
+        # Pre-create users/sessions so PostgresAuthBootstrap does not run PG-specific BIGSERIAL DDL on SQLite.
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "CREATE TABLE users (id INTEGER PRIMARY KEY, username VARCHAR UNIQUE, password VARCHAR)"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE TABLE sessions (id INTEGER PRIMARY KEY, session_id VARCHAR UNIQUE, user_id INTEGER)"
+                )
+            )
+            conn.execute(
+                text("INSERT INTO users (id, username, password) VALUES (1, 'admin', 'hashed')")
+            )
+
+        # 1. Fresh DB without RBAC tables -> creates tables and seeds defaults.
+        init_db.ensure_postgresql_auth_bootstrap(engine)
+        with Session(engine) as session:
+            perm_codes = {p.code for p in session.query(Permission).all()}
+            role_names = {r.name for r in session.query(Role).all()}
+            assert {p["code"] for p in DEFAULT_PERMISSIONS}.issubset(perm_codes)
+            assert {r["name"] for r in DEFAULT_ROLES}.issubset(role_names)
+
+            # Add a custom non-system role and remove a permission from a custom role.
+            custom = Role(name="custom_auditor", description="Custom", is_system=False)
+            session.add(custom)
+            session.commit()
+
+        # 2. Repeated execution is idempotent and preserves custom non-system roles.
+        init_db.ensure_postgresql_auth_bootstrap(engine)
+        with Session(engine) as session:
+            custom_role = session.query(Role).filter_by(name="custom_auditor").one()
+            assert custom_role.is_system is False
+            assert len(custom_role.permissions) == 0
+            assert session.query(Permission).count() == len(DEFAULT_PERMISSIONS)
+            assert session.query(Role).count() == len(DEFAULT_ROLES) + 1
+    finally:
+        engine.dispose()
+
