@@ -422,3 +422,23 @@ def test_attendance_is_not_a_new_industry_identity():
     assert not is_new_industry_choice_allowed("attendance-industry", current)
     assert is_new_industry_choice_allowed("考勤", legacy)
     assert is_new_industry_choice_allowed("制造业", current)
+
+
+def test_pms_is_optional_system_not_an_industry_or_seed():
+    from app.mod_sdk.industry_baseline import (
+        is_new_industry_choice_allowed,
+        load_industry_baseline_document,
+    )
+    from app.mod_sdk.industry_seed import open_industry_seed_mod_ids, resolve_industry_or_mod_id
+
+    mod_id = "xcagi-pms"
+    baseline = load_industry_baseline_document()
+    assert mod_id in baseline["system_mod_ids"]
+    assert mod_id not in baseline["bundled_system_seed_ids"]
+    assert not is_new_industry_choice_allowed(mod_id, None)
+    assert not is_new_industry_choice_allowed(mod_id, SimpleNamespace(industry_id="电商"))
+    assert not is_new_industry_choice_allowed(mod_id, SimpleNamespace(industry_id=mod_id))
+    assert mod_id not in open_industry_seed_mod_ids()
+    assert resolve_industry_or_mod_id(mod_id) == (None, None)
+    for industry in baseline["onboarding_open_industry_ids"]:
+        assert mod_id not in build_industry_baseline_plan(industry)["required_mod_ids"]

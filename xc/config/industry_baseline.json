@@ -19,7 +19,8 @@
     "xcagi-crm",
     "xcagi-wms",
     "xcagi-fms",
-    "xcagi-oa"
+    "xcagi-oa",
+    "xcagi-pms"
   ],
   "bundled_system_seed_ids": ["attendance-industry"],
   "legacy_only_industry_ids": [
