@@ -1,7 +1,7 @@
 {
   "id": "human-resources-services-industry",
   "name": "人力资源服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "招聘委托、应聘跟进、甄选结果交接。",
   "primary": false,
@@ -94,6 +94,8 @@
       },
       {
         "id": "applications",
+        "unique_fields": ["requisition", "candidate_ref"],
+        "allow_cancel_booking": true,
         "label": "应聘跟进",
         "states": [
           "已收件",
@@ -128,6 +130,8 @@
       },
       {
         "id": "outcomes",
+        "unique_fields": ["application", "decision_ref"],
+        "allow_cancel_booking": true,
         "label": "甄选结果交接",
         "states": [
           "待核验",

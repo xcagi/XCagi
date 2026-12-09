@@ -158,3 +158,67 @@ def test_exclusive_resource_period_under_concurrent_writes(open_workspace, indus
     child_doc["data"][key] = "REBOOK"
     assert client.post(child_endpoint, json=child_doc).status_code == 201
     assert client.patch(f"{endpoint}/REBOOK/cancel", json={"revision": 1}).status_code == 409
+
+
+def test_hr_application_and_outcome_correction(open_workspace):
+    client, base, user = open_workspace("人力资源")
+    req, application, outcome = client.get(base).json()["sections"]
+    req_url, app_url, outcome_url = (f"{base}/{s['id']}" for s in (req, application, outcome))
+
+    def advance(url, code, revision):
+        return client.patch(f"{url}/{code}/advance", json={"revision": revision}).status_code
+
+    def cancel(url, code, revision):
+        return client.patch(f"{url}/{code}/cancel", json={"revision": revision}).status_code
+
+    assert client.post(req_url, json=payload(req)).status_code == 201
+    assert client.post(req_url, json={**payload(req), "code": "OTHER"}).status_code == 201
+    doc = payload(application)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(
+            lambda code: client.post(app_url, json={**doc, "code": code}), ["A", "B"]
+        ))
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    winner = next(r.json()["code"] for r in responses if r.status_code == 201)
+    assert client.post(app_url, json={**doc, "code": winner}).status_code == 201
+    other = {**doc, "code": "OTHER-APP", "data": {**doc["data"], "requisition": "OTHER"}}
+    assert client.post(app_url, json=other).status_code == 201
+
+    evidence = payload(outcome)
+    evidence["data"]["application"] = winner
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(
+            lambda code: client.post(outcome_url, json={**evidence, "code": code}), ["X", "Y"]
+        ))
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    receipt = next(r.json()["code"] for r in responses if r.status_code == 201)
+    assert cancel(app_url, winner, 1) == 409
+    assert cancel(outcome_url, receipt, 2) == 409
+    assert cancel(outcome_url, receipt, 1) == 200
+    assert cancel(outcome_url, receipt, 1) == 200
+    assert advance(outcome_url, receipt, 2) == 409
+    assert cancel(app_url, winner, 1) == 200
+    assert client.post(outcome_url, json={**evidence, "code": "ORPHAN"}).status_code == 409
+
+    assert client.post(app_url, json={**doc, "code": "REBUILD"}).status_code == 201
+    assert advance(app_url, "REBUILD", 1) == 200
+    assert cancel(app_url, "REBUILD", 2) == 409
+    assert advance(app_url, "REBUILD", 2) == 409
+    evidence["data"]["application"] = "REBUILD"
+    assert client.post(outcome_url, json={**evidence, "code": "FINAL"}).status_code == 201
+    assert advance(outcome_url, "FINAL", 1) == 200
+    assert cancel(outcome_url, "FINAL", 2) == 409
+    assert advance(app_url, "REBUILD", 2) == 200
+    assert advance(req_url, req["id"], 1) == 200
+    assert advance(req_url, req["id"], 2) == 200
+
+    reopened, _, _ = open_workspace("人力资源")
+    rows = reopened.get(app_url).json()["records"]
+    assert {r["code"]: r["stage"] for r in rows} == {winner: -1, "OTHER-APP": 0, "REBUILD": 2}
+    assert {r["code"]: r["stage"] for r in reopened.get(outcome_url).json()["records"]} == {
+        receipt: -1, "FINAL": 1,
+    }
+    user.tenant_id = 2
+    assert reopened.get(app_url).json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403
