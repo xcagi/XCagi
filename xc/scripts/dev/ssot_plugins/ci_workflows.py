@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,16 @@ def check_drift() -> int:
         ):
             print(f"ci-workflows: missing trigger or jobs in {path.name}", file=sys.stderr)
             return 1
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "publish_ci_workflows_to_root.py"),
+            "--check",
+        ],
+        check=False,
+    )
+    if result.returncode:
+        return result.returncode
     print("ci-workflows: OK")
     return 0
 
