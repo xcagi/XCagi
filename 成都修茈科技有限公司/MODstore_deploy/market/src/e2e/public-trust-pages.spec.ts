@@ -86,3 +86,27 @@ test('keeps the evidence and historical timeline usable during an outage', async
   await expect(page.locator('#version')).toContainText('暂不可用')
   await expect(page.locator('#download-list a[download]')).toHaveCount(0)
 })
+
+for (const width of [390, 1440]) {
+  test('homepage returns to the exact top on one click at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 })
+    await serve(page)
+    await page.goto(origin + '/')
+    const button = page.locator('#back-to-top')
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await page.evaluate(() => {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+      })
+      await expect(button).toHaveClass(/visible/)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(420)
+      // Inspect the result in the same event turn: no animation or second click.
+      const offset = await button.evaluate((node: HTMLButtonElement) => {
+        node.click()
+        return window.scrollY
+      })
+      expect(offset).toBe(0)
+      await expect(button).not.toHaveClass(/visible/)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+    }
+  })
+}
