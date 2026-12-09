@@ -764,10 +764,34 @@ def _build_corp_messages(
     system_content = xiaoc_system_prompt(
         mode="corp_advisor" if body.page_id == "solutions" else "corp"
     )
+    user_q = last_user_text(body.messages)
+    recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
+    from modstore_server.solution_advisor_catalog import asks_software_terms, wants_catalog_price
+
+    # The solutions planner still needs its complete commercial catalog. For
+    # reception, supply pricing facts only when relevant to this visitor turn.
+    if (
+        body.page_id == "solutions"
+        or asks_software_terms(recent)
+        or wants_catalog_price(user_q)
+        or re.search(
+            r"预算|购买|下单|付款|支付|买断|定制|套餐|会员|额度|权益|许可|授权|续费|计费|"
+            r"试用|体验|演示|售后|保障|退款|开通|怎么买|how much|checkout",
+            user_q, re.I,
+        )
+    ):
+        system_content += (
+            "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款："
+            + public_software_price_summary()
+            + "\n这些是答疑依据，只按客户本轮实际问题使用，不要自动复述整张收费总表。"
+        )
+    else:
+        system_content += (
+            "\n\n本轮访客未询问商业条款；请聚焦其实际业务，不主动报价、列收费总表或复述许可条款。"
+            "仅在相关限制影响当前回答时简短说明，不编造价格或交付承诺。"
+        )
     system_content += (
-        "\n\n以下是官网价格页和当前授权目录确认的软件买断、业务定制、AI 用量与体验条款："
-        + public_software_price_summary()
-        + "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
+        "\n旧 FAQ、页面上下文和对话历史不构成报价或权益依据；"
         "不得使用历史版本定价。"
         "先回答用户实际提出的每个问题，再询问必要信息；不把填写需求表作为答疑前提。"
         "用户问现售标准软件的购买或付款入口时，直接给出上述对应链接，不以企业方案、需求表或人工回访为前提。"
@@ -790,7 +814,6 @@ def _build_corp_messages(
     vb = format_visitor_block(identity)
     if vb:
         system_content += f"\n\n{vb}"
-    user_q = last_user_text(body.messages)
     kb = knowledge_block_for_query(user_q, mode="corp") if user_q else ""
     if kb:
         system_content += f"\n\n{kb}"
@@ -799,7 +822,6 @@ def _build_corp_messages(
     if body.page_id == "solutions":
         from modstore_server.solution_advisor_catalog import CatalogLookupUnavailable, advisor_catalog_items
 
-        recent = [last_user_text([message]) for message in body.messages if message.role == "user"][-2:]
         try:
             listings = advisor_catalog_items(db, recent)
         except CatalogLookupUnavailable:
