@@ -18,6 +18,12 @@ from app.infrastructure.browser.runtime import _origin
     "configured,canonical",
     [
         ("https://BÜCHER.example:443/", "https://xn--bcher-kva.example"),
+        ("https://faß.example", "https://xn--fa-hia.example"),
+        ("https://straße.example", "https://xn--strae-oqa.example"),
+        ("https://ς.example", "https://xn--3xa.example"),
+        ("https://σ.example", "https://xn--4xa.example"),
+        ("https://例え.テスト", "https://xn--r8jz45g.xn--zckzah"),
+        ("https://xn--fa-hia.example", "https://xn--fa-hia.example"),
         ("http://EXAMPLE.test:80", "http://example.test"),
         ("https://example.test:8443", "https://example.test:8443"),
         ("https://[2001:0DB8:0:0:0:0:0:1]:443", "https://[2001:db8::1]"),
@@ -39,6 +45,8 @@ def test_both_browser_policies_use_the_same_exact_origin(monkeypatch, configured
         "https://user:secret@example.test",
         "https://example.test\\@another.example",
         "https://*.example.test",
+        "https://xn--.example",
+        "https://a\u200db.example",
         "https://%65xample.test",
         "https://example.test\x7f",
         "https://example.test/path",
@@ -53,6 +61,26 @@ def test_invalid_configured_origins_are_rejected_by_both_entry_points(monkeypatc
         allowed_origins("tenant-a")
     with pytest.raises(ValueError):
         PlaywrightComputer((configured,))
+
+
+@pytest.mark.parametrize(
+    "configured,wrong,expected",
+    [
+        ("faß", "fass", "xn--fa-hia"),
+        ("straße", "strasse", "xn--strae-oqa"),
+        ("ς", "σ", "xn--3xa"),
+    ],
+)
+def test_idna_grant_does_not_authorize_legacy_alias(monkeypatch, configured, wrong, expected):
+    configured = f"https://{configured}.example"
+    wrong = f"https://{wrong}.example"
+    expected = f"https://{expected}.example"
+    monkeypatch.setenv("XCAGI_BROWSER_ALLOWED_ORIGINS", json.dumps({"tenant-a": [configured]}))
+    computer = PlaywrightComputer((configured,))
+    assert computer.allowed_origins == allowed_origins("tenant-a") == frozenset({expected})
+    assert computer._allowed(expected + "/page")
+    assert not computer._allowed(wrong + "/page")
+    assert _origin(wrong + "/page") not in allowed_origins("tenant-a")
 
 
 def test_shared_locator_keeps_css_engine_and_each_entry_point_constraints():
