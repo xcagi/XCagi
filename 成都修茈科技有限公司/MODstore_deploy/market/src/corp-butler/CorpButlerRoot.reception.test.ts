@@ -136,6 +136,35 @@ describe('public reception', () => {
     }
   })
 
+  it('shows the body in the same bubble while it is still arriving, then enables final answer actions', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    const { store, wrapper } = visit()
+    try {
+      store.addMessage({ id: 'corp-msg-live', role: 'assistant', timestamp: 1, isLoading: true,
+        progressText: '正在生成答复', content: '' })
+      await nextTick()
+      const bubble = () => wrapper.findAll('.career-advisor-bubble').at(-1)!
+      expect(bubble().get('[role="status"]').text()).toContain('正在生成答复')
+      store.messages.at(-1)!.content = '先看<img src="x">'
+      await nextTick()
+      expect(bubble().get('.career-advisor-streaming').text()).toBe('先看<img src="x">')
+      expect(bubble().find('img').exists()).toBe(false)
+      expect(bubble().find('button').exists()).toBe(false)
+      store.updateLastMessage({ content: '先看**订单**。', isLoading: false })
+      await nextTick()
+      expect(bubble().get('.career-advisor-markdown strong').text()).toBe('订单')
+      expect(bubble().get('button').text()).toBe('整理业务需求')
+    } finally {
+      wrapper.unmount()
+      history.replaceState({}, '', originalPath)
+      target.remove()
+    }
+  })
+
   it('renders advisor Markdown and keeps untrusted HTML inert', async () => {
     const originalPath = location.pathname + location.search + location.hash
     const target = document.createElement('div')

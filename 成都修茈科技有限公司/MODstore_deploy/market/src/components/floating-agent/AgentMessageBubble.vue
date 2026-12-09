@@ -5,7 +5,9 @@
     </div>
 
     <div v-else-if="msg.role === 'assistant'" class="bubble bubble--assistant" :class="{ 'bubble--error': msg.isError }" :role="msg.isError ? 'alert' : undefined">
-      <template v-if="msg.isLoading">
+      <div v-if="msg.isLoading && msg.progressText && msg.content" class="bubble-streaming" aria-live="off">{{ msg.content }}</div>
+      <span v-else-if="msg.isLoading && msg.progressText" role="status">{{ msg.progressText }}</span>
+      <template v-else-if="msg.isLoading">
         <span class="bubble-dots" role="status" aria-label="正在思考"><span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" /></span>
       </template>
       <template v-else>
@@ -193,6 +195,8 @@ function formatTime(ts: number): string {
     transform: translateY(-4px);
   }
 }
+
+.bubble-streaming { white-space: pre-wrap; }
 
 .bubble-text :deep(strong) {
   font-weight: 700;

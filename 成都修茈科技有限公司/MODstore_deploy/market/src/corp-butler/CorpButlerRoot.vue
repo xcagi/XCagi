@@ -62,7 +62,8 @@
             <span v-if="msg.role === 'assistant'" class="career-advisor-message-avatar" aria-hidden="true"><img v-if="!advisorAvatarFailed" :src="advisorAvatarUrl" alt="" @error="advisorAvatarFailed = true" /><template v-else>{{ publicRole.toUpperCase() }}</template></span>
             <div class="career-advisor-bubble">
               <strong>{{ msg.role === 'user' ? '你' : publicRole === 'x' ? '小X' : '小C' }} <time>{{ advisorTime(msg.timestamp) }}</time></strong>
-              <p v-if="msg.isLoading" class="career-advisor-typing" role="status" aria-live="polite">{{ msg.content && msg.content !== '…' ? msg.content : '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
+              <p v-if="msg.isLoading && msg.progressText && msg.content" class="career-advisor-streaming" aria-live="off">{{ msg.content }}</p>
+              <p v-else-if="msg.isLoading" class="career-advisor-typing" role="status">{{ msg.progressText || '正在连接咨询服务…' }}<span aria-hidden="true"> •••</span></p>
               <div v-else-if="msg.role === 'assistant'" class="career-advisor-markdown" v-html="renderAdvisorMarkdown(msg.content, msg.manifestRequirements)" />
               <p v-else>{{ msg.content }}</p>
               <p v-if="msg.publicHistoryUnverified" class="career-advisor-note">旧版咨询记录，回复可能不完整。可重新咨询以获取完整答复。</p>
@@ -423,7 +424,7 @@ function onAdvisorKeydown(event: KeyboardEvent) {
 watch(
   () => {
     const last = advisorMessages.value[advisorMessages.value.length - 1]
-    return [advisorMessages.value.length, last?.content, last?.isLoading]
+    return [advisorMessages.value.length, last?.content, last?.progressText, last?.isLoading]
   },
   async () => {
     if (!isAdvisorPage) return

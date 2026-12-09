@@ -7,6 +7,7 @@ import re
 from decimal import Decimal
 from functools import lru_cache
 
+from modstore_server.agent_butler_models import _looks_like_public_draft
 from modstore_server.catalog_store import load_store
 from modstore_server.enterprise_entitlements import ENTERPRISE_ASSIGNABLE_MODS
 from modstore_server.host_foundation_pack import HOST_FOUNDATION_EMPLOYEE_PACK_ID
@@ -204,7 +205,7 @@ def _plan_ids(value, upper: int, *, required: bool = False) -> list[int]:
 def _plan_text(value, limit: int) -> str:
     if (not isinstance(value, str) or not value.strip() or len(value) > limit
             or re.search(r"[\r\n\x00-\x1f]|MXE1-|https?://", value, re.I)
-            or _PLAN_STEPS in value or _PLAN_HEADER in value):
+            or _PLAN_STEPS in value or _PLAN_HEADER in value or _looks_like_public_draft(value)):
         raise ValueError("规划字段不完整或超出边界")
     text = value.strip()
     if _TECHNICAL_HANDOFF.search(text):
@@ -646,24 +647,78 @@ def _customer_text(value: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()<>#!|])", r"\\\1", " ".join(value.split()))
 
 
+def _workflow_intro(business_steps, summary_steps: tuple[int, ...]) -> list[str]:
+    lines = ["## 小X给您的方案建议", ""]
+    if business_steps:
+        focus = summary_steps[0] if summary_steps else 1
+        check = summary_steps[1] if len(summary_steps) > 1 else focus
+        if focus > len(business_steps):
+            return []
+        action = business_steps[focus - 1][0]
+        lines.append(f"**建议做什么**　{_customer_text(action)}")
+        if check > len(business_steps):
+            return lines
+        acceptance = dict(business_steps[check - 1][1]).get("验收标准")
+        if acceptance:
+            lines.append(f"\n**您可以这样验收**　{_customer_text(acceptance)}")
+        if len(summary_steps) == 3 and focus < summary_steps[2] <= len(business_steps):
+            later = business_steps[summary_steps[2] - 1][0]
+            lines.append(f"\n**后续安排**　{_customer_text(later)}")
+
+    return lines
+
+
+def reviewed_workflow_intro(requirements: str, summary_steps: tuple[int, ...]) -> str:
+    """The customer-facing summary needs the reviewed steps, but no catalog prices."""
+    if not requirements.startswith(_PLAN_HEADER + "\n"):
+        raise ValueError("企业方案结构不完整")
+    steps = [_customer_step(action) for action in _design_actions(requirements)]
+    return "\n".join(_workflow_intro(steps, summary_steps))
+
+
+_STREAM_PLAN_HEADER = re.compile(
+    r'^\s*\{\s*"summary_steps"\s*:\s*(\[[0-9,\s]*\])\s*,'
+    r'\s*"context_sources"\s*:\s*(\[[0-9,\s]*\])\s*,\s*"steps"\s*:\s*\['
+)
+
+
+def streaming_workflow_intro(questions: list[str], partial: str) -> str:
+    """Project only complete steps that already pass the normal plan and coverage checks."""
+    header = _STREAM_PLAN_HEADER.match(partial)
+    if header is None:
+        return ""
+    decoder = json.JSONDecoder()
+    remaining = partial[header.end():].lstrip()
+    steps = []
+    try:
+        summary = json.loads(header[1])
+        if not 1 <= len(summary) <= 3 or any(type(i) is not int or not 1 <= i <= 32 for i in summary):
+            return ""
+        while len(steps) <= 32 and remaining.startswith("{"):
+            try:
+                step, end = decoder.raw_decode(remaining)
+            except json.JSONDecodeError:
+                break
+            steps.append(step)
+            remaining = remaining[end:].lstrip()
+            if not remaining.startswith(","):
+                break
+            remaining = remaining[1:].lstrip()
+        requirements, _ = parse_semantic_plan(questions, json.dumps({
+            "steps": steps, "context_sources": json.loads(header[2]),
+        }, ensure_ascii=False))
+        return reviewed_workflow_intro(requirements, tuple(summary))
+    except (ValueError, TypeError):
+        return ""
+
+
 def workflow_reply(
     manifest: dict, *, db=None, requirements: str = "", summary_steps: tuple[int, ...] = (), commercial_terms: str = "",
     candidates=None,
 ) -> str:
     steps = manifest["steps"]
     business_steps = [_customer_step(step["action"]) for step in steps]
-    lines = ["## 小X给您的方案建议", ""]
-    if business_steps:
-        focus = summary_steps[0] if summary_steps else 1
-        check = summary_steps[1] if len(summary_steps) > 1 else focus
-        action = business_steps[focus - 1][0]
-        lines.append(f"**建议做什么**　{_customer_text(action)}")
-        acceptance = dict(business_steps[check - 1][1]).get("验收标准")
-        if acceptance:
-            lines.append(f"\n**您可以这样验收**　{_customer_text(acceptance)}")
-        if len(summary_steps) == 3 and summary_steps[2] > focus:
-            later = business_steps[summary_steps[2] - 1][0]
-            lines.append(f"\n**后续安排**　{_customer_text(later)}")
+    lines = _workflow_intro(business_steps, summary_steps)
 
     products = []
     configuration = []

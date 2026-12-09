@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from modstore_server.llm_gateway_contract import (
@@ -139,6 +140,8 @@ async def stream_openai_compatible(
     max_tokens: Optional[int] = None,
     tools: Optional[List[Dict[str, Any]]] = None,
     tool_choice: Any = None,
+    on_reasoning: Callable[[str], None] | None = None,
+    response_format: Optional[Dict[str, str]] = None,
 ) -> AsyncIterator[Dict[str, Any]]:
     """Stream OpenAI-compatible chat completions as normalized events.
 
@@ -161,6 +164,7 @@ async def stream_openai_compatible(
         model,
         messages,
         max_tokens=max_tokens,
+        response_format=response_format,
         stream=True,
         tools=tools,
         tool_choice=tool_choice,
@@ -228,7 +232,13 @@ async def stream_openai_compatible(
                 }
             choice0 = (data.get("choices") or [{}])[0] or {}
             delta = choice0.get("delta") or {}
+            if on_reasoning:
+                trace = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
+                if isinstance(trace, str) and trace:
+                    on_reasoning(trace)
             content = delta.get("content")
+            if on_reasoning is not None and content is not None and not isinstance(content, str):
+                raise ValueError("咨询模型返回了无法识别的正文格式")
             if content:
                 yield {"type": "delta", "delta": str(content)}
             for tc in delta.get("tool_calls") or []:
@@ -292,6 +302,14 @@ async def chat_anthropic(
     )
 
 
+def _anthropic_body(model: str, messages: List[Dict[str, str]], max_tokens: int) -> Dict[str, Any]:
+    system, msgs = _facade()._oai_to_anthropic(messages)
+    body: Dict[str, Any] = {"model": model, "max_tokens": max_tokens, "messages": msgs}
+    if system:
+        body["system"] = system
+    return body
+
+
 async def chat_anthropic_compatible(
     base_url: str,
     api_key: str,
@@ -300,11 +318,8 @@ async def chat_anthropic_compatible(
     *,
     max_tokens: int = 1024,
 ) -> Dict[str, Any]:
-    system, msgs = _facade()._oai_to_anthropic(messages)
     url = f"{base_url.rstrip('/')}/v1/messages"
-    body: Dict[str, Any] = {"model": model, "max_tokens": max_tokens, "messages": msgs}
-    if system:
-        body["system"] = system
+    body = _anthropic_body(model, messages, max_tokens)
     async with llm_http_response(
         url,
         api_key,
@@ -356,9 +371,7 @@ def _oai_to_gemini(messages: List[Dict[str, str]]) -> List[Dict[str, Any]]:
     return contents
 
 
-async def chat_google(
-    api_key: str, model: str, messages: List[Dict[str, str]], *, max_tokens: Optional[int] = None
-) -> Dict[str, Any]:
+def _gemini_body(messages: List[Dict[str, str]], max_tokens: Optional[int]) -> Dict[str, Any]:
     contents = _facade()._oai_to_gemini(messages)
     payload: Dict[str, Any] = {"contents": contents}
     instructions = [{"text": m["content"]} for m in messages if m.get("role") == "system" and m.get("content")]
@@ -366,6 +379,13 @@ async def chat_google(
         payload["systemInstruction"] = {"parts": instructions}
     if max_tokens is not None:
         payload["generationConfig"] = {"maxOutputTokens": max_tokens}
+    return payload
+
+
+async def chat_google(
+    api_key: str, model: str, messages: List[Dict[str, str]], *, max_tokens: Optional[int] = None
+) -> Dict[str, Any]:
+    payload = _gemini_body(messages, max_tokens)
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     async with _facade().httpx.AsyncClient(
         timeout=_facade()._LLM_TIMEOUT, limits=_facade()._LLM_LIMITS
@@ -413,3 +433,58 @@ async def chat_google(
         "usage": usage,
         "raw": data,
     }
+
+
+async def stream_native_consultation(
+    provider: str, base_url: str, api_key: str, model: str, messages: List[Dict[str, str]],
+    max_tokens: int | None, on_reasoning: Callable[[str], None],
+) -> AsyncIterator[Dict[str, Any]]:
+    """Stream the public text-only route when no OpenAI-style stream adapter applies."""
+    if provider == "google":
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
+        body = _gemini_body(messages, max_tokens)
+        headers = {"x-goog-api-key": api_key}
+    else:
+        url = f"{base_url.rstrip('/')}/v1/messages"
+        body = {**_anthropic_body(model, messages, max_tokens or 1024), "stream": True}
+        headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
+
+    async with llm_http_response(
+        url, api_key, headers, body, timeout=_facade()._STREAM_TIMEOUT,
+        limits=_facade()._STREAM_LIMITS, stream=True,
+    ) as response:
+        if response.status_code >= 300:
+            yield {"type": "error", "status": response.status_code, "error": "模型供应商请求失败"}
+            return
+        budget = StreamReceiptBudget()
+        async for line in response.aiter_lines():
+            if not line.startswith("data:"):
+                continue
+            raw = line[5:].strip()
+            if raw == "[DONE]":
+                break
+            data = redact_key(json.loads(raw), api_key)
+            budget.consume(data)
+            if data.get("type") == "error" or data.get("error"):
+                yield {"type": "error", "error": "模型供应商未完成答复"}
+                return
+            if provider == "google":
+                candidate = (data.get("candidates") or [{}])[0]
+                for part in candidate.get("content", {}).get("parts", []):
+                    text = part.get("text")
+                    if isinstance(text, str) and text:
+                        if part.get("thought") is True:
+                            on_reasoning(text)
+                        else:
+                            yield {"type": "delta", "delta": text}
+                finish = candidate.get("finishReason")
+            else:
+                delta = data.get("delta") or data.get("content_block") or {}
+                kind = delta.get("type")
+                if kind in {"thinking", "thinking_delta"} and isinstance(delta.get("thinking"), str):
+                    on_reasoning(delta["thinking"])
+                if kind in {"text", "text_delta"} and isinstance(delta.get("text"), str) and delta["text"]:
+                    yield {"type": "delta", "delta": delta["text"]}
+                finish = delta.get("stop_reason")
+            if finish:
+                yield {"type": "finish", "finish_reason": str(finish).lower()}
