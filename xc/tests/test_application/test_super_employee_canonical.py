@@ -23,6 +23,7 @@ from app.application.agent_orchestrator.approval_grant import consume_approval_g
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.run_state_dimensions import run_state_dimensions
 from app.application.desktop_relay import e2ee
+from app.application.desktop_relay.configuration import ConfigurationPorts, RelayConfigStore
 from app.application.desktop_relay.polling import RelayTaskDelivery
 from app.application.super_employee import canonical
 from app.application.super_employee import relay as canonical_relay
@@ -473,7 +474,9 @@ def test_platform_scope_exception_never_admits_business_mutations_without_tenant
     registry = workflow_registry(core.context)
     approvals = _approval_required_actions(registry)
     assert approvals == {("super_employee", "execute"), ("employee", "execute")}
-    employee_ids = registry["employee"]["actions"]["execute"]["input_schema"]["properties"]["employee_id"]["enum"]
+    employee_ids = registry["employee"]["actions"]["execute"]["input_schema"]["properties"][
+        "employee_id"
+    ]["enum"]
     assert employee_ids and set(employee_ids) <= all_planned_duty_employee_ids()
     assert "create" not in registry.get("customers", {}).get("actions", {})
     assert "create" not in registry.get("products", {}).get("actions", {})
@@ -597,8 +600,30 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
 
     lock, active = Lock(), {task["task_id"]}
     execute = Mock(return_value={"ok": True, "answer": "local fixture result"})
+    config_store = RelayConfigStore(
+        ConfigurationPorts(
+            path=lambda: tmp_path / "desktop.json",
+            legacy_path=lambda: tmp_path / "legacy-desktop.json",
+            migration_done=lambda: False,
+            mark_migrated=lambda: None,
+            read_config=lambda: config_store.read(),
+            write_config=lambda data: config_store.write(data),
+            base_url=lambda: "https://relay.invalid",
+        ),
+        logging.getLogger(__name__),
+    )
+    config_store.write(
+        {
+            **worker_auth,
+            "relay_base_url": "https://relay.invalid",
+            "e2ee_private_key": desktop["private_key"],
+        }
+    )
     ports = SimpleNamespace(
-        read_config=lambda: {"e2ee_private_key": desktop["private_key"]},
+        read_config=config_store.read,
+        update_receipt=config_store.update_receipt,
+        base_url=lambda: "https://relay.invalid",
+        now=time.time,
         monotonic=time.monotonic,
         execute_task=execute,
         http_client=lambda timeout: httpx.Client(
@@ -618,6 +643,7 @@ def test_approved_envelope_round_trips_through_original_desktop_queue(
     assert completed["status"] == "completed"
     assert completed["result"][canonical_relay.ORIGIN_KEY] == binding
     assert "answer" not in completed["result"]
+    assert config_store.read()["pending_result_receipts"] == {}
 
     monkeypatch.setattr(
         "app.fastapi_routes.mobile_extensions.routes_relay.mobile_presence_scope",

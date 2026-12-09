@@ -285,16 +285,23 @@ def test_public_package_without_signature_never_uploads(tmp_path):
     assert calls == []
 
 
-
 @pytest.mark.parametrize("artifact", ["employee_pack", "mod"])
 def test_retired_identity_cannot_upload_under_another_artifact(tmp_path, artifact):
     roster = tmp_path / "duty.json"
     roster.write_text(json.dumps({"retired_employee_ids": ["former-role"]}))
     package = tmp_path / "former.xcmod"
     with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("manifest.json", json.dumps({
-            "id": "Former-Role", "version": "1.2.0", "artifact": artifact, "public_listing": True,
-        }))
+        archive.writestr(
+            "manifest.json",
+            json.dumps(
+                {
+                    "id": "Former-Role",
+                    "version": "1.2.0",
+                    "artifact": artifact,
+                    "public_listing": True,
+                }
+            ),
+        )
     requests = []
     with pytest.raises(publisher.PublishError, match="retired duty employee"):
         publisher.publish_package(
@@ -310,14 +317,23 @@ def test_retired_identity_cannot_upload_under_another_artifact(tmp_path, artifac
     assert requests == []
 
 
-@pytest.mark.parametrize("kind,category,artifact", [
-    ("module", "mod_asset", "mod"),
-    ("employee", "ai_employee", "employee_pack"),
-    ("employee", "ai_employee", "mod"),  # historical mod-format employee
-])
+@pytest.mark.parametrize(
+    "kind,category,artifact",
+    [
+        ("module", "mod_asset", "mod"),
+        ("employee", "ai_employee", "employee_pack"),
+        ("employee", "ai_employee", "mod"),  # historical mod-format employee
+    ],
+)
 def test_catalog_category_readback_preserves_server_product_type(kind, category, artifact):
-    row = {"id": 42, "pkg_id": "pair", "version": "1.0.0", "product_type": kind,
-           "material_category": category, "compliance_status": "approved"}
+    row = {
+        "id": 42,
+        "pkg_id": "pair",
+        "version": "1.0.0",
+        "product_type": kind,
+        "material_category": category,
+        "compliance_status": "approved",
+    }
     calls = []
 
     def opener(request, timeout=0):
@@ -326,19 +342,39 @@ def test_catalog_category_readback_preserves_server_product_type(kind, category,
         assert "Authorization" not in request.headers
         return _Response({"items": [row]})
 
-    assert publisher._verify_market_listing("https://store.example", "pair", "1.0.0",
-                                            artifact, opener=opener) == row
+    assert (
+        publisher._verify_market_listing(
+            "https://store.example", "pair", "1.0.0", artifact, opener=opener
+        )
+        == row
+    )
     assert len(calls) == 2
     assert f"material_category={category}" in calls[1]
 
 
-@pytest.mark.parametrize("case", [
-    "missing_approval", "wrong_class", "missing_category", "empty_category",
-    "different_id", "different_type", "different_category", "duplicate", "unapproved_category",
-])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "missing_approval",
+        "wrong_class",
+        "missing_category",
+        "empty_category",
+        "different_id",
+        "different_type",
+        "different_category",
+        "duplicate",
+        "unapproved_category",
+    ],
+)
 def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(case):
-    row = {"id": 42, "pkg_id": "pair", "version": "1.0.0", "product_type": "employee",
-           "material_category": "ai_employee", "compliance_status": "approved"}
+    row = {
+        "id": 42,
+        "pkg_id": "pair",
+        "version": "1.0.0",
+        "product_type": "employee",
+        "material_category": "ai_employee",
+        "compliance_status": "approved",
+    }
     initial, filtered = [dict(row)], [dict(row)]
     if case == "missing_approval":
         initial[0].pop("compliance_status")
@@ -360,8 +396,11 @@ def test_catalog_category_readback_rejects_incomplete_or_conflicting_receipts(ca
         filtered[0]["compliance_status"] = "pending"
 
     def opener(request, timeout=0):
-        return _Response({"items": filtered if "material_category=" in request.full_url else initial})
+        return _Response(
+            {"items": filtered if "material_category=" in request.full_url else initial}
+        )
 
     with pytest.raises(publisher.PublishError):
-        publisher._verify_market_listing("https://store.example", "pair", "1.0.0",
-                                         "employee_pack", opener=opener)
+        publisher._verify_market_listing(
+            "https://store.example", "pair", "1.0.0", "employee_pack", opener=opener
+        )

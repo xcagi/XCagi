@@ -395,6 +395,7 @@ def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monke
         monkeypatch.setattr(board, "_fetch_public_github_issues", fetch_issues)
         monkeypatch.setattr(board, "_fetch_public_github_recent_updates", fetch_recent)
 
+        started_at = time.monotonic()
         degraded = await board.build_public_github_issue_board()
         assert degraded["stale"] is False
         assert degraded["trajectory_status"] == "unavailable"
@@ -402,7 +403,11 @@ def test_public_github_board_recent_timeout_keeps_issue_lists_and_recovers(monke
         assert degraded["breakpoints"]["summary"]["total"] == 0
         assert degraded["goals"]["summary"]["total"] == 1
         assert degraded["goals"]["items"][0]["number"] == 1
-        assert 0 < board._github_issue_expires - time.monotonic() <= 30
+        assert (
+            started_at + board._GITHUB_ISSUE_CACHE_TTL
+            <= board._github_issue_expires
+            <= time.monotonic() + board._GITHUB_ISSUE_CACHE_TTL
+        )
 
         cached = await board.build_public_github_issue_board()
         assert cached["trajectory_status"] == "unavailable"
@@ -497,7 +502,8 @@ def test_public_github_board_never_serves_stale_on_visibility_loss_or_expiry(mon
     ("stage", "failure", "limited", "stale"),
     [
         ("open_issues", httpx.ReadTimeout("private input"), False, False),
-        ("recent_updates", 403, True, True),
+        ("open_issues", 403, True, True),
+        ("recent_updates", 403, True, False),
         ("open_issues", 403, False, False),
         ("projection", ValueError("private input"), False, False),
     ],
@@ -559,7 +565,15 @@ def test_public_github_failure_logs_correlate_with_http_response(
     with TestClient(app) as client:
         result = client.get("/api/public/action-board?source=github", headers=headers)
     assert result.status_code == 200
-    if stale:
+    fresh_issues = stage == "recent_updates" and limited
+    if fresh_issues:
+        data = result.json()["data"]
+        assert result.json()["ok"] is True
+        assert data["stale"] is False
+        assert data["generated_at"] != "fixture"
+        assert data["trajectory_status"] == "unavailable"
+        assert data["trajectory"] == []
+    elif stale:
         assert result.json()["data"] == {"generated_at": "fixture", "stale": True}
     else:
         assert result.json() == {"ok": False, "error": "github_issues_unavailable", "data": None}
@@ -571,7 +585,7 @@ def test_public_github_failure_logs_correlate_with_http_response(
     assert f"request_id={rid} stage={stage}" in message
     category = type(failure).__name__ if isinstance(failure, Exception) else "HTTPStatusError"
     status = failure if isinstance(failure, int) else None
-    disposition = "stale" if stale else "unavailable"
+    disposition = "fresh_issues" if fresh_issues else "stale" if stale else "unavailable"
     assert f"error={category} status={status} rate_limited={limited} cache={disposition}" in message
     assert "private" not in message
 
@@ -597,4 +611,4 @@ def test_world_will_goal_panel_and_count_share_github_issue_projection():
     assert "board.goals" not in script
     assert "goals_total" not in script
     assert "window.setInterval(loadGoals, 60000)" in script
-    assert "data.stale || data.trajectory_status === 'unavailable' ? 30000 : 60000" in board
+    assert "window.setTimeout(refresh, data.stale ? 30000 : 60000)" in board

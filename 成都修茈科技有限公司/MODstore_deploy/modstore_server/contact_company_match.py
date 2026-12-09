@@ -66,7 +66,10 @@ def _iter_company_match_db_paths() -> list[Path]:
     seen: set[str] = set()
     out: list[Path] = []
     for p in paths:
-        key = str(p.resolve()) if p.exists() else str(p)
+        try:
+            key = str(p.resolve()) if p.exists() else str(p)
+        except OSError:
+            continue
         if key in seen:
             continue
         seen.add(key)
@@ -80,9 +83,9 @@ def _erp_company_names(query: str, limit: int) -> list[str]:
     pattern = f"%{query.strip()}%"
     names: list[str] = []
     for db_path in _iter_company_match_db_paths():
-        if not db_path.is_file():
-            continue
         try:
+            if not db_path.is_file():
+                continue
             conn = sqlite3.connect(f"file:{db_path.resolve()}?mode=ro", uri=True)
             cur = conn.execute(
                 "SELECT DISTINCT customer_name FROM customers "

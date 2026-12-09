@@ -165,8 +165,48 @@ test('an unavailable recent-activity feed does not hide complete issue lists',()
   assert.match(root.innerHTML,/最近研发动态暂未同步/)
   assert.match(root.innerHTML,/产品发展计划/)
   assert.match(root.innerHTML,/待改进事项/)
+  assert.match(root.innerHTML,/下方链接查看完整清单/)
+  assert.doesNotMatch(root.innerHTML,/近期产品改进/)
   assert.match(api.renderHome(data),/最近研发动态暂未同步/)
+  const stale={...data,stale:true}
+  api.renderHall(stale,root)
+  assert.match(root.innerHTML,/问题与改进清单暂未刷新/)
+  assert.match(api.renderHome(stale),/最近研发动态暂未同步/)
+  assert.doesNotMatch(root.innerHTML,/清单已同步|近期产品改进/)
 })
+
+test('hall goals preserve live items and disclose missing recent activity',async()=>{
+  const data={...customerBoard(),trajectory_status:'unavailable',trajectory:[]}
+  const page=await openHall({'/api/public/action-board?source=github':{ok:true,data}})
+  assert.match(page['hall-goals'].innerHTML,/Issue 清单已同步 · 最近动态暂缓/)
+  assert.match(page['hall-goals'].innerHTML,/共 1 条开放/)
+  assert.match(page['hall-goals'].innerHTML,/企业知识库 RAG/)
+  assert.match(page['hall-goals'].innerHTML,/https:\/\/github.com\/xcagi\/XCagi\/issues\/6/)
+})
+
+const downloadScript=readFileSync(new URL('../../download-action-board.js',import.meta.url),'utf8')
+for(const boardKey of ['goals','breakpoints']){
+  test('download '+boardKey+' renders all items while recent activity is unavailable',async()=>{
+    for(const stale of [false,true]){
+      const elements=Object.fromEntries(['board-meta','board-sum','board-list'].map(id=>[id,{innerHTML:'',textContent:''}]))
+      const delays=[],requests=[]
+      const items=Array.from({length:14},(_,i)=>({number:i+1,title:'真实工单 '+(i+1)}))
+      const payload={ok:true,data:{source:'github_issues',generated_at:now,trajectory_status:'unavailable',stale,[boardKey]:{items}}}
+      vm.runInNewContext(downloadScript,{
+        Date,window:{setTimeout:(_,delay)=>delays.push(delay)},
+        document:{readyState:'complete',body:{getAttribute:key=>key==='data-board'?boardKey:'patch'},getElementById:id=>elements[id]},
+        fetch:async url=>{requests.push(url);return {ok:true,headers:{get:()=> 'application/json'},json:async()=>payload}},
+      })
+      await setImmediate()
+      assert.deepEqual(requests,['/api/public/action-board?source=github'])
+      assert.match(elements['board-meta'].textContent,stale?/同步暂缓 · 最近已验证数据/:/Issue 清单已同步 · 最近动态暂缓/)
+      assert.match(elements['board-meta'].textContent,/共 14 条开放/)
+      assert.equal((elements['board-list'].innerHTML.match(/class="progress-item"/g)||[]).length,14)
+      assert.match(elements['board-list'].innerHTML,/真实工单 14/)
+      assert.deepEqual(delays,[stale?30000:60000])
+    }
+  })
+}
 test('customer summaries disclose stale or absent evidence and team fallback never invents live work',()=>{
   const api=customerApi(),root={}
   assert.match(api.renderHome(null),/产品进展暂未同步/)

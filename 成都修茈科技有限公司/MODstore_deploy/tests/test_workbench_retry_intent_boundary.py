@@ -154,11 +154,11 @@ def test_retry_requires_durable_snapshot_and_preserves_original(
                 "res": {"ok": True},
                 "pack_dir": "/unused",
             }
-        original = deepcopy(old)
         store = SessionStore(
             {old_sid: old}, asyncio.Lock(), lambda sid: tmp_path / session_filename(sid)
         )
         store.persist(old_sid)
+        original = deepcopy(old)
         old_path = store.path_for(old_sid)
         original_bytes = old_path.read_bytes()
         store.data.clear()

@@ -231,8 +231,14 @@ def _recover_if_corrupt_locked(data_dir: str | os.PathLike[str] | None) -> dict[
         logger.error("no backups dir, cannot recover")
         return {"action": "corrupt_no_backup", "detail": "no usable backup"}
 
-    candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    dated_candidates: list[tuple[float, Path]] = []
     for candidate in candidates:
+        try:
+            dated_candidates.append((candidate.stat().st_mtime, candidate))
+        except OSError as exc:
+            logger.warning("skipping unavailable backup %s: %s", candidate, exc)
+    dated_candidates.sort(key=lambda item: item[0], reverse=True)
+    for _, candidate in dated_candidates:
         if not _integrity_check_ok(candidate):
             logger.warning("skipping bad backup: %s", candidate)
             continue

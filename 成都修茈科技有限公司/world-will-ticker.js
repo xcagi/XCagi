@@ -53,13 +53,13 @@ function customerValue() {
     return '<div class="customer-value-grid">'+html+'</div>';
   }
   function renderHome(data,message){
-    var view=project(data),note=message||(!view?'产品进展暂未同步。':view.stale?'数据暂未刷新，以下为最近已核验的研发记录。':view.trajectoryUnavailable?'最近研发动态暂未同步；完整问题与改进清单仍可查看，稍后自动重试。':'根据真实研发记录归类，非正式上线公告。');
+    var view=project(data),note=message||(!view?'产品进展暂未同步。':view.trajectoryUnavailable?(view.stale?'问题与改进清单暂未刷新；最近研发动态暂未同步，稍后自动重试。':'最近研发动态暂未同步；完整问题与改进清单仍可查看，稍后自动重试。'):view.stale?'数据暂未刷新，以下为最近已核验的研发记录。':'根据真实研发记录归类，非正式上线公告。');
     return '<section class="world-will customer-value-board" aria-label="产品持续进化"><p class="customer-value-note">'+esc(note)+'</p>'+(view&&!view.trajectoryUnavailable?cards(view.updates,'updates',3,false):'')+'<p class="customer-value-links"><a href="/world-will#product-progress">查看产品成长与改进计划</a> · <a href="/download/releases">查看版本更新</a></p></section>';
   }
   function renderHall(data,root){
     if(!root)return;var view=project(data);
     if(!view){root.innerHTML='<p class="customer-value-empty">产品进展暂未同步，请以版本更新和已确认的交付范围为准。</p>';return;}
-    root.innerHTML='<p class="customer-value-note">'+(view.stale?'数据暂未刷新，以下为最近已核验的研发记录。':view.trajectoryUnavailable?'最近研发动态暂未同步；以下完整问题与改进清单不受影响，稍后自动重试。':'根据真实研发记录归类。研发更新、改进计划与待解决问题分别展示，不代表已上线。')+'</p>'+(view.trajectoryUnavailable?'':'<h3>近期产品改进</h3>'+cards(view.updates,'updates',6,true))+'<h3>产品发展计划</h3>'+cards(view.plans,'plans',6,true)+'<h3>待改进事项</h3>'+cards(view.issues,'issues',6,true)+'<p class="customer-value-links"><a href="/download/releases">版本更新</a> · <a href="/verify.html">能力验证</a> · <a href="/download/breakpoints">查看完整已知问题</a> · <a href="/download/goals">查看完整改进计划</a></p>';
+    root.innerHTML='<p class="customer-value-note">'+(view.trajectoryUnavailable?(view.stale?'问题与改进清单暂未刷新；最近研发动态暂未同步，稍后自动重试。':'最近研发动态暂未同步；问题与改进清单已同步，可从下方链接查看完整清单，稍后自动重试。'):view.stale?'数据暂未刷新，以下为最近已核验的研发记录。':'根据真实研发记录归类。研发更新、改进计划与待解决问题分别展示，不代表已上线。')+'</p>'+(view.trajectoryUnavailable?'':'<h3>近期产品改进</h3>'+cards(view.updates,'updates',6,true))+'<h3>产品发展计划</h3>'+cards(view.plans,'plans',6,true)+'<h3>待改进事项</h3>'+cards(view.issues,'issues',6,true)+'<p class="customer-value-links"><a href="/download/releases">版本更新</a> · <a href="/verify.html">能力验证</a> · <a href="/download/breakpoints">查看完整已知问题</a> · <a href="/download/goals">查看完整改进计划</a></p>';
   }
   var roles={'site-content-editor':'产品内容维护','user-customer-service-officer':'客户服务','intake-dispatcher':'企业需求对接','top-architect':'产品技术设计','payment-billing-reconciler':'费用与账单核对','deploy-release-officer':'产品更新与交付','test-qa-runner':'产品质量检查','ecosystem-partner-onboard-officer':'商务与生态合作','daily-orchestrator':'工作安排与协调','employee-interview-assistant':'员工能力与需求整理','doc-knowledge-curator':'产品资料维护','security-secrets-guard':'数据与访问安全'};
   function renderTeam(data,current,root){
@@ -92,7 +92,7 @@ function refresh(){
  fetch('/api/public/action-board?source=github',{cache:'no-store'}).then(function(res){if(!res.ok)throw Error('board unavailable');return res.json()}).then(function(payload){
  var data=payload&&payload.data
  if(!payload||payload.ok!==true||!api.project(data))throw Error('customer progress unavailable')
- if(data.stale||data.trajectory_status==='unavailable')delay=30000
+ if(data.stale)delay=30000
  mount(api.renderHome(data))
  }).catch(function(){delay=30000;mount(api.renderHome(null,'产品进展暂未同步，请查阅版本更新。'))}).finally(function(){window.setTimeout(refresh, delay)})
 }
