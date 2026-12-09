@@ -131,7 +131,7 @@
             <div class="contact-quick-grid">
               <label>姓名 / 公司<input name="name" autocomplete="name" maxlength="128" placeholder="你的称呼或公司名称" required /></label>
               <label>联系邮箱<input name="email" type="email" autocomplete="email" maxlength="256" placeholder="方便顾问回复的邮箱" required /></label>
-              <label>想解决什么问题<textarea name="message" maxlength="4000" rows="4" placeholder="例如：订单对账、客服自动化、企业本地部署" required></textarea></label>
+              <label>想解决什么问题<textarea name="message" maxlength="4000" rows="4" placeholder="例如：订单对账、客服自动化、企业本地部署" aria-describedby="quick-contact-draft-note" required></textarea><small id="quick-contact-draft-note">若已有在线咨询记录，最近一条需求会自动填入此处，可修改或清空，确认后再提交。</small></label>
             </div>
             <label class="quick-privacy"><input type="checkbox" required /> <span>我已阅读并同意<a href="/privacy.html">用户协议与隐私政策</a></span></label>
             <button class="btn btn-accent" type="submit" disabled>提交咨询</button>
