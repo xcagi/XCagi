@@ -885,3 +885,51 @@ def test_projection_unlock_failure_cannot_revoke_committed_audit(monkeypatch):
     row = append_autonomy_audit({"action_id": "unlock-fault"})
     assert row["mirror_persisted"] is False
     assert list_autonomy_audit(action_id="unlock-fault")[0]["id"] == row["id"]
+
+
+def test_latest_action_event_upgrades_existing_database_without_rewriting_history():
+    # The autouse fixture has initialized the current schema. Remove only the
+    # new index to reproduce the prior schema with already-persisted history.
+    with closing(sqlite3.connect(_db_path())) as conn:
+        conn.execute("DROP INDEX IF EXISTS ix_autonomy_audit_action_timestamp")
+        conn.executemany(
+            "INSERT INTO autonomy_audit_log "
+            "(action_id, action, risk_level, decision, timestamp, outcome) "
+            "VALUES (?, ?, 'LOW', ?, ?, 'recorded')",
+            [
+                ("old-config-a", "fixture-config", "config_loaded", "2026-01-01"),
+                ("old-config-b", "fixture-config", "config_changed", "2026-01-01"),
+                *[
+                    (f"ordinary-{i}", "ordinary", "allow", "2026-02-01")
+                    for i in range(50)
+                ],
+            ],
+        )
+        conn.commit()
+        before = conn.execute("SELECT * FROM autonomy_audit_log ORDER BY id").fetchall()
+
+    mirror_before = _jsonl_path().read_bytes()
+    assert latest_action_event("fixture-config")["action_id"] == "old-config-b"
+    assert (
+        latest_action_event("fixture-config", decisions={"config_loaded"})["action_id"]
+        == "old-config-a"
+    )
+    assert latest_action_event("ordinary")["action_id"] == "ordinary-49"
+    assert latest_action_event("missing-action") is None
+
+    with closing(sqlite3.connect(_db_path())) as conn:
+        assert conn.execute("SELECT * FROM autonomy_audit_log ORDER BY id").fetchall() == before
+        plan = conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM autonomy_audit_log "
+            "WHERE action = ? ORDER BY timestamp DESC, id DESC LIMIT 1",
+            ("fixture-config",),
+        ).fetchall()
+        assert any("ix_autonomy_audit_action_timestamp" in row[3] for row in plan)
+        assert not any("TEMP B-TREE" in row[3] for row in plan)
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("UPDATE autonomy_audit_log SET outcome = 'changed'")
+        conn.rollback()
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM autonomy_audit_log")
+        conn.rollback()
+    assert _jsonl_path().read_bytes() == mirror_before
