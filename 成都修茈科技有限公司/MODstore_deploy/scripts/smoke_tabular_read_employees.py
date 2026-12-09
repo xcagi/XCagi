@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import uuid
 from pathlib import Path
@@ -130,7 +129,10 @@ def main() -> int:
             all_ok = False
         rows.append(row)
 
-    print(json.dumps({"ok": all_ok, "rows": rows}, ensure_ascii=False, indent=2))
+    if all_ok:
+        print('{"ok": true, "event": "tabular_read_smoke_completed"}')
+    else:
+        print('{"ok": false, "event": "tabular_read_smoke_failed"}')
     return 0 if all_ok else 1
 
 

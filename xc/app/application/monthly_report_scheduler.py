@@ -22,6 +22,7 @@ from decimal import Decimal
 from typing import Any
 
 from app.extensions import celery_app
+from app.infrastructure.tenant_scope import current_tenant_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
 
@@ -53,7 +54,7 @@ def generate_monthly_finance_summary(
     - 财务交易：当月交易总数、按原币种及 transaction_type 分组的金额合计
 
     Args:
-        tenant_id: 租户 ID（None 表示不分租户）
+        tenant_id: 后台任务的租户 ID（None 保留当前范围，不扩大为跨租户查询）
         year: 年份（如 2026）
         month: 月份（1-12）
 
@@ -75,6 +76,17 @@ def generate_monthly_finance_summary(
         "by_transaction_currency": {},
         "transaction_currency": None,
     }
+    scope = current_tenant_id()
+    if scope is None or (tenant_id is not None and tenant_id != scope):
+        return {
+            "success": False,
+            "error_code": "monthly_report_scope_required"
+            if scope is None
+            else "monthly_report_scope_mismatch",
+            "error": "月报缺少已授权企业范围" if scope is None else "月报企业与当前授权范围不一致",
+            "summary": summary,
+            "period": {"year": year, "month": month, "tenant_id": tenant_id},
+        }
 
     try:
         from sqlalchemy import func

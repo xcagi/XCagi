@@ -316,6 +316,50 @@ class EmployeeDispatcher:
         pending_key = receipt.get("pending_request_id")
         plan, dispatched = receipt.get("plan"), receipt.get("devices")
         if (
+            receipt.get("status") == "dispatch_unknown"
+            and receipt.get("dispatcher") == "para_api"
+            and api_url
+            and api_url == receipt.get("api_url")
+            and receipt.get("request_id") == request["request_id"]
+            and receipt.get("accepted") is False
+            and not receipt.get("reason")
+            and not receipt.get("unexpected_task_id")
+            and not any(
+                key in receipt
+                for key in ("pending_request_id", "pending_payload_sha256", "pending_device_id")
+            )
+            and isinstance(task_id, str)
+            and task_id
+            and isinstance(plan, list)
+            and isinstance(dispatched, list)
+            and 0 < len(dispatched) < len(plan)
+            and _digest(plan) == receipt.get("plan_sha256")
+            and all(
+                isinstance(item, dict)
+                and isinstance(item.get("body"), dict)
+                and isinstance(item["body"].get("device_id"), str)
+                and item["body"]["device_id"]
+                and isinstance(item.get("client_request_id"), str)
+                and item["client_request_id"]
+                and isinstance(item.get("device_name"), str)
+                for item in plan
+            )
+            and len({item["client_request_id"] for item in plan}) == len(plan)
+            and len({item["body"]["device_id"] for item in plan}) == len(plan)
+            and all(
+                isinstance(row, dict)
+                and isinstance(row.get("subtask_id"), str)
+                and row["subtask_id"]
+                and row.get("device_id") == item["body"]["device_id"]
+                for row, item in zip(dispatched, plan, strict=False)
+            )
+            and len({row["subtask_id"] for row in dispatched}) == len(dispatched)
+        ):
+            # The ACK snapshot was saved before the next send intent. Only the
+            # existing approved continuation may send its frozen unsent suffix.
+            receipt.update(status="dispatch_pending", reconciliation_required=False)
+            self._persist_receipt(request, receipt)
+        if (
             not pending_key
             and task_id
             and isinstance(plan, list)

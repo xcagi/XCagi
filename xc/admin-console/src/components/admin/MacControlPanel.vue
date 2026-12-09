@@ -34,7 +34,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getApiBase } from '@/utils/apiBase'
 import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 import { statusLabel } from '../../utils/statusLabel'
@@ -59,6 +59,29 @@ const pendingStorage = computed(() => {
 let generation = 0
 let timer: ReturnType<typeof setInterval> | undefined
 let detailRequest = 0
+let observing = true
+let refreshController: AbortController | undefined
+let detailController: AbortController | undefined
+function cancelReadObservation() {
+  refreshController?.abort()
+  refreshController = undefined
+  detailController?.abort()
+  detailController = undefined
+  detailRequest++
+  loading.value = false
+}
+function resumeObservation() {
+  const resumed = !observing
+  observing = true
+  if (timer === undefined) timer = setInterval(() => { void refresh() }, 15000)
+  if (resumed) void refresh()
+}
+function pauseObservation() {
+  observing = false
+  if (timer !== undefined) clearInterval(timer)
+  timer = undefined
+  cancelReadObservation()
+}
 const duplicateDeviceNames = computed(() => new Set((fleet.value?.devices || []).map(device => device.name).filter(name => (fleet.value?.devices || []).filter(device => device.name === name).length > 1)))
 function deviceTitle(device: Fleet['devices'][number]) { return `${device.name || '未命名设备'}${duplicateDeviceNames.value.has(device.name) ? ` · ${device.id}` : ''}` }
 function promptPreview(value: string) { const text = String(value || '').trim(); return text.length > 120 ? `${text.slice(0, 120)}…` : text }
@@ -73,30 +96,40 @@ function toolLabel(device: Fleet['devices'][number], tool: Fleet['devices'][numb
 }
 function reasonText(reason: string) { return reason === 'dispatch_outcome_unknown_no_automatic_resubmit' ? '派发结果尚未核实，系统不会自动重复派发；请核对原任务回执。' : reason }
 async function refresh() {
-  if (loading.value || !pendingStorage.value) return
+  if (!observing || loading.value || !pendingStorage.value) return
   const current = generation
+  const controller = new AbortController()
+  refreshController = controller
   loading.value = true
   try {
-    const [f, t] = await Promise.all([readFleet(), readTasks()])
-    if (current !== generation) return
+    const [f, t] = await Promise.all([readFleet(controller.signal), readTasks(controller.signal)])
+    if (current !== generation || !observing || refreshController !== controller) return
     fleet.value = f
     tasks.value = t.tasks
     error.value = ''
     if (selected.value) await inspect(selected.value.id)
   } catch (e) {
-    if (current === generation) error.value = e instanceof Error ? e.message : '读取失败'
+    if (current === generation && observing && refreshController === controller && !controller.signal.aborted) error.value = e instanceof Error ? e.message : '读取失败'
   } finally {
-    if (current === generation) loading.value = false
+    controller.abort()
+    if (refreshController === controller) {
+      refreshController = undefined
+      loading.value = false
+    }
   }
 }
 async function inspect(id: string) {
+  if (!observing || !pendingStorage.value) return
+  detailController?.abort()
+  const controller = new AbortController()
+  detailController = controller
   const request = ++detailRequest
   let accumulated = selected.value?.id === id ? [...events.value] : []
   try {
     for (let page = 0; page < 5; page++) {
       const after = accumulated.at(-1)?.id || 0
-      const detail = await readTask(id, after)
-      if (request !== detailRequest) return
+      const detail = await readTask(id, after, controller.signal)
+      if (request !== detailRequest || !observing || controller.signal.aborted) return
       selected.value = detail.task
       const known = new Set(accumulated.map(event => event.id))
       accumulated = [...accumulated, ...detail.events.filter(event => !known.has(event.id))]
@@ -104,7 +137,11 @@ async function inspect(id: string) {
       if (detail.events.length < 200 || accumulated.at(-1)?.id === after) break
     }
   }
-  catch (e) { if (request === detailRequest) error.value = e instanceof Error ? e.message : '读取任务失败' }
+  catch (e) { if (request === detailRequest && observing && !controller.signal.aborted) error.value = e instanceof Error ? e.message : '读取任务失败' }
+  finally {
+    controller.abort()
+    if (detailController === controller) detailController = undefined
+  }
 }
 async function recoverRequest() {
   const original = pending.value
@@ -181,7 +218,7 @@ async function cancel() {
 }
 watch(pendingStorage, storageKey => {
   generation++
-  detailRequest++
+  cancelReadObservation()
   fleet.value = null
   tasks.value = []
   selected.value = null
@@ -210,11 +247,12 @@ watch(pendingStorage, storageKey => {
   } catch { /* Read the host ledger even when local recovery is unavailable. */ }
   void refresh()
 }, { immediate: true, flush: 'sync' })
-onMounted(() => { timer = setInterval(() => { void refresh() }, 15000) })
+onMounted(resumeObservation)
+onActivated(resumeObservation)
+onDeactivated(pauseObservation)
 onUnmounted(() => {
   generation++
-  detailRequest++
-  if (timer) clearInterval(timer)
+  pauseObservation()
 })
 </script>
 

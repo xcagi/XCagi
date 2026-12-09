@@ -173,3 +173,135 @@ it('discards an unsubmitted correction approval when the account changes', async
     wrapper.unmount()
   }
 })
+
+it.each(['success', 'post-failure', 'reload-failure'])('freezes all registration inputs and rejects a second submit: %s', async (scenario) => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  const fields = [
+    { key: 'title', label: '名称', type: 'text' },
+    { key: 'due_on', label: '日期', type: 'date' },
+    { key: 'outcome', label: '结果', type: 'enum', choices: ['pass', 'fail'] },
+  ]
+  let settle!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { settle = resolve })
+  fetch.mockResolvedValueOnce(Response.json({ name: '工作区', entities: [{
+    id: 'subjects', label: '课题', fields, statuses: ['proposed'], metrics: {},
+  }] }))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(scenario === 'reload-failure'
+      ? Response.json({ detail: '刷新失败' }, { status: 500 })
+      : Response.json({ records: [], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    const form = wrapper.get('form')
+    const [code, title, due] = form.findAll('input')
+    const outcome = form.get('select')
+    await code.setValue('S1')
+    await title.setValue('课题一')
+    await due.setValue('2027-01-01')
+    await outcome.setValue('pass')
+    await form.trigger('submit')
+    expect(form.findAll('input, select, button')).toHaveLength(5)
+    for (const control of form.findAll('input, select, button')) {
+      expect(control.attributes('disabled')).toBeDefined()
+    }
+    await form.trigger('submit')
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(fetch.mock.calls[2][1]!.body as string)).toEqual({
+      code: 'S1', data: { title: '课题一', due_on: '2027-01-01', outcome: 'pass' },
+    })
+    settle(scenario === 'post-failure'
+      ? Response.json({ detail: '登记失败' }, { status: 422 })
+      : Response.json({ code: 'S1' }, { status: 201 }))
+    await flushPromises()
+    for (const control of form.findAll('input, select, button')) {
+      expect(control.attributes('disabled')).toBeUndefined()
+    }
+    const failed = scenario === 'post-failure'
+    expect(code.element.value).toBe(failed ? 'S1' : '')
+    expect(title.element.value).toBe(failed ? '课题一' : '')
+    expect(due.element.value).toBe(failed ? '2027-01-01' : '')
+    expect(outcome.element.value).toBe(failed ? 'pass' : '')
+    expect(fetch).toHaveBeenCalledTimes(failed ? 3 : 4)
+    if (scenario !== 'success') {
+      expect(wrapper.get('[role="alert"]').text()).toBe(failed ? '登记失败' : '刷新失败')
+    }
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it('keeps the cleared registration form frozen until the original reload finishes', async () => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  let finishReload!: (response: Response) => void
+  fetch.mockResolvedValueOnce(Response.json(researchConfig))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+    .mockResolvedValueOnce(Response.json({ code: 'S1' }, { status: 201 }))
+    .mockReturnValueOnce(new Promise<Response>(resolve => { finishReload = resolve }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    const form = wrapper.get('form')
+    await form.get('input').setValue('S1')
+    await form.trigger('submit')
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(form.get('input').element.value).toBe('')
+    expect(form.get('input').element.disabled).toBe(true)
+    expect(form.get('button').element.disabled).toBe(true)
+    await form.trigger('submit')
+    expect(fetch).toHaveBeenCalledTimes(4)
+    finishReload(Response.json({ records: [], next_after: null }))
+    await flushPromises()
+    expect(form.get('input').element.disabled).toBe(false)
+    await form.get('input').setValue('S2')
+    expect(form.get('input').element.value).toBe('S2')
+  } finally {
+    wrapper.unmount()
+  }
+})
+
+it.each([
+  ['account', 201], ['account', 422], ['mod', 201], ['mod', 422],
+] as const)('keeps a new %s draft when the old creation returns HTTP %s', async (scope, status) => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  let finishPost!: (response: Response) => void
+  const config = { ...researchConfig, entities: [{
+    ...researchConfig.entities[0], fields: [{ key: 'title', label: '名称', type: 'text' }],
+  }] }
+  fetch.mockResolvedValueOnce(Response.json(config))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+    .mockReturnValueOnce(new Promise<Response>(resolve => { finishPost = resolve }))
+    .mockResolvedValueOnce(Response.json(config))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    const form = wrapper.get('form')
+    await form.get('input').setValue('S1')
+    await form.findAll('input')[1].setValue('旧草稿')
+    await form.trigger('submit')
+    const oldSignal = fetch.mock.calls[2][1]!.signal!
+    if (scope === 'account') productReadAccountEpoch.value++
+    else await wrapper.setProps({ modId: 'software-information-industry' })
+    await flushPromises()
+    const nextForm = wrapper.get('form')
+    expect(oldSignal.aborted).toBe(true)
+    expect(nextForm.get('input').element.value).toBe('')
+    await nextForm.get('input').setValue('S2')
+    await nextForm.findAll('input')[1].setValue('新草稿')
+    finishPost(Response.json(status === 201 ? { code: 'S1' } : { detail: '旧账号失败' }, { status }))
+    await flushPromises()
+    expect(fetch).toHaveBeenCalledTimes(5)
+    expect(nextForm.get('input').element.value).toBe('S2')
+    expect(nextForm.findAll('input')[1].element.value).toBe('新草稿')
+    expect(nextForm.get('input').element.disabled).toBe(false)
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+  }
+})

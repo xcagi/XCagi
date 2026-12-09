@@ -11,6 +11,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from app.application import monthly_report_scheduler
+from app.infrastructure.tenant_scope import tenant_scope
+
+
+@pytest.fixture(autouse=True)
+def monthly_report_tenant():
+    with tenant_scope(7):
+        yield
 
 
 class _AggregateQuery:
@@ -276,7 +283,8 @@ def test_monthly_summary_real_orm_keeps_tenants_periods_and_currencies_separate(
             assert empty["summary"]["total_transaction_amount"] == 0.0
             assert empty["summary"]["transaction_currency"] is None
             assert empty["summary"]["by_transaction_currency"] == {}
-            assert foreign["success"] is True
+            assert foreign["success"] is False
+            assert foreign["error_code"] == "monthly_report_scope_mismatch"
             assert foreign["summary"]["total_transaction_count"] == 0
             assert db.execute(select(FinancialTransaction.__table__)).all() == original
     finally:
