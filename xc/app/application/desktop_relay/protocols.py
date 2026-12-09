@@ -53,6 +53,8 @@ class ApiUrlCall(Protocol):
 
 
 class HttpClient(Protocol):
+    @property
+    def cookies(self) -> httpx.Cookies: ...
     def __enter__(self) -> Self: ...
     def __exit__(
         self,

@@ -915,3 +915,96 @@ def test_desktop_components_round_trip_through_local_asgi_and_sqlite(relay, monk
         for worker in workers:
             worker.join(3)
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [
+        ("relay_id", "second-device"),
+        ("desktop_token", "second-token"),
+        ("relay_base_url", "https://replacement.invalid"),
+        ("mobile_user_id", 8),
+        ("mobile_username", "second-user"),
+    ],
+)
+def test_poll_session_reuses_only_the_same_binding_and_never_sends_cookies(
+    relay, monkeypatch, field, replacement
+):
+    bodies = []
+
+    def server(request):
+        assert "cookie" not in request.headers
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"tasks": []}}, headers={"set-cookie": "s=old"})
+
+    clients = fake_transport(relay, monkeypatch, server)
+    with relay._delivery.poll_session():
+        relay._poll_once()
+        relay._poll_once()
+        assert len(clients) == 1 and not clients[0].is_closed and not clients[0].cookies
+        relay._write_config({**relay._read_config(), field: replacement})
+        relay._poll_once()
+        assert len(clients) == 2 and clients[0].is_closed and not clients[1].is_closed
+        relay._write_config({**relay._read_config(), "desktop_token": ""})
+        relay._poll_once()
+        assert clients[1].is_closed
+    assert len(bodies) == 3
+
+
+@pytest.mark.parametrize("failure", [401, 403, 404, 503, "disconnect"])
+def test_failed_poll_discards_connection_without_replaying(relay, monkeypatch, failure):
+    calls = []
+
+    def server(request):
+        calls.append(request)
+        if len(calls) == 1:
+            if failure == "disconnect":
+                raise httpx.ReadError("synthetic", request=request)
+            return httpx.Response(failure)
+        return httpx.Response(200, json={"data": {"tasks": []}})
+
+    clients = fake_transport(relay, monkeypatch, server)
+    with relay._delivery.poll_session():
+        if failure == 404:
+            relay._poll_once()
+        else:
+            with pytest.raises(httpx.HTTPError):
+                relay._poll_once()
+        assert len(calls) == len(clients) == 1 and clients[0].is_closed
+        relay._poll_once()
+        assert len(calls) == len(clients) == 2 and not clients[1].is_closed
+    assert all(client.is_closed for client in clients)
+
+
+def test_completion_uses_its_own_client_during_heartbeat(relay, monkeypatch):
+    entered = threading.Event()
+    release = threading.Event()
+    errors = []
+
+    def server(request):
+        if request.url.path.endswith("/poll"):
+            entered.set()
+            assert release.wait(3)
+        return httpx.Response(200, json={"data": {"tasks": []}})
+
+    clients = fake_transport(relay, monkeypatch, server)
+
+    def heartbeat():
+        try:
+            with relay._delivery.poll_session():
+                relay._poll_once()
+        except Exception as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=heartbeat)
+    worker.start()
+    try:
+        assert entered.wait(3)
+        relay._delivery._post_raw_result(
+            "task", "old-relay", "old-secret", "https://relay.invalid/", "done", {}
+        )
+        assert len(clients) == 2 and not clients[0].is_closed and clients[1].is_closed
+    finally:
+        release.set()
+        worker.join(3)
+    assert not worker.is_alive() and not errors and clients[0].is_closed
