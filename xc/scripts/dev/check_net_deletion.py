@@ -100,8 +100,8 @@ def _is_counted(rel: str) -> bool:
 def _count_lines(abs_path: Path) -> int:
     try:
         data = abs_path.read_bytes()
-    except OSError:
-        return 0
+    except OSError as exc:
+        raise SystemExit(f"[net-deletion] 无法读取已跟踪文件：{abs_path} ({exc})") from exc
     if not data:
         return 0
     return data.count(b"\n") + (1 if not data.endswith(b"\n") else 0)

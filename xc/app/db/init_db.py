@@ -321,13 +321,25 @@ def ensure_enterprise_cognition_bootstrap(
     _ensure_orm_group("enterprise_cognition", engine, database_url, swallow_errors)
 
 
+def _seed_postgresql_rbac_defaults(real_engine: Engine) -> None:
+    selected = table_group("rbac", _orm_table)
+    if selected.tables and hasattr(real_engine, "_run_ddl_visitor"):
+        Base.metadata.create_all(real_engine, tables=list(selected.tables), checkfirst=True)
+    seeding.seed_rbac(real_engine, logger=logger)
+
+
 def ensure_postgresql_auth_bootstrap(
     engine: Engine | None = None, *, database_url: str | None = None
 ) -> None:
     from sqlalchemy import inspect
 
     real_engine = _resolve_auth_bootstrap_engine(engine, database_url=database_url)
-    PostgresAuthBootstrap(inspect, _seed_default_admin_user, logger).ensure(real_engine)
+    PostgresAuthBootstrap(
+        inspect,
+        _seed_default_admin_user,
+        logger,
+        seed_rbac=_seed_postgresql_rbac_defaults,
+    ).ensure(real_engine)
 
 
 def ensure_runtime_auth_bootstrap(

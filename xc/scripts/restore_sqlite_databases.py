@@ -47,50 +47,142 @@ def _timestamp() -> str:
 
 
 def _snapshot(src: Path, dst: Path) -> None:
-    with closing(sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as source:
+    with closing(
+        sqlite3.connect(src.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
+    ) as source:
         with closing(sqlite3.connect(dst)) as target:
             source.backup(target)
+            if target.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                raise sqlite3.OperationalError("无法生成独立于 WAL 的恢复快照")
     if not valid_backup_snapshot(dst, full_check=True):
         raise ValueError(f"SQLite 快照不可恢复: {src}")
 
 
 def _require_offline_target(path: Path) -> None:
-    if path.is_symlink() or any(Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")):
+    if path.is_symlink() or any(
+        Path(str(path) + suffix).exists() for suffix in ("-wal", "-shm", "-journal")
+    ):
         raise ValueError(f"目标库仍有活动日志或为链接，请停止后端并完成 checkpoint: {path}")
+    if path.exists() and not path.is_file():
+        raise ValueError(f"目标不是普通文件: {path}")
 
 
-def _restore_files(pairs: list[tuple[Path, Path]], backup_root: Path) -> list[str]:
+def _require_offline_directory(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ValueError(f"目标不是普通目录: {path}")
+    for child in path.rglob("*"):
+        if child.is_symlink() or child.name.endswith(("-wal", "-shm", "-journal")):
+            raise ValueError(f"目标目录仍有活动日志或链接，请先停止写入: {child}")
+
+
+def _snapshot_directory(source: Path, candidate: Path) -> None:
+    children = list(source.rglob("*"))
+    if source.is_symlink() or any(child.is_symlink() for child in children):
+        raise ValueError(f"恢复目录不能包含链接: {source}")
+    shutil.copytree(source, candidate, ignore=shutil.ignore_patterns("*-wal", "*-shm", "*-journal"))
+    for child in children:
+        if child.is_file() and child.suffix.lower() in {".db", ".sqlite", ".sqlite3"}:
+            target = candidate / child.relative_to(source)
+            target.unlink()
+            _snapshot(child, target)
+
+
+def _restore_files(
+    pairs: list[tuple[Path, Path]],
+    backup_root: Path,
+    unit_directory: tuple[Path, Path] | None = None,
+) -> list[str]:
     # Validate every incoming snapshot before touching any destination.
     with ExitStack() as stack:
         staged = []
-        for source, dest in pairs:
-            _require_offline_target(dest)
-            if source.resolve() == dest.resolve():
-                raise ValueError(f"恢复源与目标相同: {source}")
+        incoming = [(source, dest, False) for source, dest in pairs]
+        if unit_directory is not None:
+            incoming.append((*unit_directory, True))
+        resolved_backup = backup_root.resolve()
+        for source, dest, _ in incoming:
+            for protected in (source.resolve(), dest.resolve()):
+                if resolved_backup == protected or protected in resolved_backup.parents:
+                    raise ValueError(f"预备份目录与恢复源或目标重叠: {backup_root}")
+        destinations = [dest.resolve() for _, dest, _ in incoming]
+        for index, dest in enumerate(destinations):
+            if any(
+                dest == other or dest in other.parents or other in dest.parents
+                for other in destinations[index + 1 :]
+            ):
+                raise ValueError(f"恢复目标相同或相互包含: {dest}")
+        for source, _, directory in incoming:
+            resolved = source.resolve()
+            if any(
+                resolved == dest
+                or dest in resolved.parents
+                or (directory and resolved in dest.parents)
+                for dest in destinations
+            ):
+                raise ValueError(f"恢复源与目标重叠: {source}")
+        for source, dest, directory in incoming:
+            check = _require_offline_directory if directory else _require_offline_target
+            check(dest)
             dest.parent.mkdir(parents=True, exist_ok=True)
             work = Path(stack.enter_context(TemporaryDirectory(dir=dest.parent)))
-            candidate = work / "restore.db"
-            _snapshot(source, candidate)
-            staged.append((source, dest, candidate))
-        for _, dest, _ in staged:
-            _require_offline_target(dest)
-            if dest.is_file():
+            candidate = work / "restore"
+            if directory:
+                _snapshot_directory(source, candidate)
+            else:
+                _snapshot(source, candidate)
+            staged.append((source, dest, candidate, directory))
+        originals: dict[Path, Path | None] = {}
+        for _, dest, candidate, directory in staged:
+            check = _require_offline_directory if directory else _require_offline_target
+            check(dest)
+            originals[dest] = None
+            if dest.exists():
                 backup_root.mkdir(parents=True, exist_ok=True)
-                backup = backup_root / dest.name
+                backup_name = f"unit_databases_existing_{_timestamp()}" if directory else dest.name
+                backup = backup_root / backup_name
                 if backup.exists():
                     raise FileExistsError(f"预备份已存在: {backup}")
                 with TemporaryDirectory(dir=backup_root) as work:
-                    candidate = Path(work) / "backup.db"
+                    saved = Path(work) / "backup"
                     # The offline target may be the damaged image being repaired.
                     # Preserve its original bytes without requiring a valid schema.
-                    shutil.copy2(dest, candidate)
-                    os.replace(candidate, backup)
-        for _, dest, _ in staged:
-            _require_offline_target(dest)
-        for _, dest, candidate in staged:
-            _require_offline_target(dest)
-            os.replace(candidate, dest)
-    return [f"{source} -> {dest}" for source, dest in pairs]
+                    if directory:
+                        shutil.copytree(dest, saved)
+                    else:
+                        shutil.copy2(dest, saved)
+                    os.replace(saved, backup)
+                originals[dest] = candidate.parent / "original"
+                if not directory:
+                    shutil.copy2(backup, originals[dest])
+        changed = []
+        try:
+            for _, dest, candidate, directory in staged:
+                check = _require_offline_directory if directory else _require_offline_target
+                check(dest)
+                original = originals[dest]
+                if directory and original is not None:
+                    os.replace(dest, original)
+                changed.append((dest, original, directory))
+                os.replace(candidate, dest)
+        except BaseException as error:
+            failures = []
+            for dest, original, directory in reversed(changed):
+                try:
+                    check = _require_offline_directory if directory else _require_offline_target
+                    check(dest)
+                    if directory and dest.exists():
+                        shutil.rmtree(dest)
+                    if original is not None:
+                        os.replace(original, dest)
+                    elif not directory:
+                        dest.unlink(missing_ok=True)
+                except BOUNDARY_ERRORS as rollback_error:
+                    failures.append(f"{dest}: {rollback_error}")
+            if failures:
+                raise RuntimeError(
+                    f"恢复失败且回滚未完成，原预备份保留于 {backup_root}: {'; '.join(failures)}"
+                ) from error
+            raise
+    return [f"{source} -> {dest}" for source, dest, _ in incoming]
 
 
 def restore_from_file(source: Path, dest_name: str, backup_root: Path) -> list[str]:
@@ -110,23 +202,13 @@ def restore_from_directory(source_dir: Path, backup_root: Path, include_units: b
         if cand.is_file():
             dest = Path(get_db_path(name))
             pairs.append((cand, dest))
-    log = _restore_files(pairs, backup_root)
-
+    unit_directory = None
     if include_units:
         src_units = source_dir / "unit_databases"
         if src_units.is_dir():
             dst_units = Path(get_base_dir()) / "unit_databases"
-            # 先备份整个现有目录（若存在）
-            if dst_units.is_dir():
-                bak = backup_root / f"unit_databases_existing_{_timestamp()}"
-                shutil.copytree(dst_units, bak)
-                log.append(f"已备份现有 unit_databases -> {bak}")
-            if dst_units.exists():
-                shutil.rmtree(dst_units)
-            shutil.copytree(src_units, dst_units)
-            log.append(f"{src_units} -> {dst_units}")
-
-    return log
+            unit_directory = (src_units, dst_units)
+    return _restore_files(pairs, backup_root, unit_directory)
 
 
 def restore_from_appdata(backup_root: Path, include_units: bool) -> list[str]:
@@ -140,7 +222,9 @@ def restore_from_appdata(backup_root: Path, include_units: bool) -> list[str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="从备份恢复 XCAGI SQLite 数据库（先停止目标后端及其他写入进程）")
+    parser = argparse.ArgumentParser(
+        description="从备份恢复 XCAGI SQLite 数据库（先停止目标后端及其他写入进程）"
+    )
     parser.add_argument(
         "--from",
         dest="source",
@@ -209,6 +293,7 @@ def main() -> int:
         return 0
     except BOUNDARY_ERRORS as e:
         print(f"失败: {e}", file=sys.stderr)
+        print(f"本次预备份目录: {backup_root}", file=sys.stderr)
         return 1
 
 

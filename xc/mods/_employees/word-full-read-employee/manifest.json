@@ -1,7 +1,7 @@
 {
   "id": "word-full-read-employee",
   "name": "Word 全量读取员",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "Word全量读取员工：上传 .docx，direct_python 全量提取段落/表格/样式，输出 document_full.json，禁止 LLM 编造",
   "artifact": "employee_pack",
@@ -127,5 +127,6 @@
       "default_template_relpath": "",
       "default_use_personnel_roster": true
     }
-  }
+  },
+  "public_listing": true
 }

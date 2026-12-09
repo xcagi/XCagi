@@ -58,26 +58,26 @@ export function useLoginViewQr(
 
   async function pollQrStatus() {
     if (qrPollTimer.value == null || !qrId.value || !qrPollSecret.value) return
+    const current = cycle
+    if (!current || current.polling) return
     if (qrExpiresAt.value <= Math.floor(Date.now() / 1000)) {
       stopQrPoll()
       errorMessage.value = t('login.errQrExpired')
       return
     }
-    const current = cycle
-    if (!current || current.polling) return
     current.polling = true
     try {
       const res = await authApi.pollAuthQr(qrId.value, qrPollSecret.value, { signal: current.controller.signal })
       if (cycle !== current) return
-      if (qrExpiresAt.value <= Math.floor(Date.now() / 1000)) {
-        stopQrPoll()
-        errorMessage.value = t('login.errQrExpired')
-        return
-      }
       const data = (res as { data?: Record<string, unknown> }).data || {}
-      if (data.status === 'confirmed') {
+      // The server checks expiry when consuming the nonce. Its same-generation
+      // session receipt remains valid if transport or clock skew crosses local expiry.
+      if (data.status === 'confirmed' && typeof data.session_id === 'string' && data.session_id.trim()) {
         stopQrPoll()
         await completeLoginSuccess({ success: true, ...data } as Record<string, unknown>)
+      } else if (qrExpiresAt.value <= Math.floor(Date.now() / 1000)) {
+        stopQrPoll()
+        errorMessage.value = t('login.errQrExpired')
       } else if (data.status === 'expired') {
         stopQrPoll()
         errorMessage.value = t('login.errQrExpiredRetry')

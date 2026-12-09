@@ -167,11 +167,8 @@ export const xcmaxAdminApi = {
   endImpersonate() {
     return api.post('/api/xcmax/admin/impersonate/end', {})
   },
-  checkDeployUpdates(channel?: string) {
-    if (channel) {
-      return api.get<{ data?: DeployCheckData; message?: string }>('/api/xcmax/admin/deploy/check', { channel })
-    }
-    return api.get<{ data?: DeployCheckData; message?: string }>('/api/xcmax/admin/deploy/check')
+  checkDeployUpdates(channel?: string, signal?: AbortSignal) {
+    return api.get<{ data?: DeployCheckData; message?: string }>('/api/xcmax/admin/deploy/check', channel ? { channel } : {}, { signal, timeoutMs: 15_000, retry: false })
   },
   startDeployPush(body: Record<string, unknown>) {
     return api.post<{ data?: DeployJobData; message?: string }>('/api/xcmax/admin/deploy/push', body)

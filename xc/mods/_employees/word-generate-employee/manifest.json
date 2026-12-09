@@ -1,7 +1,7 @@
 {
   "id": "word-generate-employee",
   "name": "Word 生成员",
-  "version": "1.0.0",
+  "version": "1.1.1",
   "author": "XCAGI",
   "description": "Word生成员工：支持 document_full.json、user_query 纯文本或 .txt；可选 template.docx；输出 generated_document.docx",
   "artifact": "employee_pack",
@@ -121,5 +121,6 @@
       "default_output_relpath": "outputs/generated_document.docx",
       "default_template_relpath": "inputs/template.docx"
     }
-  }
+  },
+  "public_listing": true
 }

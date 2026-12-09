@@ -1,5 +1,5 @@
 {
-  "lines": 3011251,
+  "lines": 3012449,
   "updated": "2026-12-09",
-  "note": "官网默认员工 tab 修复新增 1 行注释/语句：登录用户默认 host_foundation 时保持标题、筛选和 collection 一致，避免误显 0（#1863）"
+  "note": "工作流员工恢复在 #2005 后重算：4 个公开标记、完整性 fixture/哈希与 changelog；保持 ai_employee（#998）"
 }

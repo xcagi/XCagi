@@ -165,7 +165,7 @@ def _citation_budget_result(chunk_count: int) -> dict:
 
 @pytest.mark.parametrize(
     ("chunk_count", "budget", "truncated"),
-    [(2, 500, True), (2, 1000, False), (30, 20000, True)],
+    [(2, 500, True), (2, 1000, False), (30, 10000, True), (30, 20000, False)],
 )
 @pytest.mark.parametrize("streaming", [False, True])
 @pytest.mark.asyncio
@@ -238,3 +238,28 @@ async def test_empty_model_preserves_deterministic_evidence(tmp_path, monkeypatc
     assert events[-1]["data"]["answer_citation_occurrences"] == result["answer_citation_occurrences"]
     assert [item["index"] for item in events[-1]["data"]["citations"]] == [1]
     assert events[-1]["data"]["citations"][0]["text"] == source["chunks"][0]["text"]
+
+
+def test_single_chunk_beyond_120_chars_and_long_source_url_preserve_facts(tmp_path) -> None:
+    """Issue #2020: single chunk > 120 chars must not be silently truncated; long source_url must not drop evidence."""
+    service = _service(tmp_path)
+    long_fact_text = "背景说明。" * 30 + "最终批准金额：379元"
+    source = _citation_budget_result(1)
+    source["chunks"][0]["text"] = long_fact_text
+    source["chunks"][0]["char_end"] = len(long_fact_text)
+    source["chunks"][0]["metadata"]["context"] = long_fact_text
+    source["chunks"][0]["source_url"] = "https://example.com/" + "a" * 3100
+
+    prompts: list[str] = []
+
+    def _llm(_query: str, prompt: str) -> str:
+        prompts.append(prompt)
+        return "批准金额为379元 [1]"
+
+    result = service._synthesize_answer(source, llm_call=_llm, max_context_chars=6000)
+    assert prompts, "LLM should receive non-empty grounded prompt"
+    assert "最终批准金额：379元" in prompts[0]
+    assert result["context_truncated"] is False
+    assert result["context_chars"] == len(long_fact_text)
+    assert [item["index"] for item in result["citations"]] == [1]
+
