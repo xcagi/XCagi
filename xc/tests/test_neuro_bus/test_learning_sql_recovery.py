@@ -651,6 +651,45 @@ def test_scope_discovery_does_not_starve_tenants_after_first_page(ledger):
     assert set(store.scopes(limit=3)) == all_scopes - set(first)
 
 
+def test_scope_discovery_revisits_idle_scope_during_continuous_backlog(ledger):
+    store, factory = ledger
+    scopes = {}
+    for i in range(6):
+        tenant = str(i + 1)
+        scopes[tenant] = store.append(observation(i, tenant_id=tenant), attested=True)["scope"]
+    idle = scopes["1"]
+
+    def acknowledge(scope, observed):
+        claim = store.claim(scope)
+        assert claim is not None
+        token, state = claim
+        samples = store.samples(scope, int(state.get("offset") or 0))
+        state.update(
+            offset=samples[-1]["sequence"] if samples else state.get("offset", 0),
+            last_observed=observed,
+        )
+        store.checkpoint(scope, token, state, release=True)
+
+    for tenant, scope in scopes.items():
+        acknowledge(scope, 1.0 if tenant == "1" else 2.0)
+
+    visits = []
+    for round_index in range(8):
+        for i in range(2, 7):
+            store.append(observation(100 + round_index * 6 + i, tenant_id=str(i)), attested=True)
+        # Reopen from the same durable database, not in-memory scheduler state.
+        store = storage.LearningStore(factory)
+        selected = store.scopes(limit=5)
+        assert len(selected) == 5
+        if idle in selected:
+            visits.append(round_index)
+        for scope in selected:
+            acknowledge(scope, 3.0 + round_index)
+    assert visits and visits[0] == 0
+    assert all(b - a <= 2 for a, b in zip(visits, visits[1:]))
+    assert 7 - visits[-1] <= 1
+
+
 def test_parallel_legacy_importers_never_regress_checkpoint(ledger, tmp_path):
     _, factory = ledger
     path = tmp_path / "parallel.jsonl"

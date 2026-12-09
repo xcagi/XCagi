@@ -46,6 +46,8 @@ CREATE INDEX IF NOT EXISTS ix_autonomy_audit_timestamp
     ON autonomy_audit_log(timestamp DESC);
 CREATE INDEX IF NOT EXISTS ix_autonomy_audit_action_id
     ON autonomy_audit_log(action_id);
+CREATE INDEX IF NOT EXISTS ix_autonomy_audit_action_timestamp
+    ON autonomy_audit_log(action, timestamp DESC, id DESC);
 CREATE TRIGGER IF NOT EXISTS autonomy_audit_log_no_update
 BEFORE UPDATE ON autonomy_audit_log
 BEGIN

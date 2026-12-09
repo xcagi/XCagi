@@ -691,3 +691,61 @@ async def test_install_waits_for_receipt_refresh_lock(pending, monkeypatch):
         assert not install.done()
     identity = await asyncio.wait_for(install, timeout=5)
     assert json.loads((directory / (identity + ".json")).read_text())["ticket_id"] == 10
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("slow_position", [0, 1])
+async def test_bounded_retry_rotates_after_timeout_and_preserves_written_progress(
+    pending, monkeypatch, slow_position
+):
+    request, root = pending
+    outbox.record_installed_delivery(
+        owner="tenant:1",
+        ticket_id=10,
+        artifact_kind="module",
+        artifact_id="other-mod",
+        version="1.1.0",
+        package_sha256="b" * 64,
+        receipt_token="other-signed-grant",
+    )
+    paths = sorted(root.glob("mod-delivery-receipts/*/*.json"))
+    original = [json.loads(path.read_text())["payload"] for path in paths]
+    slow, fast = original[slow_position], original[1 - slow_position]
+    sent = []
+    stalled = True
+
+    async def remote(token, endpoint, *, method, payload):
+        assert token == "account-token"
+        assert payload in original
+        sent.append(payload)
+        if stalled and payload == slow:
+            await asyncio.Event().wait()
+        return {"record": {"receipt_id": payload["receipt_id"], "stage": payload["stage"]}}
+
+    async def no_runtime(request, row):
+        return None
+
+    monkeypatch.setattr(outbox, "_INTERACTIVE_RETRY_SECONDS", 0.1)
+    monkeypatch.setattr(
+        "app.application.private_mod_delivery_artifacts.custom_delivery_remote_json", remote
+    )
+    monkeypatch.setattr(outbox, "_runtime_payload", no_runtime)
+    first = await outbox.retry_delivery_receipts_best_effort(request, "account-token")
+    assert first["installed_reported"] == slow_position
+    assert first["incomplete"] == 1
+    assert first["pending"] >= 1
+    assert json.loads(paths[slow_position].read_text())["installed_reported"] is False
+
+    # Login resolves the account again. The cursor is recovered from its on-disk outbox.
+    second = await outbox.retry_delivery_receipts_for_session("renewed-session", "account-token")
+    assert first["installed_reported"] + second["installed_reported"] == 1
+    assert second["incomplete"] == 1
+    assert sent.count(fast) == 1
+    assert json.loads(paths[1 - slow_position].read_text())["installed_reported"] is True
+    assert json.loads(paths[slow_position].read_text())["payload"] == slow
+
+    stalled = False
+    final = await outbox.retry_delivery_receipts(request, "account-token")
+    assert final["installed_reported"] == 1
+    assert sent.count(fast) == 1
+    assert all(json.loads(path.read_text())["installed_reported"] for path in paths)
