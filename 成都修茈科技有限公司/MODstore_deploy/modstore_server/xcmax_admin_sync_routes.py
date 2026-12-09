@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, Query, Request
@@ -122,7 +123,41 @@ async def sync_changes(
         return {"success": True, "data": [], "count": 0, "note": _SYNC_UNAVAILABLE}
 
 
-@router.post("/sync/receive", response_model=None, dependencies=[Depends(require_sync_peer)])
+class InvalidDeliveryId(ValueError):
+    pass
+
+
+class DeliveryConflict(ValueError):
+    """A peer reused a delivery ID for different content."""
+
+    def __init__(self, delivery_id: str, inbox_id: int) -> None:
+        super().__init__(f"投递编号 {delivery_id} 与已有收件记录 {inbox_id} 内容冲突")
+
+
+def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
+    from hashlib import sha256
+
+    if "delivery_id" not in item:
+        return None
+    delivery_id = item["delivery_id"]
+    if not isinstance(delivery_id, str) or len(delivery_id) != 36:
+        raise InvalidDeliveryId("invalid sync delivery_id")
+    try:
+        canonical = str(uuid.UUID(delivery_id))
+    except ValueError:
+        raise InvalidDeliveryId("invalid sync delivery_id") from None
+    if canonical != delivery_id:
+        raise InvalidDeliveryId("invalid sync delivery_id")
+    origin = str(item.get("origin_node") or "remote").strip() or "remote"
+    serialized = json.dumps(
+        item, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
+
+
+@router.post(
+    "/sync/receive", response_model=None, dependencies=[Depends(require_sync_peer)]
+)
 async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]:
     """接收来自本地节点的变更。
 
@@ -134,9 +169,12 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
         )
     items = body if isinstance(body, list) else [body]
     written = 0
+    replayed = 0
+    delivery_ids = []
     now_iso = _facade().datetime.now(_facade().timezone.utc).isoformat()
     try:
         with _facade()._db_lock, _facade()._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             for raw in items:
                 if not isinstance(raw, dict):
                     continue
@@ -150,8 +188,24 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                     payload_json = json.dumps(payload, ensure_ascii=False, default=str)
                 except RECOVERABLE_ERRORS:
                     payload_json = "{}"
-                origin_node = str(raw.get("origin_node") or "remote").strip() or "remote"
-                conn.execute(
+                origin_node = (
+                    str(raw.get("origin_node") or "remote").strip() or "remote"
+                )
+                identity = _push_identity(raw)
+                if identity is not None:
+                    origin, delivery_id, fingerprint = identity
+                    delivery_ids.append(delivery_id)
+                    previous = conn.execute(
+                        "SELECT fingerprint,inbox_id FROM xcmax_push_receipts "
+                        "WHERE origin_node=? AND delivery_id=?",
+                        (origin, delivery_id),
+                    ).fetchone()
+                    if previous is not None:
+                        if previous[0] != fingerprint:
+                            raise DeliveryConflict(delivery_id, previous[1])
+                        replayed += 1
+                        continue
+                inbox = conn.execute(
                     "INSERT INTO xcmax_inbox(entity_type, entity_id, operation, payload_json, origin_node, status, received_at) VALUES(?, ?, ?, ?, ?, 'pending', ?)",
                     (
                         entity_type,
@@ -162,6 +216,11 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
                         now_iso,
                     ),
                 )
+                if identity is not None:
+                    conn.execute(
+                        "INSERT INTO xcmax_push_receipts VALUES (?,?,?,?)",
+                        (*identity, inbox.lastrowid),
+                    )
                 conn.execute(
                     "INSERT INTO xcmax_changes(entity_type, entity_id, operation, payload_json, version, actor, origin_node, created_at) VALUES(?, ?, ?, ?, 1, ?, ?, ?)",
                     (
@@ -179,9 +238,18 @@ async def sync_receive(body: dict | list = Body(default=None)) -> dict[str, Any]
             conn.commit()
         return {
             "success": True,
-            "received": written,
+            "received": written + replayed,
+            **({"delivery_ids": delivery_ids} if delivery_ids else {}),
             "apply_result": {"applied": written, "conflicts": 0},
         }
+    except DeliveryConflict as exc:
+        return _facade().JSONResponse(
+            {"success": False, "message": str(exc)}, status_code=409
+        )
+    except InvalidDeliveryId as exc:
+        return _facade().JSONResponse(
+            {"success": False, "message": str(exc)}, status_code=400
+        )
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("sync_receive failed")
         return _facade().JSONResponse(

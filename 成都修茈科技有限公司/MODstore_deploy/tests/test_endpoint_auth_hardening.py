@@ -347,3 +347,61 @@ def test_generated_employee_run_routes_require_host_login(monkeypatch, tmp_path,
 
     no_host = _mount_generated(src, monkeypatch, None, tmp_path)
     assert no_host.post(url, json={}, headers={"Cookie": "session_id=ok"}).status_code == 401
+
+
+def test_sync_delivery_replay_uses_persisted_identity_and_rolls_back_conflicting_batch(
+    monkeypatch, tmp_path
+):
+    import sqlite3
+    from uuid import uuid4
+    from modstore_server import xcmax_admin_api as api
+
+    path = tmp_path / "peer.db"
+    monkeypatch.setenv("XCMAX_SYNC_DB_PATH", str(path))
+    monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "synthetic-peer")
+    monkeypatch.setattr(api, "_schema_ready", False)
+    headers = {"X-XCMAX-Sync-Token": "synthetic-peer"}
+    url = "/api/xcmax/sync/receive"
+    event = {
+        "delivery_id": str(uuid4()),
+        "entity_type": "ecosystem",
+        "entity_id": "a",
+        "payload": {},
+    }
+    second = {**event, "delivery_id": str(uuid4())}
+    with _client(api.router) as client:
+        assert client.post(url, json=event).status_code == 401
+        for _ in range(2):
+            response = client.post(url, json=[event, second], headers=headers)
+            assert response.status_code == 200
+            assert response.json()["received"] == 2
+            assert response.json()["delivery_ids"] == [
+                event["delivery_id"],
+                second["delivery_id"],
+            ]
+        mismatched = {**event, "payload": {"revision": "changed"}}
+        response = client.post(
+            url,
+            json=[{**event, "delivery_id": str(uuid4())}, mismatched],
+            headers=headers,
+        )
+        assert (
+            response.status_code == 409 and "收件记录 1" in response.json()["message"]
+        )
+        assert (
+            client.post(
+                url, json={**event, "delivery_id": False}, headers=headers
+            ).status_code
+            == 400
+        )
+        legacy = {k: v for k, v in event.items() if k != "delivery_id"}
+        assert (
+            client.post(url, json=[legacy, legacy], headers=headers).json()["received"]
+            == 2
+        )
+    with sqlite3.connect(path) as conn:
+        assert (
+            conn.execute("SELECT count(*) FROM xcmax_push_receipts").fetchone()[0] == 2
+        )
+        assert conn.execute("SELECT count(*) FROM xcmax_changes").fetchone()[0] == 4
+        assert conn.execute("SELECT count(*) FROM xcmax_inbox").fetchone()[0] == 4

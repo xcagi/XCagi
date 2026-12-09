@@ -207,8 +207,10 @@ def push_outbox(
             "entity_id": item["entity_id"],
             "operation": item["operation"],
             "payload": item.get("payload") or {},
-            "origin_node": local_node_id(),
+            "origin_node": item.get("delivery_origin") or local_node_id(),
         }
+        if item.get("delivery_id"):
+            payload["delivery_id"] = item["delivery_id"]
         try:
             body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
             req = urllib.request.Request(
@@ -229,6 +231,10 @@ def push_outbox(
                 or receipt.get("success") is not True
                 or type(receipt.get("received")) is not int
                 or receipt["received"] != 1
+                or (
+                    "delivery_ids" in receipt
+                    and receipt["delivery_ids"] != [item.get("delivery_id")]
+                )
             ):
                 raise ValueError("remote inbox acknowledgement missing")
             db.mark_outbox_sent(outbox_id)
@@ -477,6 +483,15 @@ def apply_inbox(limit: int = 200) -> dict[str, Any]:
 
     db = SyncDb()
     try:
+        with db.inbox_apply_lock():
+            return _apply_pending(db, limit)
+    except OSError as exc:
+        logger.warning("apply_inbox unavailable: %s", exc)
+        return {"applied": 0, "errors": 1}
+
+
+def _apply_pending(db, limit: int) -> dict[str, Any]:
+    try:
         rows = db.get_pending_inbox(limit=limit)
     except RECOVERABLE_ERRORS as exc:
         logger.warning("apply_inbox read failed: %s", exc)
@@ -505,6 +520,11 @@ def apply_inbox(limit: int = 200) -> dict[str, Any]:
                 applier = _ENTITY_APPLIERS.get(entity_type)
                 if applier is None:
                     raise ValueError("Unsupported sync entity")
+                if entity_type not in {
+                    "ecosystem",
+                    "workflow_employee",
+                } and not db.begin_inbox_effect(inbox_id):
+                    raise ValueError("前次应用中断，业务结果未确认，请核对原收件记录")
                 failure = applier(item)
                 if isinstance(failure, str):
                     raise ValueError(failure)

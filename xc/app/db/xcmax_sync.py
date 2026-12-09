@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sqlite3
+import uuid
 import threading
 import time
 from contextlib import contextmanager
@@ -133,6 +134,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             applied_at      TEXT
         );
 
+        CREATE TABLE IF NOT EXISTS sync_push_receipts (
+            origin_node TEXT NOT NULL, delivery_id TEXT NOT NULL,
+            fingerprint TEXT NOT NULL, inbox_id INTEGER NOT NULL,
+            PRIMARY KEY (origin_node, delivery_id)
+        );
+
         CREATE INDEX IF NOT EXISTS ix_sync_inbox_status
             ON sync_inbox (status);
 
@@ -183,6 +190,36 @@ def _initialize_database() -> None:
         )
         with _get_conn() as conn:
             _ensure_schema(conn)
+
+
+class InvalidDeliveryId(ValueError):
+    pass
+
+
+class DeliveryConflict(ValueError):
+    """A peer reused a delivery ID for different content."""
+
+    def __init__(self, delivery_id: str, inbox_id: int) -> None:
+        super().__init__(f"投递编号 {delivery_id} 与已有收件记录 {inbox_id} 内容冲突")
+
+
+def _push_identity(item: dict[str, Any]) -> tuple[str, str, str] | None:
+    from hashlib import sha256
+
+    if "delivery_id" not in item:
+        return None
+    delivery_id = item["delivery_id"]
+    if not isinstance(delivery_id, str) or len(delivery_id) != 36:
+        raise InvalidDeliveryId("invalid sync delivery_id")
+    try:
+        canonical = str(uuid.UUID(delivery_id))
+    except ValueError:
+        raise InvalidDeliveryId("invalid sync delivery_id") from None
+    if canonical != delivery_id:
+        raise InvalidDeliveryId("invalid sync delivery_id")
+    origin = str(item.get("origin_node") or "remote").strip() or "remote"
+    serialized = json.dumps(item, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return origin, delivery_id, sha256(serialized.encode("utf-8")).hexdigest()
 
 
 class SyncDb:
@@ -309,17 +346,44 @@ class SyncDb:
         )
         return len(rows)
 
-    def enqueue_inbox(
-        self, items: list[dict[str, Any]], remote_cursor: int | None = None
-    ) -> int:
+    def enqueue_inbox(self, items: list[dict[str, Any]], remote_cursor: int | None = None) -> int:
         """Enqueue pushed changes without advancing the pull checkpoint."""
         if not items:
             return 0
         now = datetime.now().isoformat(timespec="seconds")
         with _lock, _get_conn() as conn:
-            count = self._insert_inbox_rows(conn, items, remote_cursor, now)
+            if not any("delivery_id" in item for item in items):
+                count = self._insert_inbox_rows(conn, items, remote_cursor, now)
+                conn.commit()
+                return count
+            conn.execute("BEGIN IMMEDIATE")
+            for item in items:
+                identity = _push_identity(item)
+                if identity is not None:
+                    origin, delivery_id, fingerprint = identity
+                    previous = conn.execute(
+                        "SELECT fingerprint,inbox_id FROM sync_push_receipts "
+                        "WHERE origin_node=? AND delivery_id=?",
+                        (origin, delivery_id),
+                    ).fetchone()
+                    if previous is not None:
+                        if previous[0] != fingerprint:
+                            raise DeliveryConflict(delivery_id, previous[1])
+                        continue
+                self._insert_inbox_rows(conn, [item], remote_cursor, now)
+                if identity is not None:
+                    conn.execute(
+                        "INSERT INTO sync_push_receipts VALUES (?,?,?,last_insert_rowid())",
+                        identity,
+                    )
             conn.commit()
-            return count
+            return len(items)
+
+    @staticmethod
+    def inbox_apply_lock():
+        from app.utils.process_lock import exclusive_file_lock
+
+        return exclusive_file_lock(str(_resolve_db_path()) + ".apply.lock", reject_symlink=True)
 
     def store_pulled_changes(self, items: list[dict[str, Any]]) -> int:
         """Commit an ordered peer page together with its durable resume cursor."""
@@ -493,8 +557,8 @@ class SyncDb:
             rows = conn.execute(
                 """
                 SELECT o.id, o.change_id, o.entity_type, o.entity_id, o.operation,
-                       o.payload_json, o.remote_host
-                FROM sync_outbox o
+                       o.payload_json, o.remote_host, c.origin_node AS delivery_origin
+                FROM sync_outbox o LEFT JOIN sync_changes c ON c.id=o.change_id
                 WHERE o.status='pending'
                   AND NOT EXISTS (
                       SELECT 1 FROM sync_outbox earlier
@@ -505,9 +569,22 @@ class SyncDb:
                 """,
                 (limit,),
             ).fetchall()
+            if not rows:
+                return []
+            key = "outbox_delivery_namespace_v1"
+            saved = conn.execute("SELECT value FROM sync_meta WHERE key=?", (key,)).fetchone()
+            if saved is None:
+                conn.execute(
+                    "INSERT OR IGNORE INTO sync_meta(key,value) VALUES(?,?)",
+                    (key, str(uuid.uuid4())),
+                )
+                conn.commit()
+                saved = conn.execute("SELECT value FROM sync_meta WHERE key=?", (key,)).fetchone()
+            namespace = uuid.UUID(saved[0])
         result = []
         for row in rows:
             d = dict(row)
+            d["delivery_id"] = str(uuid.uuid5(namespace, str(d["id"])))
             try:
                 d["payload"] = json.loads(d.pop("payload_json") or "{}")
             except RECOVERABLE_ERRORS:
@@ -607,6 +684,16 @@ class SyncDb:
                 for candidate in candidates
             )
 
+    def begin_inbox_effect(self, inbox_id: int) -> bool:
+        """A crash after this point requires reconciliation for non-replayable effects."""
+        with _lock, _get_conn() as conn:
+            inserted = conn.execute(
+                "INSERT OR IGNORE INTO sync_meta(key,value) VALUES (?,?)",
+                (f"inbox_effect_started:{inbox_id}", "unconfirmed"),
+            ).rowcount
+            conn.commit()
+            return inserted == 1
+
     def mark_inbox_applied(self, inbox_id: int) -> None:
         now = datetime.now().isoformat(timespec="seconds")
         with _lock, _get_conn() as conn:
@@ -614,6 +701,7 @@ class SyncDb:
                 "UPDATE sync_inbox SET status='applied', applied_at=? WHERE id=?",
                 (now, inbox_id),
             )
+            conn.execute("DELETE FROM sync_meta WHERE key=?", (f"inbox_effect_started:{inbox_id}",))
             conn.commit()
 
     def mark_inbox_conflict(self, inbox_id: int, note: str) -> None:
@@ -622,4 +710,5 @@ class SyncDb:
                 "UPDATE sync_inbox SET status='conflict', conflict_note=? WHERE id=?",
                 (note, inbox_id),
             )
+            conn.execute("DELETE FROM sync_meta WHERE key=?", (f"inbox_effect_started:{inbox_id}",))
             conn.commit()

@@ -121,6 +121,11 @@ def _init_schema_once() -> None:
                 );
                 CREATE INDEX IF NOT EXISTS idx_xcmax_inbox_status
                     ON xcmax_inbox(status, id);
+                CREATE TABLE IF NOT EXISTS xcmax_push_receipts (
+                    origin_node TEXT NOT NULL, delivery_id TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL, inbox_id INTEGER NOT NULL,
+                    PRIMARY KEY (origin_node, delivery_id)
+                );
                 CREATE TABLE IF NOT EXISTS xcmax_meta (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL DEFAULT ''
