@@ -173,3 +173,62 @@ it('discards an unsubmitted correction approval when the account changes', async
     wrapper.unmount()
   }
 })
+
+it.each(['success', 'post-failure', 'reload-failure'])('freezes all registration inputs and rejects a second submit: %s', async (scenario) => {
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  const fields = [
+    { key: 'title', label: '名称', type: 'text' },
+    { key: 'due_on', label: '日期', type: 'date' },
+    { key: 'outcome', label: '结果', type: 'enum', choices: ['pass', 'fail'] },
+  ]
+  let settle!: (response: Response) => void
+  const pending = new Promise<Response>(resolve => { settle = resolve })
+  fetch.mockResolvedValueOnce(Response.json({ name: '工作区', entities: [{
+    id: 'subjects', label: '课题', fields, statuses: ['proposed'], metrics: {},
+  }] }))
+    .mockResolvedValueOnce(Response.json({ records: [], next_after: null }))
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(scenario === 'reload-failure'
+      ? Response.json({ detail: '刷新失败' }, { status: 500 })
+      : Response.json({ records: [], next_after: null }))
+  const wrapper = mount(Workspace, { props: { modId: 'research-technology-industry' } })
+  try {
+    await flushPromises()
+    const form = wrapper.get('form')
+    const [code, title, due] = form.findAll('input')
+    const outcome = form.get('select')
+    await code.setValue('S1')
+    await title.setValue('课题一')
+    await due.setValue('2027-01-01')
+    await outcome.setValue('pass')
+    await form.trigger('submit')
+    expect(form.findAll('input, select, button')).toHaveLength(5)
+    for (const control of form.findAll('input, select, button')) {
+      expect(control.attributes('disabled')).toBeDefined()
+    }
+    await form.trigger('submit')
+    expect(fetch).toHaveBeenCalledTimes(3)
+    expect(JSON.parse(fetch.mock.calls[2][1]!.body as string)).toEqual({
+      code: 'S1', data: { title: '课题一', due_on: '2027-01-01', outcome: 'pass' },
+    })
+    settle(scenario === 'post-failure'
+      ? Response.json({ detail: '登记失败' }, { status: 422 })
+      : Response.json({ code: 'S1' }, { status: 201 }))
+    await flushPromises()
+    for (const control of form.findAll('input, select, button')) {
+      expect(control.attributes('disabled')).toBeUndefined()
+    }
+    const failed = scenario === 'post-failure'
+    expect(code.element.value).toBe(failed ? 'S1' : '')
+    expect(title.element.value).toBe(failed ? '课题一' : '')
+    expect(due.element.value).toBe(failed ? '2027-01-01' : '')
+    expect(outcome.element.value).toBe(failed ? 'pass' : '')
+    expect(fetch).toHaveBeenCalledTimes(failed ? 3 : 4)
+    if (scenario !== 'success') {
+      expect(wrapper.get('[role="alert"]').text()).toBe(failed ? '登记失败' : '刷新失败')
+    }
+  } finally {
+    wrapper.unmount()
+  }
+})
