@@ -165,7 +165,9 @@ def public_package_available(row: Dict[str, Any]) -> bool:
     return bool(stored) and catalog_archive_available(stored, row.get("sha256"))
 
 
-def market_archive_path(filename: Any, expected_sha256: Any) -> Path | None:
+def market_archive_path(
+    filename: Any, expected_sha256: Any, *, reuse_browse_digest: bool = False
+) -> Path | None:
     return _archive_path(
         filename,
         expected_sha256,
@@ -174,10 +176,11 @@ def market_archive_path(filename: Any, expected_sha256: Any) -> Path | None:
             default_catalog_dir() / "market_files",
             Path(__file__).resolve().parent / "market_files",
         ),
+        reuse_browse_digest=reuse_browse_digest,
     )
 
 
-def market_item_available(item: Any) -> bool:
+def market_item_available(item: Any, *, reuse_browse_digest: bool = False) -> bool:
     if str(item.artifact or "").lower() == "workflow_template" and not item.stored_filename:
         try:
             graph = json.loads(item.graph_snapshot or "{}")
@@ -188,7 +191,12 @@ def market_item_available(item: Any) -> bool:
             )
         except (TypeError, ValueError):
             return False
-    return market_archive_path(item.stored_filename, item.sha256) is not None
+    return (
+        market_archive_path(
+            item.stored_filename, item.sha256, reuse_browse_digest=reuse_browse_digest
+        )
+        is not None
+    )
 
 
 def read_package_manifest_from_zip(path: Path) -> Dict[str, Any] | None:

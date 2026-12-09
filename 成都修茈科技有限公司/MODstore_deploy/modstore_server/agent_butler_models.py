@@ -94,6 +94,7 @@ class CorpIntakeFillDTO(BaseModel):
     message: str = Field(..., min_length=1, max_length=2000)
     current_draft: Optional[Dict[str, Any]] = None
     page_summary: Optional[str] = Field(None, max_length=3500)
+    advisor_context: Optional[str] = Field(None, min_length=1, max_length=24000)
 
 
 class AllHandsReportDTO(BaseModel):
@@ -211,6 +212,16 @@ _PUBLIC_DRAFT_MARKER = re.compile(
     re.I | re.M,
 )
 
+# Incomplete, line-initial variants of the completed markers tested above.
+_PUBLIC_DRAFT_STARTS = (
+    *(f"we need {to}{verb}" for to in ("", "to ") for verb in ("answer", "respond", "craft", "provide")),
+    *(f"let's craft {article}{noun}" for article in ("", "a ", "the ") for noun in ("reply", "response", "answer")),
+    "analysis", "internal reasoning", "internal thought", "internal thoughts",
+)
+_PUBLIC_DRAFT_TAGS = ("think", "thinking", "reasoning", "analysis")
+# Python's case-insensitive regex also matches both Turkish forms of I.
+_PUBLIC_DRAFT_TRANSLATION = str.maketrans({"İ": "i", "ı": "i", "’": "'"})
+
 
 def _public_solution_intent(text: str) -> bool:
     """A model may recognize planning language missed by the fast lexical route."""
@@ -222,6 +233,49 @@ def _public_solution_intent(text: str) -> bool:
 
 def _looks_like_public_draft(text: str) -> bool:
     return bool(_PUBLIC_DRAFT_MARKER.search(text))
+
+
+def public_stream_prefix(pending: str, reasoning: str, *, first: bool) -> str:
+    """Release only a prefix that can no longer become a private marker across chunks."""
+    if first and pending.startswith("{"):
+        # The advisor may route to the semantic planner with an internal JSON object.
+        return ""
+    if first and pending.startswith("["):
+        # Hold potential JSON arrays, but allow a normal opening Markdown link.
+        rest = pending[1:].lstrip()
+        json_literal = any(word.startswith(rest) or rest.startswith(word) for word in ("true", "false", "null"))
+        if not rest or rest[0] in '["{]-0123456789' or json_literal:
+            return ""
+    limit = len(pending)
+    draft = _PUBLIC_DRAFT_MARKER.search(pending)
+    if draft:
+        limit = draft.start()
+    # Only the final '<' can still grow into a split tag. Earlier completed
+    # private tags were detected above; a comparison or <br> can pass now.
+    tag = pending.rfind("<")
+    if tag >= 0:
+        name = pending[tag + 1:].lstrip().removeprefix("/").lstrip().translate(_PUBLIC_DRAFT_TRANSLATION).casefold()
+        if any(candidate.startswith(name) for candidate in _PUBLIC_DRAFT_TAGS):
+            limit = min(limit, tag)
+    # "Analysis\n   " could still be followed by a colon. Inspect the final
+    # non-blank line so whitespace split across transport frames stays private.
+    trimmed = pending.rstrip()
+    line_start = trimmed.rfind("\n") + 1
+    line = trimmed[line_start:].lstrip().translate(_PUBLIC_DRAFT_TRANSLATION).casefold()
+    if any(candidate.startswith(line) for candidate in _PUBLIC_DRAFT_STARTS):
+        limit = min(limit, line_start)
+    if reasoning:
+        # Some gateways echo their private reasoning in content. Retain even
+        # a split prefix of that trace. Only the final validator may release it.
+        anchor = reasoning[:24]
+        echo = pending.find(anchor)
+        if echo >= 0:
+            limit = min(limit, echo)
+        for length in range(min(len(pending), len(anchor) - 1), 0, -1):
+            if pending.endswith(anchor[:length]):
+                limit = min(limit, len(pending) - length)
+                break
+    return pending[:limit].rstrip()
 
 
 def _public_reply_looks_cut_off(text: Any) -> bool:

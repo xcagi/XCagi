@@ -31,7 +31,8 @@ from modstore_server.production_line_business import BusinessScope, MissingEvide
 from modstore_server.public_contact_payloads import format_contact_audit_code
 from modstore_server.work_order_api import _append_event
 from modstore_server.work_order_core import derive_wo_id
-from modstore_server.solution_reception import verified_solution_reception
+from modstore_server.solution_customer_followup import router as customer_followup_router
+from modstore_server.solution_reception import review_questionnaire, verified_solution_reception
 
 
 def _private_response(response: Response) -> None:
@@ -43,6 +44,8 @@ router = APIRouter(
     tags=["market"],
     dependencies=[Depends(_private_response)],
 )
+
+router.include_router(customer_followup_router)
 
 MarketDB = Annotated[Session, Depends(get_db)]
 Admin = Annotated[User, Depends(require_admin)]
@@ -274,6 +277,7 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
             raise
         reception = {"status": "waiting", "message": exc.detail}
     reception["requirements"] = lead.message
+    reception["confirmed_questionnaire"] = review_questionnaire(db, lead)
     candidates = db.scalars(
         select(User).where(
             User.verified_email_sha256 == verified_email_digest(lead.email)
@@ -546,7 +550,7 @@ def record_configuration(sid: int, body: WorkspaceReport, db: MarketDB, user: Cu
     manifest = _stored_evidence(plan).get("manifest")
     parsed_manifest = SolutionManifest.model_validate(manifest) if manifest else None
     if not parsed_manifest or not body.matches(parsed_manifest):
-        raise HTTPException(422, "回执须按方案逐项核对。待定制项不能标记为已配置。")
+        raise HTTPException(422, "回执须按方案逐项核对。尚未指定制品的项目需保留待确认状态。")
     snapshot = body.model_dump(mode="json")
     key = str(body.receipt_id)
     existing = db.scalar(_reports(plan).where(WorkOrderEvent.dedup_key == key))
