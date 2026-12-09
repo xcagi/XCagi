@@ -28,8 +28,7 @@ async def get_public_action_board(
     if source == "github":
         try:
             return {"ok": True, "data": await build_public_github_issue_board()}
-        except (httpx.HTTPError, ValueError, TimeoutError) as exc:
-            logger.warning("public GitHub issue board unavailable: %s", type(exc).__name__)
+        except (httpx.HTTPError, ValueError, TimeoutError):
             return {"ok": False, "error": "github_issues_unavailable", "data": None}
 
     try:
