@@ -806,7 +806,10 @@ def _mcp_browser(
         or not generation
     ):
         return _report("inconclusive", "result_surface_session_unavailable", "browser_session")
-    observed = read_browser_snapshot(run, step, call, context, config)
+    if step.action == "browser_snapshot" and call.params:
+        observed = read_browser_snapshot(run, step, call, context, config, original_observation=True)
+    else:
+        observed = read_browser_snapshot(run, step, call, context, config)
     snapshot = snapshot_text(observed)
     if (
         observed.get("success") is not True
