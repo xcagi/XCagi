@@ -141,6 +141,10 @@ vi.mock('@/components/OtpCells.vue', () => ({
 
 function resetLoginMocks(oidcEnabled = false) {
   vi.clearAllMocks()
+  mockFetchProductSku.mockResolvedValue('generic')
+  mockIsDesktopShell.mockReturnValue(false)
+  mockHasRecentEnterpriseSessionHint.mockReturnValue(false)
+  mockConsumeDesktopSessionBootstrapHint.mockResolvedValue(false)
   mockAuthApiGetOidcStatus.mockResolvedValue({ data: { enabled: oidcEnabled } })
   mockLoadLoginPreferences.mockReturnValue({ rememberPassword: false, autoLogin: false, username: '', password: '' })
   mockIsAdminConsoleSpa.mockReturnValue(false)
@@ -319,10 +323,8 @@ describe('LoginView functions – pollQrStatus', () => {
   it('pollQrStatus stops poll and sets error when QR expired (countdown <= 0)', async () => {
     const { wrapper } = await mountLoginView()
     const vm = wrapper.vm as any
-    vm.qrId = 'test-qr'
-    vm.qrPollSecret = 'secret'
+    await vm.startQrLogin()
     vm.qrExpiresAt = 0 // expired
-    vm.qrPollTimer = 123 as any
     await vm.pollQrStatus()
     expect(vm.errorMessage).toBeTruthy()
     expect(vm.qrPollTimer).toBeNull()
@@ -330,7 +332,7 @@ describe('LoginView functions – pollQrStatus', () => {
 
   it('pollQrStatus completes login when status is confirmed', async () => {
     mockAuthApiPollAuthQr.mockResolvedValue({
-      data: { status: 'confirmed', username: 'testuser' },
+      data: { status: 'confirmed', session_id: 'confirmed-session', username: 'testuser' },
     })
     const { wrapper } = await mountLoginView()
     const vm = wrapper.vm as any

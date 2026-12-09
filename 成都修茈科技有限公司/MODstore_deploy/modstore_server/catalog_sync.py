@@ -42,6 +42,16 @@ def _commerce_price(commerce: Any) -> float:
         return 0.0
 
 
+def normalize_industry(raw: Any) -> str:
+    """Keep the varchar(64) market facet bounded without truncating semantics."""
+    if isinstance(raw, dict):
+        raw = raw.get("id") or raw.get("name")
+    value = str(raw or "通用").strip() or "通用"
+    if len(value) > 64:
+        raise ValueError("industry must be a string or object id/name of at most 64 characters")
+    return value
+
+
 def _package_fields(r: Dict[str, Any]) -> dict[str, Any]:
     return {
         "version": str(r.get("version") or "").strip(),
@@ -49,7 +59,7 @@ def _package_fields(r: Dict[str, Any]) -> dict[str, Any]:
         "description": str(r.get("description") or "")[:8000],
         "price": _commerce_price(r.get("commerce")),
         "artifact": str(r.get("artifact") or "mod").strip() or "mod",
-        "industry": str(r.get("industry") or "通用").strip() or "通用",
+        "industry": normalize_industry(r.get("industry")),
         "stored_filename": str(r.get("stored_filename") or "").strip(),
         "sha256": str(r.get("sha256") or "").strip(),
     }
