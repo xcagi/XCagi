@@ -327,5 +327,5 @@ def test_explicit_java_skip_is_not_reported_as_build(tmp_path, site):
     assert run().returncode == 0
     log = (tmp_path / "cron.log").read_text()
     assert "显式跳过 Java 支付构建" in log
-    assert "Java payment-service 已构建" not in log.read_text()
+    assert "Java payment-service 已构建" not in log
     assert all((state / name).read_text().strip() == git(source, "rev-parse", "HEAD") for name in RECEIPTS)
