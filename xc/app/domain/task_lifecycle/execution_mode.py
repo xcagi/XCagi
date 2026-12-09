@@ -90,10 +90,17 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
     )
     unquoted = _MODE_TRANSITION.sub("，", _QUOTED_TEXT.sub("\uFFFC", body))
     waiting = False
-    for part in _MODE_CLAUSE.findall(unquoted):
-        clause = part.strip()
-        if clause.startswith(("如果", "若", "除非")) or _WAIT_FOR_AUTHORIZATION.search(clause):
+    conditional = False
+    wait_end = 0
+    for part in _MODE_CLAUSE.finditer(unquoted):
+        clause = part.group().strip()
+        if clause.startswith(("如果", "若", "除非", "只有", "假设", "倘若", "要是")):
+            # A hypothetical condition is not proof of authorization in this turn.
+            mode, waiting, conditional = "plan", True, True
+            continue
+        if _WAIT_FOR_AUTHORIZATION.search(clause):
             mode, waiting = "plan", True
+            wait_end = part.end() - int(clause.endswith(("！", "!", "？", "?")))
             continue
         action = _EXECUTE_ACTION.search(clause)
         if _EXECUTION_HOLD.search(clause):
@@ -106,8 +113,12 @@ def requested_mode_from_text(text: str) -> ExecutionMode | None:
                 and not clause.endswith(("?", "？", "吗", "么"))
                 and _EXECUTE_SUFFIX.fullmatch(suffix)
             )
-            # A later directive may override a real wait only if it explicitly authorizes action now.
-            if imperative and (not waiting or _CURRENT_AUTHORIZATION.search(prefix)):
+            # A new sentence can authorize after a wait; a comma/transition cannot.
+            after_wait = (
+                _CURRENT_AUTHORIZATION.search(prefix)
+                and re.search(r"[。！？!?]", unquoted[wait_end : part.start()])
+            )
+            if imperative and not conditional and (not waiting or after_wait):
                 mode, waiting = "execute", False
             else:
                 mode = "plan"
