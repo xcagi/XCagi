@@ -368,3 +368,49 @@ describe('workspace submission and navigation boundaries', () => {
     expect(api.createTask).toHaveBeenCalledOnce()
   })
 })
+
+it('keeps history read-only and binds events, status and verified file links to each original run', async () => {
+  function slot(id: string, day: string, status: string) {
+    return {
+      ...task.active_run, run_id: id, status, scheduled_for: `2027-01-${day}T00:00:00Z`,
+      final_output: { summary: `回执-${id}` },
+      events: [{ event_id: id, event_type: 'task.event', message: `事件-${id}` }],
+      artifacts: [{ artifact_id: 'report', artifact_type: 'file', name: `${id}.xlsx`,
+        run_id: id, uri: `/api/agent/runs/${id}/artifacts/report` }],
+    }
+  }
+  const latest = slot('latest', '03', 'unknown')
+  const failure = slot('failure', '02', 'failed')
+  const success = slot('success', '01', 'completed')
+  failure.artifacts.push(success.artifacts[0])
+  const detail = { ...task, task_id: 'employee_cron_jobs', active_run_id: 'latest',
+    active_run: latest, runs: [latest, failure], history_next: 'failure', capabilities: { retry: true } }
+  api.listTasks.mockResolvedValue({ success: true, data: [detail] })
+  api.getTask.mockResolvedValue({ success: true, data: detail })
+  const store = await setup({ task: detail.task_id })
+  const control = vi.spyOn(store, 'controlTask')
+  const select = wrapper.get('select[aria-label="历次运行"]')
+  await select.setValue('failure')
+  await flushPromises()
+  expect(wrapper.text()).toContain('事件-failure')
+  expect(wrapper.text()).not.toContain('事件-latest')
+  expect(wrapper.text()).toContain('回执-failure')
+  expect(wrapper.text()).toContain('下载 failure.xlsx')
+  expect(wrapper.text()).not.toContain('下载 success.xlsx')
+  expect(wrapper.find('.workspace-controls').exists()).toBe(false)
+  expect(wrapper.findComponent(RuntimePanel).exists()).toBe(false)
+  expect(wrapper.get('.workspace-task-heading').text()).toContain('失败')
+  api.getTask.mockResolvedValueOnce({ success: true, data: { ...detail, runs: [success], history_next: '' } })
+  await wrapper.get('.workspace-history button').trigger('click')
+  await flushPromises()
+  expect(api.getTask).toHaveBeenLastCalledWith(detail.task_id, 'failure')
+  expect(wrapper.text()).toContain('事件-success')
+  expect(wrapper.text()).toContain('回执-success')
+  expect(wrapper.text()).toContain('下载 success.xlsx')
+  expect(wrapper.get('.workspace-task-heading').text()).toContain('执行完成')
+  expect(store.selectedTask?.active_run_id).toBe('latest')
+  await select.setValue('')
+  expect(wrapper.findComponent(RuntimePanel).exists()).toBe(true)
+  expect(control).not.toHaveBeenCalled()
+  expect(api.createTask).not.toHaveBeenCalled()
+})

@@ -286,3 +286,19 @@
     padding: 0 12px;
   }
 }
+.workspace-history {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.workspace-history label { max-width: 100%; }
+.workspace-history select {
+  max-width: min(100%, 32rem);
+  padding: 6px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  color: inherit;
+  background: white;
+}

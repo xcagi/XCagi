@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 from concurrent.futures import Future, wait
@@ -289,13 +290,18 @@ def _task_envelope(
     executions: dict[str, Any] | None = None,
     execution_repository: TaskExecutionRepository | None = None,
     viewer: AgentPrincipal | None = None,
+    cron_page: list[Any] | None = None,
 ) -> dict[str, Any]:
     if include_runs:
-        runs = [
-            run
-            for run in orchestrator.list_task_runs(user_id=task.user_id, task_id=task.task_id)
-            if tenant_id_of_run(run) == task.tenant_id
-        ]
+        runs = (
+            cron_page
+            if cron_page is not None
+            else [
+                run
+                for run in orchestrator.list_task_runs(user_id=task.user_id, task_id=task.task_id)
+                if tenant_id_of_run(run) == task.tenant_id
+            ]
+        )
         active = next((run for run in runs if run.run_id == task.active_run_id), None)
         if active is None and task.active_run_id:
             # Older saved task keys may predate the history index. Resolve only
@@ -405,29 +411,89 @@ def _execution_map(
     return (queue or get_task_execution_repository()).list_for_run_ids(run_ids)
 
 
+_CRON_TASK = re.compile(r"employee_cron_[0-9a-f]{40}")
+
+
+def _original_cron_run(run: Any, task_id: str, principal: AgentPrincipal) -> bool:
+    from app.application.employee_runtime.scheduler_canonical import cron_task_correlation
+    from app.application.workflow.workflow_types import plan_from_dict
+
+    try:
+        return bool(
+            run is not None
+            and run_owned_by(run, principal)
+            and run.metadata["task_context"]["task_id"] == task_id
+            and cron_task_correlation(
+                run, run.metadata["runtime_context"], plan_from_dict(run.metadata["plan"])
+            )
+        )
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
 def _read_task_envelope(
     repository: AgentRunRepository,
     task_id: str,
     principal: AgentPrincipal,
     *,
     include_runs: bool = True,
+    history_before: str = "",
 ) -> dict[str, Any] | JSONResponse:
     with task_state_snapshot(repository, get_task_execution_repository()) as (runs, queue):
         orchestrator = AgentOrchestrator(repository=runs)
         task = orchestrator.get_task(
             user_id=principal.user_id, task_id=task_id, tenant_id=principal.tenant_id
         )
-        if task is None or not task_scope_matches(orchestrator, task, principal):
-            return JSONResponse({"success": False, "message": "任务不存在"}, status_code=404)
-        return success(
-            _task_envelope(
-                orchestrator,
-                task,
-                include_runs=include_runs,
-                execution_repository=queue,
-                viewer=principal,
-            )
+        page = None
+        next_cursor = ""
+        cron = include_runs and _CRON_TASK.fullmatch(task_id) is not None
+        scopes = (
+            orchestrator.list_run_scopes(user_id=principal.user_id, task_ids={task_id})
+            if cron and task is not None
+            else None
         )
+        if task is None or not task_scope_matches(orchestrator, task, principal, scopes):
+            return JSONResponse({"success": False, "message": "任务不存在"}, status_code=404)
+        if cron:
+            from app.application.agent_orchestrator.task_execution_sql_repository import (
+                SQLAlchemyTaskExecutionRepository,
+            )
+
+            if len(history_before) > 96:
+                return JSONResponse({"success": False, "message": "无效的轮次"}, status_code=400)
+            if not isinstance(queue, SQLAlchemyTaskExecutionRepository):
+                return JSONResponse(
+                    {"success": False, "message": "无法核对定时账本"}, status_code=409
+                )
+            ids, next_cursor = queue.cron_run_ids(
+                task_id=task_id,
+                user_id=principal.user_id,
+                tenant_id=principal.tenant_id,
+                before=history_before,
+            )
+            saved = runs.get_many(list(dict.fromkeys([*ids, task.active_run_id])))
+            if not ids or any(
+                not _original_cron_run(saved.get(key), task_id, principal)
+                or saved[key].run_id != key
+                for key in [*ids, task.active_run_id]
+            ):
+                return JSONResponse(
+                    {"success": False, "message": "无法核对原轮次"}, status_code=404
+                )
+            page = [saved[key] for key in ids]
+        data = _task_envelope(
+            orchestrator,
+            task,
+            include_runs=include_runs,
+            execution_repository=queue,
+            viewer=principal,
+            cron_page=page,
+        )
+        if page is not None:
+            data["history_next"] = next_cursor
+            for item, run in zip(data["runs"], page, strict=True):
+                item["scheduled_for"] = run.metadata["cron_occurrence"]["scheduled_for"]
+        return success(data)
 
 
 def _task_stream_snapshots(
@@ -825,8 +891,13 @@ async def stream_agent_tasks(
 def get_agent_task(
     task_id: str,
     principal: AgentPrincipal = Depends(require_agent_principal),
+    history_before: str = "",
 ) -> dict[str, Any] | JSONResponse:
     try:
+        if _CRON_TASK.fullmatch(task_id) is not None:
+            return _read_task_envelope(
+                get_agent_run_repository(), task_id, principal, history_before=history_before
+            )
         orchestrator = AgentOrchestrator()
         task = orchestrator.get_task(
             user_id=principal.user_id,
