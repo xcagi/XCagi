@@ -1054,3 +1054,6 @@ html[data-workbench-theme='light'] .detail-hero__grade--s, html[data-workbench-t
 html[data-workbench-theme='light'] .detail-hero__grade--c, html[data-workbench-theme='light'] .detail-hero__grade--d, html[data-workbench-theme='light'] .detail-hero__grade--f, html[data-workbench-theme='light'] .detail-hero__grade--g { color: #b91c1c; }
 html[data-workbench-theme='light'] .detail-hero__price.free { color: #166534; }
 html[data-workbench-theme='light'] .btn:focus-visible { outline: 2px solid var(--site-blue); outline-offset: 2px; }
+
+.detail-hero__avatar { position: relative; overflow: hidden; }
+.detail-hero__avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
