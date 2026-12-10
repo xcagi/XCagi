@@ -9,6 +9,7 @@ redis=None 时仅走 DB，结果确定性。
 from __future__ import annotations
 
 import sqlite3
+from unittest.mock import MagicMock
 
 import pytest
 from sqlalchemy import create_engine
@@ -154,3 +155,51 @@ class TestPersonaRepositoryRoundtrip:
         assert recovered.rapport.interaction_count == (42 if user_id == "existing" else 0)
         if user_id == "new":
             assert await repo.find_by_user_id("new") is not None
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("section", "key", "bad"),
+        [
+            ("identity", "name", 123),
+            ("identity", "business_domain", True),
+            ("rapport", None, []),
+            ("rapport", None, None),
+            ("rapport", "interaction_count", float("inf")),
+            ("rapport", "emotion_signal_count", float("inf")),
+            ("rapport", "score", 10**400),
+        ],
+    )
+    async def test_same_account_corrupt_cache_recovers(self, repo, session_factory, section, key, bad):
+        original = PersonaProfile.create("existing", "零售业").update_rapport(
+            RapportScore(score=0.55, interaction_count=42)
+        )
+        await repo.save(original)
+        cached = original.to_dict()
+        if key is None:
+            cached[section] = bad
+        else:
+            cached[section][key] = bad
+        redis = MagicMock()
+        redis.get.return_value = cached
+        cached_repo = PersonaRepositoryImpl(redis=redis, session_factory=session_factory)
+
+        loaded = await cached_repo.find_by_user_id("existing")
+
+        assert loaded is not None
+        assert loaded.identity == original.identity
+        assert loaded.rapport == original.rapport
+        redis.set.assert_called_once()
+        assert redis.set.call_args.args[1]["rapport"]["interaction_count"] == 42
+        persisted = await repo.find_by_user_id("existing")
+        assert persisted is not None
+        assert persisted.rapport == original.rapport
+
+        def broken_factory():
+            raise OperationalError(None, None, sqlite3.OperationalError("DB down"))
+
+        redis.reset_mock()
+        broken_repo = PersonaRepositoryImpl(redis=redis, session_factory=broken_factory)
+        with pytest.raises(OperationalError):
+            await broken_repo.find_by_user_id("existing")
+        redis.set.assert_not_called()

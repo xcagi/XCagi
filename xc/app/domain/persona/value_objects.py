@@ -91,6 +91,10 @@ class PersonaIdentity:
 
     @classmethod
     def from_dict(cls, d: dict[str, str]) -> PersonaIdentity:
+        if not isinstance(d, dict):
+            raise ValueError("identity 必须为对象")
+        if not isinstance(d.get("name"), str) or not isinstance(d.get("business_domain"), str):
+            raise ValueError("name 和 business_domain 必须为字符串")
         return cls(
             name=d["name"],
             brief=d.get("brief", ""),
@@ -136,9 +140,14 @@ class RapportScore:
 
     @classmethod
     def from_dict(cls, d: dict[str, float | int]) -> RapportScore:
-        return cls(
-            score=float(d.get("score", 0.3)),
-            interaction_count=int(d.get("interaction_count", 0)),
-            business_depth=float(d.get("business_depth", 0.0)),
-            emotion_signal_count=int(d.get("emotion_signal_count", 0)),
-        )
+        if not isinstance(d, dict):
+            raise ValueError("rapport 必须为对象")
+        try:
+            return cls(
+                score=float(d.get("score", 0.3)),
+                interaction_count=int(d.get("interaction_count", 0)),
+                business_depth=float(d.get("business_depth", 0.0)),
+                emotion_signal_count=int(d.get("emotion_signal_count", 0)),
+            )
+        except OverflowError as exc:
+            raise ValueError("rapport 数值溢出") from exc
