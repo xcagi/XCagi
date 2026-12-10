@@ -176,15 +176,15 @@ class TestPersonaRepositoryImplFind:
         session.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_db_exception_returns_none(self):
-        """DB 异常时降级返回 None（不抛异常）。"""
+    async def test_db_exception_propagates(self):
+        """DB 读取异常不得冒充确认不存在。"""
         session = _make_mock_session()
         session.get.side_effect = _db_error("DB down")
 
         repo = PersonaRepositoryImpl(redis=None, session_factory=lambda: session)
-        result = await repo.find_by_user_id("u-003")
-
-        assert result is None
+        with pytest.raises(OperationalError):
+            await repo.find_by_user_id("u-003")
+        session.close.assert_called_once_with()
 
     @pytest.mark.asyncio
     async def test_corrupted_cache_falls_back_to_db(self):
