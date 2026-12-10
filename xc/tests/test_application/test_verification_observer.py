@@ -395,6 +395,29 @@ def test_sql_due_filter_skips_unrelated_delayed_and_malformed_rows_before_limit(
     assert len(runtime.observed) == 1
 
 
+def test_malformed_observation_state_cannot_fill_due_limit(pending_receipt):
+    runtime = pending_receipt
+    bad_ids = []
+    for state in ["bad", ["bad"], 7, True, {"status": []}, {"status": {}}, "", [], 0, False]:
+        run = _another(runtime)
+        _persist(runtime, run)
+        run = runtime.repo.get(run.run_id)
+        run.metadata[KEY] = state
+        runtime.repo.save(run)
+        bad_ids.append(run.run_id)
+    with runtime.actor.factory.begin() as db:
+        before = {}
+        for run_id in bad_ids:
+            row = db.get(AgentRunRecord, run_id)
+            row.updated_at = "2000-01-01T00:00:00+00:00"
+            before[run_id] = row.payload_json
+    assert _recover(runtime, limit=1) == 1
+    assert runtime.repo.get(runtime.run.run_id).status == "queued"
+    with runtime.actor.factory.begin() as db:
+        assert all(db.get(AgentRunRecord, key).payload_json == raw for key, raw in before.items())
+    assert len(runtime.observed) == 1
+
+
 def test_concurrent_observers_have_one_durable_claim_and_one_read(pending_receipt, monkeypatch):
     from app.application.agent_orchestrator import verification_recovery as observer
 

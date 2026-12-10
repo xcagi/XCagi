@@ -124,11 +124,19 @@ def backfill_missing_embeddings(
     for chunk in state.chunks:
         meta = chunk.metadata if isinstance(chunk.metadata, dict) else {}
         existing = meta.get("_embedding")
-        if isinstance(existing, list) and existing:
+        invalid_existing = isinstance(existing, list) and bool(existing) and (
+            document_embedding_count([meta], 1) != 1
+        )
+        if isinstance(existing, list) and existing and not invalid_existing:
             same_model = not fingerprint or meta.get("_embedding_fingerprint") == fingerprint
             if same_model and (not expected_dim or len(existing) == expected_dim):
                 continue
         extra = _embedding_metadata(embedder, chunk.text) if allow_model_io else {}
+        # Keep malformed historical metadata until a compatible replacement exists.
+        if invalid_existing and (
+            not extra or (expected_dim and len(extra["_embedding"]) != expected_dim)
+        ):
+            continue
         updated = {
             key: value
             for key, value in meta.items()
@@ -257,12 +265,14 @@ class VectorIndexService:
         except RECOVERABLE_ERRORS:
             return None
 
-    def _expected_projection_chunks(self, state: _DatasetState) -> int:
-        """Use the selected backend's row contract for every publication and reload."""
+    def _expected_projection_chunks(self, state: _DatasetState) -> int | None:
+        """Return the backend row count, or unknown for an invalid vector projection."""
         projection = enabled_chunks(state)
         if self._vector_index_backend_name() == "sqlite_vector":
             return len(projection)
-        return sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in projection)
+        return document_embedding_count(
+            [chunk.metadata or {} for chunk in projection], len(projection)
+        )
 
     def _clear_projection_receipt(self, state: _DatasetState) -> None:
         self.loaded_projections.pop(state.dataset_id, None)
@@ -283,6 +293,8 @@ class VectorIndexService:
         try:
             digest = _chunks_source_digest(state)
             expected = self._expected_projection_chunks(state)
+            if expected is None:
+                raise ValueError("dataset vector projection contains invalid embeddings")
             count = self.backend.replace_dataset(state.dataset_id, enabled_chunks(state))
             status = self.backend.status(state.dataset_id)
             if (

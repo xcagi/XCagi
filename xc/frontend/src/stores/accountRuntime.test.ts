@@ -248,6 +248,28 @@ describe('account runtime lifecycle', () => {
     expect(boundary.post).toHaveBeenCalledOnce()
   })
 
+  it('keeps observing the original POST attempt across a manual refresh that loses status', async () => {
+    const failure = { status: 503 }
+    boundary.get
+      .mockResolvedValueOnce(snapshot('required'))
+      .mockRejectedValueOnce(failure)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue(snapshot())
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+    expect(boundary.post).toHaveBeenCalledOnce()
+    expect(boundary.get).toHaveBeenCalledTimes(2)
+    expect(runtime.message).toContain('暂时无法读取原运行状态')
+
+    await runtime.refresh()
+    expect(boundary.get).toHaveBeenCalledTimes(3)
+    expect(runtime.status).toBeNull()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(boundary.get).toHaveBeenCalledTimes(4)
+    expect(runtime.status?.qualification).toBe('passed')
+    expect(boundary.post).toHaveBeenCalledOnce()
+  })
+
   it('does not call a success response ready when persisted qualification is still missing', async () => {
     boundary.get.mockResolvedValue(snapshot('required'))
     const runtime = useAccountRuntimeStore()

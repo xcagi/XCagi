@@ -243,6 +243,7 @@ def test_restaurant_kitchen_orders_gate_table_turnover(mount_service):
 
 @pytest.mark.parametrize("mod_id", [
     "hotel-accommodation-industry", "tourism-sports-venue-industry", "beauty-wellness-industry",
+    "housekeeping-community-industry",
 ])
 def test_hotel_checkout_correction(mount_service, mod_id):
     client, api, scope = mount_service(mod_id)
@@ -289,7 +290,9 @@ def test_hotel_checkout_correction(mount_service, mod_id):
     scope.authorized = False
     assert reopened.get(api).status_code == 403
 
-@pytest.mark.parametrize("mod_id", ["tourism-sports-venue-industry", "beauty-wellness-industry"])
+@pytest.mark.parametrize("mod_id", [
+    "tourism-sports-venue-industry", "beauty-wellness-industry", "housekeeping-community-industry",
+])
 def test_venue_pending_handover_correction_releases_cancelled_booking(mount_service, mod_id):
     client, api, _ = mount_service(mod_id)
     resources, bookings, deliveries = (

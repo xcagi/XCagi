@@ -131,9 +131,10 @@ class TestSessionMarketTokenWithDB:
         ma._MARKET_SESSION_TOKENS.clear()
         ma._MARKET_SESSION_REFRESH_TOKENS.clear()
 
-    def test_in_memory_token_returned(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "mem_tok"
-        result = ma.session_market_token("sid1")
+    def test_sql_token_returned(self):
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "mem_tok"
+            result = ma.session_market_token("sid1")
         assert result == "mem_tok"
 
     def test_empty_sid_returns_empty(self):
@@ -158,9 +159,10 @@ class TestSessionMarketRefreshTokenWithDB:
         ma._MARKET_SESSION_TOKENS.clear()
         ma._MARKET_SESSION_REFRESH_TOKENS.clear()
 
-    def test_in_memory_refresh_token_returned(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["sid1"] = "mem_rt"
-        result = ma.session_market_refresh_token("sid1")
+    def test_sql_refresh_token_returned(self):
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "mem_rt"
+            result = ma.session_market_refresh_token("sid1")
         assert result == "mem_rt"
 
     def test_empty_sid_returns_empty(self):
@@ -202,12 +204,11 @@ class TestAuthorizationFromRequestResolved:
 
     @pytest.mark.asyncio
     async def test_with_session_token_resolved(self, owned_market_session):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "sess_tok"
         request = MagicMock()
         request.cookies = {"session_id": "sid1"}
         request.headers = {}
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="sess_tok"),
             patch.object(ma, "resolve_valid_market_access_token", return_value="resolved_tok"),
         ):
             result = await ma._authorization_from_request_resolved(request, {})
@@ -402,9 +403,8 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_demo_token_returned_directly(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "demo_market_token"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="demo_market_token"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=True,
@@ -415,9 +415,8 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_valid_token_returns_token(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "valid_tok"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="valid_tok"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=False,
@@ -429,9 +428,8 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_401_triggers_refresh(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "expired_tok"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="expired_tok"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=False,
@@ -453,9 +451,8 @@ class TestResolveValidMarketAccessToken:
         ],
     )
     async def test_http_200_anonymous_me_triggers_refresh(self, anonymous_payload):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "expired_tok"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="expired_tok"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=False,
@@ -469,9 +466,8 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_market_unreachable_returns_local_token(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "local_tok"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="local_tok"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=False,
@@ -487,9 +483,8 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_non_401_error_returns_local_token(self):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "local_tok"
         with (
-            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+            patch.object(ma, "session_market_token", return_value="local_tok"),
             patch(
                 "app.application.surface_audit_demo_account.is_local_demo_market_token",
                 return_value=False,
@@ -641,11 +636,10 @@ class TestMarketAuthFromRequest:
         ma._MARKET_SESSION_REFRESH_TOKENS.clear()
 
     def test_with_session_token(self, owned_market_session):
-        ma._MARKET_SESSION_TOKENS["sid1"] = "sess_tok"
         request = MagicMock()
         request.cookies = {"session_id": "sid1"}
         request.headers = {}
-        with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
+        with patch.object(ma, "session_market_token", return_value="sess_tok"):
             result = ma._market_auth_from_request(request)
         assert result == "sess_tok"
 
