@@ -9,14 +9,25 @@ from collections.abc import Callable
 from typing import Any
 
 from app.infrastructure.neuro_learning import (
+    InvalidLearningCheckpoint,
     digest,
     get_learning_store,
     logged_propensity,
 )
 from app.neuro_bus.routing.evaluation_metrics import (
-    PROCESSORS, MAX_SAMPLE_AGE_SECONDS as MAX_SAMPLE_AGE_SECONDS,
-    _eligible_sample, _holdout, _ips_diagnostics, _latest_evaluation_feedback,
-    _metric, _source_manifest, _task_identity,
+    MAX_SAMPLE_AGE_SECONDS as MAX_SAMPLE_AGE_SECONDS,
+)
+from app.neuro_bus.routing.evaluation_metrics import (
+    PROCESSORS,
+    _eligible_sample,
+    _holdout,
+    _ips_diagnostics,
+    _latest_evaluation_feedback,
+    _metric,
+    _source_manifest,
+    _task_identity,
+)
+from app.neuro_bus.routing.evaluation_metrics import (
     _supported_propensities as _supported_propensities,
 )
 from app.neuro_bus.routing.online_learner import OnlineLearner
@@ -825,6 +836,8 @@ def _consume_scope(
             replanning_window_size=len(state.get("replanning_window", [])),
         )
         return result
+    except InvalidLearningCheckpoint:
+        raise
     except RECOVERABLE_ERRORS as exc:
         state["last_error"] = type(exc).__name__
         try:
@@ -843,20 +856,40 @@ def consume_learning_feedback(
 ) -> dict[str, Any]:
     if window_size < update_threshold or update_threshold < 1:
         raise ValueError("durable learning window must cover the update threshold")
-    results = [
-        _consume_scope(
-            scope,
-            window_size=window_size,
-            update_threshold=update_threshold,
-            epsilon=epsilon,
-            lr=lr,
-        )
-        for scope in get_learning_store().scopes()
-    ]
+    invalid: list[str] = []
+    scopes = get_learning_store().scopes(invalid=invalid)
+
+    def blocked(scope: str) -> dict[str, Any]:
+        return {
+            "scope": scope,
+            "updated": False,
+            "reason": "invalid_learning_checkpoint",
+            "error": "InvalidLearningCheckpoint",
+        }
+
+    results = [blocked(scope) for scope in invalid]
+    for scope in scopes:
+        try:
+            results.append(
+                _consume_scope(
+                    scope,
+                    window_size=window_size,
+                    update_threshold=update_threshold,
+                    epsilon=epsilon,
+                    lr=lr,
+                )
+            )
+        except InvalidLearningCheckpoint:
+            # The stored bytes may also change between discovery, claim and checkpoint.
+            invalid.append(scope)
+            results.append(blocked(scope))
     return {
         "updated": any(row.get("updated") for row in results),
         "version": next((row["version"] for row in results if row.get("updated")), None),
-        "reason": "no_verified_samples" if not results else "consumed",
+        "reason": "invalid_learning_checkpoint"
+        if invalid
+        else ("no_verified_samples" if not results else "consumed"),
+        **({"status": "degraded"} if invalid else {}),
         "backlog": sum(row.get("backlog", 0) for row in results),
         "window_size": sum(row.get("window_size", 0) for row in results),
         "replanning_training": {
