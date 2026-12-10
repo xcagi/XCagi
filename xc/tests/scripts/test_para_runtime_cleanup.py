@@ -700,3 +700,97 @@ exec "$TEST_REAL_GIT" "$@"
         assert (worktree / "tracked.txt").read_text() == "unpublished edit\n"
     if case not in {"clean", "dry_run"}:
         assert "candidates=0 reclaimable_kb=0" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "scenario,apply,keep",
+    [
+        ("ignored", True, True),
+        ("hidden", True, True),
+        ("tracked", True, True),
+        ("untracked", True, True),
+        ("status_failure", True, True),
+        ("late_untracked", True, True),
+        ("active", True, True),
+        ("unmerged", True, True),
+        ("clean", True, False),
+        ("clean", False, True),
+    ],
+)
+def test_worktree_gc_preserves_unverified_or_private_results(
+    tmp_path: Path, scenario: str, apply: bool, keep: bool,
+) -> None:
+    env, _, _, _ = _runtime(tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    root = tmp_path / "worktrees"
+    root.mkdir()
+    worktree = root / "candidate"
+    real_git = subprocess.check_output(["which", "git"], text=True).strip()
+
+    def git(cwd: Path, *args: str) -> None:
+        subprocess.run(
+            [real_git, "-C", str(cwd), *args], check=True, capture_output=True,
+        )
+
+    git(repo, "init", "-b", "main")
+    git(repo, "config", "user.name", "Test")
+    git(repo, "config", "user.email", "test@example.com")
+    (repo / ".gitignore").write_text("private.xlsx\n", encoding="utf-8")
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "base")
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "worktree", "add", "--detach", str(worktree))
+
+    if scenario == "ignored":
+        (worktree / "private.xlsx").write_text("private", encoding="utf-8")
+    if scenario in ("hidden", "untracked"):
+        (worktree / "output.txt").write_text("private", encoding="utf-8")
+    if scenario in ("hidden", "late_untracked"):
+        git(repo, "config", "status.showUntrackedFiles", "no")
+    if scenario == "tracked":
+        (worktree / "tracked.txt").write_text("dirty", encoding="utf-8")
+    if scenario == "unmerged":
+        git(worktree, "commit", "--allow-empty", "-m", "not archived")
+    _age(worktree, minutes=10)
+
+    wrapper = tmp_path / "fake-bin" / "git"
+    wrapper.write_text(
+        '#!/bin/sh\n'
+        'if [ "$1" = -C ] && [ "$2" = "$PARA_TEST_TARGET" ] && '
+        '[ "$3" = status ] && [ "$PARA_TEST_SCENARIO" = status_failure ]; then\n'
+        '  exit 1\n'
+        'fi\n'
+        'if [ "$PARA_TEST_SCENARIO" = late_untracked ]; then\n'
+        '  for arg in "$@"; do\n'
+        '    if [ "$arg" = remove ]; then printf late > "$PARA_TEST_TARGET/late.txt"; break; fi\n'
+        '  done\n'
+        'fi\n'
+        'exec "$PARA_TEST_REAL_GIT" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    env.update({
+        "XCMAX_WORKTREE_GC_ENABLED": "1",
+        "XCMAX_REPO_ROOT": str(repo),
+        "XCMAX_WORKTREE_ROOT": str(root),
+        "XCMAX_WORKTREE_RETENTION_MINUTES": "1",
+        "PARA_TEST_REAL_GIT": real_git,
+        "PARA_TEST_TARGET": str(worktree),
+        "PARA_TEST_SCENARIO": scenario,
+        "PARA_TEST_ACTIVE_CWD": str(worktree) if scenario == "active" else "",
+    })
+
+    result = subprocess.run(
+        ["bash", str(CLEANUP_SCRIPT), *(["--apply"] if apply else [])],
+        env=env, text=True, capture_output=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert worktree.exists() is keep, result.stdout
+    if scenario == "late_untracked":
+        assert (worktree / "late.txt").read_text(encoding="utf-8") == "late"
+    if scenario == "ignored":
+        assert (worktree / "private.xlsx").read_text(encoding="utf-8") == "private"
+    if scenario in ("hidden", "untracked"):
+        assert (worktree / "output.txt").read_text(encoding="utf-8") == "private"
