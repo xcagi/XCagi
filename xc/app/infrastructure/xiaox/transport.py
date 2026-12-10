@@ -20,7 +20,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import wraps
@@ -595,7 +595,8 @@ class XiaoxTransport:
                     )
                     if thread.get("id") != self.thread_id:
                         raise XiaoxTransportError(
-                            "xiaox_scope_mismatch", "Readback belongs to another thread"
+                            "xiaox_scope_mismatch", "Readback belongs to another thread",
+                            outcome_unknown=True,
                         )
                     matches = [row for row in thread.get("turns", []) if row.get("id") == turn_id]
                     if len(matches) != 1:
@@ -641,6 +642,20 @@ class XiaoxTransport:
                 "payload": {"threadId": self.thread_id, "turnId": self.turn_id, "item": item},
             }
             del open_items[identity]
+
+    def _terminal_readback_events(
+        self, terminal: dict[str, Any], open_items: dict[str, str]
+    ) -> Iterator[dict[str, Any]]:
+        """Project the original native terminal and only its observed items."""
+        yield {
+            "method": "turn/completed",
+            "thread_id": self.thread_id,
+            "turn_id": self.turn_id,
+            "observation_source": "native_snapshot",
+            "payload": {"threadId": self.thread_id, "turn": terminal},
+            "terminal_readback_pending": bool(terminal["status"] == "completed" and open_items),
+        }
+        yield from self._readback_items(terminal, open_items)
 
     async def stream_turn(
         self,
@@ -744,17 +759,7 @@ class XiaoxTransport:
                         if terminal is None:
                             raise
                         completed = True
-                        yield {
-                            "method": "turn/completed",
-                            "thread_id": self.thread_id,
-                            "turn_id": self.turn_id,
-                            "observation_source": "native_snapshot",
-                            "payload": {"threadId": self.thread_id, "turn": terminal},
-                            "terminal_readback_pending": bool(
-                                terminal["status"] == "completed" and open_items
-                            ),
-                        }
-                        for recovered in self._readback_items(terminal, open_items):
+                        for recovered in self._terminal_readback_events(terminal, open_items):
                             yield recovered
                         break
                     payload = notice.payload
@@ -814,6 +819,16 @@ class XiaoxTransport:
                         break
                     yield event
         except TimeoutError:
+            # The execution deadline may expire just after the native turn settles.
+            # Outside that deadline, allow only the existing bounded read of the
+            # original turn, never another turn/start or a business replay.
+            if not completed and self.turn_id:
+                terminal = await self._read_terminal_turn(self.turn_id)
+                if terminal is not None:
+                    completed = True
+                    for recovered in self._terminal_readback_events(terminal, open_items):
+                        yield recovered
+                    return
             raise XiaoxTransportError(
                 "xiaox_timeout", "Xiaox turn timed out", outcome_unknown=True
             ) from None
