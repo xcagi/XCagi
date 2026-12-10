@@ -92,6 +92,8 @@ class XiaoxBindingError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+        # This describes the current invocation only, never a prior call's effect.
+        self.before_dispatch = False
 
 
 def _tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:
@@ -688,7 +690,12 @@ class XiaoxBindingStore:
             if stalled >= _TOOL_NO_PROGRESS_REPETITIONS:
                 record_loop_stop(run, metadata, history, {"signal": "no_progress"}, stop_msg)
 
-        self.update(run_id, observe, generation=generation, check_budget=False)
+        # Identical receipt polls still consume the original admission budget
+        # and pass the current generation fence. Do not rewrite the complete
+        # run and task projection when the observation adds no facts.
+        self.update(
+            run_id, observe, generation=generation, check_budget=False, skip_unchanged=True
+        )
 
     @contextmanager
     def scope(self, token: str, audience: str = "mcp") -> Iterator[XiaoxBinding]:
@@ -819,6 +826,7 @@ class XiaoxBindingStore:
         generation: int,
         cost_units: int = 0,
         isolated_artifact: bool = False,
+        parallel_read: bool = False,
         goal_node_id: str = "",
         schema_digest: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
@@ -835,6 +843,7 @@ class XiaoxBindingStore:
             generation=generation,
             cost_units=cost_units,
             isolated_artifact=isolated_artifact,
+            parallel_read=parallel_read,
             goal_node_id=goal_node_id,
             schema_digest=schema_digest,
         )
@@ -859,8 +868,19 @@ class XiaoxBindingStore:
         if binding is not None and (receipt is not None or child_run_id):
             from app.infrastructure.xiaox.receipts import sync_child_artifacts
 
-            observed = (binding.metadata.get("calls") or {}).get(call_id) or {}
-            sync_child_artifacts(self, run_id, observed.get("child_run_id") or child_run_id)
+            calls = binding.metadata.get("calls") or {}
+            observed = calls.get(call_id) or {}
+            original_child = observed.get("child_run_id") or child_run_id
+            # A child admission or ordinary business receipt without artifacts
+            # cannot publish a file. Avoid a second parent CAS for these calls.
+            # Receipts with artifact candidates still use the original verifier
+            # and the fresh CAS, including recovery of previously missed files.
+            if original_child and any(
+                row.get("child_run_id") == original_child
+                and (row.get("receipt") or {}).get("artifacts")
+                for row in calls.values()
+            ):
+                sync_child_artifacts(self, run_id, original_child)
         return binding
 
     def receipt_snapshot(self, run_id: str) -> list[dict[str, Any]]:

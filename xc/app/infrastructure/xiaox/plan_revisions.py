@@ -67,7 +67,7 @@ def recovery_context(bridge: Any, binding: Any, call_id: str) -> dict[str, Any]:
         "revision_schema": PlanRevision.model_json_schema(),
         "submission_tool": "revise_task_plan",
         "selection": selection_context(bridge, binding, call_id),
-        "capability_tools": ["capability_search", "capability_describe"],
+        "capability_tools": ["capability_search"],
         "strategies": strategy_context(bridge, binding, child),
     }
 

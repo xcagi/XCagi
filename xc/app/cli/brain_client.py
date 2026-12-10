@@ -206,7 +206,7 @@ class BrainClient:
             return {"success": True, "session_id": session_id}
         return self.request(
             "POST",
-            "/api/ai/unified_chat",
+            "/api/ai/chat",
             {
                 "message": message,
                 "session_id": session_id,

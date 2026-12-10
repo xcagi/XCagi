@@ -231,7 +231,7 @@ def test_failure_context_contains_causal_scope_and_no_authority_grant():
     assert context["verified_results"] == []
     assert context["decision_owner"] == "original_native_runtime"
     assert "permissions" not in context and "approved" not in context
-    assert context["capability_discovery"] == ["capability_search", "capability_describe"]
+    assert context["capability_discovery"] == ["capability_search"]
     assert context["active_plan"]["nodes"][0]["params"] == {"sheet": "one"}
     assert "metadata" not in context["active_plan"]
 

@@ -21,10 +21,10 @@ from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 from app.application.agent_orchestrator.tool_spec import (
     ToolActionSpecV2,
     get_tool_action_spec,
-    validate_schema_object,
     validate_tool_call,
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
+from app.application.capability_catalog import capability_contract, capability_search_scores
 from app.domain.workbook_write_contract import (
     WORKBOOK_READER,
     WORKBOOK_WRITE_REVIEW,
@@ -37,9 +37,12 @@ from app.infrastructure.xiaox.binding import (
     canonical_digest,
 )
 from app.infrastructure.xiaox.receipts import read_call_receipt
-from app.infrastructure.xiaox.tool_names import DIRECT_ACTION_TOOLS, XIAOX_TOOL_NAMES
+from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 from app.infrastructure.xiaox.tool_schemas import (
     action_schema_violation,
+    host_read_eligible,
+    inline_contract_supported,
+    project_task_tool_definitions,
 )
 from app.infrastructure.xiaox.tool_schemas import (
     mcp_tool_definitions as mcp_tool_definitions,
@@ -47,33 +50,28 @@ from app.infrastructure.xiaox.tool_schemas import (
 from app.infrastructure.xiaox.tool_schemas import (
     schema_violation as schema_violation,
 )
-from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+from app.utils.operational_errors import (
+    BOUNDARY_ERRORS,
+    INFRA_TRANSIENT,
+    RECOVERABLE_ERRORS,
+    operational_failure_category,
+)
 
 if TYPE_CHECKING:
     from mcp.types import Tool
 
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
-_STATIC_TOOL_DEFINITIONS: tuple[tuple[tuple[str, str], ...], list[Tool]] = ((), [])
+_STATIC_TOOL_DEFINITIONS: list[Tool] | None = None
 
 
 def _static_tool_definitions() -> list[Tool]:
-    """Return the product capability catalog without per-account authorization.
-
-    The catalog only tells the model which capability pairs exist. Real
-    permission is checked by ``capability_describe``/``execute_action`` against
-    the live bound actor. Re-authorizing hundreds of actions here made every
-    session start pay hundreds of DB/Mod loads and time out the MCP client.
-    """
+    """Cache protocol envelopes, not a duplicate business capability catalog."""
     global _STATIC_TOOL_DEFINITIONS
-    from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
-    pairs = tuple(sorted(build_tool_specs_v2()))
-    cached_pairs, cached = _STATIC_TOOL_DEFINITIONS
-    if cached_pairs != pairs:
-        cached = mcp_tool_definitions(pairs)
-        _STATIC_TOOL_DEFINITIONS = (pairs, cached)
-    return cached
+    if _STATIC_TOOL_DEFINITIONS is None:
+        _STATIC_TOOL_DEFINITIONS = mcp_tool_definitions()
+    return _STATIC_TOOL_DEFINITIONS
 
 
 _NAVIGATION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
@@ -226,6 +224,82 @@ class XiaoxToolBridge:
         # Ephemeral original gateway grant; never serialized in run metadata.
         self.plan_review_config: Any | None = None
 
+    @staticmethod
+    def _contract_key(spec: ToolActionSpecV2) -> str:
+        return canonical_digest([spec.tool_id, spec.action])
+
+    @staticmethod
+    def _published_entries(metadata: dict[str, Any], field: str = "entries") -> dict[str, str]:
+        snapshot = metadata.get("published_contracts")
+        if not isinstance(snapshot, dict) or snapshot.get("generation") != metadata["generation"]:
+            return {}
+        entries = snapshot.get(field)
+        if not isinstance(entries, dict):
+            return {}
+        return {
+            key: digest for key, digest in entries.items()
+            if isinstance(key, str) and isinstance(digest, str)
+        }
+
+    def _remember_contracts(
+        self, binding: XiaoxBinding, specs: list[ToolActionSpecV2], *, task_projection: bool = False,
+    ) -> None:
+        if not specs and not task_projection:
+            return
+        generation = binding.metadata["generation"]
+        published = {self._contract_key(spec): spec.schema_digest for spec in specs}
+
+        def remember(_run: Any, metadata: dict[str, Any]) -> None:
+            # Publication evidence is not an authorization grant.
+            entries = self._published_entries(metadata)
+            for key, digest in published.items():
+                entries.pop(key, None)
+                entries[key] = digest
+            while len(entries) > 512:
+                entries.pop(next(iter(entries)))
+            reads = (
+                {
+                    self._contract_key(spec): published[self._contract_key(spec)]
+                    for spec in specs
+                    if host_read_eligible(spec)
+                }
+                if task_projection else self._published_entries(metadata, "read_entries")
+            )
+            metadata["published_contracts"] = {
+                "generation": generation, "entries": entries,
+                "read_entries": {
+                    key: digest for key, digest in reads.items()
+                    if entries.get(key) == digest
+                },
+            }
+
+        self.store.update(
+            binding.run_id, remember, generation=generation, skip_unchanged=True
+        )
+
+    def _published_digest(
+        self, binding: XiaoxBinding, spec: ToolActionSpecV2, args: dict[str, Any]
+    ) -> str | None:
+        goal_node_id = args.get("goal_node_id")
+        if isinstance(goal_node_id, str) and goal_node_id:
+            hierarchy = binding.run.metadata.get("runtime_hierarchy") or {}
+            node = (hierarchy.get("nodes") or {}).get(goal_node_id) or {}
+            capability = node.get("capability") or {}
+            if capability.get("schema_digest"):
+                return capability["schema_digest"]
+        # Always resolve live authority and compare the current digest before execution.
+        return self._published_entries(binding.metadata).get(self._contract_key(spec))
+
+    @staticmethod
+    def _host_call_id(
+        binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict[str, Any], goal_node_id: str
+    ) -> str:
+        # The existing durable SQL claim remains the owner of business idempotency.
+        prefix = "read_" if host_read_eligible(spec) else "action_"
+        return prefix + canonical_digest([
+            binding.run_id, spec.tool_id, spec.action, params, goal_node_id,
+        ])[:48]
+
     def _check_gate(self, binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict) -> None:
         from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
         from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
@@ -346,12 +420,18 @@ class XiaoxToolBridge:
         binding: XiaoxBinding,
         words: list[str],
         resolved_actor: Any | None = None,
+        *,
+        candidate_limit: int | None = None,
+        inline_only: bool = False,
+        preferred_actions: set[str] | None = None,
     ) -> Iterator[ToolActionSpecV2]:
-        from app.application.capability_catalog import authorized_tool_specs
+        from app.application.capability_catalog import authorized_tool_specs, capability_history_rates
 
         allowed_actions = binding.metadata.get("allowed_actions")
+        preferred_actions = preferred_actions or set()
         candidates = None
-        if allowed_actions is not None or words:
+        scores: dict[str, int] = {}
+        if allowed_actions is not None or words or preferred_actions:
             from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
             # Search only static contract text before projecting live authority.
@@ -362,30 +442,186 @@ class XiaoxToolBridge:
             for key, spec in build_tool_specs_v2().items():
                 if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
                     continue
-                if words:
-                    text = f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
-                    if not any(word in text for word in words):
-                        continue
+                if inline_only and not inline_contract_supported(spec):
+                    continue
                 candidates[key] = spec
+            if words:
+                scores = capability_search_scores(
+                    " ".join(words),
+                    (
+                        (f"{key[0]}.{key[1]}", spec.description, spec.owner_mod_id or "")
+                        for key, spec in candidates.items()
+                    ),
+                )
+                candidates = {
+                    key: spec for key, spec in candidates.items()
+                    if scores.get(f"{key[0]}.{key[1]}", 0) > 0
+                    or f"{key[0]}.{key[1]}" in preferred_actions
+                }
             if not candidates:
                 return
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
-        try:
-            specs = authorized_tool_specs(
-                binding.context, include_aiopen=True, specs=candidates, raise_on_unavailable=True
+        history = capability_history_rates(
+            binding.context, {identity for identity, score in scores.items() if score > 0}
+        ) if words else {}
+
+        def rank(item):
+            key, spec = item
+            identity = f"{key[0]}.{key[1]}"
+            return (
+                identity not in preferred_actions,
+                -scores.get(identity, 0), -history.get(identity, 0.5), key,
             )
+
+        # Limit the number of authorized candidates, not the number of
+        # untrusted matches examined. Denied or oversized actions must not
+        # crowd out the caller's actual capability.
+        if candidates is not None and candidate_limit is not None:
+            if candidate_limit <= 0:
+                return
+            ordered = sorted(candidates.items(), key=rank)
+            batches = (
+                dict(ordered[index:index + candidate_limit])
+                for index in range(0, len(ordered), candidate_limit)
+            )
+        else:
+            batches = iter((candidates,))
+        remaining = candidate_limit
+        try:
+            for batch in batches:
+                specs = authorized_tool_specs(
+                    binding.context, include_aiopen=True, specs=batch, raise_on_unavailable=True
+                )
+                for _, spec in sorted(specs.items(), key=rank):
+                    if inline_only and not inline_contract_supported(spec):
+                        continue
+                    if cls._allowed(spec, binding, resolved_actor=resolved_actor):
+                        yield spec
+                        if remaining is not None:
+                            remaining -= 1
+                            if remaining <= 0:
+                                return
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
         except RECOVERABLE_ERRORS as exc:
             raise XiaoxBindingError("capability_catalog_unavailable", "能力目录暂不可读，请稍后重新查询") from exc
-        for _, spec in sorted(specs.items()):
-            if cls._allowed(spec, binding, resolved_actor=resolved_actor):
-                yield spec
+
+    @classmethod
+    def _task_specs(cls, binding: XiaoxBinding) -> list[ToolActionSpecV2]:
+        query = str(binding.run.message or "").strip()[:200]
+        if not query:
+            return []
+        words = query.split()
+        # Prefer the original hierarchy's ready leaf contracts rather than
+        # repeatedly exposing only tools for the initial user message.
+        # This is a presentation hint; authorization and plan admission remain
+        # mandatory, and the full catalog remains reachable through search.
+        from app.domain.task_lifecycle.hierarchy import HierarchyError, hierarchy_snapshot
+
+        preferred: set[str] = set()
+        plan = binding.run.metadata.get("runtime_hierarchy")
+        if plan:
+            try:
+                snapshot = hierarchy_snapshot(plan, binding.metadata.get("calls", {}))
+                for node_id in snapshot["ready_node_ids"]:
+                    capability = snapshot["nodes"][node_id].get("capability") or {}
+                    if capability.get("tool_id") and capability.get("action"):
+                        preferred.add(f'{capability["tool_id"]}.{capability["action"]}')
+            except HierarchyError:
+                # A malformed plan cannot grant visibility or prevent discovery.
+                pass
+        return list(cls.visible_actions(
+            binding, words, candidate_limit=8, inline_only=True, preferred_actions=preferred,
+        ))
+
+    def _discover_employees(
+        self, binding: XiaoxBinding, query: str,
+    ) -> tuple[list[dict[str, Any]], ToolActionSpecV2 | None]:
+        """Find installed staff through the existing catalog and bound run scope."""
+        from app.application.capability_catalog import (
+            available_employees,
+            rank_available_employees,
+        )
+
+        allowed = binding.metadata.get("allowed_actions")
+        if allowed is not None and not {"employee.list", "employee.execute"} <= set(allowed):
+            return [], None
+        try:
+            self.authorized_action_spec(
+                binding, {"tool_id": "employee", "action": "list"}, describe=True,
+            )
+            execute = self.authorized_action_spec(
+                binding, {"tool_id": "employee", "action": "execute"}, describe=True,
+            )
+        except XiaoxBindingError as exc:
+            if exc.code in {"permission_denied", "capability_not_found"}:
+                return [], None
+            raise
+        employees = [
+            row for row in available_employees(binding.context)
+            if self._allowed(execute, binding, {"employee_id": row["employee_id"]})
+        ]
+        matches = rank_available_employees(query, employees)
+        return matches, execute if matches else None
 
     def list_tool_definitions(self, token: str) -> list[Tool]:
-        with self._scope(token):
-            return _static_tool_definitions()
+        with self._scope(token) as binding:
+            definitions = _static_tool_definitions()
+            try:
+                selected = self._task_specs(binding)
+            except XiaoxBindingError as exc:
+                if exc.code not in {"permission_denied", "capability_catalog_unavailable"}:
+                    raise
+                selected = []
+            selected = [spec for spec in selected if inline_contract_supported(spec)][:8]
+            self._remember_contracts(binding, selected, task_projection=True)
+            return project_task_tool_definitions(definitions, selected)
+
+    def _prepare_host_read(
+        self, binding: XiaoxBinding, arguments: dict[str, Any],
+    ) -> dict[str, Any]:
+        params = self.action_parameters(arguments)
+        key = canonical_digest([arguments.get("tool_id"), arguments.get("action")])
+        digest = self._published_entries(binding.metadata, "read_entries").get(key)
+        if not digest:
+            raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
+        spec = self.authorized_action_spec(binding, arguments, describe=True)
+        if (
+            not host_read_eligible(spec)
+            or self._published_entries(binding.metadata).get(key) != digest
+            or spec.schema_digest != digest
+        ):
+            raise XiaoxBindingError("schema_changed", "只读契约已变化，请重新检索当前授权能力")
+        params = coerce_schema_scalars(spec.input_schema, params)
+        result = {**arguments, "params": params}
+        if result.get("schema_digest") is None:
+            result["schema_digest"] = digest
+        if result.get("call_id") is None:
+            # A lost response or repeated alias can recover the same durable read.
+            # Explicit new call_id is supported when the user needs fresh facts.
+            result["call_id"] = self._host_call_id(
+                binding, spec, params, result.get("goal_node_id", "")
+            )
+        return result
+
+    def reject_invalid_schema(
+        self, token: str, name: str, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Count protocol-level rejections without dispatching or recording raw inputs."""
+        try:
+            with self._scope(token) as binding:
+                generation = binding.metadata["generation"]
+                self.store.admit_tool_invocation(
+                    binding.run_id, name, {}, generation=generation
+                )
+                self.store.observe_tool_result(
+                    binding.run_id, name, {}, result, generation=generation
+                )
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
+        return result
 
     def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(arguments, dict):
@@ -396,19 +632,24 @@ class XiaoxToolBridge:
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是有效的 JSON 对象") from exc
         if size > 256_000:
             raise XiaoxBindingError("invalid_arguments", "业务参数过大，请使用已归档文件引用")
+        # Canonicalize a private envelope, not caller-owned input.
+        arguments = dict(arguments)
         with self._scope(token) as binding:
             if name not in XIAOX_TOOL_NAMES:
-                raise XiaoxBindingError("unknown_tool", "工具不属于当前运行接口")
-            if name == "execute_action" and isinstance(arguments.get("params"), dict):
+                error = XiaoxBindingError(
+                    "unknown_tool", "工具不属于当前运行接口；已提交动作请通过原 call_id 读取 task_evidence，不得重复执行。"
+                )
+                error.before_dispatch = True
+                raise error
+            if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
                 self.action_parameters(arguments)
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {
                 "execute_action",
-                "execute_employee",
+                "execute_read",
                 "task_plan_read",
                 "task_plan_revise",
-                *DIRECT_ACTION_TOOLS,
             }:
                 from app.infrastructure.xiaox.plan_migrations import resume_pending_plan_migration
 
@@ -416,36 +657,43 @@ class XiaoxToolBridge:
             binding = self.store.admit_tool_invocation(
                 binding.run_id, name, arguments, generation=binding.metadata["generation"]
             )
-            if name == "execute_employee" or name in DIRECT_ACTION_TOOLS:
-                tool_id, action = (
-                    ("employee", "execute")
-                    if name == "execute_employee"
-                    else DIRECT_ACTION_TOOLS[name]
-                )
-                arguments = {
-                    "tool_id": tool_id,
-                    "action": action,
-                    "call_id": arguments.get("call_id"),
-                    "schema_digest": arguments.get("schema_digest"),
-                    "goal_node_id": arguments.get("goal_node_id", ""),
-                    "params": {
-                        key: value
-                        for key, value in arguments.items()
-                        if key not in {"call_id", "schema_digest", "goal_node_id"}
-                    },
-                }
+            # Preserve the original envelope before normalizing its action name.
+            host_read = name == "execute_read"
+            if host_read:
                 name = "execute_action"
-            # Execute and observe the same canonical action. Switching between
-            # native and generic envelopes cannot disguise unchanged business results.
+                try:
+                    arguments = self._prepare_host_read(binding, arguments)
+                except XiaoxBindingError as exc:
+                    # No business child has been claimed or dispatched here.
+                    if exc.code not in {
+                        "capability_not_found", "capability_not_projected",
+                        "permission_denied", "capability_catalog_unavailable", "schema_changed",
+                    }:
+                        raise
+                    result = {
+                        "success": False,
+                        "verified": False,
+                        "status": "not_started",
+                        "error_code": exc.code,
+                        "message": str(exc),
+                        "retryable": exc.code == "capability_catalog_unavailable",
+                    }
+                    self.store.observe_tool_result(
+                        binding.run_id, name, arguments, result,
+                        generation=binding.metadata["generation"],
+                    )
+                    return result
             try:
                 result = self._invoke_bound(binding, name, arguments)
             except XiaoxBindingError as exc:
-                # Discovery failures are observations too. Keep the original error
-                # contract, but charge repeated non-progress to the existing task
-                # loop detector instead of silently repeating failed descriptions.
-                if name in {"capability_search", "capability_describe"} and exc.code in {
-                    "capability_not_found", "permission_denied", "capability_catalog_unavailable",
-                }:
+                # Discovery cannot dispatch business work; execution can fail
+                # after dispatch. Never fabricate not_started for the latter.
+                if exc.before_dispatch or (
+                    name in {"capability_search", "capability_describe"}
+                    and exc.code in {
+                        "capability_not_found", "permission_denied", "capability_catalog_unavailable",
+                    }
+                ):
                     self.store.observe_tool_result(
                         binding.run_id, name, arguments,
                         {"success": False, "status": "not_started", "error_code": exc.code},
@@ -461,7 +709,12 @@ class XiaoxToolBridge:
             )
             from app.application.agent_runtime.task_complexity import observe_complexity
 
-            return observe_complexity(self, binding, name, result)
+            observed = observe_complexity(self, binding, name, result)
+            # Durable business results already carry their call identity from
+            # _evidence. Preserve the projected read identity on validation refusals.
+            if host_read and "call_id" not in observed:
+                return {**observed, "call_id": arguments["call_id"]}
+            return observed
 
     def _invoke_bound(
         self, binding: XiaoxBinding, name: str, arguments: dict[str, Any]
@@ -478,27 +731,8 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", "能力检索数量必须为 1 至 30")
             if type(offset) is not int or offset < 0:
                 raise XiaoxBindingError("invalid_arguments", "能力检索起点必须为非负整数")
-            matches = [
-                {
-                    "tool_id": spec.tool_id,
-                    "action": spec.action,
-                    "description": spec.description,
-                    "read_only": spec.read_only,
-                }
-                for spec in self.visible_actions(binding, words)
-            ]
-            if words:
-                matches.sort(
-                    key=lambda row: (
-                        -sum(
-                            word
-                            in f"{row['tool_id']}.{row['action']} {row['description']}".casefold()
-                            for word in words
-                        ),
-                        row["tool_id"],
-                        row["action"],
-                    )
-                )
+            matches = list(self.visible_actions(binding, words))
+            employees, employee_spec = self._discover_employees(binding, " ".join(words))
             end = offset + limit
             # These are display-only rows from this run's renderer. Describe and
             # _execute resolve exclusive authority from the server tool catalog.
@@ -510,33 +744,42 @@ class XiaoxToolBridge:
                     for word in words
                 )
             ]
+            page = matches[offset:end]
+            published = list(page)
+            if employee_spec is not None and employees[offset:end]:
+                published.append(employee_spec)
+            self._remember_contracts(binding, published)
             return {
                 "success": True,
-                "capabilities": matches[offset:end],
+                "capabilities": [capability_contract(spec) for spec in page],
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
+                "employees": [
+                    {
+                        key: row[key]
+                        for key in (
+                            "employee_id", "label", "description", "allowed_actions",
+                            "actions_status",
+                        )
+                        if key in row
+                    }
+                    for row in employees[offset:end]
+                ],
+                "employee_total": len(employees),
+                "employee_next_offset": end if end < len(employees) else None,
+                **(
+                    {"employee_execution_contract": capability_contract(employee_spec)}
+                    if employee_spec is not None and employees[offset:end] else {}
+                ),
                 "desktop_navigation": navigation[offset:end],
                 "navigation_next_offset": end if end < len(navigation) else None,
             }
         if name == "capability_describe":
             spec = self.authorized_action_spec(binding, arguments, describe=True)
+            self._remember_contracts(binding, [spec])
             return {
                 "success": True,
-                "capability": {
-                    "tool_id": spec.tool_id,
-                    "action": spec.action,
-                    "description": spec.description,
-                    "input_schema": spec.input_schema,
-                    "output_schema": spec.output_schema,
-                    "schema_digest": spec.schema_digest,
-                    "read_only": spec.read_only,
-                    "read_only_if_unset": spec.read_only_if_unset,
-                    "risk": spec.risk,
-                    "idempotent": spec.idempotent,
-                    "required_params": spec.required_params,
-                    "timeout_seconds": spec.timeout_seconds,
-                    "approval_required": spec.approval_required,
-                },
+                "capability": capability_contract(spec),
             }
         if name == "request_input":
             question = arguments.get("question")
@@ -608,13 +851,13 @@ class XiaoxToolBridge:
 
         try:
             spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
-            if spec is None and describe:
+            if spec is None:
                 raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
             if spec is not None:
                 action_key = (spec.tool_id, spec.action)
                 spec = authorized_tool_specs(
                     binding.context, include_aiopen=True, specs={action_key: spec},
-                    raise_on_unavailable=describe,
+                    raise_on_unavailable=True,
                 ).get(action_key)
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
@@ -655,6 +898,7 @@ class XiaoxToolBridge:
 
         return {
             **saved.metadata["calls"][call_id]["receipt"],
+            "call_id": call_id,
             "feedback": call_feedback(saved, call_id),
         }
 
@@ -677,10 +921,30 @@ class XiaoxToolBridge:
         return params
 
     def _execute(self, binding: XiaoxBinding, args: dict[str, Any]) -> dict[str, Any]:
-        params = self.action_parameters(args)
-        spec = self.authorized_action_spec(binding, args)
+        try:
+            params = self.action_parameters(args)
+            spec = self.authorized_action_spec(binding, args)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
         params = coerce_schema_scalars(spec.input_schema, params)
-        args = {**args, "params": params}
+        args["params"] = params
+        if args.get("schema_digest") is None:
+            digest = self._published_digest(binding, spec, args)
+            if digest != spec.schema_digest:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "status": "not_started",
+                    "error_code": "schema_changed" if digest else "contract_not_published",
+                    "message": "请检索一次当前授权能力的完整契约；本次未执行。",
+                    "retryable": False,
+                }
+            args["schema_digest"] = digest
+        if args.get("call_id") is None:
+            args["call_id"] = self._host_call_id(
+                binding, spec, params, args.get("goal_node_id", "")
+            )
         from app.application.agent_runtime.task_complexity import execution_advice
 
         if advice := execution_advice(binding, spec, params):
@@ -705,11 +969,19 @@ class XiaoxToolBridge:
                 "error_code": "execution_mode_plan_blocked",
                 "message": blocked,
             }
-        self._check_schema(spec, args)
-        validation = validate_tool_call(spec.tool_id, spec.action, params)
-        schema_valid, _ = validate_schema_object(spec.input_schema, params)
-        violation = action_schema_violation(spec, params)
-        if not validation.ok or not schema_valid or violation:
+        try:
+            self._check_schema(spec, args)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
+        validation = validate_tool_call(
+            spec.tool_id, spec.action, params, resolved_spec=spec, require_exact_input=True
+        )
+        if not validation.ok:
+            # The exact-payload validator already runs Draft 2020-12 with
+            # stricter required/format checks. Build the model-facing field
+            # diagnostics only on rejection, not on every successful call.
+            violation = action_schema_violation(spec, params)
             error_code = validation.error_code or "schema_validation_failed"
             return {
                 "success": False,
@@ -723,6 +995,11 @@ class XiaoxToolBridge:
                 ),
                 **({"schema_violation": violation} if violation else {}),
             }
+        # The shared validator returns the exact execution payload, including
+        # established scalar/array normalizations, not a domain-only projection.
+        assert validation.normalized_params is not None
+        params = validation.normalized_params
+        args["params"] = params
         if spec.tool_id == "aiopen" and not spec.is_read_only_call(params):
             from app.application.aiopen.agent_bridge import inline_verification
 
@@ -734,7 +1011,11 @@ class XiaoxToolBridge:
                     "error_code": "verification_required",
                     "message": "请先提供同 session_id 的明确 verification 后置条件；本次未执行。",
                 }
-        self._check_gate(binding, spec, params)
+        try:
+            self._check_gate(binding, spec, params)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
         call_id = args.get("call_id")
         if not isinstance(call_id, str) or not call_id.strip() or len(call_id) > 160:
             raise XiaoxBindingError("invalid_call", "工具调用标识无效")
@@ -849,11 +1130,20 @@ class XiaoxToolBridge:
             generation=binding.metadata["generation"],
             cost_units=spec.cost_units,
             isolated_artifact=isolated_artifact,
+            parallel_read=host_read_eligible(spec)
+            and (
+                spec.cost_units == 0
+                or (
+                    type(binding.run.metadata.get("ai_cost_budget_units")) is int
+                    and binding.run.metadata["ai_cost_budget_units"] >= 0
+                )
+            ),
             goal_node_id=args.get("goal_node_id", ""),
             schema_digest=args.get("schema_digest"),
         )
         if not created:
-            return self._evidence(self.store.get(binding.run_id), call_id)
+            # _evidence performs its own fresh, generation-bound store check.
+            return self._evidence(binding, call_id)
         if call.get("draft_scope"):
             approval_preview = f"发布第 {call['draft_scope']['version']} 版待验收草稿"
         context = self._child_context(binding, call)
@@ -918,10 +1208,16 @@ class XiaoxToolBridge:
             # 只读子任务必须派发；自动审批模式下的写子任务也不再停在审批断点。
             try:
                 self.orchestrator.execute_dispatched_run(child.run_id)
-            except BOUNDARY_ERRORS:
+            except BOUNDARY_ERRORS as exc:
                 logger.exception("Xiaox child dispatch failed: %s", child.run_id)
                 self.orchestrator.fail_dispatched_run(child.run_id, open_effects=not safe_read)
-                self._evidence(binding, call_id, dispatched=True)
+                receipt = self._evidence(binding, call_id, dispatched=True)
+                # Return the durable child receipt instead of a second, ambiguous
+                # MCP error. Programming errors still propagate for diagnostics.
+                if isinstance(exc, INFRA_TRANSIENT) and operational_failure_category(exc) in {
+                    "transient", "permission", "permanent",
+                }:
+                    return receipt
                 raise
             # Return the admitted call's receipt even if dispatch consumed the budget.
             return self._evidence(binding, call_id, dispatched=True)
@@ -932,7 +1228,7 @@ class XiaoxToolBridge:
         if args.get("schema_digest") != spec.schema_digest:
             raise XiaoxBindingError(
                 "schema_changed",
-                "请先读取 capability_describe 的当前契约和 schema_digest，再提交动作",
+                "能力契约已变化，请重新检索当前契约和 schema_digest 后再提交动作",
             )
 
     @staticmethod

@@ -113,6 +113,33 @@ void main() {
     expect(methods, ['POST', 'GET']);
   });
 
+  test('employee completed receipt returns without a second request', () async {
+    doneState = 'completed';
+    final tokens = <String>[];
+    expect(await api.streamEmployeeChat(message: '执行员工任务', employeeId: 'worker',
+        modId: 'mod-1', conversationId: 'session-1', idempotencyKey: 'original-turn',
+        onToken: tokens.add), '尚未完成');
+    expect(tokens, ['partial']);
+    expect(methods, ['POST']);
+  });
+
+  test('employee resume never opens a new execution stream', () async {
+    expect(await api.streamEmployeeChat(message: '', employeeId: 'worker',
+        modId: 'mod-1', conversationId: 'session-1', idempotencyKey: 'original-turn',
+        resumeOnly: true), '已核对原结果');
+    expect(methods, ['GET']);
+  });
+
+  for (final status in ['queued', 'waiting_approval', 'waiting_input', 'unknown']) {
+    test('employee done delivery does not confirm $status', () async {
+      doneState = status;
+      await expectLater(api.streamEmployeeChat(message: '执行', employeeId: 'worker',
+          modId: 'mod-1', conversationId: 'session-1', idempotencyKey: 'original-turn'),
+          throwsA(isA<MobileApiException>().having((error) => error.errorCode, 'code', 'CHAT_RECEIPT_PENDING')));
+      expect(methods, ['POST']);
+    });
+  }
+
   test('LAN super stream EOF reads the original tool turn without JSON fallback', () async {
     expectedReadPath = '/${XcagiMobileEndpoints.superEmployeeMessages('codex')}';
     expect(await api.streamSuperEmployeeMessage('codex', '执行',

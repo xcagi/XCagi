@@ -106,6 +106,7 @@ def test_real_chat_http_entries_reject_peer_before_work(monkeypatch, credential,
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
+    from app.fastapi_routes import ai_intent
     from app.fastapi_routes.domains.conversation import chat_routes
     from app.fastapi_routes.mobile_extensions.relay_helpers import _relay_mobile_auth_payload
     from app.fastapi_routes.mobile_extensions.routes_employee_chat import (
@@ -134,18 +135,22 @@ def test_real_chat_http_entries_reject_peer_before_work(monkeypatch, credential,
     monkeypatch.setattr(chat_routes, "_prepare_compat_chat_body", unexpected)
     monkeypatch.setattr(chat_routes, "execute_compat_chat", unexpected)
     monkeypatch.setattr(chat_routes, "execute_compat_chat_batch", unexpected)
+    monkeypatch.setattr(ai_intent, "_dispatch_unified_alias", unexpected)
     employee = EmployeeChatRoutes(
         EmployeeChatRoutesPorts(unexpected, unexpected, unexpected, unexpected, unexpected),
         lambda: SimpleNamespace(id=19),
     )
     app = FastAPI()
     app.include_router(chat_routes.router, prefix="/api")
+    app.include_router(ai_intent.router)
     app.include_router(employee.router, prefix="/api/mobile/v1")
     with TestClient(app) as client:
         for url, data in (
             ("/api/ai/chat/stream", {"message": "run"}),
             ("/api/ai/chat", {"message": "run"}),
             ("/api/ai/chat/batch", {"messages": ["run"]}),
+            ("/api/ai/chat-unified", {"message": "run"}),
+            ("/api/ai/chat-unified/batch", {"messages": ["run"]}),
             ("/api/mobile/v1/employees/report/chat/stream", {"message": "run"}),
         ):
             response = client.post(url, json=data, headers=headers)

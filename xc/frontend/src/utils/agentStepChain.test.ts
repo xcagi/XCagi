@@ -129,6 +129,8 @@ describe('执行链中文展示', () => {
 })
 
 it('retains the existing tool state glyphs and actual terminal icon', () => {
+  expect(toolIconClass('execute_read')).toBe('fa-database')
+  expect(toolIconClass('mcp__xiaox__execute_read')).toBe('fa-database')
   expect(toolIconClass('shell', 'execute')).toBe('fa-terminal')
   expect(toolIconClass('excel', 'read')).toBe('fa-table')
   expect(toolIconClass('browser', 'search')).toBe('fa-globe')

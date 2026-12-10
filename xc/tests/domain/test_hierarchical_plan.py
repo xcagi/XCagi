@@ -276,13 +276,17 @@ def test_transitive_dependency_rechecks_upstream_receipt_without_blocking_indepe
         "source": receipt("source", state=upstream_state),
         "middle": receipt("middle"),
     }
-    assert hierarchy_snapshot(plan, calls)["nodes"]["middle"]["state"] == "verified"
+    snapshot = hierarchy_snapshot(plan, calls)
+    assert snapshot["nodes"]["middle"]["state"] == "verified"
+    assert snapshot["ready_node_ids"] == ["independent"]
+    assert hierarchy_view(snapshot)["ready_node_ids"] == ["independent"]
     assert_error(
         "hierarchy_dependency_pending",
         lambda: validate_hierarchy_call(plan, calls, node_id="delivery", **CAPABILITY),
     )
     assert validate_hierarchy_call(plan, calls, node_id="independent", **CAPABILITY)
     calls["source"] = receipt("source")
+    assert hierarchy_snapshot(plan, calls)["ready_node_ids"] == ["delivery", "independent"]
     assert validate_hierarchy_call(plan, calls, node_id="delivery", **CAPABILITY)
 
 

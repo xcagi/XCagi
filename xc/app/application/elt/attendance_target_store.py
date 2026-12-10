@@ -23,6 +23,12 @@ def changed() -> EltConflict:
     )
 
 
+def _target_unavailable() -> EltConflict:
+    return EltConflict(
+        "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE", "原考勤目标库暂不可读，保持未知状态，未重复写入或删除"
+    )
+
+
 def installed_target() -> dict:
     from app.infrastructure.mods.mod_manager import get_mod_manager, import_mod_backend_py
 
@@ -59,19 +65,22 @@ def capture_target(db, *, tenant_id: int, owner_user_id: int) -> dict:
     del db
     target = installed_target()
     path = Path(target["db_path"])
-    if path.is_file():
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-            for table in ("attendance_employees", "attendance_departments"):
-                columns = {row[1] for row in conn.execute("PRAGMA table_info(" + table + ")")}
-                if (
-                    columns
-                    and "owner_user_id" not in columns
-                    and conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone()
-                ):
-                    raise EltConflict(
-                        "ELT_ATTENDANCE_TARGET_OWNERSHIP_UNVERIFIED",
-                        "正式考勤库仍有未核对归属的历史名册，请先在正式模块核对归属",
-                    )
+    try:
+        if path.is_file():
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+                for table in ("attendance_employees", "attendance_departments"):
+                    columns = {row[1] for row in conn.execute("PRAGMA table_info(" + table + ")")}
+                    if (
+                        columns
+                        and "owner_user_id" not in columns
+                        and conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone()
+                    ):
+                        raise EltConflict(
+                            "ELT_ATTENDANCE_TARGET_OWNERSHIP_UNVERIFIED",
+                            "正式考勤库仍有未核对归属的历史名册，请先在正式模块核对归属",
+                        )
+    except (sqlite3.Error, OSError) as exc:
+        raise _target_unavailable() from exc
     with get_host_db() as host_db:
         user = (
             host_db.query(User)
@@ -81,7 +90,10 @@ def capture_target(db, *, tenant_id: int, owner_user_id: int) -> dict:
         )
         if user is None:
             raise changed()
-        owner = resolve_attendance_owner(Path(target["db_path"]), user)
+        try:
+            owner = resolve_attendance_owner(Path(target["db_path"]), user)
+        except (sqlite3.Error, OSError) as exc:
+            raise _target_unavailable() from exc
         if not owner:
             raise changed()
         return {
@@ -289,18 +301,12 @@ def _verify_rows(conn, receipt: dict) -> None:
                 raise _conflict()
 
 
-def _receipt_unavailable() -> EltConflict:
-    return EltConflict(
-        "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE", "原考勤目标库暂不可读，保持未知状态，未重复写入或删除"
-    )
-
-
 def _parse_receipt_json(raw: object) -> dict:
     if not isinstance(raw, (str, bytes, bytearray)):
         raise _conflict()
     try:
         receipt = json.loads(raw)
-    except (ValueError, TypeError) as exc:
+    except (ValueError, TypeError, RecursionError) as exc:
         raise _conflict() from exc
     if not isinstance(receipt, dict):
         raise _conflict()
@@ -348,7 +354,7 @@ def read_original_receipt(context: dict) -> dict | None:
             conn.execute("BEGIN")
             return _existing(conn, context, target)
     except (sqlite3.Error, OSError) as exc:
-        raise _receipt_unavailable() from exc
+        raise _target_unavailable() from exc
 
 
 def read_rollback_receipt(context: dict) -> dict | None:
@@ -412,7 +418,7 @@ def read_rollback_receipt(context: dict) -> dict | None:
                 raise _conflict() from exc
             return receipt
     except (sqlite3.Error, OSError) as exc:
-        raise _receipt_unavailable() from exc
+        raise _target_unavailable() from exc
 
 
 def recorded_business_ids(context: dict, *, verified: bool = False) -> set[str]:
@@ -753,7 +759,7 @@ def finish_output(receipt: dict, rows: list[dict], context: dict) -> dict:
                 )
             output_rows = _committed_rows(path, materialized, connection=conn)
     except (sqlite3.Error, OSError) as exc:
-        raise _receipt_unavailable() from exc
+        raise _target_unavailable() from exc
     output = _write_output(context["run_id"], output_rows, unique=True)
     return {
         **receipt,

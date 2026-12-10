@@ -232,6 +232,64 @@ def test_executor_dispatches_validated_copy_without_changing_original_plan(
     assert plan_fingerprint(plan) == fingerprint
 
 
+def test_concrete_execution_reuses_identical_schema_validation(monkeypatch):
+    contract = tool_spec.ToolActionSpecV2(
+        "contract_fixture",
+        "execute",
+        input_schema={
+            "type": "object",
+            "required": ["ids"],
+            "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+        },
+    )
+    validator = Mock(wraps=tool_spec._validate_input_payload)
+    monkeypatch.setattr(tool_spec, "_validate_input_payload", validator)
+    params = {"ids": "one;two"}
+
+    result = tool_spec.validate_tool_call(
+        contract.tool_id, contract.action, params,
+        resolved_spec=contract, require_exact_input=True,
+    )
+
+    assert result.ok
+    assert result.normalized_params == {"ids": ["one", "two"]}
+    assert params == {"ids": "one;two"}
+    assert validator.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "params, expected",
+    [({"ids": 7}, None), ({"ids": "one;two"}, {"ids": ["one", "two"]})],
+)
+def test_concrete_execution_keeps_exact_check_after_domain_projection(monkeypatch, params, expected):
+    contract = tool_spec.ToolActionSpecV2(
+        "contract_fixture",
+        "execute",
+        input_schema={
+            "type": "object",
+            "required": ["ids"],
+            "properties": {"ids": {"type": "array", "items": {"type": "string"}}},
+        },
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.param_references.host_reference_params",
+        lambda *_: ({"ids": ["projected"]}, []),
+    )
+    validator = Mock(wraps=tool_spec._validate_input_payload)
+    monkeypatch.setattr(tool_spec, "_validate_input_payload", validator)
+    original = deepcopy(params)
+
+    result = tool_spec.validate_tool_call(
+        contract.tool_id, contract.action, params,
+        resolved_spec=contract, require_exact_input=True,
+    )
+
+    assert result.ok is (expected is not None)
+    assert result.normalized_params == expected
+    assert params == original
+    assert validator.call_count == 2
+
+
 def test_validated_employee_chain_keeps_original_child_arguments():
     from tests.fixtures.employee_business_chain import business_plan
 

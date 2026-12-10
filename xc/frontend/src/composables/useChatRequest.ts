@@ -186,7 +186,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
   ): Promise<ChatPlannerPayload> {
     const { body, completeArtifacts } = buildPlannerChatRequestPayload(message, plannerOpts, scope)
     const reqOpts = { signal: fetchOptions.signal }
-    const payload = (await chatApi.sendUnifiedChat(body as unknown as ChatRequest, reqOpts)) as unknown as ChatPlannerPayload
+    const payload = (await chatApi.sendChat(body as unknown as ChatRequest, reqOpts)) as unknown as ChatPlannerPayload
     completeArtifacts()
     return payload
   }
@@ -231,7 +231,7 @@ export function useChatRequest(deps: UseChatRequestDeps) {
       source: 'normal' as const,
       mode: 'basic' as const,
     }
-    const payload = (await chatApi.sendUnifiedChatBatch(batchBody as ChatRequest & { messages: string[] }, reqOpts)) as unknown as ChatPlannerPayload
+    const payload = (await chatApi.sendChatBatch(batchBody as ChatRequest & { messages: string[] }, reqOpts)) as unknown as ChatPlannerPayload
     artifactBatch.complete()
     return payload
   }
