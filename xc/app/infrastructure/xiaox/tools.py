@@ -11,10 +11,8 @@ import json
 import logging
 import re
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
@@ -249,23 +247,43 @@ class XiaoxToolBridge:
         self.run_id = run_id
         # Ephemeral original gateway grant; never serialized in run metadata.
         self.plan_review_config: Any | None = None
-        # A publication snapshot is not an authority or grant. Dispatch always
-        # resolves live authorization; loss of the snapshot fails closed.
-        self._published_contracts: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
-        self._published_contracts_lock = Lock()
 
     @staticmethod
-    def _contract_key(binding: XiaoxBinding, spec: ToolActionSpecV2) -> tuple[str, int, str, str]:
-        return (binding.run_id, binding.metadata["generation"], spec.tool_id, spec.action)
+    def _contract_key(spec: ToolActionSpecV2) -> str:
+        return canonical_digest([spec.tool_id, spec.action])
+
+    @staticmethod
+    def _published_entries(metadata: dict[str, Any]) -> dict[str, str]:
+        snapshot = metadata.get("published_contracts")
+        if not isinstance(snapshot, dict) or snapshot.get("generation") != metadata["generation"]:
+            return {}
+        entries = snapshot.get("entries")
+        if not isinstance(entries, dict):
+            return {}
+        return {
+            key: digest for key, digest in entries.items()
+            if isinstance(key, str) and isinstance(digest, str)
+        }
 
     def _remember_contracts(self, binding: XiaoxBinding, specs: list[ToolActionSpecV2]) -> None:
-        with self._published_contracts_lock:
-            for spec in specs:
-                key = self._contract_key(binding, spec)
-                self._published_contracts[key] = spec.schema_digest
-                self._published_contracts.move_to_end(key)
-            while len(self._published_contracts) > 512:
-                self._published_contracts.popitem(last=False)
+        if not specs:
+            return
+        generation = binding.metadata["generation"]
+        published = {self._contract_key(spec): spec.schema_digest for spec in specs}
+
+        def remember(_run: Any, metadata: dict[str, Any]) -> None:
+            # Publication evidence is not an authorization grant.
+            entries = self._published_entries(metadata)
+            for key, digest in published.items():
+                entries.pop(key, None)
+                entries[key] = digest
+            while len(entries) > 512:
+                entries.pop(next(iter(entries)))
+            metadata["published_contracts"] = {"generation": generation, "entries": entries}
+
+        self.store.update(
+            binding.run_id, remember, generation=generation, skip_unchanged=True
+        )
 
     def _published_digest(
         self, binding: XiaoxBinding, spec: ToolActionSpecV2, args: dict[str, Any]
@@ -277,8 +295,8 @@ class XiaoxToolBridge:
             capability = node.get("capability") or {}
             if capability.get("schema_digest"):
                 return capability["schema_digest"]
-        with self._published_contracts_lock:
-            return self._published_contracts.get(self._contract_key(binding, spec))
+        # Always resolve live authority and compare the current digest before execution.
+        return self._published_entries(binding.metadata).get(self._contract_key(spec))
 
     @staticmethod
     def _host_call_id(
@@ -760,7 +778,10 @@ class XiaoxToolBridge:
                 )
             ]
             page = matches[offset:end]
-            self._remember_contracts(binding, page)
+            published = list(page)
+            if employee_spec is not None and employees[offset:end]:
+                published.append(employee_spec)
+            self._remember_contracts(binding, published)
             return {
                 "success": True,
                 "capabilities": [capability_contract(spec) for spec in page],
@@ -985,7 +1006,9 @@ class XiaoxToolBridge:
         except XiaoxBindingError as exc:
             exc.before_dispatch = True
             raise
-        validation = validate_tool_call(spec.tool_id, spec.action, params)
+        validation = validate_tool_call(
+            spec.tool_id, spec.action, params, resolved_spec=spec
+        )
         schema_valid, _ = validate_schema_object(spec.input_schema, params)
         violation = action_schema_violation(spec, params)
         if not validation.ok or not schema_valid or violation:
