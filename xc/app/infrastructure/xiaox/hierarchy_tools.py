@@ -43,6 +43,7 @@ def invoke_plan_tool(
         hierarchy_snapshot,
         hierarchy_view,
     )
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
     from app.infrastructure.xiaox.plan_migrations import migration_view
 
     if name == "task_plan_read" and arguments.keys() - {"node_id", "offset", "limit"}:
@@ -99,7 +100,7 @@ def invoke_plan_tool(
             "budget_units": binding.run.metadata.get("ai_cost_budget_units"),
             "spent_units": binding.run.metadata.get("ai_cost_units_total", 0),
             "reserved_units": binding.run.metadata.get("reserved_cost_units", 0),
-            "max_active_children": 1,
+            **parallel_read_capacity(binding.metadata),
         },
         "strategy_history": history,
         "strategy_history_recall": history_status,
