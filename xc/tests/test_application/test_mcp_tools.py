@@ -1270,3 +1270,16 @@ async def test_oauth_refresh_drops_cancelled_and_timed_out_waiters(
         release.set()
         await asyncio.gather(owner, return_exceptions=True)
         client._TOKEN_CACHE.clear()
+
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_timeout_overflow_isolates_invalid_service(tmp_path, monkeypatch, sign, bad_first):
+    servers = [
+        ("bad", {"command": "unused", "timeout_seconds": sign * 10**400}),
+        ("healthy", {"command": "unused", "timeout_seconds": 20}),
+    ]
+    if not bad_first:
+        servers.reverse()
+    _config_file(tmp_path, monkeypatch, {"servers": dict(servers)})
+    configs = mcp_config.load_server_configs()
+    assert [(item.name, item.timeout_seconds) for item in configs] == [("healthy", 20.0)]
