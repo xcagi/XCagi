@@ -190,6 +190,10 @@ class RedisCache:
             self._local_cache.pop(k, None)
 
         if not self.is_available:
+            # A transient PING failure must not skip an entire batch of keys.
+            if len(keys) > 1 and self._redis is not None:
+                for key in keys:
+                    self.delete(key)
             return True
 
         try:

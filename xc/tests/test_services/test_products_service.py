@@ -336,7 +336,13 @@ class TestBatchDeleteProducts:
         mock_monitor.record_metric.assert_called_once()
 
     @pytest.mark.parametrize("count", [0, 10, 100, 500, 5000])
-    @pytest.mark.parametrize("mode", ["healthy", "multi_key_rejected", "offline"])
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "healthy", "multi_key_rejected", "first_ping_false",
+            "first_ping_error", "backend_offline", "offline",
+        ],
+    )
     def test_batch_invalidation_preserves_keys_and_receipt(self, service, mock_repo, count, mode):
         from app.utils.performance.redis_cache import RedisCache
 
@@ -345,6 +351,12 @@ class TestBatchDeleteProducts:
         remote = {f"test:product:{pid}" for pid in ids if pid % 3} | {"test:unrelated"}
         client = MagicMock()
         client.ping.return_value = True
+        if mode == "first_ping_false":
+            client.ping.side_effect = [False] + [True] * (count + 5)
+        elif mode == "first_ping_error":
+            client.ping.side_effect = [RedisConnectionError("transient ping")] + [True] * (count + 5)
+        elif mode == "backend_offline":
+            client.ping.return_value = False
 
         def delete(*keys):
             if mode == "multi_key_rejected" and len(keys) > 1:
@@ -363,11 +375,13 @@ class TestBatchDeleteProducts:
         assert service.batch_delete_products(ids) is receipt
         mock_repo.batch_delete.assert_called_once_with(ids)
         assert set(cache._local_cache) == {"test:unrelated"}
-        if mode != "offline":
+        if mode not in {"offline", "backend_offline"}:
             assert remote == {"test:unrelated"}
+        else:
+            assert remote == {f"test:product:{pid}" for pid in ids if pid % 3} | {"test:unrelated"}
         if mode == "healthy":
             assert client.ping.call_count == client.delete.call_count == (count + 99) // 100
-        elif mode == "offline":
+        elif mode in {"offline", "backend_offline"}:
             client.delete.assert_not_called()
 
 
