@@ -17,6 +17,13 @@ PROTOCOL = "xiaox.lifecycle.v1"
 METHODS = frozenset({"turn/started", "turn/completed", "item/started", "item/completed"})
 _TERMINAL = frozenset({"completed", "failed", "interrupted", "declined"})
 _MAX_EXECUTED_CALLS = 256
+MAX_PARALLEL_READ_CHILDREN = 4
+
+# Terminal children no longer occupy a dispatch slot. Unknown outcomes retain
+# the original fence until reconciliation.
+_TERMINAL_CHILD_STATES = frozenset({"completed", "failed", "cancelled", "rejected", "blocked"})
+
+
 _MAX_CALL_RECEIPT_IDENTITIES = 1024
 _ATTEMPT_ADMITTED = "runtime.xiaox.attempt.admitted"
 _HOST_EXIT = "runtime.xiaox.attempt.interrupted"
@@ -40,6 +47,43 @@ _STATUSLESS_ITEMS = frozenset(
     }
 )
 
+
+def active_child_calls(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Deduplicate receipt aliases by the original durable business task."""
+    return {
+        call["child_task_id"]: call
+        for call in (metadata.get("calls") or {}).values()
+        if call.get("state") not in _TERMINAL_CHILD_STATES
+    }
+
+
+def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
+    """Project the very same concurrency fence used by the SQL claim."""
+    active = active_child_calls(metadata)
+    calls = (metadata.get("calls") or {}).values()
+    model_calls = (metadata.get("model_requests") or {}).values()
+    blocked = (
+        metadata.get("active_phase") == "verification"
+        or bool(metadata.get("waiting_input"))
+        or bool(metadata.get("model_reconciliation_required"))
+        or any(call.get("state") in {"reserved", "unknown"} for call in model_calls)
+        or any((call.get("receipt") or {}).get("pending_approval") for call in calls)
+        or any(
+            call.get("parallel_read") is not True
+            or call.get("read_only") is not True
+            or call.get("state") not in {"claimed", "submitted"}
+            or bool(call.get("receipt"))
+            for call in active.values()
+        )
+    )
+    return {
+        "max_active_children": MAX_PARALLEL_READ_CHILDREN,
+        "max_active_write_children": 1,
+        "active_children": len(active),
+        "available_parallel_read_slots": (
+            0 if blocked else max(0, MAX_PARALLEL_READ_CHILDREN - len(active))
+        ),
+    }
 
 def native_snapshot_item_terminal(item: dict[str, Any]) -> bool:
     """Use the same status contract for readback and live native observations."""
@@ -875,22 +919,11 @@ def claim_call_in_store(
         # Count original children rather than receipt aliases. Only freshly
         # claimed/submitted zero-cost reads overlap. Writes, legacy calls,
         # pending/unknown receipts and duplicate inputs keep the existing fence.
-        in_flight = {
-            c["child_task_id"]: c
-            for c in calls.values()
-            if c.get("state") not in {"completed", "failed", "cancelled", "rejected", "blocked"}
-        }
+        in_flight = active_child_calls(metadata)
         if in_flight and not (
             parallel_read
-            and len(in_flight) < 4
-            and all(
-                c.get("parallel_read") is True
-                and c.get("read_only") is True
-                and c.get("state") in {"claimed", "submitted"}
-                and not c.get("receipt")
-                and c.get("fingerprint") != fingerprint
-                for c in in_flight.values()
-            )
+            and parallel_read_capacity(metadata)["available_parallel_read_slots"] > 0
+            and all(c.get("fingerprint") != fingerprint for c in in_flight.values())
         ):
             raise XiaoxBindingError("call_in_progress", "原业务任务尚未结束，请先读取其回执")
         from app.application.agent_orchestrator.subtask_contracts import (
