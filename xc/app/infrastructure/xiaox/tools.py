@@ -37,11 +37,7 @@ from app.infrastructure.xiaox.binding import (
     canonical_digest,
 )
 from app.infrastructure.xiaox.receipts import read_call_receipt
-from app.infrastructure.xiaox.tool_names import (
-    DIRECT_ACTION_TOOLS,
-    HOST_CONTRACT_READ_TOOLS,
-    XIAOX_TOOL_NAMES,
-)
+from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 from app.infrastructure.xiaox.tool_schemas import (
     action_schema_violation,
     host_read_eligible,
@@ -66,35 +62,16 @@ if TYPE_CHECKING:
 
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
-_STATIC_TOOL_DEFINITIONS: tuple[tuple[Any, ...], list[Tool]] = ((), [])
+_STATIC_TOOL_DEFINITIONS: list[Tool] | None = None
 
 
 def _static_tool_definitions() -> list[Tool]:
-    """Return the product capability catalog without per-account authorization.
-
-    The catalog only tells the model which capability pairs exist. Real
-    permission is checked by ``capability_describe``/``execute_action`` against
-    the live bound actor. Re-authorizing hundreds of actions here made every
-    session start pay hundreds of DB/Mod loads and time out the MCP client.
-    """
+    """Cache protocol envelopes, not a duplicate business capability catalog."""
     global _STATIC_TOOL_DEFINITIONS
-    from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
-    catalog = build_tool_specs_v2()
-    pairs = tuple(sorted(catalog))
-    # Only these aliases embed complete static input contracts. A same-name
-    # schema revision must invalidate them; keep ordinary catalog listing cheap.
-    embedded = {("employee", "execute"), *DIRECT_ACTION_TOOLS.values()}
-    contracts = tuple(
-        (key, catalog[key].schema_digest, catalog[key].description)
-        for key in sorted(embedded.intersection(catalog))
-    )
-    cache_key = (pairs, contracts)
-    previous_key, cached = _STATIC_TOOL_DEFINITIONS
-    if previous_key != cache_key:
-        cached = mcp_tool_definitions(pairs)
-        _STATIC_TOOL_DEFINITIONS = (cache_key, cached)
-    return cached
+    if _STATIC_TOOL_DEFINITIONS is None:
+        _STATIC_TOOL_DEFINITIONS = mcp_tool_definitions()
+    return _STATIC_TOOL_DEFINITIONS
 
 
 _NAVIGATION_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}")
@@ -581,54 +558,19 @@ class XiaoxToolBridge:
                 if exc.code not in {"permission_denied", "capability_catalog_unavailable"}:
                     raise
                 selected = []
-            aliases = {"execute_employee": ("employee", "execute"), **DIRECT_ACTION_TOOLS}
-            live_aliases = {}
-            for name, (tool_id, action) in aliases.items():
-                try:
-                    spec = self.authorized_action_spec(
-                        binding, {"tool_id": tool_id, "action": action}, describe=True
-                    )
-                except XiaoxBindingError as exc:
-                    if exc.code not in {"permission_denied", "capability_not_found", "capability_catalog_unavailable"}:
-                        raise
-                    continue
-                if name in HOST_CONTRACT_READ_TOOLS and not host_read_eligible(spec):
-                    continue
-                live_aliases[name] = spec
-            # Fixed names are compatibility envelopes only; their advertised
-            # contracts and presence are derived from the same live authority.
-            projected = []
-            for original in definitions:
-                if original.name not in aliases:
-                    projected.append(original)
-                    continue
-                spec = live_aliases.get(original.name)
-                if spec is None:
-                    continue
-                tool = copy.deepcopy(original)
-                wire_fields = ("call_id", "schema_digest", "goal_node_id")
-                wire = {key: tool.input_schema["properties"][key] for key in wire_fields}
-                required = [
-                    key for key in tool.input_schema.get("required", []) if key in wire
-                ]
-                tool.input_schema = copy.deepcopy(spec.input_schema)
-                tool.input_schema.setdefault("properties", {}).update(wire)
-                tool.input_schema["required"] = [
-                    *tool.input_schema.get("required", []), *required,
-                ]
-                projected.append(tool)
-            self._remember_contracts(binding, [*selected, *live_aliases.values()])
-            return project_task_tool_definitions(projected, selected)
+            self._remember_contracts(binding, selected)
+            return project_task_tool_definitions(definitions, selected)
 
     def _prepare_host_read(
-        self, binding: XiaoxBinding, arguments: dict[str, Any], *, task_projection: bool,
+        self, binding: XiaoxBinding, arguments: dict[str, Any],
     ) -> dict[str, Any]:
         params = self.action_parameters(arguments)
-        if task_projection:
-            pair = (arguments.get("tool_id"), arguments.get("action"))
-            if not any((spec.tool_id, spec.action) == pair and host_read_eligible(spec)
-                       for spec in self._task_specs(binding)):
-                raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
+        pair = (arguments.get("tool_id"), arguments.get("action"))
+        if not any(
+            (spec.tool_id, spec.action) == pair and host_read_eligible(spec)
+            for spec in self._task_specs(binding)
+        ):
+            raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
         spec = self.authorized_action_spec(binding, arguments, describe=True)
         if not host_read_eligible(spec):
             raise XiaoxBindingError("schema_changed", "能力不是无条件低风险只读，请使用当前完整执行契约")
@@ -675,7 +617,11 @@ class XiaoxToolBridge:
         arguments = dict(arguments)
         with self._scope(token) as binding:
             if name not in XIAOX_TOOL_NAMES:
-                raise XiaoxBindingError("unknown_tool", "工具不属于当前运行接口")
+                error = XiaoxBindingError(
+                    "unknown_tool", "工具不属于当前运行接口；已提交动作请通过原 call_id 读取 task_evidence，不得重复执行。"
+                )
+                error.before_dispatch = True
+                raise error
             if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
                 self.action_parameters(arguments)
             # Receipt reads and user input remain available during handoff.
@@ -683,10 +629,8 @@ class XiaoxToolBridge:
             if name in {
                 "execute_action",
                 "execute_read",
-                "execute_employee",
                 "task_plan_read",
                 "task_plan_revise",
-                *DIRECT_ACTION_TOOLS,
             }:
                 from app.infrastructure.xiaox.plan_migrations import resume_pending_plan_migration
 
@@ -694,36 +638,11 @@ class XiaoxToolBridge:
             binding = self.store.admit_tool_invocation(
                 binding.run_id, name, arguments, generation=binding.metadata["generation"]
             )
-            direct_name = name
-            if name == "execute_employee" or name in DIRECT_ACTION_TOOLS:
-                tool_id, action = (
-                    ("employee", "execute")
-                    if name == "execute_employee"
-                    else DIRECT_ACTION_TOOLS[name]
-                )
-                arguments = {
-                    "tool_id": tool_id,
-                    "action": action,
-                    "call_id": arguments.get("call_id"),
-                    "schema_digest": arguments.get("schema_digest"),
-                    "goal_node_id": arguments.get("goal_node_id", ""),
-                    "params": {
-                        key: value
-                        for key, value in arguments.items()
-                        if key not in {"call_id", "schema_digest", "goal_node_id"}
-                    },
-                }
-                name = "execute_action"
+            # Both envelopes submit the same canonical business action.
             if name == "execute_read":
                 name = "execute_action"
-            # Execute and observe the same canonical action. Switching between
-            # native and generic envelopes cannot disguise unchanged business results.
-            host_read = direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS
-            if host_read:
                 try:
-                    arguments = self._prepare_host_read(
-                        binding, arguments, task_projection=direct_name == "execute_read"
-                    )
+                    arguments = self._prepare_host_read(binding, arguments)
                 except XiaoxBindingError as exc:
                     # No business child has been claimed or dispatched here.
                     if exc.code not in {

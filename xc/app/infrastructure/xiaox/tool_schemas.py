@@ -8,11 +8,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
-from app.infrastructure.xiaox.tool_names import (
-    DIRECT_ACTION_TOOLS,
-    HOST_CONTRACT_READ_TOOLS,
-    XIAOX_TOOL_NAMES,
-)
+from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 
 if TYPE_CHECKING:
     from jsonschema import ValidationError
@@ -119,24 +115,11 @@ def action_schema_violation(
     return schema_violation(error) if error is not None else {}
 
 
-def mcp_tool_definitions(
-    visible_actions: Iterable[tuple[str, str]] | None = None,
-) -> list[Tool]:
-    """Use MCP SDK types; schema is glue around the existing capability catalog."""
+def mcp_tool_definitions() -> list[Tool]:
+    """Static protocol envelopes only; live business contracts are projected separately."""
     from mcp.types import Tool
 
-    fields: dict[str, dict[str, str | list[str]]] = {
-        "tool_id": {"type": "string"},
-        "action": {"type": "string"},
-    }
-    visible = list(visible_actions) if visible_actions is not None else None
-    if visible:
-        # Keep the schema linear in catalog size. The bridge enforces valid pairs
-        # and current permission on every call.
-        fields = {
-            "tool_id": {"type": "string", "enum": sorted({tool_id for tool_id, _ in visible})},
-            "action": {"type": "string", "enum": sorted({action for _, action in visible})},
-        }
+    fields = {"tool_id": {"type": "string"}, "action": {"type": "string"}}
     definitions = [
         (
             "capability_search",
@@ -253,15 +236,7 @@ def mcp_tool_definitions(
             },
         )
         for name in XIAOX_TOOL_NAMES
-        if name
-        not in {
-            "assess_task",
-            "execute_employee",
-            "task_plan_read",
-            "task_plan_revise",
-            *DIRECT_ACTION_TOOLS,
-        }
-        if visible != [] or name not in {"capability_describe", "execute_action", "execute_read"}
+        if name not in {"assess_task", "task_plan_read", "task_plan_revise"}
         for description, props, required in [definitions_by_name[name]]
     ]
     from app.application.agent_runtime.task_complexity import complexity_tool_schema
@@ -303,90 +278,12 @@ def mcp_tool_definitions(
                     "替换指定父目标的直接子节点，保留其他分支及已执行节点；"
                     "需求 source 必须引用原始目标原文。按需递归，无最少三个任务限制。"
                     "保留原失败节点；原回执证明没有业务效果时，可用 replacements 显式关联新替代节点。"
-                    "只提交计划，实际动作仍使用 execute_action/execute_employee 和 goal_node_id。"
+                    "只提交计划，实际动作仍使用 execute_action 或 execute_read 和 goal_node_id。"
                 ),
                 input_schema=HierarchyRevision.model_json_schema(),
             ),
         ]
     )
-    if visible is None or ("employee", "execute") in visible:
-        from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-
-        employee = get_tool_action_spec("employee", "execute")
-        if employee is not None:
-            action = next(tool for tool in tools if tool.name == "execute_action")
-            action.input_schema["allOf"] = [
-                {
-                    "if": {
-                        "required": ["tool_id", "action"],
-                        "properties": {
-                            "tool_id": {"const": "employee"},
-                            "action": {"const": "execute"},
-                        },
-                    },
-                    "then": {"properties": {"params": employee.input_schema}},
-                }
-            ]
-            direct_schema = copy.deepcopy(employee.input_schema)
-            direct_schema["properties"].update(
-                {
-                    "call_id": {"type": "string", "minLength": 1, "maxLength": 160},
-                    "goal_node_id": {"type": "string", "minLength": 1, "maxLength": 80},
-                    "schema_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-                }
-            )
-            direct_schema["required"] = list(direct_schema.get("required", []))
-            tools.append(
-                Tool(
-                    name="execute_employee",
-                    description=(
-                        "直接执行已授权 AI 员工。参数使用 employee.execute 的原生对象契约；"
-                        "宿主绑定本轮已发布的契约和调用标识；写入仍走原审批与独立质检。"
-                    ),
-                    input_schema=direct_schema,
-                )
-            )
-    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-
-    for name, (tool_id, action_name) in DIRECT_ACTION_TOOLS.items():
-        if visible is not None and (tool_id, action_name) not in visible:
-            continue
-        spec = get_tool_action_spec(tool_id, action_name)
-        if spec is None:
-            continue
-        host_read = name in HOST_CONTRACT_READ_TOOLS
-        if host_read and not host_read_eligible(spec):
-            continue
-        generic = next(tool for tool in tools if tool.name == "execute_action")
-        generic.input_schema.setdefault("allOf", []).append(
-            {
-                "if": {
-                    "required": ["tool_id", "action"],
-                    "properties": {"tool_id": {"const": tool_id}, "action": {"const": action_name}},
-                },
-                "then": {"properties": {"params": spec.input_schema}},
-            }
-        )
-        direct_schema = copy.deepcopy(spec.input_schema)
-        direct_schema["properties"].update(
-            {
-                "call_id": {"type": "string", "minLength": 1, "maxLength": 160},
-                "goal_node_id": {"type": "string", "minLength": 1, "maxLength": 80},
-                "schema_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-            }
-        )
-        direct_schema["required"] = list(direct_schema.get("required", []))
-        tools.append(
-            Tool(
-                name=name,
-                description=(
-                    f"{spec.description} 直接读取权威业务数据，宿主自动核对契约及实时授权；无需先检索或查看详情。"
-                    if host_read else
-                    f"执行已授权的 {tool_id}.{action_name}；宿主绑定本轮已发布的契约及调用标识；写入仍走原审批。"
-                ),
-                input_schema=direct_schema,
-            )
-        )
     return tools
 
 
