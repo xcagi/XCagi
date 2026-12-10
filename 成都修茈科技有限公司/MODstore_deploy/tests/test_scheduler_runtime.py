@@ -463,6 +463,8 @@ def test_runtime_status_endpoint(client):
         "registration_observable",
         "registered_cron_count",
         "registration_failing_count",
+        "retired_registration_count",
+        "retirement_conflict_count",
         "approval_required_count",
         "observed_cron_count",
         "last_success_count",
@@ -483,6 +485,8 @@ def test_runtime_status_endpoint(client):
     )
     assert {
         "registered_employee_ids",
+        "retired_employee_ids",
+        "retirement_conflict_employee_ids",
         "registration_failing_employee_ids",
         "approval_required_employee_ids",
         "observed_employee_ids",
@@ -569,6 +573,8 @@ def test_runtime_status_aggregates_registered_employee_duty(monkeypatch):
         "registration_observable": True,
         "registered_cron_count": 3,
         "registration_failing_count": 1,
+        "retired_registration_count": 0,
+        "retirement_conflict_count": 0,
         "approval_required_count": 1,
         "observed_cron_count": 2,
         "last_success_count": 1,
@@ -597,6 +603,8 @@ def test_runtime_status_aggregates_registered_employee_duty(monkeypatch):
     assert body["status"] == "degraded"
     assert body["employee_duty_details"] == {
         "registered_employee_ids": ["never-ran", "one", "two"],
+        "retired_employee_ids": [],
+        "retirement_conflict_employee_ids": [],
         "registration_failing_employee_ids": ["registration-failed"],
         "approval_required_employee_ids": ["approval-required"],
         "observed_employee_ids": ["one", "two"],

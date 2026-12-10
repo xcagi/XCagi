@@ -424,6 +424,7 @@ def _register_employee_cron_jobs() -> None:
             build_employee_cron_candidates,
         )
         from modstore_server.employee_cron_registration_ledger import (
+            confirmed_retired_migrations,
             defer_employee_cron_if_approval_required,
             reconcile_employee_cron_registrations,
             record_employee_cron_registration,
@@ -530,7 +531,15 @@ def _register_employee_cron_jobs() -> None:
             _facade().logger.exception("employee cron add_job failed: %s", emp_id)
             skipped += 1
     try:
-        reconcile_employee_cron_registrations(represented_ids)
+        active_assignments = {
+            job.id.removeprefix(_facade()._EMPLOYEE_CRON_JOB_PREFIX)
+            for job in _facade()._scheduler.get_jobs()
+            if (job.id or "").startswith(_facade()._EMPLOYEE_CRON_JOB_PREFIX)
+        }
+        retired_ids = confirmed_retired_migrations(
+            represented_ids, active_assignments, work_contracts
+        )
+        reconcile_employee_cron_registrations(represented_ids, confirmed_retired_ids=retired_ids)
     except RECOVERABLE_ERRORS:
         _facade().logger.exception("employee cron: registration ledger reconciliation failed")
     _facade().logger.info("employee cron: registered=%d skipped=%d", registered, skipped)

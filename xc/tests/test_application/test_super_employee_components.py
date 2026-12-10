@@ -942,3 +942,40 @@ def test_guest_write_401_is_not_replayed(tmp_path, monkeypatch):
             )
     assert posts == ["/api/auth/guest", "/api/tasks"]
     assert service._para._token_cache == {}
+
+@pytest.mark.parametrize("status,body", [(503, {"error": "offline"}), (200, {})])
+def test_late_guest_login_failure_retains_new_token(tmp_path, monkeypatch, status, body):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.application.super_employee.para import ParaRemoteError
+
+    started, release = Event(), Event()
+    login_calls = []
+
+    def handler(request):
+        assert request.url.path == "/api/auth/guest"
+        login_calls.append(request.url.path)
+        if len(login_calls) == 1:
+            started.set()
+            assert release.wait(5)
+            return httpx.Response(status, json=body)
+        return httpx.Response(200, json={"token": "guest-new"})
+
+    service = _guest_para(tmp_path, monkeypatch, handler)
+
+    def login():
+        with service._http_client_factory() as client:
+            return service._para_token(client, "https://para.test")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(login)
+        try:
+            assert started.wait(5)
+            assert login() == "guest-new"
+        finally:
+            release.set()
+        with pytest.raises(ParaRemoteError):
+            pending.result(timeout=5)
+    assert login() == "guest-new"
+    assert len(login_calls) == 2

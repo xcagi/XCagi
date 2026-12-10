@@ -31,7 +31,8 @@ PINNED_STORE_TREES = {
     # Reviewed #2319 / #2316: preserve rewritten artifacts when readiness fails.
     # Reviewed #1663: reject invalid persisted life policy before budget arithmetic.
     # Explicit administrator-only unlimited daily tokens / indefinite grant (#1663).
-    "modstore_server": "d0ead1678739871ecd5fd66c5a33a30afabc8861",
+    # Scheduler-confirmed retired assignments preserve history and later conflicts.
+    "modstore_server": "9a6339878473c1f9eec358accc3e432d33f11886",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
