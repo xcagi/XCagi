@@ -428,6 +428,8 @@ class EmployeeDispatcher:
                         tier=int(receipt.get("para_tier") or 2),
                     )
             except _PARA_ERRORS as exc:
+                if request.get("dispatch_receipt", {}).get("pending_request_id"):
+                    return self._unknown_dispatch(request, str(exc))
                 return self._persist_receipt(request, {**receipt, "reason": str(exc)[:500]})
         if (
             continue_plan
@@ -560,7 +562,9 @@ class EmployeeDispatcher:
         previous = request.get("dispatch_receipt") or {}
         if not recovery_verified:
             blocked_status = (
-                "dispatch_pending" if previous.get("status") == "dispatch_pending" else "dispatch_error"
+                "dispatch_pending"
+                if previous.get("status") == "dispatch_pending"
+                else "dispatch_error"
             )
             try:
                 health = client.get(f"{api_url}/api/health")
@@ -680,7 +684,32 @@ class EmployeeDispatcher:
                         },
                     )
                     raise
-                return self._unknown_dispatch(request, str(exc))
+                intent = request["dispatch_receipt"]
+                pending = {
+                    **intent,
+                    "status": "dispatch_pending",
+                    "reconciliation_required": False,
+                    "reason": str(exc)[:500],
+                    "not_sent": {
+                        "error_type": type(exc).__name__,
+                        "client_request_id": item["client_request_id"],
+                        "payload_sha256": payload_sha,
+                        "device_id": body["device_id"],
+                    },
+                }
+                for key in (
+                    "pending_request_id",
+                    "pending_payload_sha256",
+                    "pending_device_id",
+                ):
+                    pending.pop(key, None)
+                try:
+                    # Persist proof before making the original suffix resumable.
+                    # Readback remains read-only; only approved execution sends.
+                    return self._persist_receipt(request, pending)
+                except RECOVERABLE_ERRORS:
+                    request["dispatch_receipt"] = intent
+                    raise
             except _PARA_ERRORS as exc:
                 return self._unknown_dispatch(request, str(exc))
             result_task = result.get("task")

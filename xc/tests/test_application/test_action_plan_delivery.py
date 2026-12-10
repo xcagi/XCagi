@@ -16,6 +16,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
 from app.infrastructure.xiaox.binding import XiaoxBinding
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_runtime import setup_runtime as setup_runtime
 from tests.test_application.test_xiaox_goal_verifier import goal, response, review
 from tests.test_application.test_xiaox_goal_verifier import verifier as verifier
 
@@ -349,3 +350,69 @@ def test_wire_omits_impossible_step_variants_without_removing_plain_plans(plan):
     validator = Draft202012Validator(schema)
     assert validator.is_valid({"plan": {"kind": "narrative", "steps": ["Write a checklist."]}})
     assert validator.is_valid({"plan": {"kind": "unavailable", "reason": "missing_input"}})
+
+
+@pytest.mark.parametrize("step", ["核对库存数量", "核对完整表情 \U0001f600"])
+def test_plan_text_keeps_strict_unicode_and_original_digest(plan, step):
+    raw = json.dumps({"plan": {"kind": "narrative", "steps": [step]}})
+    delivery = render_action_plan(plan.binding, raw)
+    assert delivery.proof and not delivery.error
+    assert step in delivery.output
+    assert delivery.proof["response_digest"] == canonical_digest(delivery.output)
+
+
+def invalid_plan_json(kind):
+    if kind == "deep":
+        return '{"plan":{"kind":"narrative","steps":' + "[" * 10000 + "0" + "]" * 10000 + "}}"
+    return json.dumps({"plan": {"kind": "narrative", "steps": [chr(int(kind, 16))]}})
+
+
+@pytest.mark.parametrize("kind", ["deep", "d800", "dc00"])
+def test_undecodable_plan_returns_original_needs_work_verdict(plan, kind):
+    raw = invalid_plan_json(kind)
+    raw.encode("utf-8")  # The transport text itself is valid; decoding reveals the bad value.
+    delivery = render_action_plan(plan.binding, raw)
+    assert delivery.error and not delivery.output and delivery.proof is None
+    report = plan.verify_plan(delivery)
+    assert report["status"] == "needs_work"
+    assert report["error_code"] == "plan_delivery_invalid"
+    assert not report["accepted"] and not plan.requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["deep", "d800", "dc00"])
+async def test_completed_sdk_invalid_plan_reaches_original_goal_review(
+    setup_runtime, monkeypatch, kind
+):
+    from tests.fixtures.xiaox_goal_review import verify_runtime_goal as actual_review
+    from tests.fixtures.xiaox_runtime import Store, Transport, completed
+
+    monkeypatch.setattr(
+        "app.application.agent_runtime.goal_verifier.verify_runtime_goal", actual_review
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "visible_actions", lambda *_: iter(()))
+    invoke, _ = setup_runtime
+    store = Store(goal_kind="reply")
+    store.run.message = "给出核对方案"
+    store.run.metadata.update(
+        runtime_requested_deliverable="action_plan",
+        runtime_execution_mode="plan",
+        plan_delivery_version=1,
+    )
+    frozen = build_goal_contract(store.run)
+    store.run.metadata.update(runtime_goal_contract=frozen, runtime_goal_digest=frozen["digest"])
+    store.declare_goals()
+    frozen = store.run.metadata["runtime_goal_contract"]
+    transport = Transport(store, completed(invalid_plan_json(kind)))
+    result = await invoke(store, transport, completion_mode="reply")
+    assert not result["ok"] and not result["business_completed"]
+    assert not result["tool_calls"]
+    assert store.run.metadata["runtime_goal_contract"] == frozen
+    report = store.run.metadata["runtime_goal_verification"]
+    assert report["error_code"] == "plan_delivery_invalid"
+    assert report["status"] == "needs_work"
+    assert 1 <= len(transport.inputs) <= 3
+    assert all(
+        turn["state"] == "completed"
+        for turn in store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"].values()
+    )
