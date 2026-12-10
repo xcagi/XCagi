@@ -536,6 +536,36 @@ def capability_entries(runtime_context: dict[str, Any] | None = None) -> list[di
     return entries
 
 
+def rank_available_employees(query: str, employees: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rank authorized employees by relevance, then independently verified history.
+
+    The existing owner/tenant/Mod-scoped observation is advisory only. Unknown,
+    unverified or missing observations cannot establish a successful execution.
+    """
+    def rank(row):
+        score = capability_search_score(
+            query, str(row["employee_id"]),
+            str(row.get("label", "")) + " " + str(row.get("description", "")),
+        )
+        history = (row.get("execution_facts") or {}).get("history") or {}
+        completed = history.get("verified_completed")
+        failed = history.get("failed")
+        observed = (
+            history.get("status") == "observed"
+            and type(completed) is int and completed >= 0
+            and type(failed) is int and failed >= 0
+            and completed + failed > 0
+        )
+        # Laplace smoothing prevents one lucky result outranking established
+        # evidence. Unknown history gets no preference over equal relevance.
+        rate = (completed + 1) / (completed + failed + 2) if observed else 0.5
+        return (-score, -rate, str(row["employee_id"]))
+
+    if not query:
+        return sorted(employees, key=lambda row: str(row["employee_id"]))
+    return [row for row in sorted(employees, key=rank) if rank(row)[0] < 0]
+
+
 def discover_capabilities(
     context: dict[str, Any],
     *,
@@ -553,22 +583,19 @@ def discover_capabilities(
         term = str(query or "").strip().casefold()
         if term:
             scored = [
-                (capability_search_score(term, entry["capability_id"], entry["description"]), entry)
+                (
+                    capability_search_score(
+                        term, entry["capability_id"], entry["description"],
+                        domain=str(entry.get("owner_mod_id") or ""),
+                    ),
+                    entry,
+                )
                 for entry in entries
             ]
             entries = [entry for score, entry in sorted(
                 scored, key=lambda item: (-item[0], item[1]["capability_id"])
             ) if score > 0]
-            staff = [
-                (capability_search_score(
-                    term, str(row["employee_id"]),
-                    str(row.get("label", "")) + " " + str(row.get("description", ""))
-                ), row)
-                for row in employees
-            ]
-            employees = [row for score, row in sorted(
-                staff, key=lambda item: (-item[0], str(item[1]["employee_id"]))
-            ) if score > 0]
+            employees = rank_available_employees(term, employees)
         size = min(500, max(1, int(limit)))
         return {
             "success": True,
