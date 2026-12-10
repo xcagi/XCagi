@@ -54,7 +54,7 @@ def test_resolve_executor_facade_vs_host(monkeypatch):
         "app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled",
         lambda: True,
     )
-    assert resolve_planner_tool_executor().__name__ == "execute_planner_workflow_tool"
+    assert resolve_planner_tool_executor().__name__ == "execute_workflow_tool"
     raw = execute_planner_workflow_tool("excel_chart_recommend", {})
     assert json.loads(raw)["error_code"] == "unknown_tool"
     assert json.loads(raw)["execution_status"] == "not_started"

@@ -45,8 +45,9 @@ def collect_strategy_evidence(
 ) -> list[dict[str, Any]]:
     """Re-read settled parent calls, retaining each original child's proof owner.
 
-    These are existing observations, not new executions. Callers must use normal
-    task_evidence first to settle accounting; this reader never records a receipt.
+    These are existing observations, not new executions. A verified, already
+    settled execution receipt can be used directly. Only unsettled accounting
+    requires normal task_evidence; this reader never records a receipt.
     """
     if (
         not isinstance(probe_call_ids, list)
@@ -70,8 +71,14 @@ def collect_strategy_evidence(
                 "strategy_evidence_not_read_only", "该调用不是只读探查或原生预演"
             )
         receipt = read_call_receipt(bridge.store, binding, original)
-        child = bridge.store.repository.get(
-            str(receipt.get("run_id") or original.get("child_run_id") or "")
+        # The preliminary native-preview check is specific to previews.
+        # Ordinary reads need only the fresh scoped child below.
+        child = (
+            bridge.store.repository.get(
+                str(receipt.get("run_id") or original.get("child_run_id") or "")
+            )
+            if preview
+            else None
         )
         if preview and child is not None:
             from app.application.elt.preview_verification import read_preview_evidence

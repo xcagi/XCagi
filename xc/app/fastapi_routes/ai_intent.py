@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ _INTENT_PACKAGES_STATE: dict[str, bool] = {
 
 
 def _authenticated_chat_body(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    require_execution_host(request)
     from app.fastapi_routes.xcagi_compat_chat_helpers import (
         _runtime_context_with_authenticated_actor,
     )
@@ -234,14 +236,12 @@ def ai_test():
     return {"success": True, "message": "AI 聊天服务运行正常", "timestamp": time.time()}
 
 
-@router.post("/api/ai/chat-unified")
-def ai_chat_unified_alias(request: Request, body: dict = Body(default_factory=dict)):
-    body = _authenticated_chat_body(request, body or {})
+def _dispatch_unified_alias(
+    request: Request, body: dict[str, Any], message: str, *, batch: bool = False
+) -> tuple[dict[str, Any], int]:
+    """One compatibility projection for both single and batch host chat requests."""
     from app.domain.app_pure.ai_chat_helpers import unified_chat_single_payload
 
-    message = (body.get("message", "") or "").strip()
-    if not message:
-        return JSONResponse({"success": False, "message": "消息内容不能为空"}, status_code=400)
     payload = _public_unified_chat_payload(
         unified_chat_single_payload(
             message,
@@ -254,23 +254,31 @@ def ai_chat_unified_alias(request: Request, body: dict = Body(default_factory=di
         )
     )
     status = int(payload.pop("_http_status", 200))
-    payload = _attach_unified_chat_run(
+    if batch and status >= 400:
+        payload["_http_status"] = status
+    return _attach_unified_chat_run(
         payload,
         message=message,
         request=request,
         body=body,
-        channel="chat_unified_alias",
-    )
+        channel="chat_unified_batch_alias" if batch else "chat_unified_alias",
+    ), status
+
+
+@router.post("/api/ai/chat-unified", deprecated=True)
+def ai_chat_unified_alias(request: Request, body: dict = Body(default_factory=dict)):
+    body = _authenticated_chat_body(request, body or {})
+    message = (body.get("message", "") or "").strip()
+    if not message:
+        return JSONResponse({"success": False, "message": "消息内容不能为空"}, status_code=400)
+    payload, status = _dispatch_unified_alias(request, body, message)
     return JSONResponse(payload, status_code=status)
 
 
-@router.post("/api/ai/chat-unified/batch")
+@router.post("/api/ai/chat-unified/batch", deprecated=True)
 def ai_chat_unified_batch_alias(request: Request, body: dict = Body(default_factory=dict)):
     body = _authenticated_chat_body(request, body or {})
-    from app.domain.app_pure.ai_chat_helpers import (
-        normalize_batch_messages_payload,
-        unified_chat_single_payload,
-    )
+    from app.domain.app_pure.ai_chat_helpers import normalize_batch_messages_payload
 
     messages = normalize_batch_messages_payload(body)
     if not messages:
@@ -283,33 +291,15 @@ def ai_chat_unified_batch_alias(request: Request, body: dict = Body(default_fact
     request_turn = str(shared_context.get("turn_id") or f"batch_{uuid.uuid4().hex}")[:140]
     request_task = str(shared_context.get("task_id") or f"batch_{uuid.uuid4().hex}")[:140]
     for index, msg in enumerate(messages, start=1):
-        message_context = {
-            **shared_context,
-            "turn_id": f"{request_turn}:{index}",
-            "task_id": f"{request_task}:{index}",
+        trace_body = {
+            **body,
+            "context": {
+                **shared_context,
+                "turn_id": f"{request_turn}:{index}",
+                "task_id": f"{request_task}:{index}",
+            },
         }
-        trace_body = {**body, "context": message_context}
-        payload = _public_unified_chat_payload(
-            unified_chat_single_payload(
-                msg,
-                str(body.get("user_id") or ""),
-                request.client.host if request.client else "",
-                (body.get("source") or "").strip().lower(),
-                body.get("mode"),
-                message_context,
-                request=request,
-            )
-        )
-        status = int(payload.pop("_http_status", 200))
-        if status >= 400:
-            payload["_http_status"] = status
-        payload = _attach_unified_chat_run(
-            payload,
-            message=msg,
-            request=request,
-            body=trace_body,
-            channel="chat_unified_batch_alias",
-        )
+        payload, _status = _dispatch_unified_alias(request, trace_body, msg, batch=True)
         results.append(payload)
     ok = all(bool(r.get("success")) for r in results if isinstance(r, dict))
     return {"success": ok, "results": results, "count": len(results), "batch": True}

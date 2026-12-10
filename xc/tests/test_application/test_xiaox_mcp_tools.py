@@ -24,26 +24,20 @@ from tests.test_application.test_xiaox_tools import (
 )
 
 
-def test_employee_mcp_action_uses_live_nested_schema_only_when_visible():
+def test_employee_mcp_action_uses_canonical_nested_contract():
     from jsonschema import Draft202012Validator
 
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
     from app.infrastructure.xiaox.tools import mcp_tool_definitions
 
-    generic = next(
-        tool
-        for tool in mcp_tool_definitions([("customers", "query")])
-        if tool.name == "execute_action"
-    )
+    generic = next(tool for tool in mcp_tool_definitions() if tool.name == "execute_action")
     assert "allOf" not in generic.input_schema
-    tool = next(
-        tool
-        for tool in mcp_tool_definitions([("employee", "execute")])
-        if tool.name == "execute_action"
-    )
+    assert "execute_employee" not in {tool.name for tool in mcp_tool_definitions()}
     spec = get_tool_action_spec("employee", "execute")
-    assert tool.input_schema["allOf"][0]["then"]["properties"]["params"] == spec.input_schema
-    validator = Draft202012Validator(tool.input_schema)
+    validator = Draft202012Validator({
+        **generic.input_schema,
+        "properties": {**generic.input_schema["properties"], "params": spec.input_schema},
+    })
     base = {"tool_id": "employee", "action": "execute", "call_id": "one", "schema_digest": "a" * 64}
     assert any(
         error.validator == "type"
@@ -86,38 +80,23 @@ def test_employee_mcp_action_uses_live_nested_schema_only_when_visible():
     )
 
 
-def test_direct_workbook_reader_exposes_required_source_to_model():
+def test_projected_workbook_reader_exposes_required_source_to_model():
     from jsonschema import Draft202012Validator
 
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
-    from app.infrastructure.xiaox.tools import mcp_tool_definitions
+    from app.infrastructure.xiaox.tool_schemas import (
+        mcp_tool_definitions,
+        project_task_tool_definitions,
+    )
 
-    tools = mcp_tool_definitions([("excel_analysis", "read")])
-    reader = next(tool for tool in tools if tool.name == "execute_excel_read")
-    assert (
-        reader.input_schema["properties"]["file_path"]
-        == get_tool_action_spec("excel_analysis", "read").input_schema["properties"]["file_path"]
-    )
-    validator = Draft202012Validator(reader.input_schema)
-    base = {"call_id": "read-once", "schema_digest": "a" * 64}
-    errors = list(validator.iter_errors(base))
-    assert any(
-        error.validator == "required"
-        or (
-            error.validator == "anyOf"
-            and any(child.validator == "required" for child in error.context)
-        )
-        for error in errors
-    )
-    assert not list(validator.iter_errors({**base, "file_path": "owned-upload-id"}))
-    assert not any(tool.name == "execute_excel_structure" for tool in tools)
+    spec = get_tool_action_spec("excel_analysis", "read")
+    tools = project_task_tool_definitions(mcp_tool_definitions(), [spec])
+    assert not {"execute_excel_read", "execute_excel_structure"} & {tool.name for tool in tools}
     generic = next(tool for tool in tools if tool.name == "execute_action")
-    generic_validator = Draft202012Validator(generic.input_schema)
-    envelope = {"tool_id": "excel_analysis", "action": "read", **base}
-    assert list(generic_validator.iter_errors({**envelope, "params": {}}))
-    assert not list(
-        generic_validator.iter_errors({**envelope, "params": {"file_path": "owned-upload-id"}})
-    )
+    validator = Draft202012Validator(generic.input_schema)
+    envelope = {"tool_id": "excel_analysis", "action": "read", "call_id": "read-once"}
+    assert list(validator.iter_errors({**envelope, "params": {}}))
+    assert not list(validator.iter_errors({**envelope, "params": {"file_path": "owned-upload-id"}}))
 
 
 def _initialize_mcp(client, path, headers):
@@ -167,9 +146,11 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
             MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
         )
         assert response.status_code == 200, response.text
-        assert {tool["name"] for tool in response.json()["result"]["tools"]} == set(
-            XIAOX_TOOL_NAMES
-        )
+        advertised = {tool["name"] for tool in response.json()["result"]["tools"]}
+        optional = {"execute_read"}
+        assert advertised <= set(XIAOX_TOOL_NAMES)
+        assert set(XIAOX_TOOL_NAMES) - optional <= advertised
+        assert not advertised.intersection({"execute_market_overview", "execute_delivery_overview"})
         # MCP SDK v2 removed automatic lowlevel tool-schema validation.
         # Extra model-supplied authority fields must fail before the business bridge.
         malformed = client.post(
@@ -202,8 +183,8 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
             "message": "工具参数不满足已发布的能力契约",
             "schema_violation": {
                 "path": "$",
-                "validator": "required",
-                "missing": ["schema_digest"],
+                "validator": "additionalProperties",
+                "allowed": ["tool_id", "action", "call_id", "goal_node_id", "schema_digest", "params"],
             },
         }
         assert json.loads(tool_error["content"][0]["text"]) == tool_error["structuredContent"]
@@ -247,6 +228,57 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         assert result.json()["result"]["structuredContent"]["needs_user_input"] is True
 
 
+def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+
+    setup = bridge_setup
+    app = FastAPI()
+    app.include_router(router)
+    app.state.xiaox_binding_store = setup.store
+    app.state.xiaox_tool_bridge = setup.bridge
+    app.state.xiaox_run_id = setup.run.run_id
+    headers = {
+        "Authorization": f"Bearer {setup.grant.mcp_token}",
+        "Accept": "application/json, text/event-stream",
+    }
+    with TestClient(app) as client:
+        _initialize_mcp(client, MCP_PATH, headers)
+        for index in range(12):
+            response = client.post(
+                MCP_PATH,
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": index + 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "execute_action",
+                        "arguments": {
+                            "tool_id": "customers",
+                            "action": "create",
+                            "call_id": f"invalid-{index}",
+                            "params": {},
+                            "approved": True,
+                        },
+                    },
+                },
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()["result"]["structuredContent"]
+            assert result["status"] == "not_started"
+            if result["error_code"] == "tool_loop_detected":
+                break
+            assert result["error_code"] == "invalid_arguments"
+        else:
+            pytest.fail("invalid-schema calls bypassed the no-progress guard")
+    binding = setup.store.get(setup.run.run_id)
+    assert binding.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
+    assert binding.metadata["calls"] == {}
+
+
 @pytest.mark.parametrize("allowed_actions", [["customers.query"], []])
 def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup, allowed_actions):
     from fastapi import FastAPI
@@ -287,27 +319,51 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
         visible = {tool["name"]: tool["inputSchema"] for tool in rpc("tools/list")["tools"]}
         for schema in visible.values():
             Draft202012Validator.check_schema(schema)
+        assert not {
+            "execute_employee", "execute_excel_read", "execute_excel_structure",
+            "execute_market_overview", "execute_delivery_overview",
+        }.intersection(visible)
         found = call("capability_search", limit=1)
+        assert found["employees"] == []
+        assert found["employee_total"] == 0
+        assert "employee_execution_contract" not in found
         assert [
             f"{row['tool_id']}.{row['action']}" for row in found["capabilities"]
         ] == allowed_actions
         assert found["next_offset"] is None
         if allowed_actions:
             for name in ("capability_describe", "execute_action"):
-                assert "customers" in visible[name]["properties"]["tool_id"]["enum"]
-                assert "query" in visible[name]["properties"]["action"]["enum"]
-            assert call("capability_describe", tool_id="customers", action="query")["success"]
+                assert "enum" not in visible[name]["properties"]["tool_id"]
+                assert "enum" not in visible[name]["properties"]["action"]
+            described = call("capability_describe", tool_id="customers", action="query")
+            assert described["success"]
+            assert found["capabilities"][0] == described["capability"]
+            assert found["capabilities"][0]["input_schema"]
+            assert found["capabilities"][0]["schema_digest"]
         else:
             assert call("capability_describe", tool_id="customers", action="query")[
-                "next_call"
-            ] == {"name": "capability_search", "arguments": {}}
+                "error_code"
+            ] == "permission_denied"
         denied = call("capability_describe", tool_id="customers", action="create")
         unknown = call("capability_describe", tool_id="fixture_missing", action="missing")
         assert denied["error_code"] == "permission_denied"
         assert unknown["error_code"] == "capability_not_found"
         assert denied["status"] == unknown["status"] == "not_started"
-        assert unknown["next_call"] == {"name": "capability_search", "arguments": {}}
-        assert denied["next_call"] == {"name": "capability_search", "arguments": {}}
+        assert "next_call" not in unknown and "next_call" not in denied
+        assert denied["retryable"] is False and unknown["retryable"] is False
+        # Execution must report the same pre-dispatch denial, without
+        # manufacturing a child or inviting a retry.
+        for tool_id, action, code in (
+            ("customers", "create", "permission_denied"),
+            ("fixture_missing", "missing", "capability_not_found"),
+        ):
+            rejected = call(
+                "execute_action", tool_id=tool_id, action=action,
+                params={}, call_id=f"rejected-{tool_id}", schema_digest="a" * 64,
+            )
+            assert rejected["error_code"] == code
+            assert rejected["status"] == "not_started"
+            assert rejected["retryable"] is False
     assert setup.store.get(run.run_id).metadata["calls"] == {}
 
 

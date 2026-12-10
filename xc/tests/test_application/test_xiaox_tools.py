@@ -217,6 +217,25 @@ def test_dispatch_exception_settles_child_and_releases_next_call(bridge_setup, m
     assert next_call["run_id"] != first["run_id"]
 
 
+@pytest.mark.parametrize(
+    "failure", [ConnectionResetError("MCP connection lost"), TimeoutError("timeout")]
+)
+def test_operational_dispatch_failure_returns_original_receipt(bridge_setup, monkeypatch, failure):
+    setup = bridge_setup
+
+    def fail_before_tool(_run_id):
+        raise failure
+
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", fail_before_tool)
+    args = {"tool_id": "customers", "action": "query", "params": {}, "call_id": "first"}
+    result = _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+    original = setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": "first"})
+    assert result["status"] == original["status"] == "failed"
+    assert result["run_id"] == original["run_id"]
+    assert result["verified"] is False
+    assert setup.store.get(setup.run.run_id).metadata.get("reserved_cost_units", 0) == 0
+
+
 def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(bridge_setup):
     setup = bridge_setup
     args = {
@@ -249,6 +268,74 @@ def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(b
     assert card["approval_nodes"][0]["step_id"] == child.steps[0].step_id
     assert card["approval_nodes"][0]["params"] == args["params"]
     assert "approval_grant" not in card
+
+
+def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(bridge_setup):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    missing = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert missing["status"] == "not_started"
+    assert missing["error_code"] == "contract_not_published"
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+    found = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_search", {"query": "customers.create"}
+    )
+    assert any(row["tool_id"] == "customers" and row["action"] == "create" for row in found["capabilities"])
+    first = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert first["pending_approval"] is True and first["verified"] is False
+    assert first["call_id"].startswith("action_")
+    again = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert again["call_id"] == first["call_id"] and again["run_id"] == first["run_id"]
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
+    assert len(setup.store.repository.list_recent()) == 2
+    assert "call_id" not in args and "schema_digest" not in args
+
+
+def test_published_contract_survives_reopened_bridge_with_original_approval(bridge_setup):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "create"}
+    )
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    first = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert first["status"] == "waiting_user"
+    assert first["pending_approval"] is True and first["verified"] is False
+    second = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert second["run_id"] == first["run_id"]
+    assert second["call_id"] == first["call_id"]
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("invalidated", "error_code"),
+    [("generation", "contract_not_published"), ("digest", "schema_changed")],
+)
+def test_published_contract_snapshot_fails_closed(bridge_setup, invalidated, error_code):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "create"}
+    )
+
+    def invalidate(_run, metadata):
+        snapshot = metadata["published_contracts"]
+        if invalidated == "generation":
+            snapshot["generation"] -= 1
+        else:
+            snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+
+    setup.store.update(setup.run.run_id, invalidate)
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    result = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert result["status"] == "not_started"
+    assert result["error_code"] == error_code
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+    assert len(setup.store.repository.list_recent()) == 1
 
 
 def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
@@ -311,7 +398,7 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     )
     assert first["verified"] is True, first.get("verification")
     assert first["feedback"]["disposition"] == "continue_remaining_plan"
-    assert "execute_action" in first["feedback"]["allowed_actions"]
+    assert first["feedback"]["allowed_actions"] == ["capability_search", "execute_action"]
     failed_args = {
         "tool_id": "customers",
         "action": "query",
@@ -331,7 +418,6 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     assert feedback["allowed_actions"] == [
         "task_evidence",
         "capability_search",
-        "capability_describe",
         "execute_action",
     ]
     # Advice never grants access to another employee/account capability.
@@ -674,6 +760,70 @@ def test_receipt_identity_mismatch_cannot_release_original_reservation(
     )
 
 
+@pytest.mark.parametrize(
+    ("action", "params", "state"),
+    [
+        ("query", {"keyword": "direct"}, "completed"),
+        ("create", {"unit_name": "fixture"}, "waiting_user"),
+    ],
+)
+def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_sync(
+    bridge_setup, monkeypatch, action, params, state
+):
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_state
+    from app.infrastructure.xiaox import receipts
+
+    setup = bridge_setup
+    syncs = []
+    original_sync = receipts.sync_child_artifacts
+
+    def observe_sync(*args):
+        syncs.append(args[1:])
+        return original_sync(*args)
+
+    monkeypatch.setattr(receipts, "sync_child_artifacts", observe_sync)
+    args = {
+        "call_id": "original",
+        "tool_id": "customers",
+        "action": action,
+        "params": params,
+    }
+    result = _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+    assert result["status"] == state, result
+    assert not result.get("artifacts")
+    if action == "create":
+        alias = _invoke(
+            setup.bridge, setup.grant.mcp_token, "execute_action",
+            {**args, "call_id": "alias"},
+        )
+        assert alias["run_id"] == result["run_id"]
+    before = setup.store.get(setup.run.run_id)
+    for _ in range(2):
+        setup.store.record_call(
+            setup.run.run_id, "original", child_run_id=result["run_id"]
+        )
+    after = setup.store.get(setup.run.run_id)
+    assert after.metadata["calls"] == before.metadata["calls"]
+    assert all(receipt_state(row) == state for row in after.metadata["calls"].values())
+    assert after.run.metadata.get("reserved_cost_units") == before.run.metadata.get(
+        "reserved_cost_units"
+    )
+    assert after.run.metadata.get("ai_cost_units_total") == before.run.metadata.get(
+        "ai_cost_units_total"
+    )
+    assert syncs == []
+    assert result["call_id"] == result["feedback"]["call_id"] == "original"
+    for call_id in after.metadata["calls"]:
+        observed = setup.bridge.invoke(
+            setup.grant.mcp_token, "task_evidence", {"call_id": call_id}
+        )
+        assert observed["call_id"] == observed["feedback"]["call_id"] == call_id
+        assert observed["task_id"] == result["task_id"]
+        assert observed["run_id"] == result["run_id"]
+        assert observed["status"] == state
+    assert syncs == []
+
+
 def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setup):
     setup = bridge_setup
     original = _invoke(
@@ -796,6 +946,9 @@ def test_draft_instructions_require_direct_delivery_without_internal_ids():
     assert "任务或目标内部 ID" in request_input.description
     assert "直接交付" in _INSTRUCTIONS
     assert "不得为对话内修订索要任务或目标内部 ID" in _INSTRUCTIONS
+    assert "已核验且结清的原探查回执直接用 probe_call_ids 引用" in _INSTRUCTIONS
+    assert "仅尚未结清或缺失证据时调用 task_evidence" in _INSTRUCTIONS
+    assert "宿主仍重新检查原回执的身份、结清状态及证明" in _INSTRUCTIONS
 
 
 def test_request_input_is_durable_and_blocks_additional_actions(bridge_setup):
@@ -950,3 +1103,195 @@ def test_revoke_after_child_is_saved_prevents_dispatch(bridge_setup, monkeypatch
     assert dispatched == []
     call = setup.store.get(setup.run.run_id).metadata["calls"]["read"]
     assert setup.store.repository.get(call["child_run_id"]).status == "cancelled"
+
+
+def test_projected_customer_read_returns_original_business_receipt(trusted_actor, monkeypatch, tmp_path):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
+    assert "execute_read" in tools
+    arguments = {"tool_id": "customers", "action": "query", "params": {"keyword": "fixture-customer"}}
+    def unexpected_search(*args, **kwargs):
+        pytest.fail("an already published read must not rerank the capability catalogue")
+
+    monkeypatch.setattr(XiaoxToolBridge, "_task_specs", unexpected_search)
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    first = reopened.invoke(setup.grant.mcp_token, "execute_read", arguments)
+    assert first["verified"] is True, first
+    assert first["call_id"].startswith("read_")
+    second = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
+    assert second["call_id"] == first["call_id"]
+    assert second["run_id"] == first["run_id"]
+    generic = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", arguments)
+    assert generic["call_id"] == first["call_id"] and generic["run_id"] == first["run_id"]
+    parent = setup.store.get(setup.run.run_id)
+    assert len(parent.metadata["calls"]) == 1
+    assert parent.run.metadata.get("reserved_cost_units", 0) == 0
+
+
+
+def test_projected_read_validation_refusal_retains_identity_without_dispatch(
+    trusted_actor, monkeypatch, tmp_path
+):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
+    assert "execute_read" in tools
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token,
+        "execute_read",
+        {"tool_id": "customers", "action": "query", "params": {"keyword": ["invalid"]}},
+    )
+    assert result["status"] == "not_started"
+    assert result["error_code"] == "schema_validation_failed"
+    assert result["call_id"].startswith("read_")
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+
+def test_tool_schema_diagnostics_run_only_after_rejection(bridge_setup, monkeypatch):
+    from app.infrastructure.xiaox import tools as xiaox_tools
+
+    setup = bridge_setup
+    diagnostics = []
+    original = xiaox_tools.action_schema_violation
+
+    def trace_diagnostic(spec, params):
+        diagnostics.append((spec.tool_id, spec.action))
+        return original(spec, params)
+
+    monkeypatch.setattr(xiaox_tools, "action_schema_violation", trace_diagnostic)
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    args = {
+        "tool_id": "customers", "action": "query",
+        "schema_digest": description["capability"]["schema_digest"],
+    }
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_action",
+        {**args, "params": {"keyword": "direct"}, "call_id": "valid"},
+    )
+    assert result["verified"] is True, result
+    assert diagnostics == []
+    rejected = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_action",
+        {**args, "params": {"keyword": ["not a string"]}, "call_id": "invalid"},
+    )
+    assert rejected["status"] == "not_started"
+    assert rejected["error_code"] == "schema_validation_failed"
+    assert rejected["schema_violation"]["validator"] == "type"
+    assert diagnostics == [("customers", "query")]
+    assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"valid"}
+
+
+def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
+    setup = bridge_setup
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_read",
+        {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}},
+    )
+    assert result["status"] == "not_started"
+    assert result["error_code"] == "capability_not_projected"
+    assert result["retryable"] is False
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_setup, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    setup = bridge_setup
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token,
+        "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    digest = description["capability"]["schema_digest"]
+    original_dispatch = setup.bridge.orchestrator.execute_dispatched_run
+    both_dispatched = Barrier(2)
+
+    def overlapping_dispatch(run_id):
+        both_dispatched.wait(timeout=15)
+        return original_dispatch(run_id)
+
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", overlapping_dispatch)
+
+    def query(keyword):
+        return setup.bridge.invoke(
+            setup.grant.mcp_token,
+            "execute_action",
+            {
+                "call_id": f"independent-{keyword}",
+                "tool_id": "customers",
+                "action": "query",
+                "schema_digest": digest,
+                "params": {"keyword": keyword},
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(query, keyword) for keyword in ("lookup", "refine")]
+        receipts = [job.result(timeout=60) for job in jobs]
+    assert all(row["verified"] and row["status"] == "completed" for row in receipts)
+    assert len({row["run_id"] for row in receipts}) == 2
+    saved = setup.store.get(setup.run.run_id)
+    assert len(saved.metadata["calls"]) == 2
+    assert all(row["reservation_state"] == "settled" for row in saved.metadata["calls"].values())
+    assert saved.run.metadata["reserved_cost_units"] == 0
+
+
+@pytest.mark.parametrize("change", ["generation", "digest", "cleared", "malformed"])
+def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, tmp_path, change):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    args = {"tool_id": "customers", "action": "query", "params": {}}
+    assert "execute_read" in {
+        tool.name for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)
+    }
+    if change == "cleared":
+        monkeypatch.setattr(XiaoxToolBridge, "_task_specs", lambda *args: [])
+        assert "execute_read" not in {
+            tool.name for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)
+        }
+    else:
+        def invalidate(_run, metadata):
+            snapshot = metadata["published_contracts"]
+            if change == "generation":
+                snapshot["generation"] -= 1
+            elif change == "malformed":
+                snapshot["read_entries"] = []
+            else:
+                snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+
+        setup.store.update(setup.run.run_id, invalidate)
+    rejected = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", args)
+    assert rejected["status"] == "not_started"
+    assert rejected["error_code"] == (
+        "schema_changed" if change == "digest" else "capability_not_projected"
+    )
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+def test_discovery_alone_does_not_publish_task_read_projection(bridge_setup):
+    setup = bridge_setup
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    assert description["success"] is True
+    rejected = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_read",
+        {"tool_id": "customers", "action": "query", "params": {}},
+    )
+    assert rejected["error_code"] == "capability_not_projected"
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}

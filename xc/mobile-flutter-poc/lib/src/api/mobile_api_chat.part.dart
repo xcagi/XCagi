@@ -201,14 +201,42 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     if (resumeOnly) {
       return _readChatTurn(sessionId ?? '', turnId, generation, streamBase);
     }
-    final request = await _open('POST', XcagiMobileEndpoints.aiChatStream,
-        baseUrl: streamBase);
-    final currentBase = await resolveSessionBaseUrl();
-    if (generation != _authGeneration || streamBase != currentBase) {
-      request.abort();
-      throw const MobileApiException(
-          statusCode: 409, message: '账号已切换，请重试', body: {});
-    }
+    return _postConversationStream(
+      path: XcagiMobileEndpoints.aiChatStream,
+      body: body,
+      conversationId: sessionId ?? '',
+      turnId: turnId,
+      generation: generation,
+      base: streamBase,
+      userId: userId,
+      emptyReply: '（无回复）',
+      streamError: 'stream error',
+      onToken: onToken,
+    );
+  }
+
+  /// Single mobile conversation transport for host and employee SSE.
+  /// Business routing and authorization remain with their existing endpoints.
+  /// An interrupted response reads the original turn; it never submits again.
+  Future<String> _postConversationStream({
+    required String path,
+    required Map<String, Object?> body,
+    required String conversationId,
+    required String turnId,
+    required int generation,
+    required String base,
+    required int userId,
+    required String emptyReply,
+    required String streamError,
+    bool allowTypedLegacyFrames = false,
+    void Function(String token)? onToken,
+  }) async {
+    final request = await _open(
+      'POST',
+      path,
+      baseUrl: base,
+    );
+    await _requireStreamScope(generation, base, request: request);
     request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
     if (userId > 0) {
       request.headers.set('X-User-ID', '$userId');
@@ -218,7 +246,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     try {
       request.add(bytes);
       final response = await request.close().timeout(_config.timeout);
-      await _requireStreamScope(generation, streamBase);
+      await _requireStreamScope(generation, base);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         final text = await utf8.decodeStream(response).timeout(_config.timeout);
         final body = _asObjectMap(text.trim().isEmpty ? null : jsonDecode(text));
@@ -234,11 +262,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       final buffer = StringBuffer();
       await for (final line
           in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
-        final eventBase = await resolveSessionBaseUrl();
-        if (generation != _authGeneration || eventBase != streamBase) {
-          throw const MobileApiException(
-              statusCode: 409, message: '账号或连接已切换，请重试', body: {});
-        }
+        await _requireStreamScope(generation, base);
         final trimmed = line.trim();
         if (!trimmed.startsWith('data:')) continue;
         final payload = trimmed.substring('data:'.length).trim();
@@ -246,53 +270,54 @@ abstract class _ApiChatBase extends _ApiWorkBase {
 
         final json = _asObjectMap(jsonDecode(payload));
         final eventType = json['type']?.toString() ?? '';
-        if (eventType.isNotEmpty) {
-          switch (eventType) {
-            case 'token':
-              final token = json['text']?.toString() ?? '';
-              if (token.isNotEmpty) {
-                buffer.write(token);
-                onToken?.call(token);
-              }
-              break;
-            case 'done':
-              final result = json['result'];
-              final finalText = chatReceiptText(result, turnId, buffer.toString());
-              return finalText.ifEmpty('（无回复）');
-            case 'error':
-              throw MobileApiException(
-                statusCode: response.statusCode,
-                message: json['message']?.toString() ?? 'stream error',
-                body: json,
-              );
-          }
-        } else {
-          final error = json['error']?.toString() ?? '';
-          if (error.isNotEmpty) {
+        switch (eventType) {
+          case 'token':
+            final token = json['text']?.toString() ?? '';
+            if (token.isNotEmpty) {
+              buffer.write(token);
+              onToken?.call(token);
+            }
+            break;
+          case 'done':
+            final result = json['result'];
+            final finalText = chatReceiptText(result, turnId, buffer.toString());
+            return finalText.ifEmpty(emptyReply);
+          case 'error':
             throw MobileApiException(
               statusCode: response.statusCode,
-              message: error,
+              message: json['message']?.toString() ?? streamError,
               body: json,
             );
-          }
-          final token = json['text']?.toString() ?? '';
-          if (token.isNotEmpty) {
-            buffer.write(token);
-            onToken?.call(token);
-          }
-          if (json['done'] == true) {
-            return chatReceiptText(json, turnId, buffer.toString()).ifEmpty('（无回复）');
-          }
+          default:
+            // Ordinary chat historically ignores typed control/progress frames.
+            // Employee adapters also accept older text/done envelope variants.
+            if (eventType.isNotEmpty && !allowTypedLegacyFrames) break;
+            final error = json['error']?.toString() ?? '';
+            if (error.isNotEmpty) {
+              throw MobileApiException(
+                statusCode: response.statusCode,
+                message: error,
+                body: json,
+              );
+            }
+            final token = json['text']?.toString() ?? '';
+            if (token.isNotEmpty) {
+              buffer.write(token);
+              onToken?.call(token);
+            }
+            if (json['done'] == true) {
+              return chatReceiptText(json, turnId, buffer.toString()).ifEmpty(emptyReply);
+            }
         }
       }
     } catch (error) {
-      await _requireStreamScope(generation, streamBase);
+      await _requireStreamScope(generation, base);
       if (error is MobileApiException &&
           error.statusCode >= 400 && error.statusCode < 500) {
         rethrow;
       }
     }
-    return _readChatTurn(sessionId ?? '', turnId, generation, streamBase);
+    return _readChatTurn(conversationId, turnId, generation, base);
   }
 
   Future<String> _readChatTurn(String conversationId, String turnId,
@@ -356,90 +381,19 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       'idempotency_key': turnId,
     };
 
-    final request = await _open(
-      'POST',
-      XcagiMobileEndpoints.employeeChatStream(employeeId),
-      baseUrl: base,
+    return _postConversationStream(
+      path: XcagiMobileEndpoints.employeeChatStream(employeeId),
+      body: body,
+      conversationId: conversationId,
+      turnId: turnId,
+      generation: generation,
+      base: base,
+      userId: userId,
+      emptyReply: '（员工未回复）',
+      streamError: '员工对话流错误',
+      allowTypedLegacyFrames: true,
+      onToken: onToken,
     );
-    await _requireStreamScope(generation, base, request: request);
-    request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-    if (userId > 0) {
-      request.headers.set('X-User-ID', '$userId');
-    }
-    final bytes = utf8.encode(jsonEncode(body));
-    request.contentLength = bytes.length;
-    try {
-      request.add(bytes);
-      final response = await request.close().timeout(_config.timeout);
-      await _requireStreamScope(generation, base);
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        final text = await utf8.decodeStream(response).timeout(_config.timeout);
-        final body = _asObjectMap(text.trim().isEmpty ? null : jsonDecode(text));
-        throw MobileApiException(
-          statusCode: response.statusCode,
-          message: body['message']?.toString() ??
-              body['error']?.toString() ??
-              'HTTP ${response.statusCode}',
-          body: body,
-        );
-      }
-
-      final buffer = StringBuffer();
-      await for (final line
-          in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
-        await _requireStreamScope(generation, base);
-        final trimmed = line.trim();
-        if (!trimmed.startsWith('data:')) continue;
-        final payload = trimmed.substring('data:'.length).trim();
-        if (payload.isEmpty || payload == '[DONE]') continue;
-
-        final json = _asObjectMap(jsonDecode(payload));
-        final eventType = json['type']?.toString() ?? '';
-        switch (eventType) {
-          case 'token':
-            final token = json['text']?.toString() ?? '';
-            if (token.isNotEmpty) {
-              buffer.write(token);
-              onToken?.call(token);
-            }
-            break;
-          case 'done':
-            final result = json['result'];
-            final finalText = chatReceiptText(result, turnId, buffer.toString());
-            return finalText.ifEmpty('（员工未回复）');
-          case 'error':
-            throw MobileApiException(
-              statusCode: response.statusCode,
-              message: json['message']?.toString() ?? '员工对话流错误',
-              body: json,
-            );
-          default:
-            final error = json['error']?.toString() ?? '';
-            if (error.isNotEmpty) {
-              throw MobileApiException(
-                statusCode: response.statusCode,
-                message: error,
-                body: json,
-              );
-            }
-            final token = json['text']?.toString() ?? '';
-            if (token.isNotEmpty) {
-              buffer.write(token);
-              onToken?.call(token);
-            }
-            if (json['done'] == true) {
-              return chatReceiptText(json, turnId, buffer.toString()).ifEmpty('（员工未回复）');
-            }
-        }
-      }
-    } catch (error) {
-      await _requireStreamScope(generation, base);
-      if (error is MobileApiException &&
-          error.statusCode >= 400 && error.statusCode < 500) {
-        rethrow;
-      }
-    }
-    return _readChatTurn(conversationId, turnId, generation, base);
   }
 
   Future<MobileEnvelope<List<SuperEmployeeMessage>>> superEmployeeMessages(

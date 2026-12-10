@@ -6,9 +6,7 @@ import { useChatRequest } from './useChatRequest'
 vi.mock('@/api/chat', () => ({
   default: {
     sendChat: vi.fn().mockResolvedValue({ success: true, response: 'AI reply' }),
-    sendUnifiedChat: vi.fn().mockResolvedValue({ success: true, response: 'AI reply' }),
     sendChatBatch: vi.fn().mockResolvedValue({ success: true }),
-    sendUnifiedChatBatch: vi.fn().mockResolvedValue({ success: true }),
   },
 }))
 
@@ -95,8 +93,8 @@ describe('useChatRequest', () => {
     await scoped.requestChatByMode('怎么进设置', {}, undefined, scope)
     await scoped.requestChatByModeBatch(['怎么进设置'], {}, scope)
     const expected = expect.objectContaining({ context: expect.objectContaining({ desktop_navigation: desktopNavigation }) })
-    expect(chat.sendUnifiedChat).toHaveBeenCalledWith(expected, expect.any(Object))
-    expect(chat.sendUnifiedChatBatch).toHaveBeenCalledWith(expected, expect.any(Object))
+    expect(chat.sendChat).toHaveBeenCalledWith(expected, expect.any(Object))
+    expect(chat.sendChatBatch).toHaveBeenCalledWith(expected, expect.any(Object))
     readDesktopNavigation.mockClear()
     const stale = scoped.buildPlannerChatRequestPayload('怎么进设置', undefined, { ...scope, isCurrent: () => false }).body
     expect(stale.context).not.toHaveProperty('desktop_navigation')
@@ -128,19 +126,19 @@ describe('useChatRequest', () => {
       expect(request.buildPlannerChatRequestPayload('first', undefined, scope).body.context)
         .toHaveProperty('chat_approval_mode', selected)
       await request.requestChatByModeBatch(['second', 'third'], {}, { ...scope, turnId: 'turn-2' })
-      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+      expect(vi.mocked(chat.sendChatBatch).mock.calls.at(-1)?.[0].context)
         .toHaveProperty('chat_approval_mode', selected)
       const stale = { ...scope, isCurrent: () => false }
       expect(request.buildPlannerChatRequestPayload('stale', undefined, stale).body.context)
         .not.toHaveProperty('chat_approval_mode')
       await request.requestChatByModeBatch(['stale'], {}, stale)
-      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+      expect(vi.mocked(chat.sendChatBatch).mock.calls.at(-1)?.[0].context)
         .not.toHaveProperty('chat_approval_mode')
       mode.setEnabled(false)
       expect(request.buildPlannerChatRequestPayload('disabled', undefined, scope).body.context)
         .not.toHaveProperty('chat_approval_mode')
       await request.requestChatByModeBatch(['disabled'], {}, scope)
-      expect(vi.mocked(chat.sendUnifiedChatBatch).mock.calls.at(-1)?.[0].context)
+      expect(vi.mocked(chat.sendChatBatch).mock.calls.at(-1)?.[0].context)
         .not.toHaveProperty('chat_approval_mode')
     } finally {
       mode.setEnabled(false)
@@ -240,17 +238,17 @@ describe('useChatRequest', () => {
     expect(deps.lastRequestContextSummary.value).toContain('已关联上下文')
   })
 
-  it('requestChatByMode calls sendUnifiedChat', async () => {
+  it('requestChatByMode calls sendChat', async () => {
     const chatApi = (await import('@/api/chat')).default
     await request.requestChatByMode('hello')
-    expect(chatApi.sendUnifiedChat).toHaveBeenCalled()
+    expect(chatApi.sendChat).toHaveBeenCalled()
   })
 
   it('sends a plan-only card control with the selected plan ID without consuming draft attachments', async () => {
     const chatApi = (await import('@/api/chat')).default
     const deps = makeDeps(), req = useChatRequest(deps)
     await req.requestChatByMode('确认', {}, { expectedWorkflowPlanId: 'clicked-plan' }, { sessionId: 'original', messages: [] })
-    expect(chatApi.sendUnifiedChat).toHaveBeenCalledWith(expect.objectContaining({
+    expect(chatApi.sendChat).toHaveBeenCalledWith(expect.objectContaining({
       message: '确认', user_id: 'web_normal_original',
       context: expect.objectContaining({ session_id: 'original', expected_workflow_plan_id: 'clicked-plan' }),
     }), expect.anything())
@@ -258,10 +256,10 @@ describe('useChatRequest', () => {
     expect(deps.injectExcelContextPayload).not.toHaveBeenCalled()
   })
 
-  it('requestChatByModeBatch calls sendUnifiedChatBatch', async () => {
+  it('requestChatByModeBatch calls sendChatBatch', async () => {
     const chatApi = (await import('@/api/chat')).default
     await request.requestChatByModeBatch(['msg1', 'msg2'])
-    expect(chatApi.sendUnifiedChatBatch).toHaveBeenCalled()
+    expect(chatApi.sendChatBatch).toHaveBeenCalled()
   })
 
   it('getChatBatchDebounceMs returns 0 by default', () => {
@@ -356,7 +354,7 @@ describe('useChatRequest', () => {
   it('requestChatByModeWithTimeout rejects on timeout', async () => {
     vi.useFakeTimers()
     const chatApi = (await import('@/api/chat')).default
-    vi.mocked(chatApi.sendUnifiedChat).mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({} as any), 60000)))
+    vi.mocked(chatApi.sendChat).mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({} as any), 60000)))
     const promise = request.requestChatByModeWithTimeout('hello', 100)
     vi.advanceTimersByTime(200)
     await expect(promise).rejects.toThrow('请求超时')
@@ -366,7 +364,7 @@ describe('useChatRequest', () => {
   it('requestChatByModeBatchWithTimeout rejects on timeout', async () => {
     vi.useFakeTimers()
     const chatApi = (await import('@/api/chat')).default
-    vi.mocked(chatApi.sendUnifiedChatBatch).mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({} as any), 60000)))
+    vi.mocked(chatApi.sendChatBatch).mockImplementation(() => new Promise((resolve) => setTimeout(() => resolve({} as any), 60000)))
     const promise = request.requestChatByModeBatchWithTimeout(['msg1'], 100)
     vi.advanceTimersByTime(200)
     await expect(promise).rejects.toThrow('请求超时')
@@ -395,7 +393,7 @@ describe('useChatRequest', () => {
     vi.useFakeTimers()
     const chatApi = (await import('@/api/chat')).default
     let release: (value: unknown) => void = () => {}
-    vi.mocked(chatApi.sendUnifiedChat).mockImplementation(() => new Promise((resolve) => { release = resolve }))
+    vi.mocked(chatApi.sendChat).mockImplementation(() => new Promise((resolve) => { release = resolve }))
     const controller = new AbortController()
     const pending = request.requestChatByModeWithTimeout(
       '@uploads/宗南.xlsx导入数据库',
@@ -405,7 +403,7 @@ describe('useChatRequest', () => {
     )
     controller.abort()
     await vi.advanceTimersByTimeAsync(9_000)
-    const signal = vi.mocked(chatApi.sendUnifiedChat).mock.calls.at(-1)?.[1]?.signal
+    const signal = vi.mocked(chatApi.sendChat).mock.calls.at(-1)?.[1]?.signal
     expect(signal?.aborted).not.toBe(true)
     release({ success: true, response: '已提交审批' })
     await expect(pending).resolves.toMatchObject({ success: true })
@@ -414,9 +412,9 @@ describe('useChatRequest', () => {
 
   it('batch requests contain no database password or self-reported authorization', async () => {
     const chatApi = (await import('@/api/chat')).default
-    vi.mocked(chatApi.sendUnifiedChatBatch).mockResolvedValueOnce({ success: true })
+    vi.mocked(chatApi.sendChatBatch).mockResolvedValueOnce({ success: true })
     await request.requestChatByModeBatch(['first', 'second'])
-    const body = vi.mocked(chatApi.sendUnifiedChatBatch).mock.calls.at(-1)?.[0]
+    const body = vi.mocked(chatApi.sendChatBatch).mock.calls.at(-1)?.[0]
     expect(body).toBeDefined()
     expect(JSON.stringify(body)).not.toMatch(/db_read_token|db_write_token|chat_db_write_authorized|db_write_stream_resume/)
   })
@@ -425,14 +423,14 @@ describe('useChatRequest', () => {
  it('aborts pending JSON transport and releases its timer when corrected', async () => {
   vi.useFakeTimers()
   const chatApi = (await import('@/api/chat')).default
-  vi.mocked(chatApi.sendUnifiedChat).mockImplementation(() => new Promise(() => {}))
+  vi.mocked(chatApi.sendChat).mockImplementation(() => new Promise(() => {}))
   const request = useChatRequest(makeDeps())
   const controller = new AbortController()
   const pending = request.requestChatByModeWithTimeout('synthetic', 90_000, undefined, { sessionId: 's', messages: [], signal: controller.signal })
   const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   controller.abort()
   await rejected
-  expect(vi.mocked(chatApi.sendUnifiedChat).mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true)
+  expect(vi.mocked(chatApi.sendChat).mock.calls.at(-1)?.[1]?.signal?.aborted).toBe(true)
   expect(vi.getTimerCount()).toBe(0)
   vi.useRealTimers()
  })

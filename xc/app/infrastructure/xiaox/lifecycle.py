@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.application.agent_runtime.verification_budget import (
@@ -17,6 +18,27 @@ PROTOCOL = "xiaox.lifecycle.v1"
 METHODS = frozenset({"turn/started", "turn/completed", "item/started", "item/completed"})
 _TERMINAL = frozenset({"completed", "failed", "interrupted", "declined"})
 _MAX_EXECUTED_CALLS = 256
+MAX_PARALLEL_READ_CEILING = 32
+
+
+def host_parallel_read_limit() -> int:
+    """Bound read concurrency by host configuration, never model input."""
+    configured = os.environ.get("XCAGI_XIAOX_PARALLEL_READ_LIMIT")
+    if configured is not None:
+        try:
+            return max(1, min(MAX_PARALLEL_READ_CEILING, int(configured)))
+        except ValueError:
+            return 1  # Invalid deployment configuration fails conservatively.
+    affinity = getattr(os, "sched_getaffinity", None)
+    try:
+        cpus = len(affinity(0)) if affinity is not None else (os.cpu_count() or 1)
+    except OSError:
+        cpus = os.cpu_count() or 1
+    return max(1, min(8, cpus))
+
+# Terminal children no longer occupy a dispatch slot. Unknown outcomes retain
+# the original fence until reconciliation.
+_TERMINAL_CHILD_STATES = frozenset({"completed", "failed", "cancelled", "rejected", "blocked"})
 _MAX_CALL_RECEIPT_IDENTITIES = 1024
 _ATTEMPT_ADMITTED = "runtime.xiaox.attempt.admitted"
 _HOST_EXIT = "runtime.xiaox.attempt.interrupted"
@@ -39,6 +61,53 @@ _STATUSLESS_ITEMS = frozenset(
         "webSearch",
     }
 )
+
+
+def active_child_calls(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Deduplicate receipt aliases by the original durable business task."""
+    return {
+        call["child_task_id"]: call
+        for call in (metadata.get("calls") or {}).values()
+        if call.get("state") not in _TERMINAL_CHILD_STATES
+    }
+
+
+def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
+    """Project the very same concurrency fence used by the SQL claim."""
+    active = active_child_calls(metadata)
+    calls = tuple((metadata.get("calls") or {}).values())
+    # A receipt alias is not a separate slot, but a stale alias must never hide
+    # a more restrictive observation of the same in-flight original child.
+    active_aliases = [call for call in calls if call["child_task_id"] in active]
+    limit = host_parallel_read_limit()
+    remaining_calls = max(0, _MAX_EXECUTED_CALLS - len({call["child_task_id"] for call in calls}))
+    model_calls = (metadata.get("model_requests") or {}).values()
+    blocked = (
+        metadata.get("active_phase") == "verification"
+        or bool(metadata.get("waiting_input"))
+        or bool(metadata.get("model_reconciliation_required"))
+        or any(call.get("state") in {"reserved", "unknown"} for call in model_calls)
+        or any((call.get("receipt") or {}).get("pending_approval") for call in calls)
+        or any(
+            call.get("parallel_read") is not True
+            or call.get("read_only") is not True
+            or call.get("state") not in {"claimed", "submitted"}
+            or bool(call.get("receipt"))
+            for call in active_aliases
+        )
+        or any(
+            call.get("fingerprint") != active[call["child_task_id"]].get("fingerprint")
+            for call in active_aliases
+        )
+    )
+    return {
+        "max_active_children": limit,
+        "max_active_write_children": 1,
+        "active_children": len(active),
+        "available_parallel_read_slots": (
+            0 if blocked else min(remaining_calls, max(0, limit - len(active)))
+        ),
+    }
 
 
 def native_snapshot_item_terminal(item: dict[str, Any]) -> bool:
@@ -676,6 +745,7 @@ def claim_call_in_store(
     generation: int,
     cost_units: int = 0,
     isolated_artifact: bool = False,
+    parallel_read: bool = False,
     goal_node_id: str = "",
     schema_digest: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -691,6 +761,10 @@ def claim_call_in_store(
         raise XiaoxBindingError("invalid_call", "工具调用标识无效")
     if type(cost_units) is not int or cost_units < 0:
         raise XiaoxBindingError("invalid_cost", "工具计费契约无效")
+    if type(parallel_read) is not bool or (
+        parallel_read and (not read_only or isolated_artifact)
+    ):
+        raise XiaoxBindingError("invalid_arguments", "并行只允许宿主确认的低风险只读动作")
     if not isinstance(goal_node_id, str) or len(goal_node_id) > 80:
         raise XiaoxBindingError("hierarchy_node_required", "任务目标标识无效")
     fingerprint = canonical_digest({"tool_id": tool_id, "action": action, "params": params})
@@ -867,9 +941,17 @@ def claim_call_in_store(
             raise XiaoxBindingError("call_in_progress", "原模型请求尚未结束，请先等待其计量回执")
         if any((c.get("receipt") or {}).get("pending_approval") for c in calls.values()):
             raise XiaoxBindingError("waiting_user", "请先处理原业务任务的审批")
-        if any(
-            c.get("state") not in {"completed", "failed", "cancelled", "rejected", "blocked"}
-            for c in calls.values()
+        # Count original children rather than receipt aliases. Only freshly
+        # claimed/submitted budget-bounded reads overlap. Writes, legacy calls,
+        # pending/unknown receipts and duplicate inputs keep the existing fence.
+        in_flight = active_child_calls(metadata)
+        if in_flight and not (
+            parallel_read
+            and parallel_read_capacity(metadata)["available_parallel_read_slots"] > 0
+            and all(
+                c.get("fingerprint") != fingerprint
+                for c in calls.values() if c["child_task_id"] in in_flight
+            )
         ):
             raise XiaoxBindingError("call_in_progress", "原业务任务尚未结束，请先读取其回执")
         from app.application.agent_orchestrator.subtask_contracts import (
@@ -892,6 +974,10 @@ def claim_call_in_store(
         ):
             raise XiaoxBindingError("budget_exceeded", "父任务剩余预算不足，未创建业务任务")
         budget = run.metadata.get("ai_cost_budget_units")
+        if parallel_read and cost_units and budget is None:
+            raise XiaoxBindingError(
+                "budget_required", "有费用的并行查询需要原任务明确预算上限"
+            )
         capacity = (
             None
             if budget is None
@@ -931,6 +1017,14 @@ def claim_call_in_store(
             capacity = min(capacity, node_budget) if capacity is not None else node_budget
         # The active child receives only the execution envelope. Independent
         # final review keeps its earmark in the same original task budget.
+        # Each eligible catalog read receives only its declared cost envelope.
+        # Paid reads require a finite parent budget and are reserved within
+        # this same CAS claim; never allocate the entire balance to each child.
+        # Other actions retain the exclusive remaining-budget reservation.
+        if parallel_read:
+            if capacity is not None and cost_units > capacity:
+                raise XiaoxBindingError("budget_exceeded", "原任务剩余预算不足")
+            capacity = cost_units
         reservation = cost_units if capacity is None else capacity
         run.metadata["reserved_cost_units"] = reserved + reservation
         from app.infrastructure.xiaox.lifecycle import call_origin
@@ -951,6 +1045,7 @@ def claim_call_in_store(
             "state": "claimed",
             "receipt": {},
             "read_only": read_only,
+            **({"parallel_read": True} if parallel_read else {}),
             **({"isolated_artifact": True} if isolated_artifact else {}),
             "created_at": utc_now_iso(),
             "generation": generation,
