@@ -156,24 +156,12 @@ export const chatApi = {
     return api.post<ApiResponse<unknown>>(resolvePlannerIntentTestPath(), data)
   },
 
-  sendUnifiedChat(payload: ChatRequest, options: RequestOptions = {}): Promise<ApiResponse<ChatResponse>> {
-    return chatApi.sendChat(payload, options)
-  },
-
-  /** 专业链路：多条消息一次 HTTP，按顺序 process_chat */
+  /** 批量对话：多条消息一次 HTTP，按宿主契约执行。 */
   sendChatBatch(
     payload: ChatRequest & { messages: string[] },
     options: RequestOptions = {},
   ): Promise<ApiResponse<{ success: boolean; results: ChatResponse[]; count: number; batch?: boolean }>> {
     return api.post(resolvePlannerChatBatchPath(), payload, withMarketAuthorization(options))
-  },
-
-  /** 普通 unified：多条消息一次 HTTP */
-  sendUnifiedChatBatch(
-    payload: ChatRequest & { messages: string[] },
-    options: RequestOptions = {},
-  ): Promise<ApiResponse<{ success: boolean; results: ChatResponse[]; count: number; batch?: boolean }>> {
-    return chatApi.sendChatBatch(payload, options)
   },
 
   getActiveConversation(): Promise<ApiResponse<{ conversation_id: string }>> {
