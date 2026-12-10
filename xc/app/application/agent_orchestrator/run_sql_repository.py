@@ -1896,7 +1896,7 @@ class SQLAlchemyAgentRunRepository:
             )
             record = db.get(AgentRunRecord, str(run_id or ""), populate_existing=True)
             run = self._record_to_run(record) if record is not None else None
-            if action == "pause" and run is not None and run.status in AGENT_TERMINAL_STATES:
+            if action == "pause" and run is not None and run.status == "cancelled":
                 from app.application.agent_orchestrator.task_execution_models import (
                     ExecutionControlConflict,
                 )
