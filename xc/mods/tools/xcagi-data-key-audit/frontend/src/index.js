@@ -1,4 +1,13 @@
 // Signed Runtime Mod SDK v1. No local storage, external scripts or HTML interpolation.
+// The backend counts Unicode code points, not UTF-16 code units.
+function withinCsvLimit(raw) {
+  let count = 0
+  for (const _ of raw) {
+    if (++count > 200000) return false
+  }
+  return true
+}
+
 function validReceipt(result, columns) {
   if (result?.schema !== 'business_key_audit.v1' || !['pass', 'review_required'].includes(result.verdict)
       || !Number.isInteger(result.record_count) || result.record_count < 1 || result.record_count > 2000
@@ -33,14 +42,14 @@ export function mount(root, sdk) {
   const page = node('section')
   page.style.cssText = 'max-width:900px;margin:auto;padding:24px;display:grid;gap:12px'
   const title = node('h1', '业务数据主键审计')
-  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；选择文件后按原解码文本审计，手工编辑后按文本框内容审计。结果序号从第一条数据记录开始，不含表头。')
+  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；选择文件后按原解码文本审计，手工编辑后按文本框内容审计。结果序号从第一条数据记录开始，不含表头。每次仅审计本次输入；分批结果不能证明整份数据无重复主键。')
   const file = node('input')
   file.type = 'file'
   file.accept = '.csv,text/csv'
   file.setAttribute('aria-label', '选择 CSV 文件')
   const csv = node('textarea')
   csv.rows = 8
-  csv.maxLength = 200000
+  // A native maxlength can silently truncate a paste before validation.
   csv.placeholder = 'id,site\n001,A\n001,A'
   csv.setAttribute('aria-label', 'CSV 文本')
   const keys = node('textarea')
@@ -79,13 +88,16 @@ export function mount(root, sdk) {
     const selected = file.files?.[0]
     csv.value = ''
     if (!selected) return
-    if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
+    if (selected.size > 800000) { status.textContent = '文件超过 800000 字节，本次未审计；分批无法检查跨批重复主键'; return }
     filePending = true
     run.disabled = true
     try {
       const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await selected.arrayBuffer())
       if (!activeFile(token)) return
-      if (contents.length > 200000) throw new Error('CSV 不得超过 200000 字符')
+      if (!withinCsvLimit(contents)) {
+        status.textContent = 'CSV 不得超过 200000 字符，本次未审计；分批无法检查跨批重复主键'
+        return
+      }
       importedText = contents
       csv.value = contents
     } catch (error) {
@@ -100,7 +112,11 @@ export function mount(root, sdk) {
     const columns = keys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
     const token = ++generation
     resetOutput()
-    if (!raw.trim() || raw.length > 200000 || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
+    if (!withinCsvLimit(raw)) {
+      status.textContent = 'CSV 不得超过 200000 字符，本次未审计；分批无法检查跨批重复主键'
+      return
+    }
+    if (!raw.trim() || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
       status.textContent = '请输入有效 CSV 及 1 至 5 个不重复的主键列'
       return
     }
@@ -123,6 +139,7 @@ export function mount(root, sdk) {
         '空主键记录：' + (result.missing_key_records.join('、') || '无'),
         '重复主键组：' + (result.duplicate_groups.map(group => group.join('、')).join('；') || '无'),
         '输入及主键摘要 SHA-256：' + result.source_sha256,
+        '审计范围：仅本次输入，不含其他批次',
         '未修改原始数据'
       ].join('\n')
     } catch (error) {
