@@ -252,6 +252,57 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         assert result.json()["result"]["structuredContent"]["needs_user_input"] is True
 
 
+def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.infrastructure.xiaox.mcp_server import MCP_PATH, router
+
+    setup = bridge_setup
+    app = FastAPI()
+    app.include_router(router)
+    app.state.xiaox_binding_store = setup.store
+    app.state.xiaox_tool_bridge = setup.bridge
+    app.state.xiaox_run_id = setup.run.run_id
+    headers = {
+        "Authorization": f"Bearer {setup.grant.mcp_token}",
+        "Accept": "application/json, text/event-stream",
+    }
+    with TestClient(app) as client:
+        _initialize_mcp(client, MCP_PATH, headers)
+        for index in range(12):
+            response = client.post(
+                MCP_PATH,
+                headers=headers,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": index + 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "execute_action",
+                        "arguments": {
+                            "tool_id": "customers",
+                            "action": "create",
+                            "call_id": f"invalid-{index}",
+                            "params": {},
+                            "approved": True,
+                        },
+                    },
+                },
+            )
+            assert response.status_code == 200, response.text
+            result = response.json()["result"]["structuredContent"]
+            assert result["status"] == "not_started"
+            if result["error_code"] == "tool_loop_detected":
+                break
+            assert result["error_code"] == "invalid_arguments"
+        else:
+            pytest.fail("invalid-schema calls bypassed the no-progress guard")
+    binding = setup.store.get(setup.run.run_id)
+    assert binding.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
+    assert binding.metadata["calls"] == {}
+
+
 @pytest.mark.parametrize("allowed_actions", [["customers.query"], []])
 def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup, allowed_actions):
     from fastapi import FastAPI
