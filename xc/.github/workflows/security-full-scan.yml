@@ -53,7 +53,7 @@ jobs:
           python-version: "3.11"
       - uses: actions/setup-node@v7
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Export open and manually dismissed CodeQL and Dependabot alerts
         continue-on-error: true

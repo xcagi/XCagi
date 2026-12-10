@@ -16,7 +16,10 @@ WORKFLOWS = {
     "prod-deploy-receipt.yml": "modstore-prod-deploy-receipt.yml",
 }
 XC_SOURCE_ROOT = Path("xc/.github/workflows")
-XC_WORKFLOWS = {"capability-trainer.yml": "fhd-capability-trainer.yml"}
+XC_WORKFLOWS = {
+    "capability-trainer.yml": "fhd-capability-trainer.yml",
+    "security-full-scan.yml": "fhd-security-full-scan.yml",
+}
 
 
 def test_cli_publishes_current_sources_and_detects_projection_drift(tmp_path: Path) -> None:

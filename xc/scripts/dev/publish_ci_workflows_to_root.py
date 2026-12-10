@@ -28,7 +28,11 @@ MOD_RENAMES = {
     "prod-deploy.yml": "modstore-prod-deploy.yml",
     "prod-deploy-receipt.yml": "modstore-prod-deploy-receipt.yml",
 }
-XC_RENAMES = {"capability-trainer.yml": "fhd-capability-trainer.yml"}
+XC_RENAMES = {
+    "capability-trainer.yml": "fhd-capability-trainer.yml",
+    "security-full-scan.yml": "fhd-security-full-scan.yml",
+}
+XC_ROOT_WORKFLOWS = {"security-full-scan.yml"}
 
 
 def _insert_defaults(content: str, defaults: str) -> str:
@@ -86,7 +90,8 @@ def _render_xc(src: Path) -> tuple[str, str] | None:
     body = src.read_text(encoding="utf-8").strip()
     if not body or "jobs:" not in body:
         return None
-    body = _insert_defaults(body, "defaults:\n  run:\n    working-directory: xc")
+    if src.name not in XC_ROOT_WORKFLOWS:
+        body = _insert_defaults(body, "defaults:\n  run:\n    working-directory: xc")
     header = (
         f"# CI SSOT: generated from xc/.github/workflows/{src.name} "
         "— DO NOT edit here.\n"

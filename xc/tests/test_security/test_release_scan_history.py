@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.public_site_contract import ci_contract_root, contract_workflow
+from tests.public_site_contract import contract_workflow
 
 ROOT = Path(__file__).resolve().parents[3]
 SOURCE = ROOT / "xc/.github/workflows/security-full-scan.yml"
@@ -44,7 +44,9 @@ def test_full_scan_history_contract_and_generated_mirror():
     scan = next(s for s in steps if s.get("name") == "Run gitleaks without hiding findings")
     assert '--log-opts="--full-history HEAD"' in scan["run"]
     assert "--redact" in scan["run"] and "--no-git" not in scan["run"]
-    mirror = contract_workflow(ROOT, ".github/workflows/fhd-security-full-scan.yml").read_text(encoding="utf-8")
+    mirror = contract_workflow(ROOT, ".github/workflows/fhd-security-full-scan.yml").read_text(
+        encoding="utf-8"
+    )
     source_lines = SOURCE.read_text(encoding="utf-8").splitlines(keepends=True)
     assert mirror.splitlines(keepends=True)[2:] == source_lines
 
@@ -78,7 +80,9 @@ def test_security_followup_uses_owner_login_instead_of_codeowners_path(
     )
     if codeowners:
         (tmp_path / ".github").mkdir()
-        (tmp_path / ".github/CODEOWNERS").write_bytes((ci_contract_root() / ".github/CODEOWNERS").read_bytes())
+        (tmp_path / ".github/CODEOWNERS").write_text(
+            "/.github/workflows/ @42433422\n", encoding="utf-8"
+        )
     receipt = tmp_path / "issue-arguments"
     gh = tmp_path / "gh"
     gh.write_text(
