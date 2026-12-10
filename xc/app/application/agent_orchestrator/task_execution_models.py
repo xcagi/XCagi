@@ -374,7 +374,7 @@ def record_to_execution(record: Any) -> AgentTaskExecution:
         user_id=str(record.user_id),
         tenant_id=str(record.tenant_id or ""),
         state=cast(ExecutionState, canonical_execution_state(str(record.state))),
-        priority=int(record.priority or 100),
+        priority=int(record.priority if record.priority is not None else 100),
         available_at=str(record.available_at or ""),
         lease_owner=str(record.lease_owner or ""),
         lease_expires_at=str(record.lease_expires_at or ""),

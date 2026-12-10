@@ -116,6 +116,11 @@ def execute_registered_workflow_tool(tool_id: str, action: str, params: dict | N
 
     params = dict(params or {})
     runtime_context = dict(params.pop("_runtime_context", None) or {})
+    if tool_id in {"market", "delivery"}:
+        from app.application.tools.platform_read import execute_platform_read
+        from app.domain.shared_services.tools_workflow_dispatch import _run_awaitable
+
+        return _run_awaitable(execute_platform_read(tool_id, action, params, runtime_context))
     if tool_id == "enterprise_cognition":
         from app.application.tools.enterprise_cognition import execute_enterprise_cognition
 

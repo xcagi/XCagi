@@ -905,6 +905,7 @@ def test_unknown_settlement_never_claims_retry_safe(db, claimed):
 
 def test_expired_processing_label_is_not_an_original_terminal_receipt(db):
     from datetime import UTC, datetime, timedelta
+
     from modstore_server.llm_billing_recovery import response_request_state
 
     outcome, row = ledger.begin(db, 7, KEY, ledger.request_digest({}), 90)

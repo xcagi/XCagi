@@ -332,7 +332,7 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
             if route.gateway_kind == "market" and upstream.status_code == 409:
                 observation["receipt_pending"] = True
                 raise _QualificationError("runtime_qualification_receipt_pending")
-            if route.gateway_kind == "market" and upstream.status_code == 429:
+            if route.gateway_kind == "market" and upstream.status_code in {403, 429}:
                 async with asyncio.timeout(3):
                     raw_error = bytearray()
                     async for chunk in upstream.aiter_bytes():
@@ -345,9 +345,17 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
                     detail = None
                 if (
                     isinstance(detail, dict)
+                    and upstream.status_code == 429
                     and detail.get("code") == "CODEX_UPSTREAM_QUOTA_EXHAUSTED"
                 ):
                     raise _QualificationError("runtime_model_quota_exhausted")
+                if (
+                    isinstance(detail, dict)
+                    and upstream.status_code == 403
+                    and detail.get("code") == "CODEX_UPSTREAM_ACCOUNT_OVERDUE"
+                    and detail.get("retry_safe") is True
+                ):
+                    raise _QualificationError("runtime_model_account_overdue")
             upstream.raise_for_status()
             names = ("x-litellm-attempted-retries", "x-litellm-attempted-fallbacks")
             if (route.gateway_kind != "market" or route.provider_id == "litellm") and any(

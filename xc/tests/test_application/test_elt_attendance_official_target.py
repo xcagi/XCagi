@@ -136,7 +136,7 @@ def test_bound_account_keeps_roster_after_rename_and_reused_username_cannot_clai
 def test_confirmation_freezes_stable_account_and_installed_target(
     attendance_store, monkeypatch, change
 ):
-    from app.application.elt import attendance_target
+    from app.application.elt import attendance_target_store as attendance_target
 
     store = attendance_store
     revision = snapshot(store, store.run_id)["preview_revision"]
@@ -180,11 +180,11 @@ def test_original_committed_receipt_recovers_without_replaying_any_target_write(
 def test_concurrent_original_receipt_readback_keeps_winners_download_immutable(
     attendance_store, monkeypatch
 ):
-    from app.application.elt import attendance_reconciliation
+    from app.application.elt import service_history
 
     store = attendance_store
     _interrupt_after_target_commit(store, monkeypatch)
-    original_finish = attendance_reconciliation.finish_output
+    original_finish = service_history.finish_output
     barrier = Barrier(2)
     produced = []
 
@@ -194,7 +194,7 @@ def test_concurrent_original_receipt_readback_keeps_winners_download_immutable(
         produced.append(result["output_path"])
         return result
 
-    monkeypatch.setattr(attendance_reconciliation, "finish_output", concurrent_output)
+    monkeypatch.setattr(service_history, "finish_output", concurrent_output)
     before = store.attendance_db.read_bytes()
 
     def readback():

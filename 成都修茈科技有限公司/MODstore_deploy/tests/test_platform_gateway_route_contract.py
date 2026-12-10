@@ -55,7 +55,7 @@ def test_bench_gateway_without_chat_models_does_not_invent_a_model(database, mon
 
 
 @pytest.mark.parametrize("runtime_override", [False, True])
-def test_explicit_employee_routes_still_override_gateway(database, monkeypatch, runtime_override):
+def test_legacy_employee_routes_cannot_override_gateway(database, monkeypatch, runtime_override):
     save("openai", model="legacy-pinned")
     monkeypatch.setenv("LITELLM_MASTER_KEY", "gateway-test-key")
     monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-test-key")
@@ -65,14 +65,67 @@ def test_explicit_employee_routes_still_override_gateway(database, monkeypatch, 
         llm_runtime_route.commit_runtime_route(
             "openai", "explicit-runtime", actor="test", reason="operator route"
         )
-    catalog = AsyncMock(side_effect=AssertionError("explicit route must not load defaults"))
+    catalog = AsyncMock(return_value={"models": ["xcmax-kimi-code"], "runtime_models": ["xcmax-kimi-code"]})
     monkeypatch.setattr(llm_catalog, "get_models_for_credentials", catalog)
 
-    expected = (
-        ("openai", "explicit-runtime") if runtime_override else ("deepseek", "deepseek-reasoner")
+    assert llm.resolve_platform_bench_llm() == ("litellm", "xcmax-kimi-code")
+    assert all(call.args[1] == "litellm" for call in catalog.await_args_list)
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_gateway_employee_preference_must_be_in_runtime_pool(database, monkeypatch, available):
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "gateway-test-key")
+    llm_runtime_route.commit_runtime_route(
+        "litellm", "xcmax-selected", actor="test", reason="operator route"
     )
-    assert llm.resolve_platform_bench_llm() == expected
-    catalog.assert_not_awaited()
+    runtime_models = ["xcmax-kimi-code", "xcmax-selected"] if available else ["xcmax-kimi-code"]
+    monkeypatch.setattr(
+        llm_catalog,
+        "get_models_for_credentials",
+        AsyncMock(return_value={
+            "models": ["xcmax-kimi-code", "xcmax-selected"],
+            "runtime_models": runtime_models,
+        }),
+    )
+
+    assert llm.resolve_platform_bench_llm() == (
+        "litellm", "xcmax-selected" if available else "xcmax-kimi-code"
+    )
+
+
+@pytest.mark.asyncio
+async def test_admin_catalog_and_forced_switch_use_desktop_gateway_pool(database, monkeypatch):
+    save("openai", model="legacy-pinned")
+    monkeypatch.setenv("LITELLM_MASTER_KEY", "gateway-test-key")
+    remote = AsyncMock(return_value={
+        "models": ["xcmax-kimi-code", "text-embedding-3-small"],
+        "runtime_models": ["xcmax-kimi-code"],
+    })
+    monkeypatch.setattr(llm_catalog, "get_models_for_credentials", remote)
+    probe = AsyncMock(return_value={"ok": True, "status": 200})
+    monkeypatch.setattr(llm_runtime_route, "_probe_route", probe)
+
+    admin = await llm_runtime_route.platform_model_catalog()
+    assert [block["provider"] for block in admin["providers"]] == ["litellm"]
+    assert admin["providers"][0]["runtime_models"] == ["xcmax-kimi-code"]
+    chat = await llm_api.resolve_default_llm_route(database, 0, platform_only=True)
+    assert (chat["provider"], chat["model"]) == ("litellm", "xcmax-kimi-code")
+    for provider, model in [("openai", "legacy-pinned"), ("litellm", "text-embedding-3-small")]:
+        result = await llm_runtime_route.switch_runtime_route(
+            provider, model, actor="test", force=True
+        )
+        assert result["ok"] is False
+    probe.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gateway_request_does_not_use_legacy_employee_fallback(probe_dispatch):
+    probe_dispatch.return_value = {"ok": False, "status": 403, "error": "supplier rejected"}
+    result = await llm.chat_dispatch_via_platform_only(
+        "litellm", "xcmax-kimi-code", [{"role": "user", "content": "test"}]
+    )
+    assert result["ok"] is False
+    assert "fallback_provider" not in probe_dispatch.call_args.kwargs
 
 
 def test_without_gateway_saved_default_keeps_legacy_precedence(database, monkeypatch):
