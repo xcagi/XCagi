@@ -226,14 +226,16 @@ def events_after(
         out: list[dict[str, Any]] = []
         for entry_id, fields in raw:
             sid = entry_id.decode() if isinstance(entry_id, bytes) else str(entry_id)
-            if sid == cursor:
-                continue
+            # A valid ordinal does not prove that the original event is readable.
+            # Never skip or synthesize a payload before reporting a later terminal.
             try:
                 fields = fields or {}
-                payload = json.loads(fields.get("payload", fields.get(b"payload")) or "{}")
-            except (ValueError, TypeError):
-                continue
-            if isinstance(payload, dict):
+                payload = json.loads(fields.get("payload", fields.get(b"payload")))
+            except (ValueError, TypeError, RecursionError):
+                raise ReplayBackendUnavailable("回放事件内容损坏，请核对原任务回执") from None
+            if not isinstance(payload, dict):
+                raise ReplayBackendUnavailable("回放事件内容损坏，请核对原任务回执")
+            if sid != cursor:
                 out.append({"seq": sid, "payload": payload})
         return out
     if not from_start and not cursor.isdigit():

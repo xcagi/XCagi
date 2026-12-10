@@ -89,6 +89,12 @@ jobs:
           if-no-files-found: warn
   source-of-truth:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379/tcp
+        options: --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
     timeout-minutes: 20
     defaults:
       run:
@@ -124,6 +130,44 @@ jobs:
           tests/test_application/test_purchase_result_verification.py
           tests/test_scripts/test_macos_legacy_recovery_download.py
           tests/release_gate/test_production_diagnostic_receipt.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify integrated runtime, evidence and strict Mod synchronization
+        env:
+          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/15
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_approval_service.py
+          tests/test_application/test_chat_stream_history.py
+          tests/test_application/test_knowledge_table_context.py
+          tests/test_application/test_dataset_retrieval_consistency.py
+          tests/routes/test_mod_store_routes.py
+          tests/test_application/test_super_employee_history_index.py
+          tests/test_application/test_mcp_tools.py
+          --junitxml=${{ runner.temp }}/integrated-runtime.xml
+      - name: Require the native replay corruption regressions to execute
+        run: |
+          python - "${{ runner.temp }}/integrated-runtime.xml" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+          suites = ElementTree.parse(sys.argv[1]).findall("testsuite")
+          assert suites and all(suite.get(key) == "0" for suite in suites for key in ("failures", "errors", "skipped"))
+          cases = [case for suite in suites for case in suite.findall("testcase")]
+          assert sum(case.get("name", "").startswith("test_corrupt_payload_cannot_be_hidden_by_terminal[") for case in cases) == 12
+          PY
+      - name: Preserve integrated runtime test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integrated-runtime-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/integrated-runtime.xml
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Verify original Apple submission recovery without upload replay
+        run: |
+          node --test desktop/build/notary-submission.test.cjs
+          uv run --no-sync pytest -q tests/test_dev/test_macos_candidate_notarization.py tests/test_scripts/test_codesign_timestamp_retry.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:

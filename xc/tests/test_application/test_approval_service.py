@@ -664,3 +664,65 @@ def test_timeout_observation_preserves_original_persisted_approval_identity():
     assert result["processed"] == 1
     assert result["results"][0]["request_id"] == 23
     notify.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("configured", "actual", "status"),
+    [
+        ("notify", "auto_reject", "rejected"),
+        ("escalate", "auto_reject", "rejected"),
+        ("unknown", "auto_reject", "rejected"),
+        ("auto_reject", "auto_reject", "rejected"),
+        ("auto_approve", "auto_approve", "approved"),
+    ],
+)
+def test_timeout_receipt_reports_actual_action(configured, actual, status):
+    from types import SimpleNamespace
+
+    from app.db.models.approval import ApprovalStatus as PersistedStatus
+
+    row = SimpleNamespace(
+        id=23,
+        tenant_id=7,
+        flow_id=2,
+        applicant_id=3,
+        request_no="approval-1",
+        current_node_id=5,
+    )
+    node = SimpleNamespace(id=5, timeout_action=configured)
+    db = MagicMock()
+    db.__enter__.return_value = db
+    db.query.return_value.filter.return_value.all.return_value = [row]
+    db.query.return_value.filter.return_value.first.return_value = SimpleNamespace(nodes=[node])
+
+    def observe(*args, **kwargs):
+        db.commit.assert_called_once()
+        assert args == (status,)
+        assert kwargs["approval_id"] == row.id
+        assert kwargs["persisted_identity"]["tenant_id"] == "7"
+
+    with (
+        patch("app.db.session.get_db", return_value=db),
+        patch(
+            "app.neuro_bus.application_neuro_bridge.neuro_notify_approval_changed",
+            side_effect=observe,
+        ) as notify,
+    ):
+        result = process_approval_timeouts()
+
+    assert result["success"] and result["processed"] == 1
+    receipt = result["results"][0]
+    assert receipt["action"] == actual
+    assert receipt["request_id"] == row.id
+    assert row.status == (
+        PersistedStatus.APPROVED if status == "approved" else PersistedStatus.REJECTED
+    )
+    assert node.timeout_action == configured
+    if configured != actual:
+        assert receipt["configured_action"] == configured
+        assert receipt["fallback_reason"] == "unsupported_timeout_action"
+        assert "未实现" in receipt["note"]
+    else:
+        assert "configured_action" not in receipt
+        assert "fallback_reason" not in receipt
+    notify.assert_called_once()

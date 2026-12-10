@@ -75,6 +75,15 @@ build_installer() {
   # back to the release directory.
   local package_stage="${TMPDIR:-/tmp}/xcagi-electron-builder-${VERSION}-${sku}"
   mkdir -p "${out_dir}"
+  local notary_arch
+  notary_arch="$(uname -m | sed 's/x86_64/x64/')"
+  export XCAGI_NOTARY_STATE_FILE="${out_dir}/mac-${notary_arch}-notarization.json"
+  # Check before deleting the signed app: an unknown Apple outcome needs the
+  # original submission and bundle, not a new upload.
+  if [ -e "${XCAGI_NOTARY_STATE_FILE}" ]; then
+    echo "[err] existing macOS notarization receipt requires reconciliation before rebuilding" >&2
+    exit 1
+  fi
   rm -rf "${package_stage}"
   mkdir -p "${package_stage}"
   # Keep macOS bundle metadata on the customer-facing product version even
@@ -143,6 +152,10 @@ PY
       package_ok=1
       break
     fi
+    if [ -e "${XCAGI_NOTARY_STATE_FILE}" ]; then
+      echo "[err] preserving original Apple submission and signed staging bundle; refusing upload replay" >&2
+      break
+    fi
     if [ "${package_attempt}" -lt 3 ]; then
       echo "[warn] macOS signing/package attempt ${package_attempt}/3 failed; retrying after Apple timestamp service cooldown" >&2
       sleep $((package_attempt * 8))
@@ -150,7 +163,7 @@ PY
   done
   if [ "${package_ok}" != "1" ]; then
     rm -f "${builder_config}"
-    echo "[err] macOS signing/package failed after 3 attempts" >&2
+    echo "[err] macOS signing/package failed; inspect the preserved notarization receipt" >&2
     exit 1
   fi
   rm -f "${builder_config}"

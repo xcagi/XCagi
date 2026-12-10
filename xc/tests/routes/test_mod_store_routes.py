@@ -850,6 +850,38 @@ class TestModStoreInstallIndustrySeed:
 
 
 class TestModStoreSyncModstoreLibrary:
+    @pytest.mark.parametrize(
+        "value", [None, 0, 1, 0.0, 1.0, "false", "true", "", [], [False], {}, {"enabled": False}]
+    )
+    @pytest.mark.parametrize("ids", [[], ["mod1"]])
+    def test_non_boolean_all_never_syncs(self, client: TestClient, value, ids) -> None:
+        with patch(
+            "app.fastapi_routes.mod_store_routes.sync_modstore_library_to_local",
+            new_callable=AsyncMock,
+        ) as sync:
+            resp = client.post(
+                "/sync-modstore-library",
+                json={"token": "pat123", "all": value, "mod_ids": ids},
+            )
+        assert resp.status_code == 400
+        sync.assert_not_awaited()
+
+    @pytest.mark.parametrize("explicit", [True, False])
+    def test_selected_scope_never_expands(self, client: TestClient, explicit: bool) -> None:
+        body: dict[str, object] = {"token": "pat123", "mod_ids": ["mod1"]}
+        if explicit:
+            body["all"] = False
+        with patch(
+            "app.fastapi_routes.mod_store_routes.sync_modstore_library_to_local",
+            new_callable=AsyncMock,
+            return_value={"success": True},
+        ) as sync:
+            resp = client.post("/sync-modstore-library", json=body)
+        assert resp.status_code == 200
+        sync.assert_awaited_once_with(
+            base_url="https://xiu-ci.com", token="pat123", mod_ids=["mod1"], sync_all_ok=False
+        )
+
     def test_missing_token(self, client: TestClient) -> None:
         resp = client.post("/sync-modstore-library", json={})
         assert resp.status_code == 400
