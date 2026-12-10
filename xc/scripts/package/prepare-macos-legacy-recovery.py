@@ -17,44 +17,57 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def retain_rejected_download(temporary: Path) -> None:
+    rejected = temporary.with_name(temporary.name + ".rejected-" + sha256_file(temporary))
+    temporary.replace(rejected)
+
+
 def prepare_archive(archive: Path, digest: str, url: str) -> None:
     if archive.is_file() and sha256_file(archive) == digest:
         return
     temporary = archive.with_suffix(".download")
     # curl owns transport retries and Range resume; the pinned digest remains
     # the authority even if a remote representation changes during a retry.
-    subprocess.run(
-        [
-            "curl",
-            "--disable",
-            "--fail",
-            "--location",
-            "--show-error",
-            "--silent",
-            "--proto-redir",
-            "=https",
-            "--retry",
-            "4",
-            "--retry-all-errors",
-            "--retry-delay",
-            "2",
-            "--retry-max-time",
-            "900",
-            "--connect-timeout",
-            "20",
-            "--max-time",
-            "300",
-            "--continue-at",
-            "-",
-            "--output",
-            str(temporary),
-            "--",
-            url,
-        ],
-        check=True,
-    )
+    command = [
+        "curl",
+        "--disable",
+        "--fail",
+        "--location",
+        "--show-error",
+        "--silent",
+        "--proto-redir",
+        "=https",
+        "--retry",
+        "4",
+        "--retry-all-errors",
+        "--retry-delay",
+        "2",
+        "--retry-max-time",
+        "900",
+        "--connect-timeout",
+        "20",
+        "--max-time",
+        "300",
+        "--continue-at",
+        "-",
+        "--output",
+        str(temporary),
+        "--",
+        url,
+    ]
+    try:
+        subprocess.run(command, check=True)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 33 or not temporary.is_file():
+            raise
+        # A server may refuse Range. Keep the original prefix, then make one
+        # bounded fresh attempt against exactly the same pinned URL.
+        retain_rejected_download(temporary)
+        start = command.index("--continue-at")
+        subprocess.run(command[:start] + command[start + 2 :], check=True)
     if sha256_file(temporary) != digest:
-        raise RuntimeError("Legacy recovery archive SHA256 mismatch; original download retained")
+        retain_rejected_download(temporary)
+        raise RuntimeError("Legacy recovery archive SHA256 mismatch; rejected download retained")
     temporary.replace(archive)
 
 
