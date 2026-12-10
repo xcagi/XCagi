@@ -262,7 +262,13 @@ def _plan_reference_id(item, keys: tuple[str, ...] = ("id",)):
     if not isinstance(item, dict):
         return item
     identifiers = [key for key in keys if key in item]
-    if len(identifiers) != 1 or set(item) - set(keys) - {"reason", "description"}:
+    if len(identifiers) != 1 or set(item) - set(keys) - {
+        "reason",
+        "description",
+        "text",
+        "action",
+        "acceptance",
+    }:
         return item
     return item[identifiers[0]]
 
@@ -334,7 +340,10 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
             raise ValueError("规划步骤字段不完整")
         refs = _plan_ids(step["sources"], len(sources), required=True)
         covered.update(refs)
-        requires = _plan_ids(step["requires"], index - 1, keys=("id", "step"))
+        requires = _plan_ids(step["requires"], index, keys=("id", "step"))
+        if index in requires and len(requires) > 1:
+            requires = [dependency for dependency in requires if dependency != index]
+        requires = _plan_ids(requires, index - 1, keys=("id", "step"))
         terms = step["search_terms"]
         if not isinstance(terms, list) or not 1 <= len(terms) <= 8:
             raise ValueError("规划缺少能力检索词")

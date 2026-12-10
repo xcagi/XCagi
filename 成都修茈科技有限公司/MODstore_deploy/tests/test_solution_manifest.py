@@ -325,6 +325,16 @@ def test_semantic_plan_accepts_requirement_id_and_numbered_summary_text():
     requirements, _ = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
     assert "前置环节：1" in requirements
 
+    data["context_sources"] = [{"id": 1, "text": "50人工厂的完整方案约束"}]
+    data["summary_steps"] = [
+        {"step": 1, "action": "梳理流程", "acceptance": "流程可核对"},
+        {"step": 2, "action": "核对结果", "acceptance": "结果可验收"},
+    ]
+    data["steps"][1]["requires"] = [1, 2]
+    requirements, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert summary == (1, 2)
+    assert "前置环节：1" in requirements
+
     invalid = _semantic_fixture(questions)
     invalid["context_sources"] = [{"requirement_id": 1, "id": 2, "reason": "冲突编号"}]
     with pytest.raises(ValueError, match="引用"):
