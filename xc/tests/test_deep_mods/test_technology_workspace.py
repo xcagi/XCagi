@@ -437,3 +437,52 @@ def test_research_closure_and_experiment_creation_are_atomic(enterprise):
             subjects = client.get(f"{base}/subjects").json()["records"]
             subject = next(row for row in subjects if row["code"] == code)
             assert subject["status"] == ("closed" if pair[0] == 200 else "approved")
+
+
+def test_software_requires_approved_requirement_and_started_development(enterprise):
+    owner, other, member = enterprise
+    mod = "software-information-industry"
+    base = f"/api/mod/{mod}/workspace"
+    with client_for(mod) as client:
+        entities = {e["id"]: e for e in client.get(base, headers=owner.headers).json()["entities"]}
+
+        def create(kind, **changes):
+            body = {"code": kind + "-1", "data": {**values_for(entities[kind]), **changes}}
+            response = client.post(f"{base}/{kind}", headers=owner.headers, json=body)
+            assert response.status_code == 201, response.text
+
+        def advance(kind, revision=1, headers=None):
+            return client.patch(
+                f"{base}/{kind}/{kind}-1/advance",
+                headers=headers or owner.headers,
+                json={"revision": revision},
+            )
+
+        for kind in ("projects", "requirements", "development", "tests", "deliveries"):
+            create(kind)
+        assert advance("projects").status_code == 200
+        assert advance("development").status_code == 422
+        assert advance("tests").status_code == 422
+        for kind in ("development", "tests"):
+            row, = client.get(f"{base}/{kind}", headers=owner.headers).json()["records"]
+            assert (row["status"], row["revision"]) == ("planned", 1)
+            assert advance(kind, headers=other.headers).status_code == 404
+            assert advance(kind, headers=member.headers).status_code == 403
+        assert advance("requirements").status_code == 200
+        assert advance("development").json()["status"] == "in_progress"
+        # Parallel testing is allowed, but verification requires reviewed development.
+        assert advance("tests").json()["status"] == "executed"
+        assert advance("tests", 2).status_code == 422
+        assert advance("deliveries").status_code == 422
+        assert advance("requirements", 2).status_code == 200
+        assert advance("development", 2).json()["status"] == "reviewed"
+        assert advance("tests", 2).json()["status"] == "verified"
+        assert advance("deliveries").json()["status"] == "submitted"
+        assert advance("deliveries", 2).json()["status"] == "accepted"
+        assert advance("projects", 2).json()["status"] == "accepted"
+
+    with client_for(mod) as restarted:
+        for kind, expected in (("development", "reviewed"), ("tests", "verified"),
+                               ("deliveries", "accepted"), ("projects", "accepted")):
+            row, = restarted.get(f"{base}/{kind}", headers=owner.headers).json()["records"]
+            assert (row["status"], row["revision"]) == (expected, 3)

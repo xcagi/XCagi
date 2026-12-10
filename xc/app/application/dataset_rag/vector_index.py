@@ -124,8 +124,9 @@ def backfill_missing_embeddings(
     for chunk in state.chunks:
         meta = chunk.metadata if isinstance(chunk.metadata, dict) else {}
         existing = meta.get("_embedding")
-        invalid_existing = isinstance(existing, list) and bool(existing) and (
-            document_embedding_count([meta], 1) != 1
+        invalid_existing = existing is not None and (
+            not isinstance(existing, list)
+            or (bool(existing) and document_embedding_count([meta], 1) != 1)
         )
         if isinstance(existing, list) and existing and not invalid_existing:
             same_model = not fingerprint or meta.get("_embedding_fingerprint") == fingerprint

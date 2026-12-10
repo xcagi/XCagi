@@ -9,6 +9,7 @@ import json
 import os
 import re
 import stat
+import sys
 import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -108,7 +109,9 @@ def artifact_path(run_id: str, artifact_id: str) -> Path:
     return path
 
 
-def _read_artifact(path: Path, *, max_bytes: int | None = None) -> bytes:
+def _read_artifact(
+    path: Path, *, max_bytes: int | None = None, expected_size: int | None = None
+) -> bytes:
     root = Path(get_app_data_dir()).resolve()
     name = re.fullmatch(r"[A-Za-z0-9_-]{1,160}\.[a-z]{2,4}", path.name)
     if name is None:
@@ -128,6 +131,10 @@ def _read_artifact(path: Path, *, max_bytes: int | None = None) -> bytes:
             metadata = os.fstat(stream.fileno())
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 raise ValueError("artifact must be a single-link regular file")
+            if expected_size is not None:
+                if metadata.st_size != expected_size:
+                    raise ValueError("artifact checksum mismatch")
+                max_bytes = expected_size if max_bytes is None else min(max_bytes, expected_size)
             if max_bytes is None:
                 return stream.read()
             if metadata.st_size > max_bytes:
@@ -224,15 +231,13 @@ def read_verified_run_file(
     run_id: str, artifact: dict[str, Any], *, max_bytes: int | None = None
 ) -> bytes:
     path = artifact_path(run_id, artifact["artifact_id"])
-    content = _read_artifact(path, max_bytes=max_bytes)
     metadata = artifact.get("metadata") or {}
+    size = metadata.get("size_bytes") if isinstance(metadata, dict) else None
+    if type(size) is not int or not 0 <= size < sys.maxsize:
+        raise ValueError("artifact checksum mismatch")
+    content = _read_artifact(path, max_bytes=max_bytes, expected_size=size)
     digest = hashlib.sha256(content).hexdigest()
-    if (
-        not isinstance(metadata, dict)
-        or type(metadata.get("size_bytes")) is not int
-        or len(content) != metadata["size_bytes"]
-        or digest != metadata.get("sha256")
-    ):
+    if len(content) != size or digest != metadata.get("sha256"):
         raise ValueError("artifact checksum mismatch")
     # The URI identifies one immutable version even if a later receipt and
     # the file bytes are replaced together. Retain pre-prefix legacy IDs.
