@@ -25,16 +25,6 @@ def validate_workbook_upload_answer(
     run: AgentRun, *, step_id: str, parameters: dict[str, Any], upload_id: Any
 ) -> str:
     """Preflight the explicit single-workbook answer without changing the original run."""
-    from app.application.agent_orchestrator.attachment_inputs import (
-        AttachmentInputError,
-        resolve_attachment_inputs,
-    )
-
-    try:
-        if not isinstance(upload_id, str) or str(UUID(upload_id)) != upload_id:
-            raise ValueError
-    except ValueError as exc:
-        raise ClarificationAnswerError("请使用原上传回执 ID") from exc
     if parameters != {"file_path": upload_id} or run.status != "waiting_user":
         raise ClarificationAnswerError("文件答案必须对应当前待补答步骤")
     step = next((item for item in run.steps if item.step_id == step_id), None)
@@ -51,6 +41,25 @@ def validate_workbook_upload_answer(
         or set(missing_tool_fields(target.tool_id, target.action, target.params)) != {"file_path"}
     ):
         raise ClarificationAnswerError("当前问题不是待补充的单工作簿结构分析")
+    return _workbook_digests(run, target, parameters, [upload_id])[upload_id]
+
+
+def _workbook_digests(
+    run: AgentRun, target: AgentStep, parameters: dict[str, Any], selected: list[str]
+) -> dict[str, str]:
+    """Validate the complete selection without replacing existing attachment grants."""
+    from app.application.agent_orchestrator.attachment_inputs import (
+        AttachmentInputError,
+        resolve_attachment_inputs,
+    )
+
+    try:
+        if any(not isinstance(value, str) or str(UUID(value)) != value for value in selected):
+            raise ValueError
+    except ValueError as exc:
+        raise ClarificationAnswerError("请使用原上传回执 ID") from exc
+    if len(set(selected)) != len(selected):
+        raise ClarificationAnswerError("请选择两份不同的工作簿")
     context = run.metadata.get("runtime_context")
     if not isinstance(context, dict):
         raise ClarificationAnswerError("原任务附件授权不可核验")
@@ -60,28 +69,46 @@ def validate_workbook_upload_answer(
         raise ClarificationAnswerError("原任务读取工作簿的授权已失效")
     ids = context.get("attachment_upload_ids")
     if "attachment_upload_ids" in context and (
-        not isinstance(ids, list) or upload_id not in ids
+        not isinstance(ids, list) or any(value not in ids for value in selected)
     ):
         raise ClarificationAnswerError("文件与原任务附件身份冲突")
     # Keep the original attachment set if present; never silently replace it.
-    selected_context = {**context, "attachment_upload_ids": ids if ids is not None else [upload_id]}
+    selected_context = {**context, "attachment_upload_ids": ids if ids is not None else selected}
     try:
         artifacts = resolve_attachment_inputs(selected_context)
     except AttachmentInputError as exc:
         raise ClarificationAnswerError("上传文件不可核验，请重新选择") from exc
-    matching = [item for item in artifacts if item.get("metadata", {}).get("upload_id") == upload_id]
-    if len(matching) != 1 or matching[0]["metadata"].get("suffix") != ".xlsx":
-        raise ClarificationAnswerError("请选择有效的 XLSX 工作簿")
-    item = matching[0]
-    if any(row is not item and row.get("name") == item.get("name") for row in artifacts):
-        raise ClarificationAnswerError("同名附件身份不明确，请核对原任务附件")
-    digest = item["metadata"].get("sha256")
-    if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
-        raise ClarificationAnswerError("无法核对原工作簿内容摘要")
-    confirmed = context.get("_clarification_workbook_digests") or {}
-    if upload_id in confirmed and confirmed[upload_id] != digest:
-        raise ClarificationAnswerError("原任务工作簿内容已变化")
-    return digest
+    confirmed = context.get("_clarification_workbook_digests", {})
+    if not isinstance(confirmed, dict):
+        raise ClarificationAnswerError("原任务工作簿摘要不可核验")
+    digests = {}
+    for upload_id in selected:
+        matching = [item for item in artifacts if item.get("metadata", {}).get("upload_id") == upload_id]
+        if len(matching) != 1 or matching[0]["metadata"].get("suffix") != ".xlsx":
+            raise ClarificationAnswerError("请选择有效的 XLSX 工作簿")
+        item = matching[0]
+        if any(row is not item and row.get("name") == item.get("name") for row in artifacts):
+            raise ClarificationAnswerError("同名附件身份不明确，请核对原任务附件")
+        digest = item["metadata"].get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ClarificationAnswerError("无法核对原工作簿内容摘要")
+        if upload_id in confirmed and confirmed[upload_id] != digest:
+            raise ClarificationAnswerError("原任务工作簿内容已变化")
+        digests[upload_id] = digest
+    return digests
+
+
+def _workbook_pair_question(target: AgentStep, detail: dict[str, Any]) -> bool:
+    keys = target.params.get("join_keys")
+    return (
+        (target.tool_id, target.action, target.status) == ("excel_join_compare", "join", "pending")
+        and detail.get("reason") == "missing_required"
+        and detail.get("missing_fields") == ["file_paths"]
+        and isinstance(keys, list)
+        and bool(keys)
+        and all(isinstance(key, str) and key.strip() for key in keys)
+        and missing_tool_fields(target.tool_id, target.action, target.params) == ["file_paths"]
+    )
 
 
 def _control_binding(run: AgentRun, step: AgentStep) -> dict[str, Any]:
@@ -498,6 +525,21 @@ def apply_clarification_answer(
     plan_error = validate_required_params(candidate_plan, get_workflow_tool_registry())
     if plan_error:
         raise ClarificationAnswerError(f"补充信息后计划校验失败：{plan_error}")
+    # Keep the left/right order in the original plan. Freeze both digests only
+    # after the complete plan and the entire selection have passed preflight.
+    if _workbook_pair_question(target, detail):
+        selected = parameters.get("file_paths")
+        if (
+            str(answered_by or "") != run.user_id
+            or set(parameters) != {"file_paths"}
+            or not isinstance(selected, list)
+            or len(selected) != 2
+        ):
+            raise ClarificationAnswerError("请由原任务所有者按左右顺序选择两份工作簿")
+        digests = _workbook_digests(run, target, parameters, selected)
+        context = run.metadata["runtime_context"]
+        context.setdefault("attachment_upload_ids", list(selected))
+        context.setdefault("_clarification_workbook_digests", {}).update(digests)
     # Invalid answers leave both the pending request and full plan untouched.
     target.params = candidate
     if reference_receipt is not None:
@@ -640,6 +682,15 @@ def pause_for_clarification(run: AgentRun, step: AgentStep, outputs: dict | None
 
         step.output["fields"][0].update(
             label="工作簿", input_kind="workbook_upload", accept=".xlsx", max_bytes=MAX_ATTACHMENT_BYTES
+        )
+    if target and spec and _workbook_pair_question(target, detail):
+        from app.application.agent_orchestrator.attachment_inputs import MAX_ATTACHMENT_BYTES
+
+        step.output["fields"][0].update(
+            label="合并工作簿",
+            input_kind="workbook_pair",
+            accept=".xlsx",
+            max_bytes=MAX_ATTACHMENT_BYTES,
         )
     if target and target.tool_id == "sales" and target.action in {"quote", "create_order"}:
         from app.application.sales_quote_inputs import quote_question_fields

@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -61,27 +61,36 @@ def _timezone() -> ZoneInfo:
 DAILY_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 
 
+def _calendar_slots(
+    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...],
+    monthdays: tuple[int, ...], direction: int = 1,
+) -> Iterator[datetime]:
+    # 31st to the next 31st is at most 61 days. Skip a missing local date
+    # (zone change) rather than moving an opt-in to a different day.
+    for offset in range(93 if monthdays else 8):
+        day = now + timedelta(days=direction * offset)
+        enabled = day.day in monthdays if monthdays else day.isoweekday() in weekdays
+        if enabled:
+            slot = _initial_daily_run(day, hour, minute)
+            if not monthdays or slot.date() == day.date():
+                yield slot
+    raise ValueError("employee cron has no enabled calendar slot")
+
+
 def _initial_scheduled_run(
     now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    monthdays: tuple[int, ...] = (),
 ) -> datetime:
     """Today's configured slot, or the next enabled local calendar day."""
-    for offset in range(7):
-        day = now + timedelta(days=offset)
-        if day.isoweekday() in weekdays:
-            return _initial_daily_run(day, hour, minute)
-    raise ValueError("employee cron has no enabled weekday")
+    return next(_calendar_slots(now, hour, minute, weekdays, monthdays))
 
 
 def _next_daily_run(
     now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    monthdays: tuple[int, ...] = (),
 ) -> datetime:
-    for offset in range(8):
-        day = now + timedelta(days=offset)
-        if day.isoweekday() in weekdays:
-            slot = _initial_daily_run(day, hour, minute)
-            if slot.astimezone(UTC) > now.astimezone(UTC):
-                return slot
-    raise ValueError("employee cron has no next slot")
+    return next(slot for slot in _calendar_slots(now, hour, minute, weekdays, monthdays)
+                if slot.astimezone(UTC) > now.astimezone(UTC))
 
 
 def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
@@ -92,22 +101,18 @@ def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
 
 def _latest_daily_run(
     now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    monthdays: tuple[int, ...] = (),
 ) -> datetime:
-    for offset in range(8):
-        day = now - timedelta(days=offset)
-        if day.isoweekday() in weekdays:
-            slot = _initial_daily_run(day, hour, minute)
-            if slot.astimezone(UTC) <= now.astimezone(UTC):
-                return slot
-    raise ValueError("employee cron has no elapsed slot")
+    return next(slot for slot in _calendar_slots(now, hour, minute, weekdays, monthdays, -1)
+                if slot.astimezone(UTC) <= now.astimezone(UTC))
 
 
 def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Manual verification must never consume an upcoming automatic slot."""
-    latest = _latest_daily_run(now, job.hour, job.minute, job.weekdays)
+    latest = _latest_daily_run(now, job.hour, job.minute, job.weekdays, job.monthdays)
     if (
         job.next_run_at is not None
-        and job.next_run_at.astimezone(ZoneInfo(job.timezone or "UTC")).isoweekday() in job.weekdays
+        and job.accepts_slot(job.next_run_at)
         and job.next_run_at.astimezone(UTC) < latest.astimezone(UTC)
     ):
         return job.next_run_at
@@ -156,6 +161,26 @@ class EmployeeCronJob:
     depends_on: list[str] = field(default_factory=list)
     schedule_depends_on: list[str] = field(default_factory=list)
     weekdays: tuple[int, ...] = DAILY_WEEKDAYS
+    monthdays: tuple[int, ...] = ()
+
+    @property
+    def monthly_rule(self) -> str | None:
+        if not self.monthdays:
+            return None
+        from app.utils.path_io.json_records import canonical_digest
+
+        return canonical_digest([
+            self.job_id, self.employee_id, self.task, self.hour, self.minute,
+            self.timezone, list(self.monthdays), self.schedule_depends_on,
+        ])
+
+    def accepts_slot(self, slot: datetime) -> bool:
+        local = slot.astimezone(ZoneInfo(self.timezone or "UTC"))
+        if not self.monthdays:
+            return local.isoweekday() in self.weekdays
+        return local.day in self.monthdays and (
+            _initial_daily_run(local, self.hour, self.minute).astimezone(UTC) == slot.astimezone(UTC)
+        )
 
     def to_dict(self) -> dict[str, Any]:
         next_run = self.next_run_at.isoformat() if self.next_run_at else None
@@ -186,6 +211,8 @@ class EmployeeCronJob:
             "minute": self.minute,
             "timezone": self.timezone,
             "weekdays": list(self.weekdays),
+            **({"monthdays": list(self.monthdays), "monthly_rule": self.monthly_rule}
+               if self.monthdays else {}),
             "enabled": enabled,
             "running": self.running,
             "state": state,
@@ -265,8 +292,8 @@ def refresh_employee_scheduler_jobs() -> dict[str, Any]:
 def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
     """Keep the frozen due time for an unchanged schedule, never account state."""
     if job.enabled and previous.enabled and (
-        job.hour, job.minute, job.timezone, job.weekdays
-    ) == (previous.hour, previous.minute, previous.timezone, previous.weekdays):
+        job.hour, job.minute, job.timezone, job.weekdays, job.monthly_rule
+    ) == (previous.hour, previous.minute, previous.timezone, previous.weekdays, previous.monthly_rule):
         job.next_run_at = previous.next_run_at or job.next_run_at
         job.next_retry_at = previous.next_retry_at
         job.retry_count = previous.retry_count
@@ -290,11 +317,12 @@ def _restore_today_due_slot(job: EmployeeCronJob, now: datetime) -> None:
     Canonical SQL admission only dispatches already registered owners and fences
     old, pending and already admitted occurrences. Never invent an owner.
     """
-    if not job.enabled or job.next_run_at is None or now.isoweekday() not in job.weekdays:
+    if not job.enabled or job.next_run_at is None:
         return
     today = _initial_daily_run(now, job.hour, job.minute)
     if (
-        today.astimezone(UTC) <= now.astimezone(UTC) < job.next_run_at.astimezone(UTC)
+        job.accepts_slot(today) and today.date() == now.date()
+        and today.astimezone(UTC) <= now.astimezone(UTC) < job.next_run_at.astimezone(UTC)
         and job.next_run_at.date() > today.date()
     ):
         job.next_run_at = today
@@ -326,6 +354,8 @@ def get_employee_cron_jobs(
         original = read_occurrence(job, runtime_context, repository)
         registration = registration_details(job, runtime_context, repository)
         registered = registration.get("registration_enabled")
+        if registered is None and job.monthdays:
+            registered = False
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
             job.runs_total = stats["runs_total"]
@@ -347,7 +377,7 @@ def get_employee_cron_jobs(
                 job.next_run_at = None
         result.append({
             **job.to_dict(), **registration,
-            "registration_required": registered is not True and original is None and job.enabled,
+            "registration_required": registered is not True and (original is None or bool(job.monthdays)) and job.enabled,
             "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
         })
@@ -361,8 +391,12 @@ def get_employee_cron_jobs(
     return result
 
 
-def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_context: dict[str, Any], window: dict | None = None, notify_on_execution_failure: bool | None = None) -> dict[str, Any]:
-    """Explicitly enroll or revoke an owner's daily schedule without running it."""
+def set_employee_cron_registration(
+    job_id: str, *, enabled: bool, runtime_context: dict[str, Any],
+    window: dict | None = None, notify_on_execution_failure: bool | None = None,
+    monthly_rule: str | None = None,
+) -> dict[str, Any]:
+    """Explicitly enroll or revoke an owner's schedule without running it."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
@@ -374,6 +408,9 @@ def set_employee_cron_registration(job_id: str, *, enabled: bool, runtime_contex
         job = _jobs.get(job_id)
         if job is None:
             return {"success": False, "error_code": "unknown_employee_cron_job"}
+        if enabled and monthly_rule != job.monthly_rule:
+            return {"success": False, "error_code": "employee_cron_rule_changed",
+                    "message": "定时规则已变化，请刷新并确认最新日期和时刻"}
         repository = get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {"success": False, "error_code": "employee_cron_storage_required"}
