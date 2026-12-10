@@ -409,6 +409,8 @@ def test_idle_sweep_reads_waiting_clocks_together_without_sqlite_writer_lock(tmp
         "{", "", "[1]", "null", "true", "42", '"text"',
         '{"history":null}', '{"history":{}}', '{"history":"x"}',
         '{"history":1}', '{"history":true}',
+        pytest.param('{"history":' + '[' * 10000 + '0' + ']' * 10000 + '}', id="deep-history"),
+        pytest.param('{"extension":' + '[' * 10000 + '0' + ']' * 10000 + '}', id="deep-extension"),
     ],
 )
 def test_corrupt_sql_approval_receipt_does_not_block_peer_or_invent_history(

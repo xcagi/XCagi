@@ -140,7 +140,7 @@ class SessionBook:
             return empty_body()
         try:
             loaded = json.loads(payload)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             if strict:
                 raise TaskLifecycleError("审批原始回执无效，需核对原始记录") from exc
             raise
