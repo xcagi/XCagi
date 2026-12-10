@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -1339,7 +1340,7 @@ def test_timeout_overflow_isolates_invalid_service(tmp_path, monkeypatch, sign, 
 
 
 @pytest.mark.parametrize(
-    "value", [True, False, None, "5", [], {}, 0, 0.9, 121, float("nan"),
+    "value", [True, False, "5", [], {}, 0, 0.9, 121, float("nan"),
               float("inf"), -float("inf"), 10**400],
 )
 def test_invalid_discovery_timeout_isolates_service(tmp_path, monkeypatch, value):
@@ -1398,3 +1399,20 @@ def test_discovery_timeout_is_independent(tmp_path, monkeypatch, raw, expected, 
     else:
         assert result[0].name == "read"
         assert result.resource_actions == ("mcp_list_resources",)
+
+
+@pytest.mark.parametrize("discovery_timeout", [None, 1, 1.5, 5, 120])
+def test_discovery_timeout_config_round_trip(tmp_path, monkeypatch, discovery_timeout):
+    config = mcp_config.McpServerConfig(
+        name="browser",
+        command="node",
+        timeout_seconds=30,
+        browser=True,
+        session_mode="persistent",
+        allowed_tools=("browser_navigate", "browser_snapshot"),
+        session_start_tools=("browser_navigate",),
+        read_only_tools=("browser_snapshot",),
+        discovery_timeout_seconds=discovery_timeout,
+    )
+    _config_file(tmp_path, monkeypatch, {"servers": {config.name: asdict(config)}})
+    assert mcp_config.load_server_configs() == [config]

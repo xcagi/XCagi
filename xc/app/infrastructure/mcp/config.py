@@ -131,7 +131,8 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
     except (TypeError, ValueError):
         timeout = _DEFAULT_TIMEOUT
     discovery_timeout = None
-    if "discovery_timeout_seconds" in raw:
+    # JSON round-trips the optional dataclass value as null; inherit the old deadline.
+    if raw.get("discovery_timeout_seconds") is not None:
         value = raw["discovery_timeout_seconds"]
         if type(value) not in (int, float) or not 1 <= value <= 120:
             logger.warning("MCP 服务器 %s 的 discovery_timeout_seconds 配置无效", name)
