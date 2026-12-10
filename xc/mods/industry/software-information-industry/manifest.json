@@ -1,7 +1,7 @@
 {
   "id": "software-information-industry",
   "name": "软件与信息技术行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "项目、需求、研发、测试、交付的业务登记与状态核验。",
   "primary": false,
