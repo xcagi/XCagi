@@ -83,6 +83,13 @@ def _has_later_complete_object(text: str, start: int) -> bool:
                 in_string = False
                 escape = False
             continue
+        # A literal control character is invalid inside a JSON string.
+        # Recover scanning after malformed prose instead of masking later objects.
+        if in_string and ord(char) < 32:
+            object_starts.clear()
+            in_string = False
+            escape = False
+            continue
         if escape:
             escape = False
             continue

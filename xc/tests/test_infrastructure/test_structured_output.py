@@ -84,6 +84,18 @@ class TestExtractJson:
     def test_complete_object_in_uncertain_trailer_is_ambiguous(self, raw):
         assert so.extract_json(raw) is None
 
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            "{\"a\":1}\n{ \"broken\n{\"a\":2}",
+            "{\"a\":1}\n{ \"broken\r\n{\"a\":2}",
+            "{\"a\":1}\n{ \"broken\\\n{\"a\":2}",
+            "{\"a\":1}\n{ \"broken\t{\"a\":2}",
+        ],
+    )
+    def test_invalid_trailing_string_cannot_hide_later_complete_object(self, raw):
+        assert so.extract_json(raw) is None
+
     def test_non_json_braces_in_trailing_prose_do_not_create_an_object(self):
         assert so.extract_json('{"a": 1}\n备注：{不是 JSON') == {"a": 1}
 
