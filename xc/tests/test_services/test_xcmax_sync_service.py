@@ -924,7 +924,22 @@ def test_ecosystem_non_lock_failure_remains_conflict(tmp_path, monkeypatch, orig
 
 @pytest.mark.parametrize(
     "raw",
-    ["{bad", "[]", "null", "false", "0", '""', "", "[1]", '"text"', "[" * 1100 + "]" * 1100],
+    [
+        "{bad",
+        "[]",
+        "null",
+        "false",
+        "0",
+        '""',
+        "",
+        "[1]",
+        '"text"',
+        "[" * 1100 + "]" * 1100,
+        '{"a":{"qty":1,"qty":2}}',
+        '{"n":NaN}',
+        '{"n":1e999}',
+        r'{"s":"\ud800"}',
+    ],
 )
 def test_invalid_outbox_payload_preserves_original_and_entity_order(tmp_path, monkeypatch, raw):
     from app.db.xcmax_sync import SyncDb

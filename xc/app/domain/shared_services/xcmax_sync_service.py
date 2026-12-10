@@ -37,7 +37,7 @@ from typing import Any
 
 from sqlalchemy.exc import DataError, IntegrityError
 
-from app.db.xcmax_sync import local_node_id
+from app.db.xcmax_sync import decode_sync_object, local_node_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,14 @@ def _peer_base_url(remote_host: str | None, remote_port: int | None) -> str:
     scheme = "http" if address.is_loopback else "https"
     authority = f"[{address}]" if address.version == 6 else str(address)
     return f"{scheme}://{authority}:{port}"
+
+
+def _read_sync_object(response: Any, limit: int) -> dict[str, Any]:
+    # A valid prefix alone cannot acknowledge a page or a pending delivery.
+    raw = response.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("sync response exceeds byte limit")
+    return decode_sync_object(raw)
 
 
 def _direct_cookie_opener() -> tuple[urllib.request.OpenerDirector, http.cookiejar.CookieJar]:
@@ -235,7 +243,7 @@ def push_outbox(
                 method="POST",
             )
             with _open_sync_request(opener, req, timeout=10) as resp:
-                receipt = json.loads(resp.read(64 * 1024))
+                receipt = _read_sync_object(resp, 64 * 1024)
             # HTTP transport success is not a durable inbox acknowledgement.
             if (
                 not isinstance(receipt, dict)
@@ -301,7 +309,7 @@ def pull_from_remote(
         headers = {"X-XCMAX-Sync-Token": token} if token else {}
         req = urllib.request.Request(url, headers=headers, method="GET")
         with _open_sync_request(_DIRECT_HTTP_OPENER, req, timeout=10) as resp:
-            body = json.loads(resp.read(1024 * 512).decode("utf-8", errors="replace"))
+            body = _read_sync_object(resp, 512 * 1024)
         if (
             not isinstance(body, dict)
             or body.get("success") is not True
@@ -516,7 +524,7 @@ def _apply_pending(db, limit: int) -> dict[str, Any]:
         inbox_id = row["id"]
         entity_type = row["entity_type"]
         try:
-            payload = json.loads(row["payload_json"] or "{}")
+            payload = decode_sync_object(row["payload_json"])
             item = {
                 "entity_type": entity_type,
                 "entity_id": row["entity_id"],
@@ -525,8 +533,6 @@ def _apply_pending(db, limit: int) -> dict[str, Any]:
             }
             if row.get("origin_node") == "mobile":
                 raise ValueError("Mobile changes require a scoped business API")
-            if not isinstance(payload, dict):
-                raise ValueError("Sync payload must be an object")
             if entity_type in _RECEIPT_ONLY_ENTITIES:
                 if not confirmed_local_receipt(db, row):
                     raise ValueError("Authoritative business receipt required")

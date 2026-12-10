@@ -60,19 +60,27 @@ def test_invalid_or_unordered_pages_leave_original_checkpoint(store, page):
     assert _physical_state(path) == ([], 0)
 
 
-def _worker(path, barrier):
+def _init_barrier(barrier):
+    # Both spawned workers must reach the real SQLite operation together.
+    # Pass a shared synchronization primitive at spawn, without a third server process.
+    global _start_barrier
+    _start_barrier = barrier
+
+
+def _worker(path):
     xcmax_sync._db_path = path
     db = xcmax_sync.SyncDb()
-    barrier.wait(timeout=20)
+    _start_barrier.wait(timeout=20)
     return db.store_pulled_changes([_change(1), _change(4)])
 
 
 def test_two_processes_commit_same_received_page_once(store):
     _, path = store
     ctx = multiprocessing.get_context("spawn")
-    with ctx.Manager() as manager, ProcessPoolExecutor(max_workers=2, mp_context=ctx) as workers:
-        barrier = manager.Barrier(2)
-        futures = [workers.submit(_worker, path, barrier) for _ in range(2)]
+    with ProcessPoolExecutor(
+        max_workers=2, mp_context=ctx, initializer=_init_barrier, initargs=(ctx.Barrier(2),)
+    ) as workers:
+        futures = [workers.submit(_worker, path) for _ in range(2)]
         assert sorted(f.result(timeout=30) for f in futures) == [0, 2]
     assert _physical_state(path) == (["1", "4"], 4)
 
@@ -167,8 +175,9 @@ def test_pushed_batch_replay_and_content_conflict_are_atomic(store):
 
 
 def test_restarted_consumer_retains_unconfirmed_nonreplayable_effect(store, monkeypatch):
-    from app.domain.shared_services import xcmax_sync_service as svc
     from unittest.mock import Mock
+
+    from app.domain.shared_services import xcmax_sync_service as svc
 
     db, _ = store
     db.enqueue_inbox([{"entity_type": "synthetic_effect", "entity_id": "same", "payload": {}}])
@@ -180,12 +189,12 @@ def test_restarted_consumer_retains_unconfirmed_nonreplayable_effect(store, monk
     apply.assert_not_called()
 
 
-def _push_worker(path, barrier, event):
+def _push_worker(path, event):
     from app.domain.shared_services.xcmax_sync_service import apply_inbox
 
     xcmax_sync._db_path = path
     db = xcmax_sync.SyncDb()
-    barrier.wait(timeout=20)
+    _start_barrier.wait(timeout=20)
     acknowledged = db.enqueue_inbox([event])
     return acknowledged, apply_inbox()["applied"]
 
@@ -208,9 +217,10 @@ def test_two_push_consumers_replay_one_business_effect(store):
             "BEGIN INSERT INTO observed_writes VALUES (NULL); END;"
         )
     ctx = multiprocessing.get_context("spawn")
-    with ctx.Manager() as manager, ProcessPoolExecutor(max_workers=2, mp_context=ctx) as pool:
-        barrier = manager.Barrier(2)
-        workers = [pool.submit(_push_worker, path, barrier, event) for _ in range(2)]
+    with ProcessPoolExecutor(
+        max_workers=2, mp_context=ctx, initializer=_init_barrier, initargs=(ctx.Barrier(2),)
+    ) as pool:
+        workers = [pool.submit(_push_worker, path, event) for _ in range(2)]
         assert sorted(worker.result(timeout=30) for worker in workers) == [(1, 0), (1, 1)]
     with closing(sqlite3.connect(path)) as conn:
         assert conn.execute("SELECT status FROM sync_inbox").fetchall() == [("applied",)]
@@ -219,8 +229,9 @@ def test_two_push_consumers_replay_one_business_effect(store):
 
 def test_mismatched_echoed_id_keeps_outbox_pending(store, monkeypatch):
     from io import BytesIO
-    from app.domain.shared_services import xcmax_sync_service as service
     from uuid import uuid4
+
+    from app.domain.shared_services import xcmax_sync_service as service
 
     db, _ = store
     db.append_change("ecosystem", "same", "sync", {"enabled": True})
@@ -275,3 +286,74 @@ def test_invalid_peer_payload_cannot_advance_past_unapplied_change(store, invali
     assert xcmax_sync.SyncDb().store_pulled_changes(page) == 3
     assert db.store_pulled_changes(page) == 0
     assert _physical_state(path) == (["1", "2", "3", "4"], 4)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"success":false,"success":true,"data":[{"id":2}]}',
+        b'{"success":true,"data":[{"id":2,"payload":{"qty":8,"qty":2}}]}',
+        b'{"success":true,"data":[{"id":2,"payload":{"qty":1e999}}]}',
+        b'{"success":true,"data":[{"id":2,"payload":{"name":"\xff"}}]}',
+        b'{"success":true,"data":[{"id":2}]}'.ljust(512 * 1024) + b"x",
+    ],
+    ids=["contradictory", "duplicate", "nonfinite", "invalid-utf8", "truncated"],
+)
+def test_changed_peer_page_cannot_advance_cursor(store, monkeypatch, body):
+    from io import BytesIO
+
+    from app.domain.shared_services import xcmax_sync_service as svc
+
+    db, path = store
+    assert db.store_pulled_changes([_change(1)]) == 1
+    replies = iter([body, json.dumps({"success": True, "data": [_change(2)]}).encode()])
+    monkeypatch.setattr(svc, "_open_sync_request", lambda *a, **k: BytesIO(next(replies)))
+    result = svc.pull_from_remote("127.0.0.1", 9999)
+    assert result["pulled"] == 0 and result.get("error")
+    assert _physical_state(path) == (["1"], 1)
+    assert svc.pull_from_remote("127.0.0.1", 9999)["pulled"] == 1
+    assert _physical_state(path) == (["1", "2"], 2)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b'{"success":false,"success":true,"received":1}',
+        b'{"success":true,"received":0,"received":1}',
+        b'{"success":true,"received":1}'.ljust(64 * 1024) + b"x",
+    ],
+    ids=["success", "received", "truncated"],
+)
+def test_ambiguous_ack_keeps_original_delivery(store, monkeypatch, body):
+    from io import BytesIO
+
+    from app.domain.shared_services import xcmax_sync_service as svc
+
+    db, _ = store
+    db.append_change("ecosystem", "same", "sync", {"enabled": True})
+    original = db.get_pending_outbox()[0]
+    monkeypatch.setattr(svc, "_prime_csrf_cookie", lambda *a: "")
+    monkeypatch.setattr(svc, "_open_sync_request", lambda *a, **k: BytesIO(body))
+    result = svc.push_outbox("127.0.0.1", 9999)
+    assert result["sent"] == 0 and result["failed"] == 1
+    assert xcmax_sync.SyncDb().get_pending_outbox()[0] == original
+
+
+@pytest.mark.parametrize(
+    "raw", ["", '{"qty":1,"qty":2}', '{"qty":NaN}', '{"qty":1e999}', r'{"s":"\ud800"}']
+)
+def test_invalid_inbox_original_cannot_reach_applier(store, monkeypatch, raw):
+    from unittest.mock import Mock
+
+    from app.domain.shared_services import xcmax_sync_service as svc
+
+    db, path = store
+    apply = Mock(return_value=None)
+    monkeypatch.setitem(svc._ENTITY_APPLIERS, "stock", apply)
+    db.enqueue_inbox([_change(1), _change(2)])
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE sync_inbox SET payload_json=? WHERE id=1", (raw,))
+    assert svc.apply_inbox() == {"applied": 1, "errors": 1, "conflicts": 1}
+    apply.assert_called_once()
+    assert apply.call_args.args[0]["entity_id"] == "2"
+    assert xcmax_sync.SyncDb().get_conflict(1)["payload_json"] == raw
