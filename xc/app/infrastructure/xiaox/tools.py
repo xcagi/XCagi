@@ -771,7 +771,9 @@ class XiaoxToolBridge:
             from app.application.agent_runtime.task_complexity import observe_complexity
 
             observed = observe_complexity(self, binding, name, result)
-            if host_read or (name == "execute_action" and observed.get("feedback", {}).get("call_id")):
+            # Durable business results already carry their call identity from
+            # _evidence. Keep the legacy read envelope on pre-dispatch refusals.
+            if host_read and "call_id" not in observed:
                 return {**observed, "call_id": arguments["call_id"]}
             return observed
 
@@ -957,6 +959,7 @@ class XiaoxToolBridge:
 
         return {
             **saved.metadata["calls"][call_id]["receipt"],
+            "call_id": call_id,
             "feedback": call_feedback(saved, call_id),
         }
 
