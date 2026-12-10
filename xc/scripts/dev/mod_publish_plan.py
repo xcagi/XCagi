@@ -82,6 +82,20 @@ def source_rank(source: str) -> int:
     return 999
 
 
+def verify_ignored_package_files(root: Path, source: str) -> None:
+    """Reject ignored files that the existing package builder would actually archive."""
+    from scripts.build_mod import _exclude_path
+
+    ignored = run(
+        root, "git", "ls-files", "-z", "--others", "--ignored",
+        "--exclude-standard", "--", source,
+    ).split("\0")
+    for path in filter(None, ignored):
+        rel = Path(path).relative_to(source).as_posix()
+        if not _exclude_path(rel) and not rel.startswith("META-INF/"):
+            raise ValueError(f"ignored file would enter publication package: {path}")
+
+
 def discover(
     root: Path,
     source_sha: str,
@@ -99,8 +113,26 @@ def discover(
         if not re.fullmatch(r"[0-9a-f]{40}", base_sha):
             raise ValueError("base_sha must be an exact 40-character lowercase SHA")
         run(root, "git", "merge-base", "--is-ancestor", base_sha, source_sha)
+    # A matching HEAD alone does not bind a local publication plan to Git objects.
+    if run(
+        root, "git", "status", "--porcelain=v1", "--untracked-files=all", "--",
+        *ROOTS, "xc/config/duty_roster.json",
+    ):
+        raise ValueError("publication source or duty roster differs from source_sha")
+    tracked = set(
+        run(root, "git", "ls-tree", "-r", "--name-only", source_sha, "--", *ROOTS).splitlines()
+    )
     parent = base_sha or run(root, "git", "rev-parse", f"{source_sha}^1")
-    paths = run(root, "git", "diff", "--name-only", parent, source_sha).splitlines()
+    # Git quotes paths containing non-ASCII or control characters by default.
+    # NUL delimiters preserve the actual path and therefore the package version guard.
+    # Treat renames as deletion plus addition: a cross-package move changes both packages.
+    paths = [
+        path
+        for path in run(
+            root, "git", "diff", "--name-only", "-z", "--no-renames", parent, source_sha
+        ).split("\0")
+        if path
+    ]
     sources = {candidate for path in paths if (candidate := source_root(path))}
     if mod_id:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", mod_id):
@@ -108,16 +140,16 @@ def discover(
         sources = {
             candidate
             for candidate in source_candidates(mod_id)
-            if (root / candidate / "manifest.json").is_file()
+            if f"{candidate}/manifest.json" in tracked
         }
         if not sources:
             raise ValueError("requested mod_id has no source manifest")
     result: dict[str, dict[str, str]] = {}
     for source in sorted(sources):
-        path = root / source / "manifest.json"
-        if not path.is_file():
-            continue  # Deleted packages cannot be published.
-        manifest = json.loads(path.read_text())
+        manifest_path = f"{source}/manifest.json"
+        if manifest_path not in tracked:
+            continue  # Deleted or untracked packages cannot be published.
+        manifest = json.loads(run(root, "git", "show", f"{source_sha}:{manifest_path}"))
         pkg_id = manifest.get("id")
         if pkg_id != Path(source).name:
             raise ValueError(f"manifest.id does not match source directory: {source}")
@@ -160,10 +192,12 @@ def discover(
         canonical = next(
             candidate
             for candidate in source_candidates(pkg_id)
-            if (root / candidate / "manifest.json").is_file()
+            if f"{candidate}/manifest.json" in tracked
         )
         if canonical != source:
-            canonical_manifest = json.loads((root / canonical / "manifest.json").read_text())
+            canonical_manifest = json.loads(
+                run(root, "git", "show", f"{source_sha}:{canonical}/manifest.json")
+            )
             if eligible is not None and not eligible(canonical, canonical_manifest):
                 raise ValueError(
                     f"{pkg_id}: canonical source is not eligible for publication: {canonical}"
@@ -183,6 +217,8 @@ def discover(
                 "version": manifest["version"],
                 "rank": str(rank),
             }
+    for row in result.values():
+        verify_ignored_package_files(root, row["source"])
     return [
         {key: value for key, value in row.items() if key != "rank"}
         for _, row in sorted(result.items())
@@ -227,7 +263,10 @@ def public_source_filter(root: Path) -> Callable[[str, dict[str, Any]], bool]:
     """Use the publication policy before building or uploading any source archive."""
     from scripts.dev.publish_modstore import _duty_employee_ids, public_manifest_allowed
 
-    duty_ids = _duty_employee_ids(root / "xc/config/duty_roster.json")
+    roster = "xc/config/duty_roster.json"
+    run(root, "git", "ls-files", "--error-unmatch", roster)
+    run(root, "git", "diff", "--exit-code", "HEAD", "--", roster)
+    duty_ids = _duty_employee_ids(root / roster)
 
     def eligible(source: str, manifest: dict[str, Any]) -> bool:
         return (
