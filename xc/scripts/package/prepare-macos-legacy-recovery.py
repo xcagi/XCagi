@@ -1,11 +1,61 @@
 """Package verified common-host archives for backend-only legacy Mac markers."""
+
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import urllib.request
+import subprocess
 from pathlib import Path
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def prepare_archive(archive: Path, digest: str, url: str) -> None:
+    if archive.is_file() and sha256_file(archive) == digest:
+        return
+    temporary = archive.with_suffix(".download")
+    # curl owns transport retries and Range resume; the pinned digest remains
+    # the authority even if a remote representation changes during a retry.
+    subprocess.run(
+        [
+            "curl",
+            "--disable",
+            "--fail",
+            "--location",
+            "--show-error",
+            "--silent",
+            "--proto-redir",
+            "=https",
+            "--retry",
+            "4",
+            "--retry-all-errors",
+            "--retry-delay",
+            "2",
+            "--retry-max-time",
+            "900",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            "300",
+            "--continue-at",
+            "-",
+            "--output",
+            str(temporary),
+            "--",
+            url,
+        ],
+        check=True,
+    )
+    if sha256_file(temporary) != digest:
+        raise RuntimeError("Legacy recovery archive SHA256 mismatch; original download retained")
+    temporary.replace(archive)
 
 
 def main() -> None:
@@ -20,17 +70,25 @@ def main() -> None:
         name = "XCAGI-Enterprise-1.0.0.4-mac-arm64.zip"
         digest = "5514e649ac4add504144595adfaba7d5cf7417283db821b9c69d2472908f7ba8"
         archive = args.out / name
-        if not archive.is_file() or hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
-            temporary = archive.with_suffix(".download")
-            with urllib.request.urlopen(f"https://xiu-ci.com/releases/stable/enterprise/{name}", timeout=60) as response, temporary.open("wb") as output:
-                while block := response.read(1024 * 1024):
-                    output.write(block)
-            if hashlib.sha256(temporary.read_bytes()).hexdigest() != digest:
-                raise RuntimeError("Legacy recovery archive SHA256 mismatch; original download retained")
-            temporary.replace(archive)
-        entries.append({"filename": name, "sha256": digest, "gitSha": "280225ac77ce0b5f66470d2d7a11ad2844cdad67", "version": "1.0.0.4", "arch": args.arch, "sku": args.sku})
-    (args.out / "manifest.json").write_text(json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8")
-    print(json.dumps({"legacy_recovery_archives": len(entries), "architecture": args.arch, "sku": args.sku}))
+        prepare_archive(archive, digest, f"https://xiu-ci.com/releases/stable/enterprise/{name}")
+        entries.append(
+            {
+                "filename": name,
+                "sha256": digest,
+                "gitSha": "280225ac77ce0b5f66470d2d7a11ad2844cdad67",
+                "version": "1.0.0.4",
+                "arch": args.arch,
+                "sku": args.sku,
+            }
+        )
+    (args.out / "manifest.json").write_text(
+        json.dumps({"entries": entries}, indent=2) + "\n", encoding="utf-8"
+    )
+    print(
+        json.dumps(
+            {"legacy_recovery_archives": len(entries), "architecture": args.arch, "sku": args.sku}
+        )
+    )
 
 
 if __name__ == "__main__":
