@@ -47,6 +47,49 @@ def test_registry_schema_and_cached_discovery_follow_database_identity(
         service.reset_for_tests()
 
 
+def test_admin_history_projects_arguments_without_retaining_them(tmp_path, monkeypatch):
+    import sqlite3
+    import tracemalloc
+
+    db_path = tmp_path / "agent-tools.sqlite3"
+    service.reset_for_tests(str(db_path))
+    actor = Actor(actor_id="owner", role="admin", employee_id=None, tenant_id=1)
+    try:
+        tool = service.create_tool(actor, _base_body("history_projection"))
+        tool_id = tool["id"]
+        service.publish_tool(actor, tool_id, {"scope": "tenant"})
+        arguments = {"name": "a" * (256 * 1024)}
+        for _ in range(12):
+            service.invoke_tool(actor, tool_id, {"arguments": arguments})
+
+        tracemalloc.start()
+        try:
+            detail = service.get_tool(actor, tool_id)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        assert peak < 2 * 1024 * 1024
+        assert detail["calls_total"] == 12
+        full = service.calls_for(actor, tool_id)
+        assert len(full) == 12
+        assert all(call["arguments"]["name"] == arguments["name"] for call in full)
+        assert detail["calls"] == [
+            {key: value for key, value in call.items() if key != "arguments"} for call in full
+        ]
+        page = service.get_tool(actor, tool_id, {"page": 2, "page_size": 5})
+        assert page["calls_total"] == 12
+        assert page["calls"] == detail["calls"][5:10]
+
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE calls SET args_json = ? WHERE id = ?", ("bad", full[0]["id"]))
+        with pytest.raises(json.JSONDecodeError):
+            service.get_tool(actor, tool_id)
+        with pytest.raises(json.JSONDecodeError):
+            service.calls_for(actor, tool_id)
+    finally:
+        service.reset_for_tests(None)
+
+
 def test_agent_tool_lifecycle_acceptance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
