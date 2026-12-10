@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -51,6 +52,40 @@ def test_read_original_receipt_malformed_json_raises_elt_conflict(tmp_path, monk
 @pytest.mark.parametrize("raw_json", ["{", "null", "[]"])
 def test_read_rollback_receipt_malformed_json_raises_elt_conflict(tmp_path, monkeypatch, raw_json):
     ctx = _make_receipt_db(tmp_path, raw_json, rolled_back=1)
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+
+    with pytest.raises(EltConflict) as raised:
+        store.read_rollback_receipt(ctx)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+
+
+def test_read_rollback_receipt_rejects_out_of_range_created_id(tmp_path, monkeypatch):
+    receipt = {
+        "target_binding": {
+            "tenant_id": 1,
+            "owner_user_id": 7,
+            "owner_key": "owner-7",
+            "db_path": str(tmp_path / "attendance.db"),
+        },
+        "run_id": "run-2202",
+        "file_sha256": "file-sha",
+        "batch_id": 1,
+        "row_receipts": [
+            {
+                "business_id": "row-1",
+                "entities": [
+                    {"table": "attendance_employees", "id": 2**63, "created": True}
+                ],
+            }
+        ],
+    }
+    ctx = _make_receipt_db(tmp_path, json.dumps(receipt), rolled_back=1)
+    with sqlite3.connect(ctx["attendance_target"]["db_path"]) as conn:
+        conn.execute(
+            "CREATE TABLE attendance_account_bindings ("
+            "tenant_id INTEGER, account_id INTEGER, owner_key TEXT)"
+        )
+        conn.execute("INSERT INTO attendance_account_bindings VALUES (1, 7, 'owner-7')")
     monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
 
     with pytest.raises(EltConflict) as raised:

@@ -300,6 +300,7 @@ _delivery = RelayTaskDelivery(
         read_config=late_callback(lambda: _read_config),
         update_config=late_callback(lambda: _update_config_if_current),
         update_receipt=_config_store.update_receipt,
+        update_receipts=_config_store.update_receipts,
         base_url=late_callback(lambda: _relay_base_url),
         api_url=late_callback(lambda: _api_url),
         http_client=late_callback(lambda: _relay_http_client),
