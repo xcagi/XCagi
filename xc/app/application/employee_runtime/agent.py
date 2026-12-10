@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.application.agent_runtime.pipeline import memory_capture_enabled
 from app.application.employee_runtime import executor as _ex
 from app.application.employee_runtime.chat_results import (
     is_collaboration_context_payload,
@@ -798,7 +799,7 @@ class EmployeeAgent:
                 except RECOVERABLE_ERRORS:
                     logger.debug("publish task failed event skipped", exc_info=True)
 
-            if not pending and not context_reply:
+            if not pending and not context_reply and memory_capture_enabled(trusted_context):
                 memory_mgr.remember(
                     task,
                     self._summarize(result),

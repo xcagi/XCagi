@@ -563,7 +563,8 @@ async def test_producer_completion_joins_heartbeat_and_releases_lease(monkeypatc
             started.set()
             if cancel:
                 await asyncio.Event().wait()
-            yield 'data: {"type": "token", "text": "kept"}\n\n'
+            yield b'data: {"type": "token", "text": "kept"}\n\n'
+            yield b'data: {"type": "done", "result": {"response": "kept"}}\n\n'
         finally:
             closed.set()
 
@@ -594,6 +595,127 @@ async def test_producer_completion_joins_heartbeat_and_releases_lease(monkeypatc
     assert not replay.lease_alive("exit", owner="7", tenant="2")
     assert replay.finish_status("exit", owner="7", tenant="2") == ("aborted" if cancel else "done")
     assert not any(t.get_coro().__name__ == "_renew_replay_lease" for t in asyncio.all_tasks())
+
+
+@pytest.mark.parametrize("kind", ["runtime", "type", "io", "eof"])
+async def test_producer_persists_unknown_error_instead_of_silent_eof(monkeypatch, kind):
+    from app.application.agent_task_context import publish_admitted_chat_run
+
+    turn = "early-failure"
+    scope = {"owner": "7", "tenant": "2"}
+    assert replay.claim_runner(turn, **scope)
+    released = []
+
+    async def upstream(*args, **kwargs):
+        if kind != "runtime":
+            publish_admitted_chat_run("original-run", turn)
+            yield b'data: {"type": "tool_progress", "phase": "started"}\n\n'
+        if kind == "runtime":
+            raise RuntimeError("private startup diagnostic")
+        if kind == "type":
+            raise TypeError("private programming diagnostic")
+        if kind == "io":
+            raise OSError("private transport diagnostic")
+
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr(
+        "app.middleware.chat_stream_limit.release_chat_stream_slot",
+        lambda: released.append(True),
+    )
+    await chat_routes._produce_replay(
+        _http_request(),
+        chat_routes.XcagiCompatChatBody(message="read only"),
+        ai_tier="p1",
+        turn_id=turn,
+        **scope,
+    )
+    rows = replay.events_after(turn, **scope)
+    failure = rows[-1]["payload"]
+    assert failure["type"] == "error"
+    assert failure["code"] == (
+        "CHAT_STREAM_TERMINAL_MISSING" if kind == "eof" else "CHAT_STREAM_PRODUCER_FAILED"
+    )
+    assert failure["turn_id"] == turn
+    assert failure["execution_outcome"] == "unknown"
+    assert failure["requires_reconciliation"] is True
+    assert failure.get("run_id") == (None if kind == "runtime" else "original-run")
+    assert "private" not in failure["message"]
+    assert replay.finish_status(turn, **scope) == "error"
+    assert released == [True]
+    chunks = [
+        chunk
+        async for chunk in chat_routes._follow_replay(
+            turn, **scope, authorize=AsyncMock(return_value=True)
+        )
+    ]
+    assert chunks == [chat_routes._replay_line(row) for row in rows]
+
+
+@pytest.mark.parametrize("terminal", ["done", "error", "requires_token"])
+async def test_late_producer_failure_preserves_recorded_terminal(monkeypatch, terminal):
+    turn = "recorded-terminal"
+    scope = {"owner": "7", "tenant": "2"}
+    assert replay.claim_runner(turn, **scope)
+
+    async def upstream(*args, **kwargs):
+        yield chat_routes._replay_line(
+            {"seq": 0, "payload": {"type": terminal}}
+        ).split(b"\n", 1)[1]
+        raise RuntimeError("cleanup failed after terminal")
+
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr("app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: None)
+    await chat_routes._produce_replay(
+        _http_request(),
+        chat_routes.XcagiCompatChatBody(message="read only"),
+        ai_tier="p1",
+        turn_id=turn,
+        **scope,
+    )
+    assert [row["payload"]["type"] for row in replay.events_after(turn, **scope)] == [
+        terminal
+    ]
+    assert replay.finish_status(turn, **scope) == (
+        "error" if terminal == "error" else "done"
+    )
+
+
+async def test_missing_failure_receipt_is_not_a_successful_replay(monkeypatch):
+    turn = "failure-write-unavailable"
+    scope = {"owner": "7", "tenant": "2"}
+    assert replay.claim_runner(turn, **scope)
+    original_append = replay.append
+
+    def append(*args, **kwargs):
+        if args[1].get("type") == "error":
+            raise replay.ReplayBackendUnavailable("error receipt unavailable")
+        return original_append(*args, **kwargs)
+
+    async def upstream(*args, **kwargs):
+        yield b'data: {"type": "token", "text": "partial"}\n\n'
+        raise RuntimeError("producer exited")
+
+    monkeypatch.setattr(replay, "append", append)
+    monkeypatch.setattr(chat_routes, "compat_chat_stream_async", upstream)
+    monkeypatch.setattr("app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: None)
+    await chat_routes._produce_replay(
+        _http_request(),
+        chat_routes.XcagiCompatChatBody(message="read only"),
+        ai_tier="p1",
+        turn_id=turn,
+        **scope,
+    )
+    assert replay.finish_status(turn, **scope) == "incomplete"
+    chunks = [
+        chunk
+        async for chunk in chat_routes._follow_replay(
+            turn, **scope, authorize=AsyncMock(return_value=True)
+        )
+    ]
+    assert b"partial" in chunks[0]
+    assert b"STREAM_INTERRUPTED" in chunks[-1]
+    assert b'"execution_outcome": "unknown"' in chunks[-1]
+    assert b'"requires_reconciliation": true' in chunks[-1]
 
 
 @pytest.mark.parametrize("backend", ["local", "lua"])

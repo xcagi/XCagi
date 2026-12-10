@@ -67,8 +67,6 @@ _TECHNICAL_HANDOFF = re.compile(
     re.I,
 )
 
-# Break only at explicit process boundaries. A new customer's rule for an
-# otherwise standard step remains visible to the reviewer.
 _BOUNDARIES = re.compile(
     r"\r?\n|[；;。！？?!，,、]|(?:[-=]>|→)|然后|随后|接下来|并且|最后|再(?=按|将|用|核对|生成|导[入出]|审批|登记|提交)"
 )
@@ -119,8 +117,6 @@ def workflow_actions(requirements: str) -> list[str]:
     return steps
 
 
-# Draft operational steps only for recognizable business goals. The original
-# wording remains in the plan so constraints such as frequency are reviewable.
 _WORKFLOWS = (
     (
         re.compile(
@@ -491,8 +487,6 @@ def build_manifest(
             )
             if terms:
                 fields = (CatalogItem.pkg_id, CatalogItem.name, CatalogItem.description)
-                # Search each semantic capability independently so a popular product
-                # cannot consume the entire candidate window for unrelated capabilities.
                 term_groups = [[term] for term in terms] if semantic else [terms]
                 candidate_rows = {}
                 for group in term_groups:
@@ -505,8 +499,6 @@ def build_manifest(
                     if semantic:
                         from sqlalchemy import func, or_
 
-                        # Exact semantic selections must not be displaced by
-                        # unrelated high-ranked substring matches.
                         exact_query = query.filter(
                             or_(
                                 func.lower(CatalogItem.pkg_id).in_(lookup),
@@ -581,10 +573,8 @@ def build_manifest(
             chosen = []
             uncovered = []
             if semantic:
-                # The model maps business requirements to the supplied capability
-                # candidates. Exact ID/name lookup here verifies that selection;
-                # it is not a second lexical planning engine. Keep every chosen
-                # package, including multiple system Mods in the same step.
+                # Verify model-selected candidates by exact ID/name; retain every
+                # chosen package, including multiple system Mods in one step.
                 for term in terms:
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
@@ -632,12 +622,10 @@ def build_manifest(
                 item["kind"] == "custom" for item in chosen
             )
             if not chosen or uncovered or semantic_gap or special_gap:
-                # Keep the existing pending_custom delivery contract. It is a
-                # proposed capability to validate/configure/extend, never a pin.
+                # pending_custom remains a proposal, never an installable pin.
                 gap = "、".join(uncovered) if uncovered else action
                 if standard and not chosen and not uncovered and not special_gap:
-                    # A v1 step requires an item. Keep standard work as a
-                    # non-installable note for existing workspace clients.
+                    # Keep standard work as a non-installable v1 client note.
                     gap = (
                         "复用标准版轻量 ERP（" + "、".join(dict.fromkeys(standard.values())) + "）"
                     )
@@ -662,8 +650,6 @@ def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
     if not match:
         return action, []
     work, inputs, output, acceptance, requires = match.groups()
-    # A planner may copy a catalog slug into its business prose. Only mask IDs
-    # it actually used for lookup, so a customer's own batch numbers survive.
     for term in _semantic_terms(action):
         if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+", term):
             token = re.compile(r"(?<![a-z0-9._-])" + re.escape(term) + r"(?![a-z0-9._-])", re.I)
@@ -784,8 +770,6 @@ def workflow_reply(
         "小X会核实现有软件能做哪些事，并列清交付范围和费用，供您决定是否授权实施。"
     )
 
-    # The same read-only configuration is displayed in the website's dedicated
-    # dialog and remains readable in plain-text clients. The v1 handoff is unchanged.
     lines.extend(configuration)
     # The official chat folds this final section. Plain-text clients still receive the complete plan.
     lines.extend(["", "## 实施明细", ""])
