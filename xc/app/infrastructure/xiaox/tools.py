@@ -229,11 +229,11 @@ class XiaoxToolBridge:
         return canonical_digest([spec.tool_id, spec.action])
 
     @staticmethod
-    def _published_entries(metadata: dict[str, Any]) -> dict[str, str]:
+    def _published_entries(metadata: dict[str, Any], field: str = "entries") -> dict[str, str]:
         snapshot = metadata.get("published_contracts")
         if not isinstance(snapshot, dict) or snapshot.get("generation") != metadata["generation"]:
             return {}
-        entries = snapshot.get("entries")
+        entries = snapshot.get(field)
         if not isinstance(entries, dict):
             return {}
         return {
@@ -257,16 +257,13 @@ class XiaoxToolBridge:
                 entries[key] = digest
             while len(entries) > 512:
                 entries.pop(next(iter(entries)))
-            previous = metadata.get("published_contracts") or {}
             reads = (
                 {
                     self._contract_key(spec): published[self._contract_key(spec)]
                     for spec in specs
                     if host_read_eligible(spec)
                 }
-                if task_projection else (
-                    previous.get("read_entries", {}) if previous.get("generation") == generation else {}
-                )
+                if task_projection else self._published_entries(metadata, "read_entries")
             )
             metadata["published_contracts"] = {
                 "generation": generation, "entries": entries,
@@ -586,9 +583,7 @@ class XiaoxToolBridge:
     ) -> dict[str, Any]:
         params = self.action_parameters(arguments)
         key = canonical_digest([arguments.get("tool_id"), arguments.get("action")])
-        snapshot = binding.metadata.get("published_contracts") or {}
-        projected = snapshot.get("read_entries") or {}
-        digest = projected.get(key) if snapshot.get("generation") == binding.metadata["generation"] else None
+        digest = self._published_entries(binding.metadata, "read_entries").get(key)
         if not digest:
             raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
         spec = self.authorized_action_spec(binding, arguments, describe=True)

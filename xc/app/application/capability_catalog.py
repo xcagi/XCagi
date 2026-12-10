@@ -35,6 +35,11 @@ def _project_registry(
             spec.availability == "aiopen" and not include_aiopen
         ):
             continue
+        if include_aiopen and tool_id == "aiopen":
+            from app.application.aiopen.agent_bridge import supports_aiopen_step
+
+            if not supports_aiopen_step(action):
+                continue
         tool = result.setdefault(
             tool_id,
             {"description": spec.description, "availability": "shared", "actions": {}},
@@ -184,16 +189,6 @@ def workflow_registry(
     """Internal metadata without context; live authorized projection with context."""
     specs = build_tool_specs_v2()
     registry = _project_registry(include_aiopen=include_aiopen, specs=specs)
-    if include_aiopen and "aiopen" in registry:
-        from app.application.aiopen.agent_bridge import supports_aiopen_step
-
-        # Execution preflight may include the existing screen adapter, never
-        # recursive chat/API transports that bypass its bound-step authority.
-        registry["aiopen"]["actions"] = {
-            action: metadata
-            for action, metadata in registry["aiopen"]["actions"].items()
-            if supports_aiopen_step(action)
-        }
     if runtime_context is None:
         return registry
     try:

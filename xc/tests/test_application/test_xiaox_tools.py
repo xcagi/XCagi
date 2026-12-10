@@ -1248,7 +1248,7 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
     assert saved.run.metadata["reserved_cost_units"] == 0
 
 
-@pytest.mark.parametrize("change", ["generation", "digest", "cleared"])
+@pytest.mark.parametrize("change", ["generation", "digest", "cleared", "malformed"])
 def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, tmp_path, change):
     setup = _make_bridge(
         trusted_actor, monkeypatch, tmp_path, kind="read",
@@ -1268,6 +1268,8 @@ def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, t
             snapshot = metadata["published_contracts"]
             if change == "generation":
                 snapshot["generation"] -= 1
+            elif change == "malformed":
+                snapshot["read_entries"] = []
             else:
                 snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
 
