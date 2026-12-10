@@ -29,11 +29,13 @@ def receipt(**changes):
 def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
     config = tmp_path / "binding.json"
     config.write_text(
-        json.dumps({
-            "relay_id": "relay",
-            "desktop_token": "synthetic",
-            "pending_result_receipts": rows,
-        }),
+        json.dumps(
+            {
+                "relay_id": "relay",
+                "desktop_token": "synthetic",
+                "pending_result_receipts": rows,
+            }
+        ),
         encoding="utf-8",
     )
     posts = []
@@ -49,10 +51,12 @@ def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
             config.write_text(json.dumps(changed), encoding="utf-8")
         return httpx.Response(
             status,
-            json={"data": {
-                "desktop": {"status": "paired", "relay_id": "relay"},
-                "tasks": [{"task_id": "bad"}, {"task_id": "new"}],
-            }},
+            json={
+                "data": {
+                    "desktop": {"status": "paired", "relay_id": "relay"},
+                    "tasks": [{"task_id": "bad"}, {"task_id": "new"}],
+                }
+            },
         )
 
     ports = Mock()
@@ -98,15 +102,16 @@ def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
     ],
 )
 def test_malformed_row_preserved_without_replaying(tmp_path, monkeypatch, bad):
-    delivery, posts, read = delivery_for(
-        tmp_path, monkeypatch, {"bad": bad, "good": receipt()}
-    )
+    delivery, posts, read = delivery_for(tmp_path, monkeypatch, {"bad": bad, "good": receipt()})
     delivery.poll_once()
     delivery.poll_once()
     assert [post["max_tasks"] for post in posts] == [2, 2]
     assert [call.args[1] for call in delivery._submit.call_args_list] == ["new", "new"]
     assert [call.args[1] for call in delivery._deliver_receipt.call_args_list] == ["good", "good"]
-    assert [call.args[1] for call in delivery.ports.update_receipt.call_args_list] == ["good", "good"]
+    assert [call.args[1] for call in delivery.ports.update_receipt.call_args_list] == [
+        "good",
+        "good",
+    ]
     assert read()["pending_result_receipts"]["bad"] == bad
     delivery._stop_receipt.assert_not_called()
 
@@ -138,9 +143,7 @@ def test_binding_failure_keeps_bad_row(tmp_path, monkeypatch):
     assert len(posts) == 1
     stopped = receipt(state="binding_unavailable")
     stopped.pop("result")
-    assert delivery.ports.update_receipts.call_args.args[1] == {
-        "good": (receipt(), stopped)
-    }
+    assert delivery.ports.update_receipts.call_args.args[1] == {"good": (receipt(), stopped)}
     assert read()["pending_result_receipts"]["bad"] is None
     delivery._submit.assert_not_called()
 
@@ -163,10 +166,51 @@ def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
 
     def persist_before_poll(_, changes):
         assert not posts
-        assert changes == {key: (old, stopped) for key in rows}
+        assert changes == dict.fromkeys(rows, (old, stopped))
         return set(changes)
 
     delivery.ports.update_receipts.side_effect = persist_before_poll
     delivery.poll_once()
     delivery.ports.update_receipts.assert_called_once()
     assert len(posts) == 1
+
+
+@pytest.mark.parametrize("cas_ok", [True, False])
+def test_validate_current_receipts_outside_lock_then_check_live_workers(
+    tmp_path, monkeypatch, cas_ok
+):
+    rows = {
+        "claimed": receipt(last_attempt=1),
+        "finished": receipt(last_attempt=2),
+        "later": receipt(last_attempt=3),
+        "bad": receipt(result={**_SEALED_RESULT, "ct": "!"}),
+    }
+    delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows=rows)
+    ports = delivery.ports
+    ports.inflight().add("finished")
+    ports.update_receipt.return_value = cas_ok
+    validate = delivery._valid_receipts
+
+    def update_workers():
+        delivery._release("finished")
+        with ports.inflight_lock():
+            ports.inflight().add("claimed")
+
+    def validate_during_worker_change(snapshot):
+        if snapshot:
+            assert not ports.inflight_lock().locked()
+            worker = threading.Thread(target=update_workers)
+            worker.start()
+            worker.join(timeout=2)
+            assert not worker.is_alive()
+        return validate(snapshot)
+
+    monkeypatch.setattr(delivery, "_valid_receipts", validate_during_worker_change)
+    delivery.poll_once()
+    ports.update_receipt.assert_called_once()
+    assert ports.update_receipt.call_args.args[1:3] == ("finished", rows["finished"])
+    if cas_ok:
+        delivery._deliver_receipt.assert_called_once()
+        assert delivery._deliver_receipt.call_args.args[1] == "finished"
+    else:
+        delivery._deliver_receipt.assert_not_called()

@@ -239,6 +239,27 @@ class _CellIndex:
         flush()
         return index
 
+    def posting_page(
+        self,
+        value_key: str | None,
+        style_id: str | None,
+        offset: int,
+        limit: int,
+    ) -> tuple[list[int], int] | None:
+        """Only a complete, unbounded single posting has an exact direct count."""
+        if not self.postings_complete:
+            return None
+        if value_key is not None and style_id is None:
+            posting = self.value_postings.get(value_key)
+        elif style_id is not None and value_key is None:
+            posting = self.style_postings.get(style_id)
+        else:
+            return None
+        if posting is None:
+            return [], 0
+        # With no row/column constraints, the full sorted array is the match set.
+        return list(posting[offset : offset + limit]), len(posting)
+
     def matches(
         self,
         start: int,
@@ -367,6 +388,7 @@ def project_workbook_page(
             raise ValueError("native_cells_require_existing_sheet_name")
         if sheet["status"] == "unsupported":
             raise ValueError("native_sheet_unsupported")
+        direct_page = None
         if isinstance(source, WorkbookPageIndex):
             cells = source.sheets[sheet["sheet"]]
             read, size = cells.reader(), cells.sizes.__getitem__
@@ -375,7 +397,10 @@ def project_workbook_page(
             if bounds:
                 start = bisect_left(cells.rows, bounds[1])
                 end = bisect_right(cells.rows, bounds[3])
-            matches = cells.matches(start, end, value_key, style_id, read)
+            else:
+                direct_page = cells.posting_page(value_key, style_id, offset, limit)
+            if direct_page is None:
+                matches = cells.matches(start, end, value_key, style_id, read)
         else:
             values = next(item["cells"] for item in source["sheets"] if item["sheet"] == sheet_name)
             read = values.__getitem__
@@ -399,7 +424,9 @@ def project_workbook_page(
                     == value_key
                 )
             )
-        if bounds or value_key is not None or style_id is not None:
+        if direct_page is not None:
+            positions, total = direct_page
+        elif bounds or value_key is not None or style_id is not None:
             # Count on compact coordinates; retain only this page's positions.
             # No full list of matching cell objects or decoded JSON is built.
             positions, total = [], 0

@@ -160,8 +160,10 @@ class RelayTaskDelivery:
                 timestamps = (row.get("created_at"), row.get("last_attempt", 0))
                 if (
                     state in ("pending", "receipt_mismatch", "reconciliation_required")
-                    and type(row.get("owner")) is int and row["owner"] > 0
-                    and isinstance(row.get("status"), str) and row["status"].strip()
+                    and type(row.get("owner")) is int
+                    and row["owner"] > 0
+                    and isinstance(row.get("status"), str)
+                    and row["status"].strip()
                     and all(type(t) in (int, float) and 0 <= t <= 2**63 - 1 for t in timestamps)
                     and _valid_result_envelope(row.get("result"))
                 ):
@@ -260,11 +262,15 @@ class RelayTaskDelivery:
             and desktop.get("relay_id") == binding.relay_id
         ):
             return
+        # Decode the updated snapshot before locking. Workers may finish or
+        # start while it is validated, so only consult live claims under lock.
+        valid = self._valid_receipts(receipts)
         with self.ports.inflight_lock():
+            inflight = self.ports.inflight()
             pending = [
                 (key, row)
-                for key, row in self._valid_receipts(receipts).items()
-                if row.get("state") == "pending" and key not in self.ports.inflight()
+                for key, row in valid.items()
+                if row.get("state") == "pending" and key not in inflight
             ]
         # Limit recovery to one network timeout per heartbeat. Rotate past an
         # unavailable receipt so unrelated tasks can still send their results.

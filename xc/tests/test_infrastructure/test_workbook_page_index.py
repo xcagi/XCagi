@@ -592,3 +592,31 @@ def test_filtered_oversized_cell_is_explicitly_rejected_without_an_empty_continu
     assert partial["cells"] == first["cells"] and partial["has_more"] is True
     with pytest.raises(ValueError, match="native_fact_exceeds_page_byte_budget"):
         _page(path, **args, offset=partial["next_offset"], cursor=partial["next_cursor"])
+
+
+@pytest.mark.parametrize("selector", ["style", "value", "absent"])
+def test_complete_single_posting_only_reads_requested_slice(tmp_path, monkeypatch, selector):
+    document = reader.read_workbook_facts(_workbook(tmp_path, rows=73))
+    index = pages.WorkbookPageIndex.build(document, reader.WORKBOOK_PAGE_CACHE_ENTRY_BYTES)
+    assert index is not None and index.sheets["Data"].postings_complete
+    style = document["sheets"][0]["cells"][0]["style_id"]
+    options = {"style_id": style}
+    if selector != "style":
+        value = "中文" if selector == "value" else "no match"
+        options = {"value_key": pages.validate_lookup(_match("text", value), None)[0]}
+
+    def project(source, offset):
+        return pages.project_workbook_page(
+            source, view="cells", sheet_name="Data", bounds=None, offset=offset, limit=20, **options
+        )
+
+    # The ordinary intersection/stream path walks every match, even on a short last page.
+    walk = Mock(side_effect=AssertionError("single selector must skip the full walk"))
+    monkeypatch.setattr(pages._CellIndex, "matches", walk)
+    monkeypatch.setattr(pages, "PAGE_BYTE_BUDGET", 2500)
+    total = project(document, 0)["total_items"]
+    for offset in (0, max(0, total - 2), total):
+        assert project(index, offset) == project(document, offset)
+    with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
+        project(index, total + 1)
+    walk.assert_not_called()
