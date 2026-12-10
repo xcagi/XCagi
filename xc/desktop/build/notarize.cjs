@@ -4,6 +4,7 @@
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { submitOnce } = require('./notary-submission.cjs')
 
 function resolveApiKeyPath(tempDir) {
   const explicit = (process.env.APP_STORE_CONNECT_API_KEY_PATH || '').trim()
@@ -41,32 +42,12 @@ exports.default = async function afterSign(context) {
   ).trim()
   const teamId = (process.env.APPLE_TEAM_ID || process.env.IOS_TEAM_ID || '').trim()
 
-  async function withRetry(label, fn, attempts = 3) {
-    let lastErr
-    for (let i = 1; i <= attempts; i++) {
-      try {
-        return await fn()
-      } catch (err) {
-        lastErr = err
-        const msg = String(err && err.message ? err.message : err)
-        const transient =
-          msg.includes('Internet connection appears to be offline') ||
-          msg.includes('NSURLErrorDomain Code=-1009') ||
-          msg.includes('No network route') ||
-          msg.includes('ECONNRESET') ||
-          msg.includes('ETIMEDOUT') ||
-          msg.includes('ENOTFOUND') ||
-          msg.includes('abortedUpload') ||
-          msg.includes('deadlineExceeded')
-        console.warn(`[notarize] ${label} attempt ${i}/${attempts} failed: ${msg}`)
-        if (!transient || i === attempts) throw err
-        const waitMs = Math.min(30000, 8000 * i)
-        console.warn(`[notarize] retrying in ${waitMs}ms`)
-        await new Promise((r) => setTimeout(r, waitMs))
-      }
-    }
-    throw lastErr
-  }
+  const submit = (fn, credentials) => submitOnce({
+    submit: fn, appPath, credentials,
+    stateFile: process.env.XCAGI_NOTARY_STATE_FILE,
+    sourceSha: process.env.XCAGI_BUILD_SHA,
+    version: context.packager.appInfo.version,
+  })
 
   if (apiKeyId && apiIssuer) {
     const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-notary-'))
@@ -74,7 +55,7 @@ exports.default = async function afterSign(context) {
       const apiKeyPath = resolveApiKeyPath(tempDir)
       if (apiKeyPath) {
         console.log(`[notarize] notarytool via API key for ${appPath}`)
-        await withRetry('api-key', () =>
+        await submit(() =>
           notarize({
             tool: 'notarytool',
             appPath,
@@ -82,6 +63,7 @@ exports.default = async function afterSign(context) {
             appleApiKeyId: apiKeyId,
             appleApiIssuer: apiIssuer,
           }),
+          { key: apiKeyPath, keyId: apiKeyId, issuer: apiIssuer },
         )
         console.log('[notarize] done (API key)')
         return
@@ -93,7 +75,7 @@ exports.default = async function afterSign(context) {
 
   if (appleId && appleIdPassword && teamId) {
     console.log(`[notarize] notarytool via Apple ID for ${appPath}`)
-    await withRetry('apple-id', () =>
+    await submit(() =>
       notarize({
         tool: 'notarytool',
         appPath,
