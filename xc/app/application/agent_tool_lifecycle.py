@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from app.application.agent_tool_contracts import (
@@ -44,13 +44,14 @@ from app.application.agent_tool_registry_store import (
     _bump,
     _cached,
     _connect,
+    _discovery_effects,
+    _discovery_specs,
     _ensure_principal,
     _insert_grant,
     _insert_version,
     _now,
     _public_tool,
     _resolve_invoke_row,
-    _runtime_spec,
     _snapshot_version,
     _tool_row,
     _tx,
@@ -618,18 +619,27 @@ def discovery(actor: Actor) -> dict[str, Any]:
     def build() -> dict[str, Any]:
         conn = _connect()
         try:
+            # The cache-hit principal check precedes this connection. Recheck on
+            # the same read snapshot as every tool, permission and version batch.
+            conn.execute("BEGIN")
+            _ensure_principal(conn, actor)
+            if actor.role not in {"employee", "admin"}:
+                return {"tools": []}
             rows = conn.execute(
-                """
-                SELECT * FROM tools
-                WHERE tenant_id = ? AND status = 'published'
-                ORDER BY tool_key ASC
-                """,
+                """SELECT id, tool_key, scope, employee_id FROM tools
+                   WHERE tenant_id = ? AND status = 'published' ORDER BY tool_key ASC""",
                 (actor.tenant_id,),
             )
             tools = []
-            for row in rows:
-                if _can_invoke(conn, actor, row, quiet=True):
-                    tools.append(_runtime_spec(conn, row))
+            while batch := rows.fetchmany(200):
+                if actor.role == "employee":
+                    effects = _discovery_effects(conn, actor, batch)
+                    batch = [
+                        row
+                        for row in batch
+                        if _employee_access(actor, row, effects.__contains__, quiet=True)
+                    ]
+                tools.extend(_discovery_specs(conn, actor, batch))
             return {"tools": tools}
         finally:
             conn.close()
@@ -663,16 +673,33 @@ def _assert_invoke(
     if actor.role != "employee":
         raise ToolLifecycleError("invoke_forbidden", "当前角色不能调用工具", 403)
     _ensure_principal(conn, actor)
-    if _active_effect(
-        conn, row["id"], "employee", actor.employee_id or "", "deny"
-    ) or _active_effect(conn, row["id"], "role", "employee", "deny"):
+    _employee_access(actor, row, lambda effect: _active_effect(conn, *effect), quiet=False)
+
+
+def _employee_access(
+    actor: Actor,
+    row: sqlite3.Row,
+    active: Callable[[tuple[str, str, str, str]], bool],
+    *,
+    quiet: bool,
+) -> bool:
+    if active((row["id"], "employee", actor.employee_id or "", "deny")) or active(
+        (row["id"], "role", "employee", "deny")
+    ):
+        if quiet:
+            return False
         raise ToolLifecycleError("invoke_denied", "调用已被拒绝", 403)
     if row["scope"] == "employee" and row["employee_id"] != actor.employee_id:
+        if quiet:
+            return False
         raise ToolLifecycleError("invoke_forbidden", "工具未授权给该员工", 403)
     subject_type = "employee" if row["scope"] == "employee" else "role"
     subject_id = row["employee_id"] if row["scope"] == "employee" else "employee"
-    if not _active_effect(conn, row["id"], subject_type, str(subject_id or ""), "grant"):
+    if not active((row["id"], subject_type, str(subject_id or ""), "grant")):
+        if quiet:
+            return False
         raise ToolLifecycleError("invoke_forbidden", "没有调用授权", 403)
+    return True
 
 
 def invoke_tool(
