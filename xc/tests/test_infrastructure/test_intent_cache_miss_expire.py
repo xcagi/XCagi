@@ -78,6 +78,47 @@ class TestIntentCache:
         compute.assert_called_once()
 
 
+def test_product_invalidated_or_expired_lease_cannot_publish_to_redis():
+    from app.utils.performance.redis_cache import RedisCache
+
+    redis = MagicMock()
+    redis.ping.return_value = True
+    redis.get.return_value = None
+    redis.set.return_value = True
+    redis.delete.return_value = 1
+    redis.eval.return_value = 0  # no longer the lease owner
+    backend = RedisCache(redis, prefix="isolated:")
+    cache = IntentCache(scope="product_parse", backend=backend, enabled=True)
+    key = cache.make_key("ABC", "mod")
+    lock = backend._make_key(f"lock:{key}")
+    value = backend._make_key(key)
+
+    def model():
+        cache.invalidate("ABC", "mod")
+        return {"product_code": "ABC"}
+
+    assert cache.get_or_compute("ABC", model, "mod", should_cache=bool) == {"product_code": "ABC"}
+    redis.delete.assert_called_once_with(lock, value)
+    assert all(call.args[0] == lock for call in redis.set.call_args_list)
+    publish, release = redis.eval.call_args_list
+    assert publish.args[1:4] == (2, lock, value)
+    assert release.args[1:3] == (1, lock)
+    assert publish.args[4] == release.args[3] == redis.set.call_args.args[1]
+    assert not backend._lock_tokens and not backend._local_cache
+
+
+def test_product_wait_honors_original_deadline_without_redispatch():
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    model = MagicMock()
+    with invocation_deadline(0):
+        assert cache.get_or_compute("A", model, "m", should_cache=bool) is None
+    model.assert_not_called()
+    assert not cache._product_locks
+
+
 def test_product_cold_miss_rechecks_cache_without_serializing_other_keys():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event, Lock
