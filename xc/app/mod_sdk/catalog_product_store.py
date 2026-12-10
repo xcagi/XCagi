@@ -18,6 +18,7 @@ from app.application.elt.catalog_price_history import (
     effective_history,
     effective_price,
     history_events,
+    manual_provenance,
     validate_correction,
 )
 from app.db.models.owned_source import EltPriceDimension, ProductPriceHistory
@@ -72,6 +73,10 @@ def source_view(binding):
 
 def receipt_payload(db, key):
     record = db.query(WorkflowPlan).filter_by(plan_id=key, intent=TOOL).one_or_none()
+    return _checked_receipt_payload(db, key, record)
+
+
+def _checked_receipt_payload(db, key, record):
     if (
         record is None
         or not key.startswith(RECEIPT)
@@ -94,10 +99,37 @@ def receipt_payload(db, key):
     return payload
 
 
-def verify_manual_row(db, row, provenance, *, dimension):
+def _batch_receipt_reader(db, keys):
+    """Read at most 200 raw receipt rows at once, only within this history review."""
+    positions = {key: index for index, key in enumerate(keys)}
+    batch_start = -1
+    records = {}
+
+    def read(key):
+        nonlocal batch_start, records
+        start = positions[key] // 200 * 200
+        if start != batch_start:
+            records = {
+                record.plan_id: record
+                for record in db.query(
+                    WorkflowPlan.plan_id, WorkflowPlan.status, WorkflowPlan.runtime_context
+                )
+                .filter(
+                    WorkflowPlan.intent == TOOL, WorkflowPlan.plan_id.in_(keys[start : start + 200])
+                )
+                .all()
+            }
+            batch_start = start
+        return _checked_receipt_payload(db, key, records.get(key))
+
+    return read
+
+
+def verify_manual_row(db, row, provenance, *, dimension, read_receipt=None):
     """Verify immutable inserted event, not the mutable current product image."""
     try:
-        payload = receipt_payload(db, provenance["receipt_key"])
+        key = provenance["receipt_key"]
+        payload = receipt_payload(db, key) if read_receipt is None else read_receipt(key)
         return (
             dimension is not None
             and (dimension.tenant_id, dimension.product_id) == (row.tenant_id, row.product_id)
@@ -112,6 +144,23 @@ def verify_manual_row(db, row, provenance, *, dimension):
         )
     except (ValueError, KeyError, TypeError):
         return False
+
+
+def _verified_history(db, history, dimension):
+    keys = list(
+        dict.fromkeys(
+            envelope["receipt_key"]
+            for row in history
+            if (envelope := manual_provenance(row)) is not None
+        )
+    )
+    read = _batch_receipt_reader(db, keys)
+    return effective_history(
+        history,
+        verify_manual=lambda row, p: verify_manual_row(
+            db, row, p, dimension=dimension, read_receipt=read
+        ),
+    )
 
 
 def state(db, product_id, tenant):
@@ -134,9 +183,7 @@ def state(db, product_id, tenant):
     )
     if dimension is None:
         raise ValueError("catalog price dimension unavailable")
-    effective = effective_history(
-        history, verify_manual=lambda row, p: verify_manual_row(db, row, p, dimension=dimension)
-    )
+    effective = _verified_history(db, history, dimension)
     raw = {
         "product": image(product),
         "history": [image(row) for row in history],
@@ -415,10 +462,7 @@ def execute_catalog_price(params, action, *, source_factory=None):
                     )
                     db.add(receipt)
                     db.flush()
-                    active = effective_history(
-                        history + [row],
-                        verify_manual=lambda item, p: verify_manual_row(db, item, p, dimension=dimension),
-                    )
+                    active = _verified_history(db, history + [row], dimension)
                     product.price = Decimal(str(effective_price(history_events(active))["price"]))
                     db.flush()
                     after = state(db, product.id, principal.tenant_id)[4]
