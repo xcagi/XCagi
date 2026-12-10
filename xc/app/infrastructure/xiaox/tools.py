@@ -47,7 +47,7 @@ from app.infrastructure.xiaox.tool_schemas import (
 from app.infrastructure.xiaox.tool_schemas import (
     schema_violation as schema_violation,
 )
-from app.utils.operational_errors import BOUNDARY_ERRORS
+from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -369,7 +369,16 @@ class XiaoxToolBridge:
                 candidates[key] = spec
             if not candidates:
                 return
-        specs = authorized_tool_specs(binding.context, include_aiopen=True, specs=candidates)
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+        try:
+            specs = authorized_tool_specs(
+                binding.context, include_aiopen=True, specs=candidates, raise_on_unavailable=True
+            )
+        except AgentModAuthorizationError as exc:
+            raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
+        except RECOVERABLE_ERRORS as exc:
+            raise XiaoxBindingError("capability_catalog_unavailable", "能力目录暂不可读，请稍后重新查询") from exc
         for _, spec in sorted(specs.items()):
             if cls._allowed(spec, binding, resolved_actor=resolved_actor):
                 yield spec
@@ -496,7 +505,7 @@ class XiaoxToolBridge:
                 "navigation_next_offset": end if end < len(navigation) else None,
             }
         if name == "capability_describe":
-            spec = self.authorized_action_spec(binding, arguments)
+            spec = self.authorized_action_spec(binding, arguments, describe=True)
             return {
                 "success": True,
                 "capability": {
@@ -575,16 +584,30 @@ class XiaoxToolBridge:
         raise XiaoxBindingError("unknown_tool", "工具不属于当前运行接口")
 
     @staticmethod
-    def authorized_action_spec(binding: XiaoxBinding, args: dict[str, Any]) -> ToolActionSpecV2:
+    def authorized_action_spec(
+        binding: XiaoxBinding, args: dict[str, Any], *, describe: bool = False
+    ) -> ToolActionSpecV2:
         """Resolve the same live actor contract for discovery, plan review and execution."""
         from app.application.capability_catalog import authorized_tool_specs
 
-        spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
-        if spec is not None:
-            action_key = (spec.tool_id, spec.action)
-            spec = authorized_tool_specs(
-                binding.context, include_aiopen=True, specs={action_key: spec}
-            ).get(action_key)
+        from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+        try:
+            spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
+            if spec is None and describe:
+                raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
+            if spec is not None:
+                action_key = (spec.tool_id, spec.action)
+                spec = authorized_tool_specs(
+                    binding.context, include_aiopen=True, specs={action_key: spec},
+                    raise_on_unavailable=describe,
+                ).get(action_key)
+        except AgentModAuthorizationError as exc:
+            raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
+        except RECOVERABLE_ERRORS as exc:
+            if isinstance(exc, XiaoxBindingError):
+                raise
+            raise XiaoxBindingError("capability_catalog_unavailable", "能力目录暂不可读，请稍后重新查询") from exc
         if spec is None or not XiaoxToolBridge._allowed(spec, binding, args.get("params")):
             # Reuse the authoritative denial for an explicit requested operation;
             # no role, tenant, allowlist or projected schema is bypassed.
