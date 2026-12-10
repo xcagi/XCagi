@@ -113,7 +113,7 @@ def _manifest_tools_execution_enabled() -> bool:
 
 
 def is_planner_tools_via_mod_enabled() -> bool:
-    """对话与工具执行是否经 Mod 门面（默认：已安装且 manifest 声明）。"""
+    """Legacy facade availability only; never selects the execution engine."""
     if _truthy_env("XCAGI_DISABLE_PLANNER_MOD_TOOLS"):
         return False
     if _truthy_env("XCAGI_PLANNER_TOOLS_VIA_MOD"):
@@ -252,30 +252,19 @@ def list_planner_tools_registry_detail(
         "registered_capability_ids": product_capabilities.get("capability_ids") or [],
         "execution_via_mod_facade": via_mod,
         "native_planner_tools": native_summary,
-        "execution_path": (
-            "mod_facade+native"
-            if via_mod and native_summary.get("enabled")
-            else (
-                "mod_native"
-                if native_summary.get("enabled")
-                else ("mod_facade" if via_mod else "host.workflow")
-            )
-        ),
+        # Legacy facade/native inventory describes adapters, not a second executor.
+        "execution_path": "host.workflow",
         "mod_id": PLANNER_FACADE_MOD_ID if via_mod else None,
         "tools_execute_endpoint": (
             f"/api/mod/{PLANNER_FACADE_MOD_ID}/tools/execute" if via_mod else None
         ),
-        "source": "mod_sdk.planner_tools" if via_mod else "host.workflow_tool_registry",
+        "source": "host.workflow_tool_registry",
         "delegate": "host.workflow",
         "planner_tools_config": tools_cfg.get("execution") if tools_cfg else {},
         "note": (
-            "里程碑 F3：Planner Excel/文档工具可由 xcagi-planner-excel-tools 原生执行（见 manifest native_planner_tools）。"
-            if native_summary.get("tool_names")
-            else (
-                "里程碑 B：注册表与执行入口经 Mod 门面；handler 仍委托宿主 workflow。"
-                if via_mod
-                else "未启用 Mod 工具门面；安装 xcagi-planner-bridge 且 planner_tools_execution=true。"
-            )
+            "所有工具由宿主 workflow 统一执行；"
+            + ("旧 Mod 门面可用，仅作兼容转发。" if via_mod else "未启用旧 Mod 门面。")
+            + ("原生专业工具由宿主调度。" if native_summary.get("tool_names") else "")
         ),
     }
 

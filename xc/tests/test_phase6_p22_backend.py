@@ -917,7 +917,7 @@ class TestPlannerToolsBranches:
     def test_list_planner_tools_registry_detail_native_with_tool_names(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """native_summary 有 tool_names → note 包含里程碑 F3。"""
+        """原生工具清单不会改变宿主执行入口。"""
         monkeypatch.delenv("XCAGI_DISABLE_PLANNER_MOD_TOOLS", raising=False)
         monkeypatch.delenv("XCAGI_PLANNER_TOOLS_VIA_MOD", raising=False)
 
@@ -949,13 +949,13 @@ class TestPlannerToolsBranches:
         ):
             detail = list_planner_tools_registry_detail()
         assert detail["success"] is True
-        assert "里程碑 F3" in detail["note"]
-        assert detail["execution_path"] == "mod_native"
+        assert "原生专业工具由宿主调度" in detail["note"]
+        assert detail["execution_path"] == "host.workflow"
 
     def test_list_planner_tools_registry_detail_via_mod_facade(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """via_mod=True 且 native 未启用 → execution_path=mod_facade。"""
+        """旧 Mod 门面可用时执行器仍为宿主。"""
         monkeypatch.setenv("XCAGI_PLANNER_TOOLS_VIA_MOD", "1")
 
         with (
@@ -982,9 +982,9 @@ class TestPlannerToolsBranches:
         ):
             detail = list_planner_tools_registry_detail()
         assert detail["execution_via_mod_facade"] is True
-        assert detail["execution_path"] == "mod_facade"
+        assert detail["execution_path"] == "host.workflow"
         assert detail["employee_planner"] == {}
-        assert "里程碑 B" in detail["note"]
+        assert "旧 Mod 门面可用" in detail["note"]
 
 
 # ===========================================================================
