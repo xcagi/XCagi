@@ -71,6 +71,7 @@ def delivery_for(tmp_path, monkeypatch, rows, *, updated_rows=..., status=200):
     )
     ports.update_config.side_effect = lambda *_: read()
     ports.update_receipt.return_value = True
+    ports.update_receipts.side_effect = lambda _, changes: set(changes)
     delivery = RelayTaskDelivery(ports, logging.getLogger(__name__))
     monkeypatch.setattr(delivery, "_submit", Mock())
     monkeypatch.setattr(delivery, "_deliver_receipt", Mock())
@@ -135,9 +136,11 @@ def test_binding_failure_keeps_bad_row(tmp_path, monkeypatch):
     )
     delivery.poll_once()
     assert len(posts) == 1
-    assert delivery._stop_receipt.call_args.args[1:] == (
-        "good", receipt(), "binding_unavailable"
-    )
+    stopped = receipt(state="binding_unavailable")
+    stopped.pop("result")
+    assert delivery.ports.update_receipts.call_args.args[1] == {
+        "good": (receipt(), stopped)
+    }
     assert read()["pending_result_receipts"]["bad"] is None
     delivery._submit.assert_not_called()
 
@@ -147,3 +150,23 @@ def test_null_queue_preserves_existing_compatibility(tmp_path, monkeypatch):
     delivery.poll_once()
     assert posts[0]["max_tasks"] == 2
     assert [call.args[1] for call in delivery._submit.call_args_list] == ["bad", "new"]
+
+
+def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
+    old = receipt(created_at=0)
+    rows = {str(i): old for i in range(300)}
+    delivery, posts, _ = delivery_for(tmp_path, monkeypatch, rows)
+    delivery.ports.now.return_value = 86400
+    monkeypatch.setenv("XCAGI_RELAY_RETENTION_HOURS", "24")
+    stopped = {key: value for key, value in old.items() if key != "result"}
+    stopped["state"] = "expired"
+
+    def persist_before_poll(_, changes):
+        assert not posts
+        assert changes == {key: (old, stopped) for key in rows}
+        return set(changes)
+
+    delivery.ports.update_receipts.side_effect = persist_before_poll
+    delivery.poll_once()
+    delivery.ports.update_receipts.assert_called_once()
+    assert len(posts) == 1

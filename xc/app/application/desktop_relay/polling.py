@@ -46,6 +46,9 @@ class PollingPorts:
     read_config: ReadConfig
     update_config: ConditionalConfigUpdate
     update_receipt: Callable[[RelayBinding, str, JsonObject | None, JsonObject | None], bool]
+    update_receipts: Callable[
+        [RelayBinding, dict[str, tuple[JsonObject | None, JsonObject | None]]], set[str]
+    ]
     base_url: Callable[[], str]
     api_url: ApiUrlCall
     http_client: HttpClientFactory
@@ -174,9 +177,15 @@ class RelayTaskDelivery:
             self._discard_poll_connection()
             return
         rows = self._receipt_rows(config)
-        for task_id, receipt in self._valid_receipts(rows or {}).items():
-            if "result" in receipt and self._receipt_expired(receipt):
-                self._stop_receipt(binding, task_id, receipt, "expired")
+        self._stop_receipts(
+            binding,
+            {
+                task_id: receipt
+                for task_id, receipt in self._valid_receipts(rows or {}).items()
+                if "result" in receipt and self._receipt_expired(receipt)
+            },
+            "expired",
+        )
         with self.ports.inflight_lock():
             free = max(0, self.ports.max_concurrent() - len(self.ports.inflight()))
         if rows is None:
@@ -193,9 +202,15 @@ class RelayTaskDelivery:
                 },
             )
             if response.status_code in {401, 403, 404}:
-                for task_id, receipt in self._valid_receipts(rows or {}).items():
-                    if receipt.get("state") == "pending":
-                        self._stop_receipt(binding, task_id, receipt, "binding_unavailable")
+                self._stop_receipts(
+                    binding,
+                    {
+                        task_id: receipt
+                        for task_id, receipt in self._valid_receipts(rows or {}).items()
+                        if receipt.get("state") == "pending"
+                    },
+                    "binding_unavailable",
+                )
                 if response.status_code == 404:
                     self._discard_poll_connection()
                     return
@@ -504,11 +519,22 @@ class RelayTaskDelivery:
     def _stop_receipt(
         self, target: RelayBinding, task_id: str, receipt: JsonObject, reason: str
     ) -> None:
-        stopped = {**receipt, "state": reason}
-        if reason in {"expired", "binding_unavailable"}:
-            stopped.pop("result", None)
-        if self.ports.update_receipt(target, task_id, receipt, stopped):
-            self.logger.warning("mobile relay task %s result delivery stopped: %s", task_id, reason)
+        self._stop_receipts(target, {task_id: receipt}, reason)
+
+    def _stop_receipts(
+        self, target: RelayBinding, receipts: dict[str, JsonObject], reason: str
+    ) -> None:
+        changes: dict[str, tuple[JsonObject | None, JsonObject | None]] = {}
+        for task_id, receipt in receipts.items():
+            stopped = {**receipt, "state": reason}
+            if reason in {"expired", "binding_unavailable"}:
+                stopped.pop("result", None)
+            changes[task_id] = (receipt, stopped)
+        if changes:
+            for task_id in self.ports.update_receipts(target, changes):
+                self.logger.warning(
+                    "mobile relay task %s result delivery stopped: %s", task_id, reason
+                )
 
     def _post_raw_result(
         self,
