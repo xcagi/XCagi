@@ -54,3 +54,27 @@ async def test_custom_sample_not_reported_as_complete(monkeypatch):
     result = await platform_read._delivery("custom", "bound-token")
     assert result["total"] == 200 and not result["stage_counts_complete"]
     read.assert_awaited_once_with("/api/customer-service/custom-deliveries/statistics?limit=100", "bound-token")
+
+def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch):
+    from app.application.capability_catalog import authorized_tool_specs
+    from app.db.models.user import Session as UserSession
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+
+    monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
+    actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
+    with actor.factory.begin() as db:
+        row = db.get(UserSession, actor.session_row_id)
+        row.account_kind = "admin"
+        row.market_is_admin = True
+        row.market_user_id = 41
+    context = dict(actor.context)
+    context["_actor_authorization"] = bind_agent_actor_scope(
+        session_id=actor.session_id, user_id=str(actor.user_id),
+    )
+    specs = authorized_tool_specs(context)
+    assert ("market", "overview") in specs
+    assert ("delivery", "overview") in specs
+    with actor.factory.begin() as db:
+        row = db.get(UserSession, actor.session_row_id)
+        row.market_is_admin = False
+    assert ("market", "overview") not in authorized_tool_specs(context)
