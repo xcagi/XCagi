@@ -672,7 +672,9 @@ def test_resolve_planner_tool_executor_via_mod_enabled() -> None:
         return_value=True,
     ):
         fn = resolve_planner_tool_executor()
-    assert fn is execute_planner_workflow_tool
+    from app.application.tools.workflow import execute_workflow_tool
+
+    assert fn is execute_workflow_tool
 
 
 def test_resolve_planner_tool_executor_via_host_workflow() -> None:

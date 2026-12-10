@@ -897,10 +897,12 @@ class TestPlannerToolsBranches:
     def test_resolve_planner_tool_executor_via_mod_enabled(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """XCAGI_PLANNER_TOOLS_VIA_MOD=1 → 返回 execute_planner_workflow_tool。"""
+        """旧 Mod 开关不再改变宿主执行器。"""
         monkeypatch.setenv("XCAGI_PLANNER_TOOLS_VIA_MOD", "1")
         executor = resolve_planner_tool_executor()
-        assert executor is execute_planner_workflow_tool
+        from app.application.tools.workflow import execute_workflow_tool
+
+        assert executor is execute_workflow_tool
 
     def test_resolve_planner_tool_executor_via_host_workflow(
         self, monkeypatch: pytest.MonkeyPatch

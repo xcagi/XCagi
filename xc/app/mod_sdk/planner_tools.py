@@ -1,7 +1,6 @@
-"""里程碑 B：Planner 工具经 ``xcagi-planner-bridge`` 门面执行与注册。
+"""Planner Mod 兼容清单与 SDK 门面；执行器始终归宿主 workflow。
 
-安装 Planner Mod 且 ``planner_tools_execution`` 为真时，对话链与 ``/tools/execute`` 走本模块，
-再委托宿主 ``execute_workflow_tool``（实现仍在宿主，边界在 Mod API）。
+旧安装和 manifest 开关仅保留门面状态兼容，不再选择业务执行路径。
 """
 
 from __future__ import annotations
@@ -173,8 +172,7 @@ def get_planner_chat_tool_registry(
 
 
 def resolve_planner_tool_executor() -> ExecuteToolFn:
-    if is_planner_tools_via_mod_enabled():
-        return execute_planner_workflow_tool
+    """Compatibility resolver: always return the authoritative host executor."""
     from app.application.tools.workflow import execute_workflow_tool
 
     return execute_workflow_tool
@@ -191,20 +189,13 @@ def execute_planner_workflow_tool(
     """Use the host's single extension dispatch chain, preserving authorization."""
     from app.application.tools.workflow import execute_workflow_tool
 
-    raw = execute_workflow_tool(
+    return execute_workflow_tool(
         name,
         args,
         workspace_root,
         db_write_token=db_write_token,
         runtime_context=runtime_context,
     )
-    if is_planner_tools_via_mod_enabled():
-        logger.debug(
-            "planner tool via mod facade: mod=%s tool=%s delegate=host.workflow",
-            PLANNER_FACADE_MOD_ID,
-            name,
-        )
-    return raw
 
 
 def list_planner_tools_registry_detail(

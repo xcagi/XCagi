@@ -7,17 +7,12 @@ export function resolvePlannerChatPath(): string {
 }
 
 export function resolvePlannerChatStreamPath(): string {
-  const env = (import.meta.env.VITE_CHAT_STREAM_PATH as string | undefined)?.trim()
-  return env || '/api/ai/chat/stream'
+  return '/api/ai/chat/stream'
 }
 
 export function resolvePlannerChatBatchPath(): string {
   return '/api/ai/chat/batch'
 }
-
-// Retain the public client method names while submitting to one host route.
-export const resolvePlannerUnifiedChatPath = resolvePlannerChatPath
-export const resolvePlannerUnifiedChatBatchPath = resolvePlannerChatBatchPath
 
 export function resolvePlannerIntentTestPath(): string {
   return '/api/ai/intent/test'

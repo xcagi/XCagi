@@ -5,8 +5,6 @@ import {
   resolvePlannerChatPath,
   resolvePlannerChatStreamPath,
   resolvePlannerChatBatchPath,
-  resolvePlannerUnifiedChatPath,
-  resolvePlannerUnifiedChatBatchPath,
   resolvePlannerIntentTestPath,
 } from './plannerChatPaths'
 
@@ -26,8 +24,6 @@ describe('plannerChatPaths', () => {
     expect(resolvePlannerChatPath()).toBe('/api/ai/chat')
     expect(resolvePlannerChatStreamPath()).toBe('/api/ai/chat/stream')
     expect(resolvePlannerChatBatchPath()).toBe('/api/ai/chat/batch')
-    expect(resolvePlannerUnifiedChatPath()).toBe('/api/ai/chat')
-    expect(resolvePlannerUnifiedChatBatchPath()).toBe('/api/ai/chat/batch')
     expect(resolvePlannerIntentTestPath()).toBe('/api/ai/intent/test')
   })
 
@@ -37,14 +33,12 @@ describe('plannerChatPaths', () => {
     expect(resolvePlannerChatPath()).toBe('/api/ai/chat')
     expect(resolvePlannerChatStreamPath()).toBe('/api/ai/chat/stream')
     expect(resolvePlannerChatBatchPath()).toBe('/api/ai/chat/batch')
-    expect(resolvePlannerUnifiedChatPath()).toBe('/api/ai/chat')
-    expect(resolvePlannerUnifiedChatBatchPath()).toBe('/api/ai/chat/batch')
     expect(resolvePlannerIntentTestPath()).toBe('/api/ai/intent/test')
   })
 
-  it('respects VITE_CHAT_STREAM_PATH when facade off', () => {
+  it('ignores retired stream-path configuration', () => {
     vi.stubGlobal('localStorage', { getItem: () => null })
     vi.stubEnv('VITE_CHAT_STREAM_PATH', '/custom/stream')
-    expect(resolvePlannerChatStreamPath()).toBe('/custom/stream')
+    expect(resolvePlannerChatStreamPath()).toBe('/api/ai/chat/stream')
   })
 })

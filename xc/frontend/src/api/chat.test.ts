@@ -159,6 +159,12 @@ describe('chatApi stream methods', () => {
     expect(new Headers(vi.mocked(fetch).mock.calls[1][1]?.headers).has('X-XCAGI-Active-Mod-Id')).toBe(false)
   })
 
+  it('does not allow a retired per-request path to replace the host SSE endpoint', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true } as Response)
+    await chatApi.sendChatStream({ message: 'hi' } as never, { streamPath: '/retired/stream' } as RequestInit)
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('http://x/api/ai/chat/stream')
+  })
+
   it('sendChatStream issues POST fetch', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: true } as Response)
     await chatApi.sendChatStream({ message: 'hi' } as never)

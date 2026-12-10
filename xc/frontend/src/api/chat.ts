@@ -24,10 +24,7 @@ interface ChatContextParams {
   [key: string]: string | undefined
 }
 
-export type ChatStreamRequestInit = RequestInit & {
-  /** 覆盖默认路径（否则用 ``VITE_CHAT_STREAM_PATH`` 或 ``/api/ai/chat/stream``） */
-  streamPath?: string
-}
+export type ChatStreamRequestInit = RequestInit
 
 function readMarketBearerHeader(): Record<string, string> {
   const token = readCurrentMarketAccessToken()
@@ -97,8 +94,8 @@ export const chatApi = {
    * 与 ``api.post`` 不同，不能用 JSON/blob 封装。
    */
   sendChatStream(payload: ChatRequest & Record<string, unknown>, init: ChatStreamRequestInit = {}): Promise<Response> {
-    const { streamPath, headers: hdr, ...rest } = init
-    const url = buildFullApiUrl((streamPath || '').trim() || resolveChatStreamPath())
+    const { headers: hdr, ...rest } = init
+    const url = buildFullApiUrl(resolveChatStreamPath())
     const body = JSON.stringify(payload)
     const headers = withChatCsrfHeader({
       'Content-Type': 'application/json',
