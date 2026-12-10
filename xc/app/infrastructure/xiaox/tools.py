@@ -11,8 +11,10 @@ import json
 import logging
 import re
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from threading import Lock
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
@@ -247,6 +249,46 @@ class XiaoxToolBridge:
         self.run_id = run_id
         # Ephemeral original gateway grant; never serialized in run metadata.
         self.plan_review_config: Any | None = None
+        # A publication snapshot is not an authority or grant. Dispatch always
+        # resolves live authorization; loss of the snapshot fails closed.
+        self._published_contracts: OrderedDict[tuple[str, int, str, str], str] = OrderedDict()
+        self._published_contracts_lock = Lock()
+
+    @staticmethod
+    def _contract_key(binding: XiaoxBinding, spec: ToolActionSpecV2) -> tuple[str, int, str, str]:
+        return (binding.run_id, binding.metadata["generation"], spec.tool_id, spec.action)
+
+    def _remember_contracts(self, binding: XiaoxBinding, specs: list[ToolActionSpecV2]) -> None:
+        with self._published_contracts_lock:
+            for spec in specs:
+                key = self._contract_key(binding, spec)
+                self._published_contracts[key] = spec.schema_digest
+                self._published_contracts.move_to_end(key)
+            while len(self._published_contracts) > 512:
+                self._published_contracts.popitem(last=False)
+
+    def _published_digest(
+        self, binding: XiaoxBinding, spec: ToolActionSpecV2, args: dict[str, Any]
+    ) -> str | None:
+        goal_node_id = args.get("goal_node_id")
+        if isinstance(goal_node_id, str) and goal_node_id:
+            hierarchy = binding.run.metadata.get("runtime_hierarchy") or {}
+            node = (hierarchy.get("nodes") or {}).get(goal_node_id) or {}
+            capability = node.get("capability") or {}
+            if capability.get("schema_digest"):
+                return capability["schema_digest"]
+        with self._published_contracts_lock:
+            return self._published_contracts.get(self._contract_key(binding, spec))
+
+    @staticmethod
+    def _host_call_id(
+        binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict[str, Any], goal_node_id: str
+    ) -> str:
+        # The existing durable SQL claim remains the owner of business idempotency.
+        prefix = "read_" if host_read_eligible(spec) else "action_"
+        return prefix + canonical_digest([
+            binding.run_id, spec.tool_id, spec.action, params, goal_node_id,
+        ])[:48]
 
     def _check_gate(self, binding: XiaoxBinding, spec: ToolActionSpecV2, params: dict) -> None:
         from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
@@ -538,6 +580,7 @@ class XiaoxToolBridge:
                     *tool.input_schema.get("required", []), *required,
                 ]
                 projected.append(tool)
+            self._remember_contracts(binding, [*selected, *live_aliases.values()])
             return project_task_tool_definitions(projected, selected)
 
     def _prepare_host_read(
@@ -559,9 +602,9 @@ class XiaoxToolBridge:
         if result.get("call_id") is None:
             # A lost response or repeated alias can recover the same durable read.
             # Explicit new call_id is supported when the user needs fresh facts.
-            result["call_id"] = "read_" + canonical_digest([
-                binding.run_id, spec.tool_id, spec.action, params, result.get("goal_node_id", ""),
-            ])[:48]
+            result["call_id"] = self._host_call_id(
+                binding, spec, params, result.get("goal_node_id", "")
+            )
         return result
 
     def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -573,6 +616,8 @@ class XiaoxToolBridge:
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是有效的 JSON 对象") from exc
         if size > 256_000:
             raise XiaoxBindingError("invalid_arguments", "业务参数过大，请使用已归档文件引用")
+        # Canonicalize a private envelope, not caller-owned input.
+        arguments = dict(arguments)
         with self._scope(token) as binding:
             if name not in XIAOX_TOOL_NAMES:
                 raise XiaoxBindingError("unknown_tool", "工具不属于当前运行接口")
@@ -671,7 +716,7 @@ class XiaoxToolBridge:
             from app.application.agent_runtime.task_complexity import observe_complexity
 
             observed = observe_complexity(self, binding, name, result)
-            if host_read:
+            if host_read or (name == "execute_action" and observed.get("feedback", {}).get("call_id")):
                 return {**observed, "call_id": arguments["call_id"]}
             return observed
 
@@ -714,9 +759,11 @@ class XiaoxToolBridge:
                     for word in words
                 )
             ]
+            page = matches[offset:end]
+            self._remember_contracts(binding, page)
             return {
                 "success": True,
-                "capabilities": [capability_contract(spec) for spec in matches[offset:end]],
+                "capabilities": [capability_contract(spec) for spec in page],
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "employees": [
@@ -741,6 +788,7 @@ class XiaoxToolBridge:
             }
         if name == "capability_describe":
             spec = self.authorized_action_spec(binding, arguments, describe=True)
+            self._remember_contracts(binding, [spec])
             return {
                 "success": True,
                 "capability": capability_contract(spec),
@@ -891,7 +939,23 @@ class XiaoxToolBridge:
             exc.before_dispatch = True
             raise
         params = coerce_schema_scalars(spec.input_schema, params)
-        args = {**args, "params": params}
+        args["params"] = params
+        if args.get("schema_digest") is None:
+            digest = self._published_digest(binding, spec, args)
+            if digest != spec.schema_digest:
+                return {
+                    "success": False,
+                    "verified": False,
+                    "status": "not_started",
+                    "error_code": "schema_changed" if digest else "contract_not_published",
+                    "message": "请检索一次当前授权能力的完整契约；本次未执行。",
+                    "retryable": False,
+                }
+            args["schema_digest"] = digest
+        if args.get("call_id") is None:
+            args["call_id"] = self._host_call_id(
+                binding, spec, params, args.get("goal_node_id", "")
+            )
         from app.application.agent_runtime.task_complexity import execution_advice
 
         if advice := execution_advice(binding, spec, params):

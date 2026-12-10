@@ -156,7 +156,7 @@ def mcp_tool_definitions(
         ),
         (
             "execute_action",
-            "使用 capability_search 返回的完整契约提交企业动作到统一受控任务链。待审批或未知结果不是完成，不可更换调用标识重复提交。",
+            "使用本轮已暴露或 capability_search 返回的完整契约提交企业动作；宿主绑定契约并生成调用标识。待审批或未知结果不是完成，不可更换调用标识重复提交。",
             {
                 **fields,
                 "call_id": {"type": "string"},
@@ -164,7 +164,7 @@ def mcp_tool_definitions(
                 "schema_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
                 "params": {"type": "object"},
             },
-            ["tool_id", "action", "call_id", "schema_digest", "params"],
+            ["tool_id", "action", "params"],
         ),
         (
             "execute_read",
@@ -335,17 +335,13 @@ def mcp_tool_definitions(
                     "schema_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
                 }
             )
-            direct_schema["required"] = [
-                *direct_schema.get("required", []),
-                "call_id",
-                "schema_digest",
-            ]
+            direct_schema["required"] = list(direct_schema.get("required", []))
             tools.append(
                 Tool(
                     name="execute_employee",
                     description=(
                         "直接执行已授权 AI 员工。参数使用 employee.execute 的原生对象契约；"
-                        "使用 capability_search 返回的 schema_digest。写入仍走原审批与独立质检。"
+                        "宿主绑定本轮已发布的契约和调用标识；写入仍走原审批与独立质检。"
                     ),
                     input_schema=direct_schema,
                 )
@@ -379,17 +375,14 @@ def mcp_tool_definitions(
                 "schema_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
             }
         )
-        direct_schema["required"] = [
-            *direct_schema.get("required", []),
-            *([] if host_read else ["call_id", "schema_digest"]),
-        ]
+        direct_schema["required"] = list(direct_schema.get("required", []))
         tools.append(
             Tool(
                 name=name,
                 description=(
                     f"{spec.description} 直接读取权威业务数据，宿主自动核对契约及实时授权；无需先检索或查看详情。"
                     if host_read else
-                    f"执行已授权的 {tool_id}.{action_name}；使用搜索结果的原能力契约和 schema_digest。"
+                    f"执行已授权的 {tool_id}.{action_name}；宿主绑定本轮已发布的契约及调用标识；写入仍走原审批。"
                 ),
                 input_schema=direct_schema,
             )

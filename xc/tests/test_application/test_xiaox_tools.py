@@ -270,6 +270,27 @@ def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(b
     assert "approval_grant" not in card
 
 
+def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(bridge_setup):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    missing = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert missing["status"] == "not_started"
+    assert missing["error_code"] == "contract_not_published"
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+    found = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_search", {"query": "customers.create"}
+    )
+    assert any(row["tool_id"] == "customers" and row["action"] == "create" for row in found["capabilities"])
+    first = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert first["pending_approval"] is True and first["verified"] is False
+    assert first["call_id"].startswith("action_")
+    again = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert again["call_id"] == first["call_id"] and again["run_id"] == first["run_id"]
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
+    assert len(setup.store.repository.list_recent()) == 2
+    assert "call_id" not in args and "schema_digest" not in args
+
+
 def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
     setup = bridge_setup
     args = {
@@ -984,6 +1005,8 @@ def test_projected_customer_read_returns_original_business_receipt(trusted_actor
     second = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
     assert second["call_id"] == first["call_id"]
     assert second["run_id"] == first["run_id"]
+    generic = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", arguments)
+    assert generic["call_id"] == first["call_id"] and generic["run_id"] == first["run_id"]
     parent = setup.store.get(setup.run.run_id)
     assert len(parent.metadata["calls"]) == 1
     assert parent.run.metadata.get("reserved_cost_units", 0) == 0

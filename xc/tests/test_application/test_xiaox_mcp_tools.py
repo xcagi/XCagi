@@ -207,8 +207,8 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
             "message": "工具参数不满足已发布的能力契约",
             "schema_violation": {
                 "path": "$",
-                "validator": "required",
-                "missing": ["schema_digest"],
+                "validator": "additionalProperties",
+                "allowed": ["tool_id", "action", "call_id", "goal_node_id", "schema_digest", "params"],
             },
         }
         assert json.loads(tool_error["content"][0]["text"]) == tool_error["structuredContent"]
