@@ -486,3 +486,83 @@ def test_software_requires_approved_requirement_and_started_development(enterpri
                                ("deliveries", "accepted"), ("projects", "accepted")):
             row, = restarted.get(f"{base}/{kind}", headers=owner.headers).json()["records"]
             assert (row["status"], row["revision"]) == (expected, 3)
+
+def test_research_reviews_require_prior_evidence_and_record_final_actors(enterprise):
+    from datetime import datetime, timedelta
+
+    owner, other, member = enterprise
+    mod = "research-technology-industry"
+    base = f"/api/mod/{mod}/workspace"
+    final_receipts = {}
+    with client_for(mod) as client:
+        entities = {e["id"]: e for e in client.get(base, headers=owner.headers).json()["entities"]}
+
+        def create(actor, kind):
+            response = client.post(
+                f"{base}/{kind}", headers=actor.headers,
+                json={"code": kind + "-1", "data": values_for(entities[kind])},
+            )
+            assert response.status_code == 201, response.text
+            return response.json()
+
+        def advance(actor, kind, revision):
+            return client.patch(
+                f"{base}/{kind}/{kind}-1/advance",
+                headers=actor.headers, json={"revision": revision},
+            )
+
+        def read(actor, kind):
+            response = client.get(f"{base}/{kind}", headers=actor.headers)
+            assert response.status_code == 200, response.text
+            row, = response.json()["records"]
+            return row
+
+        for actor in (owner, other):
+            for kind in entities:
+                create(actor, kind)
+            assert advance(actor, "subjects", 1).status_code == 200
+
+        # Other tenant's verified/accepted records share the same codes.
+        for kind in ("experiments", "results", "knowledge_assets"):
+            for revision in (1, 2):
+                response = advance(other, kind, revision)
+                assert response.status_code == 200, response.text
+
+        original_result = read(owner, "results")
+        original_asset = read(owner, "knowledge_assets")
+        assert advance(owner, "results", 1).status_code == 422
+        assert advance(owner, "knowledge_assets", 1).status_code == 422
+        assert read(owner, "results") == original_result
+        assert read(owner, "knowledge_assets") == original_asset
+        assert advance(owner, "experiments", 1).status_code == 200
+        assert advance(owner, "results", 1).status_code == 422
+        assert read(owner, "results") == original_result
+        assert advance(member, "experiments", 2).status_code == 403
+
+        for kind in ("experiments", "results", "knowledge_assets"):
+            if kind != "experiments":
+                review = advance(owner, kind, 1)
+                assert review.status_code == 200, review.text
+                assert review.json()["status"] == "reviewed"
+                assert "verification" not in review.json()
+                if kind == "results":
+                    assert advance(owner, "knowledge_assets", 1).status_code == 422
+                    assert read(owner, "knowledge_assets") == original_asset
+            response = advance(owner, kind, 2)
+            assert response.status_code == 200, response.text
+            row = response.json()
+            assert row["status"] == entities[kind]["statuses"][-1]
+            assert row["revision"] == 3
+            receipt = row["verification"]
+            assert receipt["verified_by"] == owner.user_id
+            assert datetime.fromisoformat(receipt["verified_at"]).utcoffset() == timedelta(0)
+            final_receipts[kind] = row
+            assert advance(owner, kind, 2).status_code == 409
+            assert read(owner, kind) == row
+            assert read(other, kind)["verification"]["verified_by"] == other.user_id
+
+    with client_for(mod) as reopened:
+        for kind, expected in final_receipts.items():
+            response = reopened.get(f"{base}/{kind}", headers=owner.headers)
+            assert response.status_code == 200, response.text
+            assert response.json()["records"] == [expected]
