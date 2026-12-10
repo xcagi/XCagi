@@ -143,3 +143,95 @@ async def test_no_match_limited_search_and_offline_drop_stale_results(provider):
     ordinary = await kitten_web_search("query", user_key="other")
     assert ordinary["hits"][0]["url"] == results[0]["url"]
     assert "include_domains" not in requests[-1] and "scope" not in ordinary
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consumer", ["planner", "conversation"])
+@pytest.mark.parametrize("name", ["tavily", "serpapi"])
+async def test_invalid_provider_envelopes_are_not_empty_success(monkeypatch, consumer, name):
+    key = "organic_results" if name == "serpapi" else "results"
+    link = "link" if name == "serpapi" else "url"
+    invalid = [
+        [],
+        {},
+        {"error": "upstream-detail"},
+        {key: None},
+        {key: False},
+        {key: 1},
+        {key: {}},
+        {key: "wrong"},
+        {key: [], "error": "upstream-detail"},
+    ]
+    if name == "serpapi":
+        invalid.append({key: [], "search_metadata": {"status": "Error"}})
+    pending = [*invalid, {key: []}, {key: [{link: "https://example.org/ok"}]}]
+    seen = []
+
+    def respond(request):
+        seen.append(request.method)
+        if name == "tavily":
+            assert json.loads(request.content)["include_domains"] == ["example.org"]
+        return httpx.Response(200, json=pending.pop(0))
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", name)
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.setenv("SERPAPI_API_KEY", "fixture")
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    source = {
+        "kitten_analyzer": True,
+        "kitten_web_search": True,
+        "kitten_session_id": "one",
+        "web_search_results": [{"url": "https://stale.invalid"}],
+    }
+    if name == "tavily":
+        source["kitten_search_domains"] = ["example.org"]
+
+    async def search():
+        if consumer == "planner":
+            return await enrich_kitten_analyzer_runtime(source, "standards")
+        return await ContextMixin()._enrich_kitten_web_search_if_needed(source, "standards", "one")
+
+    for i in range(len(invalid)):
+        result = await search()
+        assert len(seen) == i + 1
+        assert result["web_search_results"] == []
+        assert result["web_search_error"] and "upstream-detail" not in str(result)
+        if name == "tavily":
+            assert result["web_search_meta"]["scope"]["status"] == "unavailable"
+    empty = await search()
+    assert empty["web_search_results"] == []
+    if name == "tavily":
+        assert empty["web_search_meta"]["scope"]["status"] == "no_match"
+    else:
+        assert "web_search_error" not in empty
+    recovered = await search()
+    assert recovered["web_search_results"][0]["url"] == "https://example.org/ok"
+    assert "web_search_error" not in recovered and not pending
+    assert len(seen) == len(invalid) + 2
+
+
+@pytest.mark.asyncio
+async def test_serpapi_explicit_empty_search_without_organic_array(monkeypatch):
+    httpx_client = httpx.AsyncClient
+    monkeypatch.setenv("SERPAPI_API_KEY", "fixture")
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "serpapi")
+    reply = {
+        "search_metadata": {"status": "Success"},
+        "search_information": {"organic_results_state": "Fully empty"},
+        "error": "Google hasn't returned any results for this query.",
+    }
+
+    def respond(request):
+        return httpx.Response(200, json=reply)
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kw: httpx_client(transport=httpx.MockTransport(respond), **kw),
+    )
+    result = await kitten_web_search("nothing", user_key="one")
+    assert result["success"] and result["hits"] == []
