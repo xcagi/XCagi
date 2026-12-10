@@ -607,7 +607,8 @@ def test_runtime_feedback_returns_the_original_committed_event_after_reopen(life
     assert len(_events(reopened.get(state.run.run_id).run)) == 1
 
 
-def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(lifecycle):
+def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(lifecycle, monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
 
@@ -676,7 +677,8 @@ def test_parallel_read_claim_rejects_writes_and_unbounded_cost(lifecycle):
     assert state.store.get(state.run.run_id).metadata["calls"] == {}
 
 
-def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle):
+def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
     state.store.update(
@@ -713,20 +715,20 @@ def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle):
     assert persisted.run.metadata["reserved_cost_units"] == 8
 
 
-def test_parallel_read_capacity_reports_actual_fence(lifecycle):
-    from app.infrastructure.xiaox.lifecycle import (
-        MAX_PARALLEL_READ_CHILDREN,
-        parallel_read_capacity,
-    )
+def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
+    limit = 6
 
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
     metadata = state.store.get(state.run.run_id).metadata
     assert (
         parallel_read_capacity(metadata)["available_parallel_read_slots"]
-        == MAX_PARALLEL_READ_CHILDREN
+        == limit
     )
-    for index in range(MAX_PARALLEL_READ_CHILDREN):
+    for index in range(limit):
         _, created = state.store.claim_call(
             state.run.run_id,
             f"capacity-{index}",
@@ -741,7 +743,7 @@ def test_parallel_read_capacity_reports_actual_fence(lifecycle):
         metadata = state.store.get(state.run.run_id).metadata
         capacity = parallel_read_capacity(metadata)
         assert capacity["active_children"] == index + 1
-        assert capacity["available_parallel_read_slots"] == MAX_PARALLEL_READ_CHILDREN - index - 1
+        assert capacity["available_parallel_read_slots"] == limit - index - 1
     assert parallel_read_capacity(metadata)["max_active_write_children"] == 1
 
 
@@ -757,3 +759,23 @@ def test_parallel_capacity_keeps_unknown_and_approval_fences():
         assert parallel_read_capacity({"calls": {"a": row}})["available_parallel_read_slots"] == 0
     done = {**base, "state": "failed"}
     assert parallel_read_capacity({"calls": {"a": done}})["available_parallel_read_slots"] > 0
+
+def test_parallel_read_limit_is_host_controlled(monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import host_parallel_read_limit, parallel_read_capacity
+
+    monkeypatch.delenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", raising=False)
+    monkeypatch.setattr("app.infrastructure.xiaox.lifecycle.os.sched_getaffinity", lambda _: set(range(6)), raising=False)
+    assert host_parallel_read_limit() == 6
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "999")
+    assert host_parallel_read_limit() == 32
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "invalid")
+    assert host_parallel_read_limit() == 1
+
+    active = {
+        str(i): {"child_task_id": str(i), "state": "claimed", "read_only": True, "parallel_read": True}
+        for i in range(5)
+    }
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
+    assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 1
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "2")
+    assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 0
