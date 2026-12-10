@@ -593,9 +593,7 @@ def reconcile_stale_running_runs(
     reconciled = 0
     if retry_handoff is not None and stopped is not None and stopped():
         return 0
-    # A former synchronous entry has no queue lease to reclaim. Only an expired
-    # original grant can be parked for the existing independent-review scanner.
-    # Read/authority checks run outside the reconciliation write transaction.
+    # Check expired synchronous grants outside the reconciliation write transaction.
     with repository.transaction(read_only=True) as db:
         from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 

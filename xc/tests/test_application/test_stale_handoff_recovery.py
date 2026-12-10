@@ -373,7 +373,8 @@ def test_handoff_recovery_fences_a_parent_cancelled_after_its_read(
     + [
         ("runtime_goal_inventory_task", "bad"),
         ("runtime_goal_inventory_task", {"state": []}),
-    ],
+    ]
+    + [(None, value) for value in (False, 0, [], "", True, 1, ["bad"], "bad")],
 )
 def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, bad):
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
@@ -390,7 +391,7 @@ def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, 
             _backdate_run(factory, run.run_id, status="running", updated_at=_iso(-300))
         with factory.begin() as db:
             for run, metadata in (
-                (corrupt, {key: bad}),
+                (corrupt, bad if key is None else {key: bad}),
                 (
                     healthy,
                     {
@@ -407,10 +408,20 @@ def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, 
                 record = db.get(AgentRunRecord, run.run_id)
                 payload = json.loads(record.payload_json)
                 payload["intent"] = record.intent = "xiaox.runtime"
-                payload["metadata"].update(metadata)
+                if run is corrupt and key is None:
+                    payload["metadata"] = metadata
+                else:
+                    payload["metadata"].update(metadata)
                 record.payload_json = json.dumps(payload)
             original = db.get(AgentRunRecord, corrupt.run_id).payload_json
 
+        parked = reconciler._parked_xiaox_parent
+
+        def guarded_parked(payload, execution):
+            assert payload["run_id"] != corrupt.run_id
+            return parked(payload, execution)
+
+        monkeypatch.setattr(reconciler, "_parked_xiaox_parent", guarded_parked)
         observed = []
         monkeypatch.setattr(
             "app.infrastructure.xiaox.queued_runtime.recover_abandoned_goal_verification",
