@@ -16,6 +16,8 @@ import json
 import logging
 from typing import Any, cast
 
+from sqlalchemy.exc import IntegrityError
+
 from app.domain.persona.entities import PersonaProfile
 from app.domain.persona.ports import PersonaProfileRepository
 from app.domain.persona.value_objects import (
@@ -113,6 +115,20 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
         self._cache_set(profile)
         return profile
 
+    async def create_if_absent(self, profile: PersonaProfile) -> PersonaProfile:
+        """Do not publish an initial profile until the primary key settles the race."""
+        with self._session_factory() as session:
+            try:
+                session.add(self._profile_to_model(profile))
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                winner = session.get(PersonaProfileModel, profile.user_id)
+                if winner is None:
+                    raise
+                return self._row_to_profile(winner)
+        return profile
+
     async def save(self, profile: PersonaProfile) -> PersonaProfile:
         """保存画像：先写缓存（即便 DB 挂了也保最新），再落 DB。"""
         self._cache_set(profile)
@@ -194,11 +210,12 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
     def _row_to_profile(self, row: Any) -> PersonaProfile:
         """DB 行 → 领域对象。"""
         domain_counts: dict[str, int] = {}
-        if getattr(row, "business_domain_counts", None):
+        raw = getattr(row, "business_domain_counts", None)
+        if raw is not None:
             try:
-                domain_counts = json.loads(row.business_domain_counts)
-            except (json.JSONDecodeError, TypeError):
-                pass
+                domain_counts = json.loads(raw)
+            except (ValueError, TypeError, RecursionError) as exc:
+                raise ValueError("无法核验原画像业务域计数") from exc
         return PersonaProfile(
             user_id=row.user_id,
             identity=PersonaIdentity(

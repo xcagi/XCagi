@@ -1521,7 +1521,7 @@ def test_manifest_rejects_invalid_weekdays(weekdays):
         scheduler._job_from_manifest("weekday-test", manifest, ZoneInfo("UTC"))
 
 
-@pytest.mark.parametrize("monthdays", [[1, 15], [31], [], None, [True], [1, 1], [32], "1", 1])
+@pytest.mark.parametrize("monthdays", [[], None, [True], [1, 1], [0], [32], ["1"], [1.0], "1", 1])
 def test_manifest_does_not_silently_downgrade_monthdays(monthdays):
     from zoneinfo import ZoneInfo
 
@@ -1622,3 +1622,144 @@ def test_weekday_registration_requires_explicit_renewal(canonical_cron):
     job.weekdays = scheduler.DAILY_WEEKDAYS
     assert registration_enabled(job, context, case.repository) is False
     assert registered_contexts(job, case.repository) == []
+
+
+@pytest.mark.parametrize("days, now, previous, following", [
+    ([15, 1], "2026-12-01T10", "2026-12-01", "2026-12-15"),
+    ([1, 15], "2026-12-15T10", "2026-12-15", "2027-01-01"),
+    ([1, 15], "2026-12-14T08", "2026-12-01", "2026-12-15"),
+    ([31], "2027-02-28T10", "2027-01-31", "2027-03-31"),
+    ([29, 30, 31], "2028-02-28T10", "2028-01-31", "2028-02-29"),
+    ([30], "2027-03-01T10", "2027-01-30", "2027-03-30"),
+])
+def test_monthdays_share_local_slots_for_manual_recovery_and_dependencies(days, now, previous, following):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from app.application.employee_runtime.scheduler_execution import _latest_due_slot
+
+    tz = ZoneInfo("Asia/Shanghai")
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "monthdays": days, "hour": 9,
+    }}}}
+    job = scheduler._job_from_manifest("monthly", manifest, tz)
+    assert job.to_dict()["monthdays"] == sorted(days)
+    assert job.to_dict()["schedule"] == "monthly"
+    local = datetime.fromisoformat(now).replace(tzinfo=tz)
+    past = datetime.fromisoformat(previous).replace(hour=9, tzinfo=tz)
+    future = datetime.fromisoformat(following).replace(hour=9, tzinfo=tz)
+    args = (local, job.hour, job.minute, job.weekdays, job.monthdays)
+    assert scheduler._next_daily_run(*args) == future
+    initial = past if past.date() == local.date() else future
+    assert scheduler._initial_scheduled_run(*args) == initial
+    job.next_run_at = future
+    assert scheduler._manual_daily_slot(job, local) == past
+    assert _latest_due_slot(job, local) == past
+    scheduler._restore_today_due_slot(job, local)
+    assert job.next_run_at == initial
+
+
+def test_monthdays_local_dst_gap_fold_and_refresh():
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("America/New_York")
+    spring = datetime(2026, 3, 8, tzinfo=tz)
+    assert scheduler._next_daily_run(spring, 2, 30, (), (8,)) == spring.replace(hour=3, minute=30)
+    autumn = datetime(2026, 11, 1, tzinfo=tz)
+    slot = scheduler._next_daily_run(autumn, 1, 30, (), (1,))
+    assert slot.astimezone(UTC).hour == 5
+    assert scheduler._next_daily_run(slot, 1, 30, (), (1,)).month == 12
+    old = scheduler.EmployeeCronJob("a", "a", "task", "monthly", 1, 30, tz.key, True,
+                                    next_run_at=slot, weekdays=(), monthdays=(1,))
+    assert old.accepts_slot(slot) and not old.accepts_slot(slot.replace(fold=1))
+    new = scheduler.EmployeeCronJob("a", "a", "task", "monthly", 1, 30, tz.key, True,
+                                    weekdays=(), monthdays=(1, 15))
+    scheduler._inherit_job_state(new, old)
+    assert new.next_run_at is None
+
+
+def test_monthdays_explicit_registration_recovery_generation_and_original_run(canonical_cron):
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts, registration_enabled, submit_occurrence,
+    )
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    context = case.actor.context
+    tomorrow = datetime.now(ZoneInfo(job.timezone)) + timedelta(days=1)
+    job.next_run_at = scheduler._initial_daily_run(tomorrow, job.hour, job.minute)
+    kwargs = dict(enabled=True, runtime_context=context)
+    register = scheduler.set_employee_cron_registration
+    assert register(job.job_id, **kwargs)["success"]
+    old = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    job.schedule, job.weekdays, job.monthdays = "monthly", (), (tomorrow.day,)
+    assert registered_contexts(job, case.repository) == []
+    assert registration_enabled(job, context, case.repository) is False
+    assert register(job.job_id, **kwargs)["error_code"] == "employee_cron_rule_changed"
+    rule = job.to_dict()["monthly_rule"]
+    assert register(job.job_id, monthly_rule=rule, **kwargs)["success"]
+    generation = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    assert generation != old
+    args = dict(task=job.task, payload={}, context=context, repository=case.repository,
+                queue=case.queue, automatic=True)
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, scheduled_for=job.next_run_at, registration_generation=old, **args)
+    for delta in (timedelta(days=1), timedelta(minutes=1)):
+        with pytest.raises(UnifiedTaskConflictError, match="月内"):
+            submit_occurrence(job, scheduled_for=job.next_run_at + delta, registration_generation=generation, **args)
+    args.update(scheduled_for=job.next_run_at, registration_generation=generation)
+    result = submit_occurrence(job, **args)
+    assert result["execution_state"] == "waiting_approval"
+    assert submit_occurrence(job, **args)["run_id"] == result["run_id"]
+    job.monthdays = tuple(sorted({tomorrow.day, 1, 15}))
+    assert register(job.job_id, monthly_rule=rule, **kwargs)["error_code"] == "employee_cron_rule_changed"
+    assert registered_contexts(job, case.repository) == []
+    assert register(job.job_id, monthly_rule=job.monthly_rule, **kwargs)["success"]
+    assert registered_contexts(job, case.repository)[0]["_cron_registration_generation"] != generation
+    assert register(job.job_id, enabled=False, runtime_context=context)["success"]
+    assert registered_contexts(job, case.repository) == []
+
+
+def test_monthdays_enrollment_rejects_stale_rule_and_legacy_monthly_run():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from app.application.employee_runtime.scheduler_canonical import _legacy_daily_run
+    from app.domain.employee.registration_window import registered_schedule_matches
+
+    job = scheduler.EmployeeCronJob("job", "job", "task", "monthly", 9, 0, "UTC", True,
+                                    weekdays=(), monthdays=(1, 15))
+    record = {"weekdays": [], "monthdays": [1, 15], "monthly_rule": job.monthly_rule}
+    assert registered_schedule_matches(record, job)
+    for changed in (replace(job, hour=7), replace(job, task="changed"), replace(job, timezone="Asia/Shanghai")):
+        assert not registered_schedule_matches(record, changed)
+    assert not registered_schedule_matches({**record, "monthdays": [True, 15]}, job)
+    daily = replace(job, schedule="daily", monthdays=(), weekdays=scheduler.DAILY_WEEKDAYS)
+    assert not registered_schedule_matches(record, daily)
+    assert _legacy_daily_run(SimpleNamespace(metadata={}), daily)
+    for key in ("cron_monthdays", "cron_monthly_rule"):
+        assert not _legacy_daily_run(SimpleNamespace(metadata={key: None}), daily)
+
+
+def test_monthly_manual_run_cannot_become_daily_enrollment(canonical_cron):
+    from app.application.employee_runtime.scheduler_canonical import registered_contexts
+    from app.db.models.agent import AgentRunRecord
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    job.schedule, job.weekdays, job.monthdays = "monthly", (), (1, 15)
+    manual = case.invoke()["result"]
+    assert manual["run_id"]
+    job.schedule, job.weekdays, job.monthdays = "daily", scheduler.DAILY_WEEKDAYS, ()
+    assert registered_contexts(job, case.repository) == []
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["result"]["run_id"] == manual["run_id"]
+    assert listed["registration_enabled"] is False
+    assert listed["registration_required"] is True
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1

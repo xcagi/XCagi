@@ -105,6 +105,8 @@ export interface NativeContextCapacity {
 }
 
 export interface AgentRun extends AgentStateDimensions {
+  scheduled_for?: string
+  outcome_uncertain?: boolean
   context_capacity?: NativeContextCapacity
   run_id: string
   user_id: string
@@ -287,6 +289,7 @@ export interface AgentTaskSummary extends AgentStateDimensions {
   created_at?: string
   updated_at?: string
   runs?: AgentRun[]
+  history_next?: string
   active_run?: AgentRun
   capabilities?: AgentTaskCapabilities
   control_command?: AgentTaskControlCommand
@@ -370,8 +373,8 @@ export const agentRunsApi = {
     return api.get<AgentTaskListResponse>('/api/agent/tasks', params, { timeoutMs: 30_000, quiet: true })
   },
 
-  getTask(taskId: string): Promise<AgentTaskResponse> {
-    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`, {}, { timeoutMs: 30_000, quiet: true, retry: false })
+  getTask(taskId: string, historyBefore?: string): Promise<AgentTaskResponse> {
+    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`, historyBefore ? { history_before: historyBefore } : {}, { timeoutMs: 30_000, quiet: true, retry: false })
   },
 
   markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskResponse> {

@@ -431,7 +431,7 @@ async def _renew_replay_lease(runner: Any, producer: asyncio.Task[Any]) -> None:
             renewed = await _replay_write(runner.reacquire, skip_before_start=True)
             if not renewed:
                 raise chat_stream_replay.ReplayBackendUnavailable("生产权租约已失效")
-    except RECOVERABLE_ERRORS:
+    except (chat_stream_replay.ReplayBackendUnavailable, *RECOVERABLE_ERRORS):
         producer.cancel()
 
 

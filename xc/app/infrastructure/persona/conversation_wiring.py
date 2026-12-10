@@ -22,6 +22,9 @@ class _InMemoryPersonaRepository:
     async def find_by_user_id(self, user_id: str):
         return self._store.get(user_id)
 
+    async def create_if_absent(self, profile):
+        return self._store.setdefault(profile.user_id, profile)
+
     async def save(self, profile):
         self._store[profile.user_id] = profile
         return profile

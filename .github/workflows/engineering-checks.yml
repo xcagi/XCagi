@@ -551,6 +551,7 @@ jobs:
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/task-scope-snapshot.xml" \
             tests/test_application/test_agent_state_snapshot.py \
             tests/test_application/test_agent_run_repository.py \
+            tests/test_routes/test_employee_cron_history.py \
             tests/test_routes/test_agent_task_scope_queries.py
           python - <<'PY'
           import os

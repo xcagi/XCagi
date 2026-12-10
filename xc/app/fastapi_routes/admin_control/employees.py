@@ -136,6 +136,10 @@ class LocalEmployees:
                 {"success": False, "message": "失败提醒须在本人启用的定时登记中明确选择"},
                 status_code=400,
             )
+        if "monthly_rule" in body and (
+            registration is not True or not isinstance(body["monthly_rule"], str)
+        ):
+            return JSONResponse({"success": False, "message": "月度规则仅供启用登记时确认"}, status_code=400)
         if "schedule_enabled" in body:
             if type(registration) is not bool:
                 return JSONResponse(
@@ -152,6 +156,7 @@ class LocalEmployees:
                     job_id,
                     enabled=registration,
                     **({"window": window} if window else {}),
+                    **({"monthly_rule": body["monthly_rule"]} if "monthly_rule" in body else {}),
                     **({"notify_on_execution_failure": notice} if notice is not None else {}),
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
                 )

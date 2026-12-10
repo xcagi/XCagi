@@ -40,6 +40,16 @@ MALFORMED_STATES = [
     {"attempt": "one"},
     {"attempt": {}},
     {"attempt": 1.5},
+    {"attempt": None},
+    {"attempt": False},
+    {"attempt": -1},
+    {"attempt": []},
+    {"attempt": 10**400},
+    {"attempt": 2**63},
+    {"lease_until": 10**400},
+    {"next_attempt_at": 10**400},
+    {"next_attempt_at": "invalid"},
+    {"lease_until": []},
 ]
 
 
