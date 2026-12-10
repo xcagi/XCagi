@@ -398,7 +398,7 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     )
     assert first["verified"] is True, first.get("verification")
     assert first["feedback"]["disposition"] == "continue_remaining_plan"
-    assert "execute_action" in first["feedback"]["allowed_actions"]
+    assert first["feedback"]["allowed_actions"] == ["capability_search", "execute_action"]
     failed_args = {
         "tool_id": "customers",
         "action": "query",
