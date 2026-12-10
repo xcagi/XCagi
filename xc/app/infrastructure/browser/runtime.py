@@ -92,6 +92,24 @@ def _timeout(deadline: float) -> float:
     return max(1, remaining * 1000)
 
 
+async def _check_response_size(response: Any, deadline: float) -> None:
+    """Bound forwarding, not the Playwright driver's already-buffered fetch."""
+    size = response.headers.get("content-length")
+    if size is not None:
+        value = size.strip()
+        if not value.isascii() or not value.isdecimal():
+            raise BrowserPolicyError("browser_response_size_limit")
+        digits = value.lstrip("0") or "0"
+        if len(digits) > len(str(MAX_ARTIFACT_BYTES)) or int(digits) > MAX_ARTIFACT_BYTES:
+            raise BrowserPolicyError("browser_response_size_limit")
+    # APIResponse.body reads this exact response; do not issue a second request.
+    async with asyncio.timeout(_timeout(deadline) / 1000):
+        decoded = await response.body()
+    if not isinstance(decoded, bytes) or len(decoded) > MAX_ARTIFACT_BYTES:
+        raise BrowserPolicyError("browser_response_size_limit")
+    _timeout(deadline)
+
+
 def _validate_checks(checks: Any, *, required: bool = False, tabs: set[str] | None = None) -> None:
     if not isinstance(checks, list) or not int(required) <= len(checks) <= 30:
         raise ValueError("browser_verification_required")
@@ -390,9 +408,9 @@ async def execute_browser_plan(
                     raise BrowserPolicyError("browser_redirect_blocked")
                 await route.fulfill(**EMPTY_NAVIGATION_RESPONSE)
                 return
-            size = response.headers.get("content-length", "")
-            if size.isdecimal() and int(size) > MAX_ARTIFACT_BYTES:
-                raise BrowserPolicyError("browser_response_size_limit")
+            await _check_response_size(response, deadline_monotonic)
+            if blocked or crashed:
+                raise BrowserPolicyError("browser_network_blocked")
             await route.fulfill(response=response)
         except (
             BrowserPolicyError,
