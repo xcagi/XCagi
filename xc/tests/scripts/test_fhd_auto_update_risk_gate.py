@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +19,8 @@ AUTONOMY_BRIDGE = FHD_ROOT / "scripts" / "deploy" / "lib" / "autonomy_gate.sh"
 def _runtime(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
     deploy_root = tmp_path / "deploy"
     (deploy_root / ".venv" / "bin").mkdir(parents=True)
+    (deploy_root / "scripts" / "deploy").mkdir(parents=True, exist_ok=True)
+    (deploy_root / "scripts" / "deploy" / "lib").mkdir(exist_ok=True)
     (deploy_root / "app").symlink_to(FHD_ROOT / "app", target_is_directory=True)
     (deploy_root / "config").symlink_to(FHD_ROOT / "config", target_is_directory=True)
     (deploy_root / "resources").symlink_to(FHD_ROOT / "resources", target_is_directory=True)
@@ -37,6 +40,9 @@ def _runtime(tmp_path: Path) -> tuple[Path, Path, dict[str, str]]:
         "FHD_AUTONOMY_PYTHON": sys.executable,
         "XCAGI_AUTONOMY_DATA_DIR": str(tmp_path / "autonomy"),
         "XCAGI_AUTONOMY_AUDIT_LOG_PATH": str(tmp_path / "autonomy" / "autonomy-audit-log.jsonl"),
+        # Preserve coverage for the ledger approval state machine. The explicit
+        # automatic-release test removes this override.
+        "XCAGI_AUTONOMY_HIGH_RISK_POLICY": "require_human",
     }
     return deploy_root, manifest, env
 
@@ -150,6 +156,126 @@ def test_auto_update_trusts_only_ledger_approval_not_env_or_manifest() -> None:
     assert 'success=outcome == "executed"' in auto_update
 
 
+def test_stable_auto_update_cron_auto_approves_release_without_ledger_pending(
+    tmp_path: Path,
+) -> None:
+    _, manifest, env = _runtime(tmp_path)
+    env.pop("XCAGI_AUTONOMY_HIGH_RISK_POLICY", None)
+    manifest.write_text(json.dumps(_manifest(approved=False)), encoding="utf-8")
+
+    result = subprocess.run(["bash", str(SCRIPT)], env=env, text=True, capture_output=True)
+
+    assert result.returncode == 1
+    log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
+    assert "autonomy_guard 已批准稳定通道发布" in log
+    assert '"decision": "auto_approve"' in log
+    assert '"risk_level": "high"' in log
+    assert "artifact 不存在" in log
+    ledger = tmp_path / "autonomy" / "autonomy-approval-ledger.jsonl"
+    assert not ledger.exists() or "pending_approval" not in ledger.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_successful_cron_deploy_settles_preexisting_pending_release(
+    tmp_path: Path, fail_first: bool
+) -> None:
+    deploy_root, manifest, env = _runtime(tmp_path)
+    env.pop("XCAGI_AUTONOMY_HIGH_RISK_POLICY", None)
+    env["XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH"] = str(
+        tmp_path / "autonomy" / "autonomy-approval-ledger.jsonl"
+    )
+    git_sha = "a" * 40
+    archive = tmp_path / "candidate.tar.gz"
+    archive.write_bytes(b"hash-verified release bytes")
+    manifest.write_text(
+        json.dumps(
+            {
+                **_manifest(approved=False),
+                "artifact": archive.name,
+                "git_sha": git_sha,
+                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    dr_sync = tmp_path / "dr-sync.sh"
+    dr_sync.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    dr_sync.chmod(0o755)
+    env["FHD_DR_SYNC_SCRIPT"] = str(dr_sync)
+    ledger_env = {
+        **env,
+        "PYTHONPATH": str(FHD_ROOT),
+        "XCAGI_AUTONOMY_HIGH_RISK_POLICY": "require_human",
+    }
+    requested = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from app.application.autonomy.approval_resume import request_action; "
+                f"request_action('apply_release_to_cvm', action_id='release:{git_sha}')"
+            ),
+        ],
+        cwd=FHD_ROOT,
+        env=ledger_env,
+        text=True,
+        capture_output=True,
+    )
+    assert requested.returncode == 0, requested.stderr
+    apply_script = deploy_root / "scripts" / "deploy" / "fhd-apply-release.sh"
+    apply_script.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        "test \"$FHD_GIT_SHA\" = '" + git_sha + "'\n"
+        "printf '%s' \"$FHD_GIT_SHA\" > \"$FHD_DEPLOY_ROOT/.deploy-git-sha\"\n",
+        encoding="utf-8",
+    )
+    apply_script.chmod(0o755)
+    deployed_script = deploy_root / "scripts" / "deploy" / "fhd-auto-update.sh"
+    shutil.copy2(SCRIPT, deployed_script)
+    shutil.copy2(
+        FHD_ROOT / "scripts" / "deploy" / "lib" / "dora_event.sh",
+        deploy_root / "scripts" / "deploy" / "lib" / "dora_event.sh",
+    )
+
+    if fail_first:
+        original_apply = apply_script.read_text(encoding="utf-8")
+        apply_script.write_text("#!/bin/sh\nexit 17\n", encoding="utf-8")
+        failed = subprocess.run(["bash", str(deployed_script)], env=env, capture_output=True)
+        assert failed.returncode == 17, failed.stderr
+        ledger = Path(ledger_env["XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH"])
+        failure = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+        assert failure["state"] == "execution_failed"
+        apply_script.write_text(original_apply, encoding="utf-8")
+
+    result = subprocess.run(
+        ["bash", str(deployed_script)], env=env, text=True, capture_output=True, errors="replace"
+    )
+
+    assert result.returncode == 0, result.stderr
+    state = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from app.application.autonomy.approval_resume import get_action_state; "
+                f"row=get_action_state('release:{git_sha}'); "
+                "assert row['state'] == 'executed', row; "
+                "assert row['approval_mode'] == 'automatic', row"
+            ),
+        ],
+        cwd=FHD_ROOT,
+        env=ledger_env,
+        text=True,
+        capture_output=True,
+    )
+    assert state.returncode == 0, state.stderr
+    if fail_first:
+        settled = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+        assert settled["retry_of_failed_at"] == failure["execution_failed_at"]
+    log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
+    assert "tarball 自动更新完成" in log
+
+
 def test_stable_auto_update_accepts_exact_ledger_approval(tmp_path: Path) -> None:
     _, manifest, env = _runtime(tmp_path)
     manifest.write_text(json.dumps(_manifest(approved=False)), encoding="utf-8")
@@ -184,7 +310,7 @@ def test_auto_update_prefers_bundled_dr_sync_for_immutable_release(
 ) -> None:
     deploy_root, manifest, env = _runtime(tmp_path)
     sync_script = deploy_root / "scripts" / "deploy" / "xcmax-release-sync.sh"
-    sync_script.parent.mkdir(parents=True)
+    sync_script.parent.mkdir(parents=True, exist_ok=True)
     sync_script.write_text(
         '#!/bin/sh\nprintf "%s\\n" "$*" > "$SYNC_MARKER"\n',
         encoding="utf-8",

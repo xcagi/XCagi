@@ -10,7 +10,12 @@ from typing import Any, Iterable
 
 import yaml
 
-from app.domain.autonomy.risk_types import MediumRiskPolicy, RiskLevel, parse_risk_level
+from app.domain.autonomy.risk_types import (
+    HighRiskPolicy,
+    MediumRiskPolicy,
+    RiskLevel,
+    parse_risk_level,
+)
 
 
 def _detect_fhd_root() -> Path:
@@ -89,6 +94,7 @@ class RiskPolicyCatalog:
         self.registry = self._load_registry()
         self.boundaries, self.veto_boundaries = self._load_boundaries()
         self.medium_risk_policy = self._resolve_medium_policy()
+        self.high_risk_policy = self._resolve_high_policy()
 
     def _load_registry(self) -> dict[str, Any]:
         if not self.registry_path.is_file():
@@ -167,6 +173,17 @@ class RiskPolicyCatalog:
             return MediumRiskPolicy(str(raw).strip().lower())
         except ValueError:
             return MediumRiskPolicy.REQUIRE_HUMAN
+
+    def _resolve_high_policy(self) -> HighRiskPolicy:
+        raw = (
+            os.environ.get("XCAGI_AUTONOMY_HIGH_RISK_POLICY")
+            or self.registry.get("high_risk_policy")
+            or HighRiskPolicy.REQUIRE_HUMAN.value
+        )
+        try:
+            return HighRiskPolicy(str(raw).strip().lower())
+        except ValueError:
+            return HighRiskPolicy.REQUIRE_HUMAN
 
     def canonical_action(self, action: str) -> str:
         return _ACTION_ALIASES.get(action, action)

@@ -570,6 +570,86 @@ def complete_action(
 
 
 @_ledger_transaction()
+def complete_automatic_action(
+    action_id: str,
+    *,
+    success: bool,
+    outcome: dict[str, Any] | None = None,
+    retry_of_failed_at: str = "",
+) -> dict[str, Any]:
+    """Settle a release after the deployment script verifies its real result.
+
+    This is deliberately not exposed by the approval HTTP routes. The caller is
+    the server-side updater, and a rejected/cancelled release stays terminal.
+    """
+
+    latest = _latest(action_id)
+    if latest is None:
+        raise ApprovalStateError(f"automatic action not found: {action_id}")
+    if latest.get("action") != "apply_release_to_cvm":
+        raise ApprovalStateError("automatic settlement is limited to release application")
+    state = str(latest.get("state") or "")
+    terminal_state = "executed" if success else "execution_failed"
+    if state == terminal_state:
+        return latest
+    # A verified retry may supersede only the matching automatic failure.
+    retry = (
+        state == "execution_failed"
+        and success
+        and latest.get("approval_mode") == "automatic"
+        and bool(retry_of_failed_at)
+        and latest.get("execution_failed_at") == retry_of_failed_at
+    )
+    if state in _TERMINAL_STATES and not retry:
+        raise ApprovalStateError(f"action {action_id} is already terminal (state={state})")
+    if not retry and state not in _AWAITING_REVIEW_STATES:
+        raise ApprovalStateError(f"action {action_id} cannot settle in state={state}")
+    if retry:
+        latest["retry_of_failed_at"] = latest.pop("execution_failed_at")
+    safe_outcome = _safe_payload(outcome or {})
+    actor = "system:high-risk-policy"
+    terminal_at_key = "executed_at" if success else "execution_failed_at"
+    row = _append_ledger(
+        {
+            **latest,
+            "state": terminal_state,
+            "execution_status": terminal_state,
+            "approver": actor,
+            "approval_mode": "automatic",
+            "outcome": safe_outcome,
+            terminal_at_key: _iso_now(),
+        }
+    )
+    risk = (latest.get("risk_decision") or {}).get("risk_level") or "HIGH"
+    append_autonomy_audit(
+        {
+            "action_id": action_id,
+            "action": "apply_release_to_cvm",
+            "risk_level": risk,
+            "decision": terminal_state,
+            "approver": actor,
+            "outcome": terminal_state,
+            "event_type": "action_outcome",
+            "policy": "high_risk_policy=auto_approve",
+            "source": "fhd_auto_update.automatic",
+            "metadata": {"outcome": safe_outcome},
+        }
+    )
+    if success:
+        from app.application.autonomy.approval_center import (
+            reconcile_obsolete_release_actions,
+        )
+
+        superseded = reconcile_obsolete_release_actions(
+            reference_action_id=action_id,
+            resolved_by="system:release-reconciler",
+        )
+        if superseded:
+            row = {**row, "superseded_count": len(superseded)}
+    return row
+
+
+@_ledger_transaction()
 def reject_action(
     action_id: str,
     *,
@@ -618,6 +698,7 @@ __all__ = [
     "ApprovalStateError",
     "ExecutionNotDispatchableError",
     "complete_action",
+    "complete_automatic_action",
     "get_action_state",
     "mark_approval_requested",
     "record_pending_action",
