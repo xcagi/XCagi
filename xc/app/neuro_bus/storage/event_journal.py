@@ -207,6 +207,8 @@ class EventJournal:
                 stream = self.state.streams[stored.stream_id]
                 if stored.store_id in stream:
                     stream.remove(stored.store_id)
+                if not stream:
+                    del self.state.streams[stored.stream_id]
         self.runtime.log().warning("[EventStore] 清理旧事件: %s 个", len(removed))
 
     def cleanup_oldest(self, count: int) -> None:
