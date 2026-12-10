@@ -34,6 +34,7 @@ from app.domain.autonomy.audit_log import (
 )
 from app.domain.autonomy.autonomy_guard import (
     AutonomyGuard,
+    HighRiskPolicy,
     MediumRiskPolicy,
     ProhibitedActionError,
     RiskLevel,
@@ -102,15 +103,21 @@ def isolated_autonomy_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH", str(tmp_path / "approval-ledger.jsonl")
     )
     monkeypatch.delenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", raising=False)
+    # Most ledger tests exercise the human-approval state machine; opt out for
+    # cases that explicitly verify the production automatic release policy.
+    monkeypatch.setenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", "require_human")
     reload_autonomy_guard()
     yield
     reload_autonomy_guard()
 
 
-def _registry_with_policy(tmp_path: Path, policy: str) -> Path:
+def _registry_with_policy(
+    tmp_path: Path, policy: str, *, high_policy: str = "require_human"
+) -> Path:
     data = json.loads(REGISTRY.read_text(encoding="utf-8"))
     data["medium_risk_policy"] = policy
-    path = tmp_path / f"risk-{policy}.json"
+    data["high_risk_policy"] = high_policy
+    path = tmp_path / f"risk-{policy}-{high_policy}.json"
     path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     return path
 
@@ -121,7 +128,7 @@ def test_four_risk_levels_enforce_human_approval_and_hard_block_branches() -> No
 
     low = guard.evaluate("restart_service", action_id="low")
     medium = guard.evaluate("rollback_release", action_id="medium")
-    high = guard.evaluate("apply_release_to_cvm", action_id="high")
+    high = guard.evaluate("self_heal_pr_merge", action_id="high")
 
     assert low.risk_level is RiskLevel.LOW and low.allowed
     assert medium.risk_level is RiskLevel.MEDIUM and medium.allowed
@@ -158,6 +165,77 @@ def test_medium_risk_policy_controls_observable_behavior(
         assert not second.allowed
         assert second.requires_confirmation
         assert second.decision == "cooldown"
+
+
+@pytest.mark.parametrize(
+    ("high_policy", "expected_decision", "expected_allowed", "expected_policy"),
+    [
+        ("auto_approve", "auto_approve", True, "auto_approve"),
+        ("require_human", "require_human", False, "require_human"),
+        ("invalid-policy", "require_human", False, "require_human"),
+    ],
+)
+def test_release_high_risk_policy_controls_only_explicitly_automatic_registered_action(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    high_policy: str,
+    expected_decision: str,
+    expected_allowed: bool,
+    expected_policy: str,
+) -> None:
+    monkeypatch.delenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", raising=False)
+    registry = _registry_with_policy(tmp_path, "auto_approve", high_policy=high_policy)
+
+    release = AutonomyGuard(registry_path=registry).evaluate(
+        "apply_release_to_cvm", action_id=f"release:{high_policy}"
+    )
+    other_high = AutonomyGuard(registry_path=registry).evaluate(
+        "self_heal_pr_merge", action_id=f"merge:{high_policy}"
+    )
+
+    assert release.risk_level is RiskLevel.HIGH
+    assert release.decision == expected_decision
+    assert release.allowed is expected_allowed
+    assert release.requires_confirmation is not expected_allowed
+    assert release.policy == expected_policy
+    assert other_high.risk_level is RiskLevel.HIGH
+    assert other_high.decision == "require_human"
+    assert not other_high.allowed
+
+
+def test_high_policy_env_override_takes_precedence_over_registry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = _registry_with_policy(tmp_path, "auto_approve", high_policy="require_human")
+    monkeypatch.setenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", "auto_approve")
+
+    decision = AutonomyGuard(registry_path=registry).evaluate(
+        "apply_release_to_cvm", action_id="release:env-high-auto"
+    )
+
+    assert decision.allowed is True
+    assert decision.policy == HighRiskPolicy.AUTO_APPROVE.value
+    assert any(
+        row.get("action") == "apply_release_to_cvm"
+        and row.get("risk_level") == "HIGH"
+        and row.get("policy") == "auto_approve"
+        for row in list_autonomy_audit(limit=20)
+    )
+
+
+def test_high_policy_does_not_automatically_approve_escalated_employee_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", raising=False)
+    decision = AutonomyGuard().evaluate(
+        {"action": "employee_execute", "risk_level": "HIGH"},
+        action_id="activation:employee_execute:high",
+    )
+
+    assert decision.risk_level is RiskLevel.HIGH
+    assert decision.allowed is False
+    assert decision.requires_confirmation is True
+    assert decision.decision == "require_human"
 
 
 def test_medium_policy_env_override_and_change_are_audited(
@@ -323,7 +401,7 @@ def test_autonomous_registry_is_exhaustive_and_has_rollback_paths() -> None:
 @pytest.mark.parametrize(
     ("action", "expected_risk", "expected_decision"),
     [
-        ("apply_release_to_cvm", RiskLevel.HIGH, "require_human"),
+        ("apply_release_to_cvm", RiskLevel.HIGH, "auto_approve"),
         ("rollback_release", RiskLevel.MEDIUM, "auto_approve"),
         ("freeze_manifest", RiskLevel.MEDIUM, "auto_approve"),
         ("restart_service", RiskLevel.LOW, "allow"),
@@ -333,10 +411,12 @@ def test_autonomous_registry_is_exhaustive_and_has_rollback_paths() -> None:
     ],
 )
 def test_required_automatic_actions_are_evaluated_by_ssot(
+    monkeypatch: pytest.MonkeyPatch,
     action: str,
     expected_risk: RiskLevel,
     expected_decision: str,
 ) -> None:
+    monkeypatch.delenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", raising=False)
     decision = AutonomyGuard().evaluate(action, action_id=f"activation:{action}")
 
     assert decision.risk_level is expected_risk
@@ -354,18 +434,6 @@ def test_registered_auto_action_does_not_forge_human_approval() -> None:
     assert decision.decision == "auto_approve"
     assert decision.approver == ""
     assert decision.requires_confirmation is False
-
-
-def test_registered_action_risk_can_only_escalate() -> None:
-    decision = AutonomyGuard().evaluate(
-        {"action": "employee_execute", "risk_level": "HIGH"},
-        action_id="activation:employee_execute:high",
-    )
-
-    assert decision.risk_level is RiskLevel.HIGH
-    assert decision.allowed is False
-    assert decision.requires_confirmation is True
-    assert decision.decision == "require_human"
 
 
 def test_global_guard_refreshes_when_env_policy_changes(monkeypatch) -> None:

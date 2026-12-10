@@ -25,6 +25,8 @@ def _isolate(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("XCAGI_AUTONOMY_METRICS_LOG_PATH", str(tmp_path / "metrics.jsonl"))
     monkeypatch.setenv("XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH", str(tmp_path / "approval.jsonl"))
     monkeypatch.delenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", raising=False)
+    # Retain deterministic coverage of release approval/retry transitions.
+    monkeypatch.setenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", "require_human")
     reload_autonomy_guard()
 
 
