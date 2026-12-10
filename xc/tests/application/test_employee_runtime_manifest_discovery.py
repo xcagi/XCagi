@@ -33,12 +33,21 @@ def test_manifest_decoder_failure_isolated(tmp_path, monkeypatch, kind, bad_firs
                          b']' * depth + b'}', RecursionError, bad_first)
 
 
-def _check_isolation(root, monkeypatch, payload, error, bad_first):
-    # Verify that this interpreter actually rejects the chosen JSON.
-    with pytest.raises(error):
-        json.loads(payload)
+@pytest.mark.parametrize("bad_id", ["bad-\ud800", "bad-\udc00", "bad-\udcff"])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_manifest_invalid_unicode_identity_isolated(tmp_path, monkeypatch, bad_id, bad_first):
+    payload = _manifest(bad_id)
+    assert json.loads(payload)["id"] == bad_id
+    _check_isolation(tmp_path, monkeypatch, payload, None, bad_first, healthy_id="正常员工")
+
+
+def _check_isolation(root, monkeypatch, payload, error, bad_first, healthy_id="healthy"):
+    if error is not None:
+        # Verify that this interpreter actually rejects the chosen JSON.
+        with pytest.raises(error):
+            json.loads(payload)
     bad, healthy, denied = (root / name for name in ("bad", "healthy", "denied"))
-    for directory, content in ((bad, payload), (healthy, _manifest("healthy")),
+    for directory, content in ((bad, payload), (healthy, _manifest(healthy_id)),
                                (denied, _manifest("denied"))):
         directory.mkdir()
         (directory / "manifest.json").write_bytes(content)
@@ -50,7 +59,7 @@ def _check_isolation(root, monkeypatch, payload, error, bad_first):
     monkeypatch.setattr(scheduler, "_jobs", {})
     monkeypatch.setenv("MODSTORE_EMPLOYEE_AUTO_CRON_ENABLED", "1")
     monkeypatch.setenv("MODSTORE_DAILY_ORCHESTRATOR_ENABLED", "1")
-    monkeypatch.setenv("MODSTORE_EMPLOYEE_CRON_HEALTHY_ENABLED", "1")
+    monkeypatch.setenv(f"MODSTORE_EMPLOYEE_CRON_{healthy_id.upper()}_ENABLED", "1")
     monkeypatch.setenv("MODSTORE_EMPLOYEE_CRON_BAD_ENABLED", "1")
     monkeypatch.setattr(product_plane, "automatic_employee_runtime_enabled", lambda: True)
     admitted = []
@@ -62,16 +71,17 @@ def _check_isolation(root, monkeypatch, payload, error, bad_first):
     monkeypatch.setattr(product_plane, "employee_pack_allowed_in_runtime", allowed)
     with scheduler._lock:
         scheduler._ensure_jobs_locked()
-    assert set(scheduler._jobs) == {"daily-orchestrator", "healthy"}
-    slot = scheduler._jobs["healthy"].next_run_at
+    assert set(scheduler._jobs) == {"daily-orchestrator", healthy_id}
+    slot = scheduler._jobs[healthy_id].next_run_at
     scheduler.refresh_employee_scheduler_jobs()
-    assert set(scheduler._jobs) == {"daily-orchestrator", "healthy"}
-    assert scheduler._jobs["healthy"].next_run_at == slot
-    assert "bad" not in admitted and "denied" in admitted
+    assert set(scheduler._jobs) == {"daily-orchestrator", healthy_id}
+    assert scheduler._jobs[healthy_id].next_run_at == slot
+    assert ("bad" in admitted) == (error is None)
+    assert "denied" in admitted
     assert (bad / "manifest.json").read_bytes() == payload
-    assert (healthy / "manifest.json").read_bytes() == _manifest("healthy")
+    assert (healthy / "manifest.json").read_bytes() == _manifest(healthy_id)
     # Repair only the temporary fixture; normal admission must still apply.
     (bad / "manifest.json").write_bytes(_manifest("bad"))
     scheduler.refresh_employee_scheduler_jobs()
-    assert set(scheduler._jobs) == {"daily-orchestrator", "healthy", "bad"}
+    assert set(scheduler._jobs) == {"daily-orchestrator", healthy_id, "bad"}
     assert "bad" in admitted
