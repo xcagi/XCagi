@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote, urldefrag, urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 from app.domain.browser_policy import canonical_origin
 
@@ -52,7 +52,7 @@ class ExplicitGetNavigation:
     def __init__(self, url: str) -> None:
         self.url = url
         self._origin = canonical_origin(url)
-        self._visited: set[str] = set()
+        self._visited: set[tuple[str, str, bool]] = set()
         self._request: Any = None
         self._destination = ""
 
@@ -70,14 +70,24 @@ class ExplicitGetNavigation:
             return False
         try:
             destination = urljoin(request.url, location)
+            # urljoin conflates an explicit empty query with an omitted query.
+            # Preserve the delimiter, including for fragment-only references.
+            _, marker, query = location.partition("#")[0].partition("?")
+            if (marker and not query) or (
+                location.startswith("#")
+                and _request_target(request.url)[2]
+                and not urlsplit(request.url).query
+            ):
+                head, separator, fragment = destination.partition("#")
+                destination = head.partition("?")[0] + "?" + separator + fragment
             if (
                 canonical_origin(request.url) != self._origin
                 or _request_target(request.url) != _request_target(self.url)
                 or canonical_origin(destination) != self._origin
             ):
                 return False
-            self._visited.add(urldefrag(request.url).url)
-            if urldefrag(destination).url in self._visited:
+            self._visited.add(_request_target(request.url))
+            if _request_target(destination) in self._visited:
                 return False
             fragment = urlsplit(self.url).fragment
             if fragment and "#" not in location:
