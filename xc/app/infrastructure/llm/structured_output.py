@@ -286,11 +286,12 @@ async def _complete_structured(
             raise StructuredOutputError(attempts_used, ["模型响应超过允许长度"], "")
         last_raw = raw
         parse_error = "输出中未找到有效 JSON object"
-        try:
-            data = _extract_json(raw)
-        except _AmbiguousJSONObjects:
-            data = None
-            parse_error = _AMBIGUOUS_OBJECTS_ERROR
+        data = extract_json(raw)
+        if data is None:
+            try:
+                _extract_json(raw)
+            except _AmbiguousJSONObjects:
+                parse_error = _AMBIGUOUS_OBJECTS_ERROR
         if data is None:
             last_errors = [parse_error]
         else:
