@@ -122,6 +122,9 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
         auth = {}
     try:
         timeout = float(raw.get("timeout_seconds") or _DEFAULT_TIMEOUT)
+    except OverflowError:
+        logger.warning("MCP 服务器 %s 的超时必须为有限值", name)
+        return None
     except (TypeError, ValueError):
         timeout = _DEFAULT_TIMEOUT
     session_mode = str(raw.get("session_mode") or "stateless").strip().lower()

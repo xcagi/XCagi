@@ -11,6 +11,7 @@ from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_execution_models import _deadline, same_execution_run
 from app.application.agent_orchestrator.task_models import tenant_id_of_run
 from app.domain.task_lifecycle.clarification_deadline import (
+    clarification_event_step_id,
     input_deadline_elapsed,
     input_wait_binding,
     pending_question,
@@ -35,7 +36,7 @@ def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
     )
     if prior_step and any(
         e.event_type == "step.clarification_required"
-        and (e.data.get("clarification") or {}).get("step_id") == step.step_id
+        and clarification_event_step_id(e) == step.step_id
         for e in previous.events
     ):
         # Re-rendering the original question (including after pause) cannot
@@ -67,7 +68,7 @@ def publish_deadline(db, run: AgentRun, previous: AgentRun | None) -> None:
                 for e in reversed(run.events)
                 if e.run_id == run.run_id
                 and e.event_type == "step.clarification_required"
-                and (e.data.get("clarification") or {}).get("step_id") == step.step_id
+                and clarification_event_step_id(e) == step.step_id
             ),
             None,
         )

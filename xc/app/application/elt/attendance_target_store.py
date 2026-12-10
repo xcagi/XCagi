@@ -180,7 +180,7 @@ def matches_original_receipt(receipt: dict, original: dict) -> bool:
 
 
 def _image(conn, table: str, row_id: int) -> dict:
-    if table not in TABLES or type(row_id) is not int:
+    if table not in TABLES or type(row_id) is not int or not -(2**63) <= row_id < 2**63:
         raise _conflict()
     cursor = conn.execute(TABLE_SQL[table]["image"], (row_id,))
     row = cursor.fetchone()
@@ -253,18 +253,38 @@ def _verify_rows(conn, receipt: dict) -> None:
         != receipt["batch_sha256"]
     ):
         raise _conflict()
+    source = receipt.get("source_file")
+    if not isinstance(source, str) or not source:
+        raise _conflict()
+    seen_entities = set()
     for proof in proofs:
-        if not isinstance(proof, dict) or not isinstance(proof.get("entities"), list):
+        if (
+            not isinstance(proof, dict)
+            or not isinstance(proof.get("business_id"), str)
+            or not proof["business_id"]
+            or not isinstance(proof.get("entities"), list)
+        ):
             raise _conflict()
         entities = proof["entities"]
-        if any(not isinstance(item, dict) for item in entities):
+        if any(not isinstance(item, dict) or type(item.get("created")) is not bool for item in entities):
             raise _conflict()
         employees = sum(item.get("table") == "attendance_employees" for item in entities)
         if employees != 1:
             # Every approved attendance row needs exactly one employee proof.
             raise _conflict()
+        row_source = f"{source}:{proof['business_id']}"
         for item in entities:
             image = _image(conn, item["table"], item["id"])
+            identity = (item["table"], item["id"])
+            first_seen = identity not in seen_entities
+            expected_source = (
+                row_source
+                if item["table"] in ("attendance_daily_records", "attendance_monthly_marks")
+                else source
+            )
+            if item["created"] != (first_seen and image.get("source_file") == expected_source):
+                raise _conflict()
+            seen_entities.add(identity)
             if image.get("owner_user_id") != owner or _digest(image) != item["sha256"]:
                 raise _conflict()
 
@@ -374,6 +394,7 @@ def read_rollback_receipt(context: dict) -> dict | None:
                     if (
                         table not in TABLES
                         or type(row_id) is not int
+                        or not -(2**63) <= row_id < 2**63
                         or conn.execute(TABLE_SQL[table]["exists"], (row_id,)).fetchone()
                     ):
                         raise _conflict()
@@ -706,6 +727,8 @@ def finish_output(receipt: dict, rows: list[dict], context: dict) -> dict:
                 raise _conflict()
             materialized = []
             for row, proof in zip(rows, receipt["row_receipts"], strict=True):
+                if proof.get("business_id") != row.get("business_id"):
+                    raise _conflict()
                 employee = next(
                     item for item in proof["entities"] if item["table"] == "attendance_employees"
                 )

@@ -176,3 +176,35 @@ def test_config_component_backup_invalidation_failure_blocks_new_binding(monkeyp
     with pytest.raises(PermissionError, match="synthetic backup invalidation failure"):
         store.write({**original, "relay_id": "new"})
     assert path.read_bytes() == previous
+
+
+def test_config_component_batch_receipts_write_once_and_preserve_concurrent_rows(
+    tmp_path, monkeypatch
+):
+    from app.application.desktop_relay.protocols import RelayBinding
+
+    path, store = _private_config_store(tmp_path)
+    original = {"relay_id": "r", "desktop_token": "synthetic"}
+    rows = {str(i): {"state": "pending", "result": {"ct": "synthetic"}} for i in range(300)}
+    store.write({**original, "pending_result_receipts": rows})
+    binding = RelayBinding.from_config(original, "https://relay.invalid/")
+    changed = {**rows["0"], "last_attempt": 1}
+    assert store.update_receipt(binding, "0", rows["0"], changed)
+    writes = []
+    atomic = store._write_atomic
+
+    def record(target, payload):
+        writes.append(target)
+        atomic(target, payload)
+
+    monkeypatch.setattr(store, "_write_atomic", record)
+    changes = {key: (row, {"state": "expired"}) for key, row in rows.items()}
+    assert store.update_receipts(binding, changes) == set(rows) - {"0"}
+    assert writes == [path.with_name(path.name + ".bak"), path]
+    saved = store.read()["pending_result_receipts"]
+    assert saved == {**{key: {"state": "expired"} for key in rows}, "0": changed}
+    assert not store.update_receipts(
+        RelayBinding("other", "synthetic", "https://relay.invalid/"), changes
+    )
+    assert not store.update_receipts(binding, changes)
+    assert len(writes) == 2

@@ -1,20 +1,14 @@
 # IM 提示音
 
-用户可见的 IM 收发提示音（Web/桌面共用，缺失时回退到 WebAudio 短哔声）：
-
-- `im-in.wav` — 收到消息
-- `im-send.wav` — 发送成功
+Web 与桌面端共用 `useImSounds` 播放入口。默认使用低音量 Sound Kit 原始素材，保留用户的全部声音、仅通知、静音设置及 Web Audio 短音回退。音频随应用打包，无需联网或新增依赖。
 
 ## 来源与许可
 
-两段音效取自 [Zulip](https://github.com/zulip/zulip) 的 `static/audio/notification_sounds/`（Apache-2.0 仓库）：
+上游：[Sound Kit by THISUX](https://github.com/thisuxhq/soundkit)，固定提交 [1e1556d](https://github.com/thisuxhq/soundkit/tree/1e1556d7835828a325cf0f4b6cdd68d463164132)。
 
-| 文件 | 上游文件 | 版权 | 许可 |
-|------|----------|------|------|
-| `im-in.wav` | `friendly.mp3` | 2021 Stefan Mertens | CC0-1.0（公有领域，可商用） |
-| `im-send.wav` | `swish.mp3` | 2021 Stefan Mertens | CC0-1.0（公有领域，可商用） |
+| 文件 | 上游文件（`low-volume-20db/`） | 用途 |
+| --- | --- | --- |
+| `im-in.m4a` | `notifications-and-alerts/notification-1.m4a` | 收到消息 |
+| `im-send.m4a` | `complete-and-success/success-1.m4a` | 发送成功 |
 
-依据 Zulip 的 `docs/THIRDPARTY`：`static/audio/notification_sounds/*` 为 CC0-1.0，仅 `ding.*` 为 CC-BY-3.0（未采用）。
-转换方式：`afconvert -f WAVE -d LEI16@44100 -c 1`，单声道 44.1kHz，时长分别约 0.39s / 0.19s。
-
-替换时保持文件名不变即可，无需改代码。
+两段素材均为上游原始 M4A 文件，未经转码；音量档约 −20 dB。版权归 THISUX Private Limited（2026），MIT 许可明确覆盖音频素材，允许商业使用与再分发。原始完整授权文本随资源存放于 [LICENSE.soundkit.txt](./LICENSE.soundkit.txt)，发行时须保留。
