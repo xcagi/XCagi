@@ -12,7 +12,7 @@ from app.db.models import NeuroEventLog
 from app.application.workflow.workflow_types import plan_from_dict
 from app.db.models.mobile_notification import MobileNotificationOutbox, notification_recipient_scope
 from app.db.models.user import User
-from app.domain.employee.registration_window import registered_weekdays_match
+from app.domain.employee.registration_window import registered_schedule_matches
 from app.domain.shared_services.user_preference_service import _lock_preference_write
 from app.utils.operational_errors import BOUNDARY_ERRORS
 from app.utils.time import utc_now_naive
@@ -46,7 +46,7 @@ def scoped_status(job, context, repository, *, include_history=False):
         data = json.loads(rows[0].payload)
         registration = cron._registration_payload(cron._registration_record(db, job, context))
         if (registration.get("enabled") is not True
-                or not registered_weekdays_match(registration, job.weekdays)
+                or not registered_schedule_matches(registration, job)
                 or registration.get("scope_hash") != authorization_scope_hash(context)
                 or data["generation"] != cron._registration_generation(registration)):
             return None

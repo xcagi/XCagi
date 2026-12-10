@@ -78,6 +78,61 @@ class TestIntentCache:
         compute.assert_called_once()
 
 
+def test_product_wait_respects_shorter_invocation_deadline():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    lock.acquire.return_value = False
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 0.25):
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    assert 0 < lock.acquire.call_args.kwargs["timeout"] <= 0.25
+    lock.release.assert_not_called()
+    compute.assert_not_called()
+
+
+def test_product_invocation_expired_during_wait_does_not_dispatch():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 5) as budget:
+
+        def expire(**kwargs):
+            budget.deadline = time.monotonic() - 1
+            return True
+
+        lock.acquire.side_effect = expire
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    lock.release.assert_called_once()
+    compute.assert_not_called()
+
+
+def test_product_cancel_releases_local_slot_and_does_not_cache():
+    from asyncio import CancelledError
+
+    import pytest
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    with pytest.raises(CancelledError):
+        cache.get_or_compute("sku", MagicMock(side_effect=CancelledError), "mod-a")
+    assert not cache._product_locks
+    assert cache.get("sku", "mod-a") is None
+    assert cache.get_or_compute("sku", lambda: 1, "mod-a") == 1
+
+
 def test_product_cold_miss_rechecks_cache_without_serializing_other_keys():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event, Lock
@@ -174,6 +229,79 @@ def test_product_reuse_excludes_unknown_private_and_separately_billed_calls(monk
             provider.model = "alpha"
         with model_rate_limit_scope({"tenant_id": 42, "local_user_id": 2}):
             assert product_parse_scope() != scope
+
+
+def test_product_scope_matches_current_session_tenant(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.domain.context import current_request
+    from app.infrastructure.auth import dependencies
+    from app.infrastructure.cache.intent_cache import product_parse_scope
+    from app.infrastructure.llm.providers import registry
+
+    user = SimpleNamespace(id=7, tenant_id=21, is_active=True)
+    provider = SimpleNamespace(provider_id="mock", model="alpha")
+    monkeypatch.setattr(current_request, "get_current_request", lambda: object())
+    monkeypatch.setattr(dependencies, "resolve_session_user", lambda request: user)
+    monkeypatch.setattr(registry, "get_active_provider", lambda **kwargs: provider)
+    with current_request.tenant_scope(21):
+        assert product_parse_scope()
+        user.tenant_id = 22
+        assert product_parse_scope() is None
+        user.tenant_id = None
+        assert product_parse_scope() is None
+
+
+def test_product_hit_revalidates_scope_after_cache_io():
+    from app.utils.performance.redis_cache import RedisCache
+
+    current = ["tenant/owner/model-a"]
+
+    class ChangingBackend(RedisCache):
+        def get(self, key, **kwargs):
+            value = super().get(key, **kwargs)
+            current[0] = None
+            return value
+
+    cache = IntentCache(
+        scope="product_parse",
+        backend=ChangingBackend(),
+        enabled=True,
+        reuse_scope=lambda: current[0],
+    )
+    assert cache.set("ABC", {"product_code": "ABC"}, "mod")
+    assert cache.get("ABC", "mod") is None
+    current[0] = "tenant/owner/model-a"
+    compute = MagicMock(return_value={"product_code": "unexpected"})
+    assert cache.get_or_compute("ABC", compute, "mod", should_cache=bool) is None
+    compute.assert_not_called()
+    assert not cache._product_locks
+
+
+def test_product_recheck_after_wait_does_not_compute_when_scope_changes_on_miss():
+    from app.utils.performance.redis_cache import RedisCache
+
+    current = ["tenant/owner/model-a"]
+    calls = []
+
+    class ChangingBackend(RedisCache):
+        def get(self, key, **kwargs):
+            calls.append(key)
+            if len(calls) == 2:
+                current[0] = None
+            return None
+
+    cache = IntentCache(
+        scope="product_parse",
+        backend=ChangingBackend(),
+        enabled=True,
+        reuse_scope=lambda: current[0],
+    )
+    compute = MagicMock(return_value={"product_code": "unexpected"})
+    assert cache.get_or_compute("ABC", compute, "mod", should_cache=bool) is None
+    assert len(calls) == 2
+    compute.assert_not_called()
+    assert not cache._product_locks
 
 
 def test_product_event_loop_keeps_hits_but_never_waits_for_worker_leases(monkeypatch):
