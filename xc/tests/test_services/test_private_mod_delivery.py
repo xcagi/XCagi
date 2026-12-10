@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+import errno
+from pathlib import Path
+
+import pytest
+
 from app.application import private_mod_delivery_app as delivery
 from app.application.private_mod_delivery_sync import apply_private_mod_delivery as sync_apply
 
@@ -278,3 +283,56 @@ def test_sync_apply_swallows_invalid_entity_id(monkeypatch, tmp_path):
     sync_apply({"payload": {"market_user_id": "not-an-int", "projects": {}}})
     project = delivery.project_state("market:7", "customer-mod")
     assert project["tracks"]["modules"]["status"] == "production"
+
+@pytest.mark.parametrize(
+    "fault",
+    [errno.EIO, errno.EACCES, b"!", b"[]", b'{"accounts":[]}', b"\xff"],
+    ids=["eio", "permission", "json", "root-shape", "accounts-shape", "encoding"],
+)
+def test_unreadable_state_cannot_be_replaced_or_exported(monkeypatch, tmp_path, fault):
+    path = _use_temp_state(monkeypatch, tmp_path)
+    for scope in ("market:7", "market:8"):
+        _advance(
+            scope, "customer-mod", "modules", "testing", "acceptance", "delivered", note=scope
+        )
+    original = path.read_bytes()
+    if isinstance(fault, bytes):
+        path.write_bytes(fault)
+    preserved = path.read_bytes()
+    read_text = Path.read_text
+
+    def fail_read(self, *args, **kwargs):
+        if self == path and isinstance(fault, int):
+            raise OSError(fault, "fixture read error")
+        return read_text(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_text", fail_read)
+        operations = (
+            lambda: delivery.project_state("market:7", "customer-mod"),
+            lambda: delivery.set_track_status("market:7", "customer-mod", "modules", "testing"),
+            lambda: delivery.set_node_status(
+                "market:7", "customer-mod", "modules", "node", "testing"
+            ),
+            lambda: delivery.apply_account_state("market:7", {"projects": {"customer-mod": {}}}),
+            lambda: delivery.merge_orphan_local_delivery_into_market("market:7", {"customer-mod"}),
+            lambda: delivery.export_account_state("market:7"),
+        )
+        for operation in operations:
+            with pytest.raises(OSError):
+                operation()
+            assert path.read_bytes() == preserved
+    path.write_bytes(original)
+    for scope in ("market:7", "market:8"):
+        track = delivery.project_state(scope, "customer-mod")["tracks"]["modules"]
+        assert track["status"] == "delivered"
+        assert track["timeline"][-1]["note"] == scope
+
+
+def test_sync_read_failure_returns_error_without_overwrite(monkeypatch, tmp_path):
+    path = _use_temp_state(monkeypatch, tmp_path)
+    path.write_bytes(b'{"accounts": []}')
+    original = path.read_bytes()
+    error = sync_apply({"entity_id": "7", "payload": {"projects": {"customer-mod": {}}}})
+    assert error == "OSError"
+    assert path.read_bytes() == original

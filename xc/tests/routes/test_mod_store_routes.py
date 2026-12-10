@@ -1164,6 +1164,44 @@ class TestRequestPayload:
 
 
 class TestPrivateDeliveryRequests:
+    @pytest.mark.parametrize("fault", ["corrupt", "second-read"])
+    def test_private_delivery_unreadable_state_is_503(self, client, monkeypatch, tmp_path, fault):
+        from pathlib import Path
+
+        from app.application import private_mod_delivery_app as delivery
+
+        path = tmp_path / "delivery.json"
+        monkeypatch.setattr(
+            "app.application.private_mod_delivery_state._state_path", lambda: path
+        )
+        delivery.set_track_status("market:29", "taiyangniao-pro", "modules", "testing")
+        delivery.set_track_status("market:30", "other-mod", "modules", "testing")
+        if fault == "corrupt":
+            path.write_bytes(b'{"accounts":[]}')
+        original = path.read_bytes()
+        monkeypatch.setattr(
+            private_delivery_routes,
+            "_private_mod_context",
+            AsyncMock(return_value={"mod_ids": {"taiyangniao-pro"}, "market_user_id": 29}),
+        )
+        monkeypatch.setattr(private_delivery_routes, "_private_mod_local_rows", lambda _: {})
+        monkeypatch.setattr(private_delivery_routes, "_market_token", AsyncMock(return_value=""))
+        read_text = Path.read_text
+        calls = 0
+
+        def fail_second(self, *args, **kwargs):
+            nonlocal calls
+            if self == path:
+                calls += 1
+                if fault == "second-read" and calls == 2:
+                    raise OSError("fixture transient read failure")
+            return read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", fail_second)
+        response = client.get("/private-delivery")
+        assert response.status_code == 503, response.text
+        assert path.read_bytes() == original
+
     @pytest.mark.parametrize(
         "failure",
         [
