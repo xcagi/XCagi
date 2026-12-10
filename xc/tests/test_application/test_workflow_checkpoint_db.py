@@ -156,6 +156,7 @@ class TestDatabaseWorkflowCheckpointReplay:
         checkpoint_id = cp.save_checkpoint(
             "trace-db", 1, {"workflow_trace": [trace], "node_outputs": {"n1": {}}}, ["n1"]
         )
+        original = cp.get_checkpoint("trace-db", checkpoint_id)
 
         def unexpected_dispatch(tool_id, action, params):
             pytest.fail("read-only replay must not dispatch")
@@ -169,6 +170,7 @@ class TestDatabaseWorkflowCheckpointReplay:
         assert result.retryable is (stored if type(stored) is bool else False)
         if type(stored) is not bool:
             assert "历史 trace" in result.recovery_hint
+        assert cp.get_checkpoint("trace-db", checkpoint_id) == original
 
 
 def _plan():
