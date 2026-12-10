@@ -286,6 +286,16 @@ def save_session_market_token(
     return _session_tokens().save(session_id, token, refresh_token)
 
 
+def save_session_market_token_if_matches(
+    session_id: str, token: str, refresh_token: str,
+    expected: tuple[str, str, int | None],
+) -> bool:
+    changed = _session_tokens().save_if_matches(session_id, token, refresh_token, expected)
+    if changed:
+        invalidate_fast_token_validation(session_id)
+    return changed
+
+
 def clear_session_market_token(
     session_id: str, expected: tuple[str, str, int | None] | None = None
 ) -> bool | None:
@@ -407,7 +417,9 @@ async def resolve_valid_market_access_token(session_id: str, *, allow_latest: bo
 
 
 async def resolve_valid_market_access_token_fast(session_id: str) -> str:
-    return await _token_lifecycle().probe(session_id, clear_session_market_token)
+    return await _token_lifecycle().probe(
+        session_id, clear_session_market_token, save_session_market_token_if_matches
+    )
 
 
 def _looks_like_verification_required(payload: Any) -> bool:

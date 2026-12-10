@@ -15,6 +15,7 @@ from .employee_tool_ports import Payload, WorkspacePorts
 from .results import _err, _ok
 from .write_preview import (
     SnapshotBudgetBlocked,
+    SnapshotPublicationUnknown,
     SnapshotTargetBlocked,
     prepare_snapshot,
     require_same_target,
@@ -136,6 +137,8 @@ async def write_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
             return _write_locked(
                 rel_path, content, target, ctx, str(params.get("undo_snapshot_id") or "").strip()
             )
+    except SnapshotPublicationUnknown as exc:
+        return _err(str(exc), **exc.receipt)
     except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt)
     except Timeout:
@@ -254,6 +257,8 @@ async def _development_file(
                 **preview,
                 development_evidence=development_observation(bound),
             )
+    except SnapshotPublicationUnknown as exc:
+        return _err(str(exc), **exc.receipt)
     except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt, retryable=False, outcome_unknown=False)
     except (OSError, ValueError, TypeError, KeyError) as exc:
@@ -294,6 +299,8 @@ async def patch_file(ports: WorkspacePorts, params: Payload, ctx: Payload) -> Pa
         single_link_stat(target)
         with snapshot_write_lock(target, ctx):
             return await _patch_locked(ports, ctx, root, target, rel_path, patch)
+    except SnapshotPublicationUnknown as exc:
+        return _err(str(exc), **exc.receipt)
     except (SnapshotBudgetBlocked, SnapshotTargetBlocked) as exc:
         return _err(str(exc), **exc.receipt)
     except Timeout:

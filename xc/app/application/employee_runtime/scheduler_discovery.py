@@ -142,6 +142,8 @@ def _job_from_manifest(
         not isinstance(item, str) or not item.strip() for item in schedule_dependencies
     ):
         raise ValueError("invalid scheduled employee dependencies")
+    if "monthdays" in schedule:
+        raise ValueError("employee schedule monthdays is not supported")
     weekdays = schedule.get("weekdays", list(_facade().DAILY_WEEKDAYS))
     if (
         not isinstance(weekdays, list)

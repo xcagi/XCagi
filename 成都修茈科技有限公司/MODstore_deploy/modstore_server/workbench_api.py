@@ -328,9 +328,11 @@ def _record_craft_step_skip_metric(step_id: str, status: str, sess: Optional[dic
     return sessions.record_craft_skip(step_id, status, sess)
 
 
-async def _fail_session(sid: str, step_id: str, err: str) -> None:
+async def _fail_session(
+    sid: str, step_id: str, err: str, *, artifact: Optional[Dict[str, Any]] = None
+) -> None:
     return await sessions.SessionProgress(_session_store(), _record_craft_step_skip_metric).fail(
-        sid, step_id, err
+        sid, step_id, err, artifact=artifact
     )
 
 

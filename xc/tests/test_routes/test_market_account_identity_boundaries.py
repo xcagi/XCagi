@@ -208,8 +208,8 @@ async def test_fast_validation_performs_one_probe_and_refreshes_only_rejection(
     monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: "synthetic-refresh")
     monkeypatch.setenv("XCAGI_MARKET_BASE_URL", "https://market.invalid")
     monkeypatch.setenv("XCAGI_MARKET_HTTP_RETRIES", "3")
-    saved = Mock()
-    monkeypatch.setattr(market, "save_session_market_token", saved)
+    saved = Mock(return_value=True)
+    monkeypatch.setattr(market, "save_session_market_token_if_matches", saved)
     requests = []
 
     def transport(request: httpx.Request) -> httpx.Response:
@@ -244,7 +244,8 @@ async def test_fast_validation_performs_one_probe_and_refreshes_only_rejection(
             ("POST", "/api/auth/refresh"),
         ]
         saved.assert_called_once_with(
-            "verified-session", "synthetic-new-access", "synthetic-new-refresh"
+            "verified-session", "synthetic-new-access", "synthetic-new-refresh",
+            ("synthetic-old-access", "synthetic-refresh", 71),
         )
     else:
         assert result == "synthetic-old-access"
@@ -267,11 +268,14 @@ async def test_background_probe_applies_only_definitive_current_credential_rejec
     monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: state["refresh"])
     monkeypatch.setattr(market, "_user_id_from_session", lambda sid: state["owner"])
     clear = Mock(side_effect=lambda sid, expected=None: state.update(token="", refresh=""))
-    save = Mock(
-        side_effect=lambda sid, access, refresh: state.update(token=access, refresh=refresh)
-    )
+    def save_current(sid, access, refresh, expected):
+        assert expected == (state["token"], state["refresh"], state["owner"])
+        state.update(token=access, refresh=refresh)
+        return True
+
+    save = Mock(side_effect=save_current)
     monkeypatch.setattr(market, "clear_session_market_token", clear)
-    monkeypatch.setattr(market, "save_session_market_token", save)
+    monkeypatch.setattr(market, "save_session_market_token_if_matches", save)
     latest = Mock(side_effect=AssertionError("Probe cannot borrow another session's token"))
     monkeypatch.setattr(market, "latest_session_market_token", latest)
 
