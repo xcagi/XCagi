@@ -141,6 +141,7 @@ def _token_lifecycle() -> TokenLifecycle:
     return TokenLifecycle(
         access_token=session_market_token,
         refresh_token=session_market_refresh_token,
+        confirm_credentials=confirm_market_session_credentials,
         latest_token=latest_session_market_token,
         user_id=_user_id_from_session,
         normalize=_normalize_bearer_token,
@@ -285,9 +286,28 @@ def save_session_market_token(
     return _session_tokens().save(session_id, token, refresh_token)
 
 
-def clear_session_market_token(session_id: str) -> None:
+def save_session_market_token_if_matches(
+    session_id: str, token: str, refresh_token: str,
+    expected: tuple[str, str, int | None],
+) -> bool:
+    changed = _session_tokens().save_if_matches(session_id, token, refresh_token, expected)
+    if changed:
+        invalidate_fast_token_validation(session_id)
+    return changed
+
+
+def clear_session_market_token(
+    session_id: str, expected: tuple[str, str, int | None] | None = None
+) -> bool | None:
+    tokens = _session_tokens()
+    if expected is not None:
+        changed = tokens.clear_if_matches(session_id, *expected)
+        if changed:
+            invalidate_fast_token_validation(session_id)
+        return changed
     invalidate_fast_token_validation(session_id)
-    return _session_tokens().clear(session_id)
+    tokens.clear(session_id)
+    return None
 
 
 def session_market_token(session_id: str) -> str:
@@ -296,6 +316,12 @@ def session_market_token(session_id: str) -> str:
 
 def session_market_refresh_token(session_id: str) -> str:
     return _session_tokens().read(session_id, "refresh")
+
+
+def confirm_market_session_credentials(session_id: str) -> None:
+    tokens = _session_tokens()
+    tokens.read_confirmed(session_id, "access")
+    tokens.read_confirmed(session_id, "refresh")
 
 
 def latest_session_market_refresh_token() -> str:
@@ -391,7 +417,9 @@ async def resolve_valid_market_access_token(session_id: str, *, allow_latest: bo
 
 
 async def resolve_valid_market_access_token_fast(session_id: str) -> str:
-    return await _token_lifecycle().probe(session_id, clear_session_market_token)
+    return await _token_lifecycle().probe(
+        session_id, clear_session_market_token, save_session_market_token_if_matches
+    )
 
 
 def _looks_like_verification_required(payload: Any) -> bool:

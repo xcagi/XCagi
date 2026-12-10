@@ -545,6 +545,18 @@ def _handoff_probe_candidate(
     return child if proof is not None else None
 
 
+def _malformed_goal_checkpoint(metadata: Any, *keys: str) -> bool:
+    if not isinstance(metadata, dict):
+        return True
+    for key in keys:
+        value = metadata.get(key)
+        if value is not None and (
+            not isinstance(value, dict) or (value and not isinstance(value.get("state"), str))
+        ):
+            return True
+    return False
+
+
 def reconcile_stale_running_runs(
     *,
     stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
@@ -602,6 +614,8 @@ def reconcile_stale_running_runs(
             if db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
             metadata = _load_payload(record.payload_json).get("metadata") or {}
+            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+                continue
             verification = metadata.get(JOB_KEY) or {}
             inventory = metadata.get(INVENTORY_KEY) or {}
             verification_ready = verification.get("state") in {
@@ -668,6 +682,9 @@ def reconcile_stale_running_runs(
                 continue
             payload = _load_payload(record.payload_json)
             metadata = payload.get("metadata") or {}
+            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+                logger.warning("startup skipped malformed goal checkpoint (run_id=%s)", record.run_id)
+                continue
             if execution is None and _awaiting_employee_receipt(payload, current_time):
                 # A second process can start while the original caller or child
                 # still owns its delivery. No background execution was published.

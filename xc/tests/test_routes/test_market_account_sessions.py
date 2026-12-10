@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from fastapi.responses import JSONResponse
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
 
 from app.fastapi_routes import market_account as ma
 from tests.fixtures.market_account import clear_market_account_caches as clear_market_account_caches
@@ -172,20 +176,24 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_demo_token_skips_me(self):
-        ma._MARKET_SESSION_TOKENS["demo_sid"] = "demo_token_123"
-        with patch(
-            "app.application.surface_audit_demo_account.is_local_demo_market_token",
-            return_value=True,
+        with (
+            patch.object(ma, "session_market_token", return_value="demo_token_123"),
+            patch(
+                "app.application.surface_audit_demo_account.is_local_demo_market_token",
+                return_value=True,
+            ),
         ):
             result = await ma.resolve_valid_market_access_token("demo_sid")
         assert result == "demo_token_123"
 
     @pytest.mark.asyncio
     async def test_401_triggers_refresh(self):
-        ma._MARKET_SESSION_TOKENS["sid_e"] = "expired"
-        with patch(
-            "app.application.surface_audit_demo_account.is_local_demo_market_token",
-            return_value=False,
+        with (
+            patch.object(ma, "session_market_token", return_value="expired"),
+            patch(
+                "app.application.surface_audit_demo_account.is_local_demo_market_token",
+                return_value=False,
+            ),
         ):
             with patch.object(
                 ma,
@@ -202,10 +210,12 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_other_proxy_error_returns_local_token(self):
-        ma._MARKET_SESSION_TOKENS["sid_f"] = "local_tok"
-        with patch(
-            "app.application.surface_audit_demo_account.is_local_demo_market_token",
-            return_value=False,
+        with (
+            patch.object(ma, "session_market_token", return_value="local_tok"),
+            patch(
+                "app.application.surface_audit_demo_account.is_local_demo_market_token",
+                return_value=False,
+            ),
         ):
             with patch.object(
                 ma,
@@ -219,11 +229,13 @@ class TestResolveValidMarketAccessToken:
 
     @pytest.mark.asyncio
     async def test_json_response_returns_local_token(self):
-        ma._MARKET_SESSION_TOKENS["sid_g"] = "local_tok2"
         jr = JSONResponse({"error": "network"}, status_code=503)
-        with patch(
-            "app.application.surface_audit_demo_account.is_local_demo_market_token",
-            return_value=False,
+        with (
+            patch.object(ma, "session_market_token", return_value="local_tok2"),
+            patch(
+                "app.application.surface_audit_demo_account.is_local_demo_market_token",
+                return_value=False,
+            ),
         ):
             with patch.object(ma, "_proxy_json", new=AsyncMock(return_value=jr)):
                 result = await ma.resolve_valid_market_access_token("sid_g")
@@ -245,10 +257,19 @@ class TestSessionMarketToken:
     def test_empty_sid_returns_empty(self):
         assert ma.session_market_token("") == ""
 
-    def test_in_memory_hit_skips_db(self):
-        ma._MARKET_SESSION_TOKENS["memhit"] = "cached_tok"
-        result = ma.session_market_token("memhit")
+    def test_each_read_uses_sql_authority_and_updates_local_compat_cache(self):
+        mock_row = MagicMock()
+        mock_row.market_access_token = "cached_tok"
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = mock_row
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__ = MagicMock(return_value=mock_db)
+        mock_ctx.__exit__ = MagicMock(return_value=False)
+        ma._MARKET_SESSION_TOKENS["memhit"] = "stale_tok"
+        with patch("app.db.session.get_host_db", return_value=mock_ctx):
+            result = ma.session_market_token("memhit")
         assert result == "cached_tok"
+        assert ma._MARKET_SESSION_TOKENS["memhit"] == "cached_tok"
 
     def test_db_lookup_returns_token(self):
         mock_row = MagicMock()
@@ -291,14 +312,178 @@ class TestSessionMarketToken:
         assert result == ""
 
 
+class TestCrossWorkerMarketCredentialAuthority:
+    @pytest.fixture
+    def sql_tokens(self, tmp_path):
+        from app.db.models.user import Base, User
+        from app.db.models.user import Session as UserSession
+        from app.fastapi_routes.market_bridge.session_tokens import SessionTokens, SQLSessionTokens
+
+        engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'market-worker.sqlite3'}")
+        Base.metadata.create_all(engine, tables=[User.__table__, UserSession.__table__])
+        factory = sessionmaker(bind=engine, expire_on_commit=False)
+
+        @contextmanager
+        def database():
+            db = factory()
+            try:
+                yield db
+            finally:
+                db.close()
+
+        with database() as db:
+            db.add(User(id=2255, username="worker-2255", password="unused"))
+            db.add(
+                UserSession(
+                    session_id="shared-sid",
+                    user_id=2255,
+                    expires_at=datetime.now(UTC),
+                    market_access_token="old-access",
+                    market_refresh_token="old-refresh",
+                )
+            )
+            db.commit()
+
+        def worker():
+            return SessionTokens(
+                {},
+                {},
+                SQLSessionTokens(database, lambda: UserSession),
+                Mock(),
+            )
+
+        yield worker
+        engine.dispose()
+
+    @pytest.mark.parametrize("operation", ["clear", "update"])
+    def test_other_worker_reads_committed_clear_or_update(self, sql_tokens, operation):
+        worker_a, worker_b = sql_tokens(), sql_tokens()
+        assert worker_a.read("shared-sid", "access") == "old-access"
+        assert worker_a.read("shared-sid", "refresh") == "old-refresh"
+
+        if operation == "clear":
+            worker_b.clear("shared-sid")
+            expected_access = expected_refresh = ""
+        else:
+            worker_b.save("shared-sid", "new-access", "new-refresh")
+            expected_access, expected_refresh = "new-access", "new-refresh"
+
+        assert worker_a.read("shared-sid", "access") == expected_access
+        assert worker_a.read("shared-sid", "refresh") == expected_refresh
+
+    def test_database_failure_does_not_revoke_to_stale_hot_cache(self, sql_tokens):
+        worker = sql_tokens()
+        assert worker.read("shared-sid", "access") == "old-access"
+        with patch.object(worker.repository, "read", side_effect=OSError("database unavailable")):
+            assert worker.read("shared-sid", "access") == ""
+
+    @pytest.mark.asyncio
+    async def test_probe_read_failure_never_clears_sql_credentials(self, sql_tokens, monkeypatch):
+        worker = sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker)
+        remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        with (
+            patch.object(worker.repository, "read", side_effect=OSError("database unavailable")),
+            patch.object(worker, "clear", wraps=worker.clear) as clear,
+        ):
+            await ma.resolve_valid_market_access_token_fast("shared-sid")
+        clear.assert_not_called()
+        remote.assert_not_awaited()
+        assert worker.read("shared-sid", "access") == "old-access"
+        assert worker.read("shared-sid", "refresh") == "old-refresh"
+
+    @pytest.mark.asyncio
+    async def test_probe_clear_cannot_delete_token_saved_after_final_identity_check(
+        self, sql_tokens, monkeypatch
+    ):
+        worker_a, worker_b = sql_tokens(), sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker_a)
+        remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        original_clear = ma.clear_session_market_token
+
+        def save_new_credentials_then_clear(*args, **kwargs):
+            worker_b.save("shared-sid", "new-access", "new-refresh")
+            return original_clear(*args, **kwargs)
+
+        monkeypatch.setattr(ma, "clear_session_market_token", save_new_credentials_then_clear)
+        result = await ma.resolve_valid_market_access_token_fast("shared-sid")
+
+        assert result == "new-access"
+        fresh_worker = sql_tokens()
+        assert fresh_worker.read("shared-sid", "access") == "new-access"
+        assert fresh_worker.read("shared-sid", "refresh") == "new-refresh"
+
+    @pytest.mark.parametrize("operation", ["none", "clear", "update", "unavailable"])
+    @pytest.mark.asyncio
+    async def test_probe_refresh_cannot_overwrite_concurrent_credentials(
+        self, sql_tokens, monkeypatch, operation
+    ):
+        worker_a, worker_b = sql_tokens(), sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker_a)
+        ma.invalidate_fast_token_validation("shared-sid")
+        remote = AsyncMock(
+            side_effect=[
+                {"__proxy_error__": True, "status_code": 401},
+                {"access_token": "late-access", "refresh_token": "late-refresh"},
+            ]
+        )
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        original_save = worker_a.repository.save_if_matches
+
+        def interleave_before_sql(*args, **kwargs):
+            if operation == "clear":
+                worker_b.clear("shared-sid")
+            elif operation == "update":
+                worker_b.save("shared-sid", "new-access", "new-refresh")
+            elif operation == "unavailable":
+                raise OSError("database unavailable")
+            return original_save(*args, **kwargs)
+
+        with patch.object(worker_a.repository, "save_if_matches", side_effect=interleave_before_sql):
+            result = await ma.resolve_valid_market_access_token_fast("shared-sid")
+
+        expected = {
+            "none": ("late-access", "late-refresh"),
+            "clear": ("", ""),
+            "update": ("new-access", "new-refresh"),
+            "unavailable": ("old-access", "old-refresh"),
+        }[operation]
+        fresh_worker = sql_tokens()
+        assert result == expected[0]
+        assert fresh_worker.read("shared-sid", "access") == expected[0]
+        assert fresh_worker.read("shared-sid", "refresh") == expected[1]
+        assert remote.await_count == 2
+
+    def test_compare_and_clear_requires_access_refresh_and_owner(self, sql_tokens):
+        worker = sql_tokens()
+        assert not worker.clear_if_matches("shared-sid", "old-access", "wrong-refresh", 7)
+        assert worker.read("shared-sid", "access") == "old-access"
+        assert not worker.clear_if_matches("shared-sid", "old-access", "old-refresh", 2256)
+        assert worker.read("shared-sid", "refresh") == "old-refresh"
+        assert worker.clear_if_matches("shared-sid", "old-access", "old-refresh", 2255)
+        assert worker.read("shared-sid", "access") == ""
+        assert worker.read("shared-sid", "refresh") == ""
+
+
 class TestSessionMarketRefreshToken:
     def test_empty_sid_returns_empty(self):
         assert ma.session_market_refresh_token("") == ""
 
-    def test_in_memory_hit_skips_db(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["rfmemhit"] = "rf_cached"
-        result = ma.session_market_refresh_token("rfmemhit")
+    def test_each_refresh_read_uses_sql_authority(self):
+        mock_row = MagicMock()
+        mock_row.market_refresh_token = "rf_cached"
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = mock_row
+        mock_ctx = MagicMock()
+        mock_ctx.__enter__ = MagicMock(return_value=mock_db)
+        mock_ctx.__exit__ = MagicMock(return_value=False)
+        ma._MARKET_SESSION_REFRESH_TOKENS["rfmemhit"] = "stale_rf"
+        with patch("app.db.session.get_host_db", return_value=mock_ctx):
+            result = ma.session_market_refresh_token("rfmemhit")
         assert result == "rf_cached"
+        assert ma._MARKET_SESSION_REFRESH_TOKENS["rfmemhit"] == "rf_cached"
 
     def test_db_lookup_returns_refresh_token(self):
         mock_row = MagicMock()
@@ -517,8 +702,10 @@ class TestAuthorizationFromRequest:
 
         scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
         req = FR(scope)
-        ma._MARKET_SESSION_TOKENS["csid"] = "session_tok"
-        with patch.object(ma, "session_id_from_request", return_value="csid"):
+        with (
+            patch.object(ma, "session_id_from_request", return_value="csid"),
+            patch.object(ma, "session_market_token", return_value="session_tok"),
+        ):
             result = ma._authorization_from_request(req, {})
         assert result == "Bearer session_tok"
 
@@ -636,36 +823,44 @@ class TestRefreshSessionMarketToken:
 
     @pytest.mark.asyncio
     async def test_json_response_returns_empty(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["rf_sid"] = "old_rf"
         jr = JSONResponse({"error": "network"}, status_code=503)
-        with patch.object(ma, "_proxy_json", new=AsyncMock(return_value=jr)):
+        with (
+            patch.object(ma, "session_market_refresh_token", return_value="old_rf"),
+            patch.object(ma, "_proxy_json", new=AsyncMock(return_value=jr)),
+        ):
             result = await ma.refresh_session_market_token("rf_sid")
         assert result == ""
 
     @pytest.mark.asyncio
     async def test_proxy_error_returns_empty(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["rf_sid2"] = "old_rf2"
-        with patch.object(ma, "_proxy_json", new=AsyncMock(return_value={"__proxy_error__": True})):
+        with (
+            patch.object(ma, "session_market_refresh_token", return_value="old_rf2"),
+            patch.object(ma, "_proxy_json", new=AsyncMock(return_value={"__proxy_error__": True})),
+        ):
             result = await ma.refresh_session_market_token("rf_sid2")
         assert result == ""
 
     @pytest.mark.asyncio
     async def test_success_saves_and_returns_token(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["rf_sid3"] = "old_rf3"
-        with patch.object(
-            ma,
-            "_proxy_json",
-            new=AsyncMock(return_value={"token": "new_tok", "refresh_token": "new_rf"}),
+        with (
+            patch.object(ma, "session_market_refresh_token", return_value="old_rf3"),
+            patch.object(
+                ma,
+                "_proxy_json",
+                new=AsyncMock(return_value={"token": "new_tok", "refresh_token": "new_rf"}),
+            ),
+            patch.object(ma, "save_session_market_token") as mock_save,
         ):
-            with patch.object(ma, "save_session_market_token") as mock_save:
-                result = await ma.refresh_session_market_token("rf_sid3")
+            result = await ma.refresh_session_market_token("rf_sid3")
         assert result == "new_tok"
         mock_save.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_no_access_token_returns_empty(self):
-        ma._MARKET_SESSION_REFRESH_TOKENS["rf_sid4"] = "rf4"
-        with patch.object(ma, "_proxy_json", new=AsyncMock(return_value={"no_token": True})):
+        with (
+            patch.object(ma, "session_market_refresh_token", return_value="rf4"),
+            patch.object(ma, "_proxy_json", new=AsyncMock(return_value={"no_token": True})),
+        ):
             result = await ma.refresh_session_market_token("rf_sid4")
         assert result == ""
 
@@ -676,8 +871,10 @@ class TestMarketAuthFromRequest:
 
         scope = {"type": "http", "method": "GET", "path": "/", "headers": []}
         req = FR(scope)
-        ma._MARKET_SESSION_TOKENS["auth_sid"] = "session_tok"
-        with patch.object(ma, "session_id_from_request", return_value="auth_sid"):
+        with (
+            patch.object(ma, "session_id_from_request", return_value="auth_sid"),
+            patch.object(ma, "session_market_token", return_value="session_tok"),
+        ):
             result = ma._market_auth_from_request(req)
         assert result == "session_tok"
 

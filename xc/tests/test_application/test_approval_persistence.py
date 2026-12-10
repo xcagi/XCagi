@@ -190,10 +190,16 @@ def test_batch_readback_uses_fresh_tenant_scoped_business_data(db, monkeypatch):
                 params={"ids": [1], "_runtime_context": context},
             )
 
+        from unittest.mock import Mock
+
+        service = Mock()
+        monkeypatch.setattr("app.services.get_products_service", lambda: service)
         assert not delete()["success"]
+        service._invalidate_product_caches.assert_not_called()
         assert not _batch_absent(product, 1)
         context["_bulk_preview_scope"]["digest"] = scope_snapshot(context)[3]
         assert delete()["deleted_count"] == 1
+        service._invalidate_product_caches.assert_called_once_with([1])
         assert _batch_absent(product, 1) and not _batch_absent(customer, 1)
         assert not _batch_absent(product, 2)
     with tenant_scope(2), db() as session:

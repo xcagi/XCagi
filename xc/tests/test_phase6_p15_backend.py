@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager as _shared_scope_contextmanager
+from types import SimpleNamespace
 
 
 @_shared_scope_contextmanager
@@ -370,9 +371,10 @@ class TestMarketClearSessionToken:
 class TestMarketSessionToken:
     """Cover ``session_market_token`` and ``session_market_refresh_token``."""
 
-    def test_session_token_from_memory(self) -> None:
-        ma._MARKET_SESSION_TOKENS["sid1"] = "tok1"
-        assert ma.session_market_token("sid1") == "tok1"
+    def test_session_token_from_sql_authority(self) -> None:
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "tok1"
+            assert ma.session_market_token("sid1") == "tok1"
 
     def test_session_token_empty_sid(self) -> None:
         assert ma.session_market_token("") == ""
@@ -408,9 +410,10 @@ class TestMarketSessionToken:
             result = ma.session_market_token("sid1")
         assert result == ""
 
-    def test_refresh_token_from_memory(self) -> None:
-        ma._MARKET_SESSION_REFRESH_TOKENS["sid1"] = "rtok1"
-        assert ma.session_market_refresh_token("sid1") == "rtok1"
+    def test_refresh_token_from_sql_authority(self) -> None:
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "rtok1"
+            assert ma.session_market_refresh_token("sid1") == "rtok1"
 
     def test_refresh_token_empty_sid(self) -> None:
         assert ma.session_market_refresh_token("") == ""
@@ -764,15 +767,33 @@ class TestMarketLooksLikeVerificationRequired:
 class TestMarketAuthorizationFromRequest:
     """Cover ``_authorization_from_request``."""
 
-    @pytest.mark.parametrize("session_id", ["sid1", "unknown-session"])
-    def test_from_session_token(self, market_host_session, session_id) -> None:
-        ma._MARKET_SESSION_TOKENS[session_id] = "tok1"
+    def test_from_session_token(self, market_host_session) -> None:
         req = MagicMock()
-        req.cookies = {"session_id": session_id}
+        req.cookies = {"session_id": "sid1"}
         req.headers = {}
         body: dict[str, Any] = {}
-        expected = "Bearer tok1" if session_id == "sid1" else ""
-        assert ma._authorization_from_request(req, body) == expected
+        with patch.object(ma, "session_market_token", return_value="tok1"), patch.object(
+            ma, "latest_session_market_token"
+        ) as latest:
+            assert ma._authorization_from_request(req, body) == "Bearer tok1"
+        latest.assert_not_called()
+
+    def test_unowned_session_token_is_never_used_or_borrowed_across_users(
+        self, market_host_session
+    ) -> None:
+        req = MagicMock()
+        req.cookies = {"session_id": "unknown-session"}
+        req.headers = {}
+        body: dict[str, Any] = {}
+        with patch(
+            "app.infrastructure.auth.dependencies.resolve_session_user",
+            return_value=SimpleNamespace(id=17, is_active=True),
+        ), patch.object(ma, "session_market_token", return_value="victim-token") as stored, patch.object(
+            ma, "latest_session_market_token", return_value=""
+        ) as latest:
+            assert ma._authorization_from_request(req, body) == ""
+        stored.assert_not_called()
+        latest.assert_called_once_with(user_id=17)
 
     def test_no_session_does_not_use_latest_token(self) -> None:
         with patch.object(ma, "latest_session_market_token", return_value="latest-tok"):

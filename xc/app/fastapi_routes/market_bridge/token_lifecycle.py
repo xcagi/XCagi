@@ -30,6 +30,7 @@ def invalidate_fast_token_validation(session_id: str) -> None:
 class TokenLifecycle:
     access_token: Callable[[str], str]
     refresh_token: Callable[[str], str]
+    confirm_credentials: Callable[[str], None]
     latest_token: LatestToken
     user_id: Callable[[str], int | None]
     normalize: Callable[[str], str]
@@ -81,8 +82,13 @@ class TokenLifecycle:
             self.save(sid, access, new_refresh)
         return access
 
-    async def probe(self, session_id: str, clear: Callable[[str], None]) -> str:
-        """Apply a definitive rejection only to the credentials actually probed."""
+    async def probe(
+        self,
+        session_id: str,
+        clear: Callable[..., bool | None],
+        save_if_matches: Callable[[str, str, str, tuple[str, str, int | None]], bool],
+    ) -> str:
+        """Apply refresh or rejection only to the credentials actually probed."""
 
         def identity() -> tuple[str, str, int | None]:
             return (
@@ -92,12 +98,19 @@ class TokenLifecycle:
             )
 
         before = identity()
+        try:
+            self.confirm_credentials(session_id)
+        except RECOVERABLE_ERRORS:
+            self.logger.warning("market session probe deferred: credential store unavailable")
+            return self.access_token(session_id)
 
         def save(session_id: str, token: str, refresh_token: str | None = None) -> None:
-            if identity() == before:
-                self.save(session_id, token, refresh_token)
+            if identity() != before or not save_if_matches(
+                session_id, token, refresh_token or before[1], before
+            ):
+                raise HTTPException(status_code=503, detail="市场凭证已变化或暂不可核实")
 
-        guarded = replace(self, save=save)
+        guarded = replace(self, save=save, refresh_token=lambda sid: before[1])
 
         async def refresh(sid: str) -> str:
             if identity() != before:
@@ -117,8 +130,15 @@ class TokenLifecycle:
             self.logger.warning("market session probe deferred: transport unavailable")
             return self.access_token(session_id)
         if not token and identity() == before:
-            invalidate_fast_token_validation(session_id)
-            clear(session_id)
+            try:
+                self.confirm_credentials(session_id)
+            except RECOVERABLE_ERRORS:
+                self.logger.warning("market session clear deferred: credential store unavailable")
+                return self.access_token(session_id)
+            if identity() == before:
+                cleared = clear(session_id, expected=before)
+                if cleared is not False:
+                    invalidate_fast_token_validation(session_id)
         return token if identity() == before else self.access_token(session_id)
 
     async def resolve(

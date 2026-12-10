@@ -289,8 +289,7 @@ class ProductsService(NeuroEventPublisherMixin):
         start_time = time.perf_counter()
         result = self._repository.batch_delete(product_ids)
 
-        for pid in product_ids:
-            self._invalidate_single_product_cache(pid)
+        self._invalidate_product_caches(product_ids)
 
         duration_ms = (time.perf_counter() - start_time) * 1000
         if self._monitor:
@@ -375,14 +374,17 @@ class ProductsService(NeuroEventPublisherMixin):
 
     def _invalidate_single_product_cache(self, product_id: int):
         """清除单个产品的缓存"""
+        self._invalidate_product_caches([product_id])
+
+    def _invalidate_product_caches(self, product_ids: list[int]) -> None:
         if not self._cache:
             return
-
-        try:
-            cache_key = f"product:{product_id}"
-            self._cache.delete(cache_key)
-        except RECOVERABLE_ERRORS as e:
-            logger.warning("清除单产品缓存失败 [%s]: %s", product_id, e)
+        for start in range(0, len(product_ids), 100):
+            batch = product_ids[start : start + 100]
+            try:
+                self._cache.delete(*(f"product:{product_id}" for product_id in batch))
+            except RECOVERABLE_ERRORS as e:
+                logger.warning("清除产品缓存失败 [%s]: %s", batch, e)
 
 
 from app.neuro_bus.neuro_service_instrumentation import instrument_service_layer_class

@@ -15,6 +15,8 @@ from app.fastapi_routes.market_bridge import token_lifecycle
 @pytest.fixture(autouse=True)
 def isolated_validation_cache(monkeypatch):
     monkeypatch.setattr(token_lifecycle, "_fast_ok_until", {})
+    # Tests with explicit in-memory credential state do not own a SQL session.
+    monkeypatch.setattr(market, "confirm_market_session_credentials", lambda sid: None)
 
 
 def _request(session_id: str = "") -> Request:
@@ -206,8 +208,8 @@ async def test_fast_validation_performs_one_probe_and_refreshes_only_rejection(
     monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: "synthetic-refresh")
     monkeypatch.setenv("XCAGI_MARKET_BASE_URL", "https://market.invalid")
     monkeypatch.setenv("XCAGI_MARKET_HTTP_RETRIES", "3")
-    saved = Mock()
-    monkeypatch.setattr(market, "save_session_market_token", saved)
+    saved = Mock(return_value=True)
+    monkeypatch.setattr(market, "save_session_market_token_if_matches", saved)
     requests = []
 
     def transport(request: httpx.Request) -> httpx.Response:
@@ -242,7 +244,8 @@ async def test_fast_validation_performs_one_probe_and_refreshes_only_rejection(
             ("POST", "/api/auth/refresh"),
         ]
         saved.assert_called_once_with(
-            "verified-session", "synthetic-new-access", "synthetic-new-refresh"
+            "verified-session", "synthetic-new-access", "synthetic-new-refresh",
+            ("synthetic-old-access", "synthetic-refresh", 71),
         )
     else:
         assert result == "synthetic-old-access"
@@ -264,12 +267,15 @@ async def test_background_probe_applies_only_definitive_current_credential_rejec
     monkeypatch.setattr(market, "session_market_token", lambda sid: state["token"])
     monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: state["refresh"])
     monkeypatch.setattr(market, "_user_id_from_session", lambda sid: state["owner"])
-    clear = Mock(side_effect=lambda sid: state.update(token="", refresh=""))
-    save = Mock(
-        side_effect=lambda sid, access, refresh: state.update(token=access, refresh=refresh)
-    )
+    clear = Mock(side_effect=lambda sid, expected=None: state.update(token="", refresh=""))
+    def save_current(sid, access, refresh, expected):
+        assert expected == (state["token"], state["refresh"], state["owner"])
+        state.update(token=access, refresh=refresh)
+        return True
+
+    save = Mock(side_effect=save_current)
     monkeypatch.setattr(market, "clear_session_market_token", clear)
-    monkeypatch.setattr(market, "save_session_market_token", save)
+    monkeypatch.setattr(market, "save_session_market_token_if_matches", save)
     latest = Mock(side_effect=AssertionError("Probe cannot borrow another session's token"))
     monkeypatch.setattr(market, "latest_session_market_token", latest)
 
@@ -305,6 +311,40 @@ async def test_background_probe_applies_only_definitive_current_credential_rejec
         )
 
 
+@pytest.mark.parametrize("failure_phase", ["start", "before_clear"])
+@pytest.mark.asyncio
+async def test_probe_never_clears_when_authoritative_credential_read_fails(
+    monkeypatch, failure_phase
+):
+    import sqlite3
+
+    state = {"token": "old-access", "refresh": "old-refresh", "confirmations": 0}
+    monkeypatch.setattr(market, "session_market_token", lambda sid: state["token"])
+    monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: state["refresh"])
+    monkeypatch.setattr(market, "_user_id_from_session", lambda sid: 71)
+    clear = Mock(side_effect=lambda sid, expected=None: state.update(token="", refresh=""))
+    save = Mock()
+    monkeypatch.setattr(market, "clear_session_market_token", clear)
+    monkeypatch.setattr(market, "save_session_market_token", save)
+
+    def confirm(sid):
+        state["confirmations"] += 1
+        if failure_phase == "start" or state["confirmations"] == 2:
+            raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(market, "confirm_market_session_credentials", confirm)
+    remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
+    monkeypatch.setattr(market, "_proxy_json", remote)
+
+    result = await market.resolve_valid_market_access_token_fast("probe-session")
+
+    assert result == "old-access"
+    assert state["token"] == "old-access"
+    clear.assert_not_called()
+    save.assert_not_called()
+    assert remote.await_count == (0 if failure_phase == "start" else 2)
+
+
 @pytest.mark.asyncio
 async def test_validate_returns_before_probe_and_rejects_after_confirmed_revocation(monkeypatch):
     from dataclasses import fields
@@ -317,7 +357,11 @@ async def test_validate_returns_before_probe_and_rejects_after_confirmed_revocat
     monkeypatch.setattr(market, "session_market_token", lambda sid: state["token"])
     monkeypatch.setattr(market, "session_market_refresh_token", lambda sid: "")
     monkeypatch.setattr(market, "_user_id_from_session", lambda sid: 71)
-    monkeypatch.setattr(market, "clear_session_market_token", lambda sid: state.update(token=""))
+    monkeypatch.setattr(
+        market,
+        "clear_session_market_token",
+        lambda sid, expected=None: state.update(token=""),
+    )
     remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
     monkeypatch.setattr(market, "_proxy_json", remote)
     backend = SimpleNamespace(

@@ -230,7 +230,9 @@ export function useSpeechRecognition() {
       _lastRecognizedText = ''
     }
 
-    _startTask = tryBackendChain(0, sessionId).finally(() => {
+    // A public visitor must not open the authenticated service or acquire its microphone first.
+    const firstBackendIndex = options?.skipAuthenticatedBackend && !_continuousMode ? 1 : 0
+    _startTask = tryBackendChain(firstBackendIndex, sessionId).finally(() => {
       _startTask = null
     })
     await _startTask

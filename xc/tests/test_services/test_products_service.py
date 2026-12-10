@@ -335,6 +335,55 @@ class TestBatchDeleteProducts:
         result = service.batch_delete_products([1, 2])
         mock_monitor.record_metric.assert_called_once()
 
+    @pytest.mark.parametrize("count", [0, 10, 100, 500, 5000])
+    @pytest.mark.parametrize(
+        "mode",
+        [
+            "healthy", "multi_key_rejected", "first_ping_false",
+            "first_ping_error", "backend_offline", "offline",
+        ],
+    )
+    def test_batch_invalidation_preserves_keys_and_receipt(self, service, mock_repo, count, mode):
+        from app.utils.performance.redis_cache import RedisCache
+
+        ids = list(range(1, count + 1))
+        targets = {f"test:product:{pid}" for pid in ids}
+        remote = {f"test:product:{pid}" for pid in ids if pid % 3} | {"test:unrelated"}
+        client = MagicMock()
+        client.ping.return_value = True
+        if mode == "first_ping_false":
+            client.ping.side_effect = [False] + [True] * (count + 5)
+        elif mode == "first_ping_error":
+            client.ping.side_effect = [RedisConnectionError("transient ping")] + [True] * (count + 5)
+        elif mode == "backend_offline":
+            client.ping.return_value = False
+
+        def delete(*keys):
+            if mode == "multi_key_rejected" and len(keys) > 1:
+                raise RedisConnectionError("multi-key rejected")
+            deleted = len(remote.intersection(keys))
+            remote.difference_update(keys)
+            return deleted
+
+        client.delete.side_effect = delete
+        cache = RedisCache(None if mode == "offline" else client, prefix="test:")
+        cache._local_cache.update(dict.fromkeys(targets | {"test:unrelated"}, (True, 0.0)))
+        service._cache = cache
+        receipt = {"success": True, "deleted_count": count}
+        mock_repo.batch_delete.return_value = receipt
+
+        assert service.batch_delete_products(ids) is receipt
+        mock_repo.batch_delete.assert_called_once_with(ids)
+        assert set(cache._local_cache) == {"test:unrelated"}
+        if mode not in {"offline", "backend_offline"}:
+            assert remote == {"test:unrelated"}
+        else:
+            assert remote == {f"test:product:{pid}" for pid in ids if pid % 3} | {"test:unrelated"}
+        if mode == "healthy":
+            assert client.ping.call_count == client.delete.call_count == (count + 99) // 100
+        elif mode in {"offline", "backend_offline"}:
+            client.delete.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # get_product_names

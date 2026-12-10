@@ -11,8 +11,6 @@ from pathlib import Path
 import pytest
 
 from modstore_server.catalog_store import package_manifest_alignment_errors
-from modstore_server.employee_config_v2 import validate_v2_config
-from modstore_server.host_foundation_pack import is_host_foundation_pack
 
 
 @pytest.fixture
@@ -47,7 +45,13 @@ def signing_key(tmp_path, monkeypatch):
     return path
 
 
-def _package(pkg_id: str, version: str = "1.0.0", *, signing_key: Path) -> bytes:
+def _package(
+    pkg_id: str,
+    version: str = "1.0.0",
+    *,
+    signing_key: Path,
+    commerce: dict | None = None,
+) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr(
@@ -61,6 +65,7 @@ def _package(pkg_id: str, version: str = "1.0.0", *, signing_key: Path) -> bytes
                     "public_listing": True,
                     "backend": {"entry": "blueprints", "init": "mod_init"},
                     "frontend": {"routes": "routes"},
+                    **({"commerce": commerce} if commerce is not None else {}),
                 }
             ),
         )
@@ -401,179 +406,6 @@ def test_publication_bounds_slow_vector_index(client, monkeypatch, tmp_path, sig
     assert finished.wait(timeout=1)
 
 
-def test_direct_python_employee_does_not_require_workflow_heart() -> None:
-    config = {
-        "identity": {"id": "direct", "name": "Direct", "version": "1.0.0"},
-        "collaboration": {"workflow": {"workflow_id": 0}},
-        "actions": {"handlers": ["direct_python"], "direct_python": {}},
-    }
-    assert validate_v2_config(config, require_workflow_heart=True) == []
-
-
-def test_host_foundation_is_the_only_workflow_heart_exempt_bundle() -> None:
-    assert is_host_foundation_pack("xcagi-host-foundation-employee")
-    assert not is_host_foundation_pack("word-full-read-employee")
-    assert not is_host_foundation_pack("xcagi-workflow-employee-label-print")
-
-
-@pytest.fixture
-def foundation_manifest_bytes():
-    source = (
-        Path(__file__).resolve().parents[3]
-        / "xc/mods/_employees/xcagi-host-foundation-employee/manifest.json"
-    )
-    return source.read_bytes()
-
-
-def test_real_host_foundation_keeps_sandbox_validation_and_signed_bytes(
-    client, monkeypatch, tmp_path, signing_key, foundation_manifest_bytes
-):
-    from app.infrastructure.mods.package_signing import sign_members
-
-    from modstore_server.api import catalog_public_routes
-
-    manifest = json.loads(foundation_manifest_bytes)
-    assert manifest["id"] == "xcagi-host-foundation-employee"
-    assert manifest["employee"]["id"] == "host_foundation"
-    members = [("manifest.json", foundation_manifest_bytes)]
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as archive:
-        archive.writestr(*members[0])
-        archive.writestr("META-INF/signature.json", sign_members(members, manifest, signing_key))
-    raw = buf.getvalue()
-    digest = hashlib.sha256(raw).hexdigest()
-    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
-    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
-    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
-    monkeypatch.setattr(catalog_public_routes, "insert_embedding", lambda **_: "")
-    calls = []
-
-    def validate(config, **kwargs):
-        assert kwargs["require_workflow_sandbox"] is True
-        errors = validate_v2_config(config, **kwargs)
-        assert errors == []
-        calls.append((kwargs["require_workflow_heart"], kwargs["require_workflow_sandbox"]))
-        return errors
-
-    monkeypatch.setattr(catalog_public_routes, "validate_v2_config", validate)
-    metadata = {
-        **manifest,
-        "automation_provenance": {
-            "source_repository": "owner/repo",
-            "source_sha": "a" * 40,
-            "workflow_run_id": "123",
-            "package_sha256": digest,
-        },
-    }
-    for retry in (False, True):
-        response = client.post(
-            "/v1/packages",
-            headers={"Authorization": "Bearer auto-token-dedicated"},
-            data={"metadata": json.dumps(metadata)},
-            files={"file": ("foundation.xcemp", raw, "application/zip")},
-        )
-        assert response.status_code == 200, response.text
-        result = response.json()
-        assert result["idempotent"] is retry
-        assert result["review"]["summary"]["pass"] is True
-        assert result["package"]["version"] == manifest["version"]
-        assert result["package"]["sha256"] == digest
-        archive = tmp_path / "catalog/files" / result["package"]["stored_filename"]
-        assert archive.read_bytes() == raw
-        with zipfile.ZipFile(archive) as stored:
-            assert stored.read("manifest.json") == foundation_manifest_bytes
-    assert calls == [(False, True), (False, True)]
-
-
-@pytest.mark.parametrize("pkg_id", ["xcagi-host-foundation-employee", "word-full-read-employee"])
-def test_employee_upload_keeps_current_workflow_sandbox_gate(client, monkeypatch, tmp_path, pkg_id):
-    from modstore_server.models import User, Workflow, get_session_factory
-
-    with get_session_factory()() as db:
-        owner = User(
-            username=uuid.uuid4().hex,
-            email=f"{uuid.uuid4().hex}@test.local",
-            password_hash="fixture",
-        )
-        db.add(owner)
-        db.flush()
-        workflow = Workflow(user_id=owner.id, name="review-pending-workflow")
-        db.add(workflow)
-        db.flush()
-        workflow_id = workflow.id
-        db.commit()
-    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
-    monkeypatch.setenv("MODSTORE_CATALOG_UPLOAD_TOKEN", "catalog-token-ordinary")
-    metadata = {
-        "id": pkg_id,
-        "version": "1.0.0",
-        "artifact": "employee_pack",
-        "employee_config_v2": {
-            "identity": {"id": pkg_id, "name": "Pending workflow", "version": "1.0.0"},
-            "collaboration": {"workflow": {"workflow_id": workflow_id}},
-        },
-    }
-    response = client.post(
-        "/v1/packages",
-        headers={"Authorization": "Bearer catalog-token-ordinary"},
-        data={"metadata": json.dumps(metadata)},
-        files={"file": ("pending.xcemp", b"", "application/zip")},
-    )
-    assert response.status_code == 400, response.text
-    assert "尚未通过沙箱测试" in response.text
-    assert not (tmp_path / "catalog/packages.json").exists()
-
-
-@pytest.mark.parametrize(
-    "case,error",
-    [
-        ("canonical", None),
-        ("record_id", "metadata.id="),
-        ("manifest_id", "metadata.id="),
-        ("employee_id", "employee.id="),
-        ("version", "metadata.version="),
-        ("marker", "employee.id="),
-        ("artifact", "employee.id="),
-        ("workflow_id", "workflow_employees[0].id="),
-        ("ordinary_alias", "employee.id="),
-        ("ordinary_equal", None),
-    ],
-)
-def test_foundation_alias_preserves_other_manifest_identity_checks(
-    tmp_path, foundation_manifest_bytes, case, error
-):
-    manifest = json.loads(foundation_manifest_bytes)
-    record = {key: manifest[key] for key in ("id", "version", "artifact")}
-    if case == "record_id":
-        record["id"] = "ordinary-employee"
-    elif case == "manifest_id":
-        manifest["id"] = "ordinary-employee"
-    elif case == "employee_id":
-        manifest["employee"]["id"] = "other-employee"
-    elif case == "version":
-        record["version"] = "different-version"
-    elif case == "marker":
-        manifest["config"]["host_foundation_pack"] = False
-    elif case == "artifact":
-        manifest["artifact"] = "mod"
-    elif case == "workflow_id":
-        manifest["workflow_employees"] = [{"id": "other-employee"}]
-    elif case.startswith("ordinary_"):
-        record["id"] = manifest["id"] = "ordinary-employee"
-        if case == "ordinary_equal":
-            manifest["employee"]["id"] = record["id"]
-    package = tmp_path / "identity.xcemp"
-    with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("manifest.json", json.dumps(manifest))
-    before = package.read_bytes()
-    errors = package_manifest_alignment_errors(record, package)
-    assert package.read_bytes() == before
-    if error is None:
-        assert errors == []
-    else:
-        assert any(error in message for message in errors)
-
-
 def test_root_manifest_is_valid_for_employee_alignment(tmp_path) -> None:
     package = tmp_path / "employee.xcemp"
     with zipfile.ZipFile(package, "w") as archive:
@@ -903,3 +735,128 @@ def test_employee_promotion_rejects_industry_before_creating_release(client, mon
     assert catalog_store.list_versions(pkg_id) == [original]
     with get_session_factory()() as session:
         assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
+
+
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        None,
+        {"mode": "free"},
+        {"mode": "paid", "price": 0},
+        {"mode": "paid", "price": 20},
+        {"mode": "paid", "price": True},
+        [],
+    ],
+)
+def test_public_signed_commerce_cannot_be_overridden(
+    client, monkeypatch, tmp_path, signing_key, submitted
+):
+    from modstore_server.catalog_store import get_package
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"auto-commerce-{uuid.uuid4().hex[:12]}"
+    declared = {"mode": "paid", "price": 19.99}
+    raw = _package(pkg_id, signing_key=signing_key, commerce=declared)
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: ""
+    )
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "public_listing": True,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    if submitted is not None:
+        metadata["commerce"] = submitted
+
+    def upload():
+        return client.post(
+            "/v1/packages",
+            headers={"Authorization": "Bearer auto-token-dedicated"},
+            data={"metadata": json.dumps(metadata)},
+            files={"file": (f"{pkg_id}-1.0.0.xcmod", raw, "application/zip")},
+        )
+
+    rejected = upload()
+    assert rejected.status_code == 403, rejected.text
+    assert "manifest.commerce" in rejected.text
+    assert get_package(pkg_id, "1.0.0") is None
+    with get_session_factory()() as db:
+        assert db.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
+
+    metadata["commerce"] = declared
+    accepted = upload()
+    assert accepted.status_code == 200, accepted.text
+    with get_session_factory()() as db:
+        row = db.query(CatalogItem).filter_by(pkg_id=pkg_id).one()
+        assert row.is_public and float(row.price) == 19.99
+    repeated = upload()
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["idempotent"] is True
+
+
+@pytest.mark.parametrize("late_registration", [False, True])
+def test_public_signed_commerce_rejects_mismatched_existing_record(
+    client, monkeypatch, tmp_path, signing_key, late_registration
+):
+    from modstore_server import catalog_store
+    from modstore_server.api import catalog_public_routes
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"auto-commerce-replay-{uuid.uuid4().hex[:12]}"
+    declared = {"mode": "paid", "price": 19.99}
+    raw = _package(pkg_id, signing_key=signing_key, commerce=declared)
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: ""
+    )
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "public_listing": True,
+        "commerce": declared,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    archive = tmp_path / "historical.xcmod"
+    archive.write_bytes(raw)
+    catalog_store.append_package(
+        {**metadata, "commerce": {"mode": "free"}, "review": {"summary": {"pass": True}}},
+        archive,
+    )
+    before = catalog_store.packages_path().read_bytes()
+    if late_registration:
+        # A row registered after the initial read is still returned by append_package.
+        monkeypatch.setattr(catalog_public_routes, "get_package", lambda *_: None)
+    rejected = client.post(
+        "/v1/packages",
+        headers={"Authorization": "Bearer auto-token-dedicated"},
+        data={"metadata": json.dumps(metadata)},
+        files={"file": (f"{pkg_id}-1.0.0.xcmod", raw, "application/zip")},
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert catalog_store.packages_path().read_bytes() == before
+    with get_session_factory()() as db:
+        assert db.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None

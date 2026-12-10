@@ -2,12 +2,16 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 
 from app.application.agent_orchestrator.approval_grant import issue_approval_grant
 from app.application.agent_orchestrator.business_action_ledger import BusinessActionLedger
-from app.application.agent_orchestrator.catalog_authority_retention import catalog_retention
+from app.application.agent_orchestrator.catalog_authority_retention import (
+    _validate_head_claims,
+    catalog_retention,
+)
 from app.application.agent_orchestrator.catalog_product_edit import (
     action_context,
     create_edit,
@@ -252,3 +256,55 @@ def test_receipt_requires_original_effect_claim(catalog, field, outcome):
     payload[proof_field][field] = True if field == "execution_count" else "changed"
     with pytest.raises(ValueError, match="receipt action proof"):
         verify_receipt_authority(claim, payload)
+
+
+@pytest.mark.parametrize(
+    "case,error",
+    [
+        ("healthy", None),
+        ("multiple", None),
+        ("missing_head", "catalog operation head missing"),
+        ("orphan_idle", "orphaned catalog head"),
+        ("missing_active", "catalog active head differs from original operation"),
+        ("wrong_active", "catalog active head differs from original operation"),
+        ("invalid_status", "catalog active head differs from original operation"),
+        ("idle_context", "catalog active head differs from original operation"),
+        ("empty", None),
+        ("error_order", "orphaned catalog head"),
+    ],
+)
+def test_retained_head_associations(case, error):
+    # The caller verifies signatures, owner scope, runs and ledger before this stage.
+    heads = [
+        SimpleNamespace(
+            plan_id=f"head-{i}",
+            status="idle" if i % 2 == 0 else "active",
+            runtime_context="" if i % 2 == 0 else f"op-{i}",
+        )
+        for i in range(4)
+    ]
+    claims = {f"op-{i}": {"head": f"head-{i}"} for i in range(4)}
+    if case == "multiple":
+        claims["historical"] = {"head": "head-1"}
+    elif case == "missing_head":
+        claims["historical"] = {"head": "other-tenant-head"}
+    elif case == "orphan_idle":
+        del claims["op-0"]
+    elif case == "missing_active":
+        del claims["op-1"]
+    elif case == "wrong_active":
+        heads[1].runtime_context = "op-3"
+    elif case == "invalid_status":
+        heads[1].status = "unknown"
+    elif case == "idle_context":
+        heads[0].runtime_context = "op-0"
+    elif case == "empty":
+        heads, claims = [], {}
+    elif case == "error_order":
+        del claims["op-0"]
+        claims["historical"] = {"head": "missing"}
+    if error:
+        with pytest.raises(ValueError, match=error):
+            _validate_head_claims(heads, claims)
+    else:
+        _validate_head_claims(heads, claims)

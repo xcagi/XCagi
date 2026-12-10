@@ -702,8 +702,8 @@ class TestSessionTokenManagement:
         try:
             with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
                 save_session_market_token(sid, "tok123")
-            result = session_market_token(sid)
-            assert result == "tok123"
+            assert _MARKET_SESSION_TOKENS[sid] == "tok123"
+            assert session_market_token(sid) == ""
         finally:
             _MARKET_SESSION_TOKENS.pop(sid, None)
 
