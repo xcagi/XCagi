@@ -125,9 +125,12 @@ def discover(
     parent = base_sha or run(root, "git", "rev-parse", f"{source_sha}^1")
     # Git quotes paths containing non-ASCII or control characters by default.
     # NUL delimiters preserve the actual path and therefore the package version guard.
+    # Treat renames as deletion plus addition: a cross-package move changes both packages.
     paths = [
         path
-        for path in run(root, "git", "diff", "--name-only", "-z", parent, source_sha).split("\0")
+        for path in run(
+            root, "git", "diff", "--name-only", "-z", "--no-renames", parent, source_sha
+        ).split("\0")
         if path
     ]
     sources = {candidate for path in paths if (candidate := source_root(path))}

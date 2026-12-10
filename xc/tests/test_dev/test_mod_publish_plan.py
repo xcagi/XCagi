@@ -122,6 +122,35 @@ def test_changed_quoted_paths_require_version_bump(repository, filename):
     ]
 
 
+
+@pytest.mark.parametrize("mod_id", ["", "host-one"])
+def test_cross_package_rename_requires_source_version_bump(repository, mod_id):
+    source = "xc/mods/host-one"
+    destination = "xc/mods/host-two"
+    write_mod(repository, destination)
+    git(repository, "config", "diff.renames", "true")
+    before = commit_main(repository, "two packages")
+    git(
+        repository, "mv", f"{source}/backend/worker.py",
+        f"{destination}/backend/moved.py",
+    )
+    (repository / destination / "manifest.json").write_text(
+        json.dumps({"id": "host-two", "version": "1.0.1"})
+    )
+    sha = commit_main(repository, "move file and bump only destination")
+    with pytest.raises(ValueError, match="host-one: source changed"):
+        plan.discover(repository, sha, mod_id, base_sha=before)
+
+    (repository / source / "manifest.json").write_text(
+        json.dumps({"id": "host-one", "version": "1.0.1"})
+    )
+    sha = commit_main(repository, "bump source too")
+    rows = plan.discover(repository, sha, mod_id, base_sha=before)
+    assert {row["id"]: row["version"] for row in rows} == (
+        {"host-one": "1.0.1"} if mod_id else {"host-one": "1.0.1", "host-two": "1.0.1"}
+    )
+
+
 def test_branch_only_source_rejected(repository):
     git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(repository, "commit", "--allow-empty", "-qm", "unmerged private branch")
