@@ -152,6 +152,68 @@ class TestWorkflowCheckpointReplay:
         # 重放不应再调用任何工具。
         assert strikecalls == before
 
+    def test_trace_only_replay_preserves_retry_evidence_without_rewriting_history(self):
+        cp = WorkflowCheckpointer()
+        traces = [
+            {
+                "node_id": "explicit-false",
+                "tool_id": "approval",
+                "action": "submit",
+                "success": False,
+                "error": "unknown side effect",
+                "retryable": False,
+                "recovery_hint": "请先核对原业务回执",
+            },
+            {
+                "node_id": "explicit-true",
+                "tool_id": "reader",
+                "action": "read",
+                "success": False,
+                "retryable": True,
+            },
+            {"node_id": "missing", "success": False},
+            {"node_id": "invalid", "success": False, "retryable": "false"},
+        ]
+        outputs = {
+            "explicit-false": {
+                "outcome": "unknown",
+                "requires_reconciliation": True,
+            },
+            "explicit-true": {"success": False},
+            "missing": {"success": False},
+            "invalid": {"success": False},
+        }
+        checkpoint_id = cp.save_checkpoint(
+            "trace-only",
+            len(traces),
+            {
+                "workflow_trace": traces,
+                "node_outputs": outputs,
+                "workflow_status": {"state": "completed"},
+            },
+            [trace["node_id"] for trace in traces],
+        )
+        original = cp.get_checkpoint("trace-only", checkpoint_id)
+
+        def unexpected_dispatch(tool_id, action, params):
+            raise AssertionError("read-only replay must not dispatch a tool")
+
+        replay = WorkflowEngine(tool_dispatcher=unexpected_dispatch).replay_run(
+            "trace-only", checkpoint_id, checkpointer=cp
+        )
+
+        by_id = {result.node_id: result for result in replay.node_results}
+        assert by_id["explicit-false"].retryable is False
+        assert by_id["explicit-false"].recovery_hint == "请先核对原业务回执"
+        assert by_id["explicit-false"].output["requires_reconciliation"] is True
+        assert by_id["explicit-true"].retryable is True
+        assert by_id["missing"].retryable is False
+        assert "历史" in by_id["missing"].recovery_hint
+        assert "retryable" in by_id["missing"].recovery_hint
+        assert by_id["invalid"].retryable is False
+        assert "历史" in by_id["invalid"].recovery_hint
+        assert cp.get_checkpoint("trace-only", checkpoint_id) == original
+
 
 class TestWorkflowCheckpointList:
     def test_list_checkpoints_show_stepwise_progress(self):

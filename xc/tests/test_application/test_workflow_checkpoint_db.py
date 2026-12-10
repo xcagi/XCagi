@@ -147,6 +147,29 @@ class TestDatabaseWorkflowCheckpointReplay:
         assert replay.final_context["node_outputs"] == original.final_context["node_outputs"]
         assert calls == before
 
+    @pytest.mark.parametrize("stored", [False, True, "missing", None, "invalid"])
+    def test_trace_only_retryable_survives_database_json_roundtrip(self, session_factory, stored):
+        cp = DatabaseWorkflowCheckpointer(session_factory=session_factory)
+        trace = {"node_id": "n1", "success": False}
+        if stored != "missing":
+            trace["retryable"] = stored
+        checkpoint_id = cp.save_checkpoint(
+            "trace-db", 1, {"workflow_trace": [trace], "node_outputs": {"n1": {}}}, ["n1"]
+        )
+
+        def unexpected_dispatch(tool_id, action, params):
+            pytest.fail("read-only replay must not dispatch")
+
+        replay = WorkflowEngine(tool_dispatcher=unexpected_dispatch).replay_run(
+            "trace-db",
+            checkpoint_id,
+            checkpointer=DatabaseWorkflowCheckpointer(session_factory=session_factory),
+        )
+        result = replay.node_results[0]
+        assert result.retryable is (stored if type(stored) is bool else False)
+        if type(stored) is not bool:
+            assert "历史 trace" in result.recovery_hint
+
 
 def _plan():
     return _sequential_plan()
