@@ -311,7 +311,9 @@ class HistoryIndex:
                         data = self.repository._encrypted_json_line(row, self.cipher).encode()
                         current = target.tell()
                         target.write(data)
-                        db.execute("UPDATE rows SET pos=pos+? WHERE n>?", (len(data) - width, n))
+                        delta = len(data) - width
+                        if delta:
+                            db.execute("UPDATE rows SET pos=pos+? WHERE n>?", (delta, n))
                         old = db.execute(
                             "SELECT owner,request,task FROM rows WHERE n=?", (n,)
                         ).fetchone()
