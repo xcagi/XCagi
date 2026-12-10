@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from app.infrastructure.learning_checkpoint import is_manifest_only_shadow
 from app.infrastructure.neuro_learning import (
     InvalidLearningCheckpoint,
     digest,
@@ -44,6 +45,8 @@ from app.neuro_bus.routing.policy_release import ROLLOUT_RATIO, release_request,
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 MIN_EVALUATION = 20
+
+
 def _evaluate(
     scope: str, candidate: dict[str, Any], rows: list[dict[str, Any]], baseline: Any = None
 ) -> dict[str, Any]:
@@ -365,6 +368,15 @@ def _refresh_state_sources(
                 acceptance_reason="source_evidence_revoked_or_changed",
                 invalid_source_ids=invalid,
             )
+    # A historical manifest can revoke prior decisions, but cannot establish
+    # training/holdout independence or a cutoff for a new evaluation.
+    shadow = state.get("candidate", {})
+    if is_manifest_only_shadow(shadow):
+        shadow.update(
+            stage="invalidated",
+            acceptance="BLOCKED",
+            acceptance_reason="incomplete_shadow_evidence",
+        )
     active = state.get("active_policy")
     if isinstance(active, dict) and active.get("lineage_status") == "INVALID":
         _rollback(scope, state, active, "source_evidence_revoked_or_changed")

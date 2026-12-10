@@ -44,6 +44,17 @@ def _artifact(value: Any) -> None:
         _references(nested.get("source_manifest", []))
 
 
+def is_manifest_only_shadow(candidate: dict[str, Any]) -> bool:
+    """Historical source-only snapshots must still participate in revocation."""
+    return (
+        candidate.keys() == {"version", "stage", "source_manifest"}
+        and candidate["stage"] == "shadow"
+        and isinstance(candidate["version"], str)
+        and bool(candidate["version"].strip())
+        and bool(candidate["source_manifest"])
+    )
+
+
 def load_checkpoint(raw: str) -> dict[str, Any]:
     def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         result = dict(pairs)
@@ -95,7 +106,7 @@ def load_checkpoint(raw: str) -> dict[str, Any]:
         _identities(native["candidate"].get("training_sample_ids", []))
     if candidate and not isinstance(candidate.get("stage"), str):
         raise InvalidLearningCheckpoint("missing checkpoint stage")
-    if candidate.get("stage") == "shadow":
+    if candidate.get("stage") == "shadow" and not is_manifest_only_shadow(candidate):
         _identities(candidate.get("training_task_ids"))
         _identities(candidate.get("holdout", {}).get("task_ids"))
         sequence = candidate.get("created_sequence")

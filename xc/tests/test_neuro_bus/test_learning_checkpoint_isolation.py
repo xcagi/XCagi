@@ -59,6 +59,7 @@ def test_corruption_does_not_take_slots_or_advance_unknown_cursors(store):
         '{"candidate":{"canary_evaluation":1}}',
         '{"candidate":{"source_manifest":null}}',
         '{"candidate":{"stage":"shadow"}}',
+        '{"candidate":{"stage":"shadow","version":"v","source_manifest":[]}}',
         '{"active_policy":{"evaluation_source_manifest":[true]}}',
         '{"replanning_evolution":{"source_manifest":"xx"}}',
         '{"last_observed":-1}',
@@ -107,3 +108,24 @@ def test_checkpoint_changes_between_discovery_and_claim(store, monkeypatch):
     monkeypatch.setattr(store, "claim", lambda *_: (_ for _ in ()).throw(AttributeError("bug")))
     with pytest.raises(AttributeError, match="bug"):
         consumer.consume_learning_feedback()
+
+
+def test_manifest_only_snapshot_cannot_enter_evaluation_with_current_sources(store):
+    scope = seed(store, 25, "{}")
+    sample = store.samples(scope, 0)[0]
+    token, state = store.claim(scope)
+    state["candidate"] = {
+        "version": "source-only",
+        "stage": "shadow",
+        "source_manifest": [{"event_id": sample["event_id"]}],
+    }
+    store.checkpoint(scope, token, state, release=True)
+    result = consumer.consume_learning_feedback()
+    assert not result["updated"]
+    restored = store.state(scope)
+    assert restored["offset"] == restored["evaluation_offset"] == sample["sequence"]
+    assert restored["candidate"]["source_manifest"] == state["candidate"]["source_manifest"]
+    assert restored["candidate"]["stage"] == "invalidated"
+    assert restored["candidate"]["acceptance"] == "BLOCKED"
+    assert restored["candidate"]["acceptance_reason"] == "incomplete_shadow_evidence"
+    assert not restored.get("active_policy")
