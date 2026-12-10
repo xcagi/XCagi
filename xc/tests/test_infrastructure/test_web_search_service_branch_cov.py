@@ -236,9 +236,10 @@ class TestTavilySearch:
         assert hits == []
 
     @pytest.mark.asyncio
-    async def test_results_none(self) -> None:
+    @pytest.mark.parametrize("payload", [{}, {"results": None}], ids=["missing", "null"])
+    async def test_invalid_results_raises(self, payload: dict[str, Any]) -> None:
         mock_response = MagicMock()
-        mock_response.json.return_value = {}  # no "results" key
+        mock_response.json.return_value = payload
         mock_response.raise_for_status = MagicMock()
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -247,8 +248,8 @@ class TestTavilySearch:
             mock_client.__aexit__ = AsyncMock(return_value=False)
             mock_client.post = AsyncMock(return_value=mock_response)
             mock_client_cls.return_value = mock_client
-            hits = await _tavily_search("query", "key", 5)
-        assert hits == []
+            with pytest.raises(ValueError, match="搜索服务返回异常"):
+                await _tavily_search("query", "key", 5)
 
     @pytest.mark.asyncio
     async def test_long_content_truncated(self) -> None:
@@ -366,9 +367,10 @@ class TestSerpapiSearch:
         assert hits == []
 
     @pytest.mark.asyncio
-    async def test_organic_results_none(self) -> None:
+    @pytest.mark.parametrize("payload", [{}, {"organic_results": None}], ids=["missing", "null"])
+    async def test_invalid_organic_results_raises(self, payload: dict[str, Any]) -> None:
         mock_response = MagicMock()
-        mock_response.json.return_value = {}  # no "organic_results" key
+        mock_response.json.return_value = payload
         mock_response.raise_for_status = MagicMock()
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -377,8 +379,8 @@ class TestSerpapiSearch:
             mock_client.__aexit__ = AsyncMock(return_value=False)
             mock_client.get = AsyncMock(return_value=mock_response)
             mock_client_cls.return_value = mock_client
-            hits = await _serpapi_search("query", "key", 5)
-        assert hits == []
+            with pytest.raises(ValueError, match="搜索服务返回异常"):
+                await _serpapi_search("query", "key", 5)
 
     @pytest.mark.asyncio
     async def test_long_snippet_truncated(self) -> None:
