@@ -366,7 +366,20 @@ def assess_task(bridge: Any, binding: Any, arguments: dict[str, Any]) -> dict[st
         return {"success": False, "status": "disabled", "complexity": {"enabled": False}}
     if set(arguments) - {"assessment", "expected_revision", "observation_digest"}:
         raise XiaoxBindingError("invalid_arguments", "复杂度评估不能携带授权或宿主环境字段")
-    facts = _host_facts(bridge, binding)
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    try:
+        facts = _host_facts(bridge, binding)
+    except AgentModAuthorizationError as exc:
+        # The employee catalogue can recheck a revoked identity after the
+        # capability projection. Never expose partial facts or suggest replay.
+        denial = XiaoxBindingError("permission_denied", "当前登录授权已失效")
+        denial.before_dispatch = True
+        raise denial from exc
+    except XiaoxBindingError as exc:
+        if exc.code == "permission_denied":
+            exc.before_dispatch = True
+        raise
     if not arguments:
         return {
             "success": True,
