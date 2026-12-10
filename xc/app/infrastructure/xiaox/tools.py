@@ -424,6 +424,7 @@ class XiaoxToolBridge:
         candidate_limit: int | None = None,
         inline_only: bool = False,
         preferred_actions: set[str] | None = None,
+        exact_lookup: bool = False,
     ) -> Iterator[ToolActionSpecV2]:
         from app.application.capability_catalog import authorized_tool_specs, capability_history_rates
 
@@ -439,7 +440,18 @@ class XiaoxToolBridge:
             # Never return a candidate without the original authorization checks.
             allowed = set(allowed_actions) if allowed_actions is not None else None
             candidates = {}
-            for key, spec in build_tool_specs_v2().items():
+            registry = build_tool_specs_v2()
+            query = " ".join(words)
+            # An explicit registered ID is a lookup, not a request for substitutes.
+            # Resolve it before scope filtering, then apply the same live authority.
+            exact_key = (
+                next((key for key in registry if f"{key[0]}.{key[1]}" == query), None)
+                if exact_lookup
+                else None
+            )
+            for key, spec in registry.items():
+                if exact_key is not None and key != exact_key:
+                    continue
                 if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
                     continue
                 if inline_only and not inline_contract_supported(spec):
@@ -731,7 +743,7 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", "能力检索数量必须为 1 至 30")
             if type(offset) is not int or offset < 0:
                 raise XiaoxBindingError("invalid_arguments", "能力检索起点必须为非负整数")
-            matches = list(self.visible_actions(binding, words))
+            matches = list(self.visible_actions(binding, words, exact_lookup=True))
             employees, employee_spec = self._discover_employees(binding, " ".join(words))
             end = offset + limit
             # These are display-only rows from this run's renderer. Describe and
