@@ -167,6 +167,11 @@ def website():
                 )
             if self.path == "/login/continue":
                 return self.send("", status=307, headers={"Location": "/cookies/read"})
+            if self.path in {"/empty-query?old=1", "/empty-query?old=2"}:
+                location = "?" if self.path.endswith("=1") else "/empty-query?"
+                return self.send("", status=302, headers={"Location": location})
+            if self.path in {"/empty-query", "/empty-query?"}:
+                return self.send('<p id="state">query cleared</p>')
             if self.path == "/redirect-loop":
                 return self.send("", status=301, headers={"Location": "/redirect-loop"})
             if self.path.startswith("/redirect-limit/"):
