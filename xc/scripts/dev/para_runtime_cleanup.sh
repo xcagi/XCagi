@@ -335,6 +335,7 @@ cleanup_merged_worktrees() {
   local removed_kb=0
   local size_kb
   local worktree
+  local worktree_state
 
   (( XCMAX_WORKTREE_GC_ENABLED == 1 )) || {
     log "Git 工作树回收已关闭"
@@ -366,7 +367,13 @@ cleanup_merged_worktrees() {
     case "${active_cwds}" in
       *"${worktree}"*) continue ;;
     esac
-    [[ -z "$(git -C "${worktree}" status --porcelain 2>/dev/null)" ]] || continue
+    # Match the relay's preservation boundary, regardless of repository config.
+    if ! worktree_state="$(git -C "${worktree}" status --porcelain --ignored \
+      --untracked-files=normal --ignore-submodules=none 2>/dev/null)"; then
+      log "无法核对工作树成果，保留: ${worktree}"
+      continue
+    fi
+    [[ -z "${worktree_state}" ]] || continue
     branch_head="$(git -C "${worktree}" rev-parse HEAD 2>/dev/null || true)"
     [[ -n "${branch_head}" ]] || continue
     git -C "${XCMAX_REPO_ROOT}" merge-base --is-ancestor \
@@ -374,7 +381,18 @@ cleanup_merged_worktrees() {
     size_kb="$(du -sk "${worktree}" 2>/dev/null | awk '{print $1}')"
     is_uint "${size_kb}" || size_kb=0
     if (( APPLY == 1 )); then
-      git -C "${XCMAX_REPO_ROOT}" worktree remove "${worktree}"
+      # Recheck after archival/size queries, including late ignored results.
+      if ! worktree_state="$(git -C "${worktree}" status --porcelain --ignored \
+        --untracked-files=normal --ignore-submodules=none 2>/dev/null)"; then
+        log "最终成果核对失败，保留: ${worktree}"
+        continue
+      fi
+      [[ -z "${worktree_state}" ]] || continue
+      if ! git -C "${XCMAX_REPO_ROOT}" -c status.showUntrackedFiles=all \
+        worktree remove -- "${worktree}"; then
+        log "工作树清退未完成，保留待核对: ${worktree}"
+        continue
+      fi
     fi
     removed=$((removed + 1))
     removed_kb=$((removed_kb + size_kb))
