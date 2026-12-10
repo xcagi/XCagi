@@ -144,7 +144,7 @@ const INTENT_LABELS: Record<string, string> = {
 }
 
 const statusLabel = computed(() => STATUS_LABELS[props.trace.status] || '状态待核对')
-const defaultOpen = computed(() => props.trace.status === 'waiting')
+const defaultOpen = computed(() => props.trace.status === 'waiting' && props.trace.phases.length <= 5)
 const userOpen = ref<boolean>()
 const phaseOpen = ref<Record<string, boolean>>({})
 watch(() => props.trace.run_id, () => { userOpen.value = undefined; phaseOpen.value = {} })
