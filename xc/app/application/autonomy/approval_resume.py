@@ -592,7 +592,7 @@ def complete_automatic_action(
     if state in _TERMINAL_STATES:
         raise ApprovalStateError(f"action {action_id} is already terminal (state={state})")
     if state not in _AWAITING_REVIEW_STATES | {"approved"}:
-        raise ApprovalStateError(f"action {action_id} cannot settle from state={state}")
+        raise ApprovalStateError(f"action {action_id} cannot settle in state={state}")
     if str(latest.get("action") or "") != "apply_release_to_cvm":
         raise ApprovalStateError("automatic settlement is limited to release application")
     safe_outcome = _safe_payload(outcome or {})
