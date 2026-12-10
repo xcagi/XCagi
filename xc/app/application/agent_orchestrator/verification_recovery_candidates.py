@@ -1,10 +1,10 @@
 """Select due SQL runs for verification recovery using the same eligibility in both engines."""
+
 from __future__ import annotations
 
 from typing import Any
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-
 
 VERIFICATION_RECOVERY_KEY = "verification_recovery"
 _KEY = VERIFICATION_RECOVERY_KEY
@@ -23,6 +23,10 @@ def _eligible(run, now: float) -> bool:
     status = state.get("status")
     if status is not None and not isinstance(status, str):
         return False
+    for name in ("next_attempt_at", "lease_until"):
+        deadline = state.get(name, 0)
+        if type(deadline) not in (int, float) or not 0 <= deadline <= now:
+            return False
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
         and (run.metadata.get("verification") or {}).get("protocol") == PROTOCOL
@@ -38,8 +42,6 @@ def _eligible(run, now: float) -> bool:
                 and (run.metadata.get("runtime_context") or {}).get("source") == "super_employee"
             )
         )
-        and float(state.get("next_attempt_at") or 0) <= now
-        and float(state.get("lease_until") or 0) <= now
     )
 
 
@@ -81,10 +83,7 @@ def _candidates(repository, now: float, limit: int):
             )
 
             def field(*path):
-                value = func.json_extract_path_text(payload, *path)
-                return (
-                    cast(value, Float) if path[-1] in {"next_attempt_at", "lease_until"} else value
-                )
+                return func.json_extract_path_text(payload, *path)
 
             def field_type(*path):
                 return func.json_typeof(func.json_extract_path(payload, *path))
@@ -93,6 +92,20 @@ def _candidates(repository, now: float, limit: int):
 
         else:
             return []
+
+        def due(name: str):
+            # Missing clocks predate the observation lease. Never coerce corrupt
+            # clocks to zero or rely on SQL predicate order to protect the cast.
+            path = ("metadata", _KEY, name)
+            kind = field_type(*path)
+            value = field(*path)
+            if dialect == "postgresql":
+                valid = and_(kind == "number", func.pg_input_is_valid(value, "double precision"))
+                deadline = case((valid, cast(value, Float)))
+            else:
+                deadline = case((kind.in_(("integer", "real")), value))
+            return or_(kind.is_(None), deadline.between(0, now))
+
         rows = (
             db.query(Run)
             .join(Execution, Execution.run_id == Run.run_id)
@@ -138,8 +151,8 @@ def _candidates(repository, now: float, limit: int):
                         field("metadata", "runtime_context", "source") == "super_employee",
                     ),
                 ),
-                func.coalesce(field("metadata", _KEY, "next_attempt_at"), 0) <= now,
-                func.coalesce(field("metadata", _KEY, "lease_until"), 0) <= now,
+                due("next_attempt_at"),
+                due("lease_until"),
             )
             .order_by(Run.updated_at.asc(), Run.run_id.asc())
             .limit(limit)
