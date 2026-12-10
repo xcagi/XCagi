@@ -226,3 +226,123 @@ def test_original_workbook_form_reopens_the_same_owned_bytes(
             output = settled.steps[1].output
             assert output["data"]["columns"] == ["product", "amount"]
             assert output["source_sha256"] == sha256(body).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    ["valid", "foreign_tenant", "foreign_owner", "expired", "digest", "after_queue", "late"],
+)
+def test_join_answer_binds_both_owned_workbooks_in_left_right_order(
+    trusted_actor, monkeypatch, tmp_path, scenario
+):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
+    monkeypatch.setenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES", "1")
+    actor = trusted_actor(user_id=7, tenant_id=7, role="admin")
+    runs = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.run_repository._agent_run_repository", runs
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.task_execution_repository._task_execution_repository",
+        queue,
+    )
+    app = FastAPI()
+    app.include_router(attachments)
+    app.include_router(agent_runs)
+    question = build_clarify_node(
+        "按订单编号选择两个工作簿",
+        ambient={
+            "target_node_id": "join",
+            "clarification": {"reason": "missing_required", "missing_fields": ["file_paths"]},
+        },
+    )
+    target = WorkflowNode(
+        node_id="join",
+        tool_id="excel_join_compare",
+        action="join",
+        params={"join_keys": ["amount"]},
+    )
+    with tenant_scope(7), TestClient(app, headers=actor.headers) as client:
+        run = AgentOrchestrator(repository=runs).start_run_from_plan(
+            user_id="7",
+            message="合并工作簿",
+            runtime_context=actor.context,
+            plan=PlanGraph(plan_id="book-join", intent="join", nodes=[question, target]),
+        )
+        assert run.status == "waiting_user", run.error
+        form = run.final_output["clarification"]
+        assert form["fields"][0]["input_kind"] == "workbook_pair"
+        data = [_workbook("order"), _workbook("receipt")]
+        ids = []
+        for name, raw in zip(("order.xlsx", "receipt.xlsx"), data, strict=True):
+            response = client.post("/api/attachments/", files={"files": (name, raw)})
+            assert response.status_code == 200, response.text
+            ids.append(response.json()["results"][0]["artifact"]["elt_upload_id"])
+        original = runs.get(run.run_id).to_dict()
+        path = f"/api/agent/runs/{run.run_id}/clarification"
+        answer = {"step_id": form["step_id"], "parameters": {"file_paths": ids}}
+        if scenario == "valid":
+            for invalid in ([], ids[:1], ids + ids[:1], ids[:1] * 2, [ids[0], "bad.xlsx"]):
+                bad = {**answer, "parameters": {"file_paths": invalid}}
+                assert client.post(path, json=bad).status_code == 400
+            assert client.post(path, json={**answer, "step_id": "old"}).status_code == 400
+            assert runs.get(run.run_id).to_dict() == original
+            assert queue.claim("unexpected", lease_seconds=30, run_id=run.run_id) is None
+        changes = {
+            "foreign_tenant": ("tenant_id", 8),
+            "foreign_owner": ("owner_user_id", 8),
+            "expired": ("expires_at", datetime(2000, 1, 1)),
+            "digest": ("sha256", "0" * 64),
+        }
+        if scenario == "late":
+            due = form["input_deadline"]["at"]
+            monkeypatch.setattr(
+                "app.application.agent_orchestrator.run_sql_repository.utc_now_iso", lambda: due
+            )
+        if scenario in changes:
+            with actor.factory.begin() as db:
+                setattr(db.get(EltUpload, ids[1]), *changes[scenario])
+        if scenario in changes or scenario == "late":
+            assert client.post(path, json=answer).status_code == 400
+            assert runs.get(run.run_id).to_dict() == original
+            assert queue.claim("unexpected", lease_seconds=30, run_id=run.run_id) is None
+            return
+        accepted = client.post(path, json=answer)
+        assert accepted.status_code == 202, accepted.text
+        assert client.post(path, json=answer).status_code == 400
+        reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+        queued = reopened.get(run.run_id)
+        assert queued.steps[1].params["file_paths"] == ids
+        context = queued.metadata["runtime_context"]
+        assert context["attachment_upload_ids"] == ids
+        assert context["_clarification_workbook_digests"] == dict(
+            zip(ids, [sha256(raw).hexdigest() for raw in data], strict=True)
+        )
+        if scenario == "after_queue":
+            changed = _workbook("replacement")
+            with actor.factory.begin() as db:
+                row = db.get(EltUpload, ids[1])
+                replacement = Path(row.storage_path).with_suffix(".new")
+                replacement.write_bytes(changed)
+                replacement.replace(row.storage_path)
+                row.sha256 = sha256(changed).hexdigest()
+                row.size_bytes = len(changed)
+        worker = "original-join"
+        claim = queue.claim(worker, lease_seconds=60, run_id=run.run_id)
+        assert claim and claim.execution_count == 1
+        AgentTaskDispatcher(run_repository=reopened, execution_repository=queue)._execute_claim(
+            claim, worker
+        )
+        settled = reopened.get(run.run_id)
+        assert queue.claim(worker, lease_seconds=30, run_id=run.run_id) is None
+        output = settled.steps[1].output
+        if scenario == "after_queue":
+            assert settled.status != "completed"
+            assert output["error_code"] == "spreadsheet_access_denied"
+        else:
+            assert settled.status == "completed", (settled.error, output)
+            assert output["row_count"] == 1
+            assert output["columns"] == ["order", "amount", "receipt"]

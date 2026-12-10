@@ -45,31 +45,9 @@ async def enrich_kitten_analyzer_runtime(
     else:
         rc.pop("kitten_business_snapshot", None)
 
-    if rc.get("kitten_web_search"):
-        try:
-            from app.infrastructure.web_search import kitten_web_search
+    from app.infrastructure.web_search import search_context
 
-            sk = _session_key_from_context(rc)
-            result = await kitten_web_search((message or "").strip(), user_key=sk)
-            rc["web_search_results"] = result.get("hits") if result.get("success") else []
-            rc["web_search_meta"] = {
-                "provider": result.get("provider"),
-                "query": result.get("query"),
-            }
-            if not result.get("success"):
-                rc["web_search_error"] = result.get("message") or "search failed"
-            else:
-                rc.pop("web_search_error", None)
-        except RECOVERABLE_ERRORS as exc:
-            logger.warning("kitten web search (planner): %s", exc)
-            rc["web_search_results"] = []
-            rc["web_search_error"] = str(exc)
-    else:
-        rc.pop("web_search_results", None)
-        rc.pop("web_search_meta", None)
-        rc.pop("web_search_error", None)
-
-    return rc
+    return await search_context(rc, message or "", _session_key_from_context(rc))
 
 
 def kitten_reply_attachments(runtime_context: dict[str, Any] | None) -> dict[str, Any]:

@@ -263,7 +263,7 @@ def _apply_job_outcome(
             tz = ZoneInfo(job.timezone or "UTC")
         except ZoneInfoNotFoundError:
             tz = ZoneInfo("UTC")
-        job.next_run_at = _facade()._next_daily_run(datetime.now(tz), job.hour, job.minute, job.weekdays)
+        job.next_run_at = _facade()._next_daily_run(datetime.now(tz), job.hour, job.minute, job.weekdays, job.monthdays)
     if pending or job.last_status in {"blocked_config", "failed"}:
         _facade()._invoke_alert_hook(job.job_id, job.last_error, job.to_dict())
 
@@ -282,7 +282,7 @@ def _slot_admitted(row: dict[str, Any], scheduled_for: datetime | None) -> bool:
 def _latest_due_slot(job: EmployeeCronJob, now: datetime) -> datetime:
     """Coalesce downtime to the latest elapsed daily slot, not tomorrow's slot."""
     local = now.astimezone(ZoneInfo(job.timezone or "UTC"))
-    return _facade()._latest_daily_run(local, job.hour, job.minute, job.weekdays)
+    return _facade()._latest_daily_run(local, job.hour, job.minute, job.weekdays, job.monthdays)
 
 
 def _covers_slot(receipt: dict[str, Any] | None, slot: datetime) -> bool:
@@ -342,7 +342,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies, can
     # Once SQL admission has been deferred, keep its identity across daily boundaries.
     now = datetime.now(UTC)
     if (
-        job.weekdays != _facade().DAILY_WEEKDAYS
+        (job.monthdays or job.weekdays != _facade().DAILY_WEEKDAYS)
         and original_due is not None and original_due > now
     ):
         # A restricted plan must not admit a past slot on an early cron tick.
@@ -457,7 +457,7 @@ def _automatic_tick(job, configured, original_due, repository, dependencies, can
             else:
                 elapsed = _latest_due_slot(job, now)
                 current.next_run_at = elapsed if elapsed > slot else _facade()._next_daily_run(
-                    now, job.hour, job.minute, job.weekdays
+                    now, job.hour, job.minute, job.weekdays, job.monthdays
                 )
                 current.retry_count = 0
                 current.next_retry_at = None
@@ -526,7 +526,7 @@ def run_employee_cron_job(
         dependencies = _scheduled_dependencies(job)
         if job.next_run_at is None:
             job.next_run_at = _facade()._initial_scheduled_run(
-                datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute, job.weekdays
+                datetime.now(ZoneInfo(job.timezone or "UTC")), job.hour, job.minute, job.weekdays, job.monthdays
             )
         if source == "manual":
             job.next_run_at = _facade()._manual_daily_slot(

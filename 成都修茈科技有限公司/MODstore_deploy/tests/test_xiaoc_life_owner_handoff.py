@@ -92,6 +92,7 @@ def test_revoked_owner_with_settled_history_can_be_replaced_without_transferring
         {**before["goals"][0], "status": "execution_verified" if succeeded else "failed"}
     ]
     assert updated["budget"] == before["budget"]
+    assert updated["policy"] == before["policy"]
     assert portfolio.portfolio_status(decision_id, owner_user_id=7) == original
     with pytest.raises(portfolio.PortfolioError, match="owner"):
         portfolio.portfolio_status(decision_id, owner_user_id=8)
@@ -102,6 +103,12 @@ def test_revoked_owner_with_settled_history_can_be_replaced_without_transferring
         "before_stopped": before.get("stopped", False),
         "paused": False,
         "stopped": False,
+        "budget_authorization": {
+            "daily_token_limit": 1000,
+            "daily_token_unlimited": False,
+            "authorization_expires_at": before["policy"]["authorization_expires_at"],
+            "authorization_indefinite": False,
+        },
     }
     assert (
         xiaoc_life_runtime._domain_order(

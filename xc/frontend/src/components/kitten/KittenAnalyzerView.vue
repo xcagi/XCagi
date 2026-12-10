@@ -105,6 +105,12 @@
               <input type="checkbox" v-model="kittenIncludeWebSearch" />
               <span>联网</span>
             </label>
+            <label v-if="kittenIncludeWebSearch" class="search-domains">
+              限定来源（可选）
+              <input v-model="kittenSearchDomains" :disabled="isChatLoading" placeholder="例如 gov.cn, who.int" maxlength="1300" />
+              <span class="panel-hint small">最多 5 个域名，含子域名。留空不限来源。</span>
+            </label>
+            <p v-if="kittenSourceNote" role="status" class="panel-hint">{{ kittenSourceNote }}</p>
           </div>
 
           <div v-if="lastWebSearchHits.length" class="panel-block">
@@ -261,6 +267,8 @@ const {
   recommendedCharts,
   kittenIncludeBusinessDb,
   kittenIncludeWebSearch,
+  kittenSearchDomains,
+  kittenSourceNote,
   kittenDbStatsHint,
   lastWebSearchHits,
   datasetFieldPreview,

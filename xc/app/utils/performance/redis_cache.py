@@ -39,6 +39,14 @@ else
 end
 """
 
+_PUBLISH_LOCKED_LUA = """
+if redis.call("get", KEYS[1]) == ARGV[1] then
+    redis.call("set", KEYS[2], ARGV[2], "EX", ARGV[3])
+    return 1
+end
+return 0
+"""
+
 _JSON_SCALAR_TYPES = (str, int, float, bool, type(None))
 
 
@@ -59,6 +67,11 @@ class RedisCache:
         self._local_cache_size = int(os.environ.get("XCAGI_LOCAL_CACHE_SIZE", "1000"))
         self._local_cache_ttl = int(os.environ.get("XCAGI_LOCAL_CACHE_TTL", "10"))
         self._lock_tokens: dict[str, str] = {}
+
+    @property
+    def has_remote_client(self) -> bool:
+        """A temporarily unavailable shared backend is not a local-only cache."""
+        return self._redis is not None
 
     @property
     def is_available(self) -> bool:
@@ -300,7 +313,7 @@ class RedisCache:
         except RECOVERABLE_ERRORS:
             return -1
 
-    def acquire_lock(self, key: str, ttl: int = 10) -> str | None:
+    def acquire_lock(self, key: str, ttl: int = 10, *, remember: bool = True) -> str | None:
         lock_key = self._make_key(f"lock:{key}")
         if not self.is_available:
             return None
@@ -308,12 +321,33 @@ class RedisCache:
         try:
             acquired = self._redis.set(lock_key, token, nx=True, ex=ttl)
             if acquired:
-                self._lock_tokens[key] = token
+                if remember:
+                    self._lock_tokens[key] = token
                 return token
             return None
         except RECOVERABLE_ERRORS as e:
             logger.error("获取分布式锁失败 [%s]: %s", key, e)
             return None
+
+    def publish_locked(self, key: str, token: str, value: Any, ttl: int) -> bool:
+        """Only the unexpired owner may publish. Never fill a worker-local copy."""
+        if not self.is_available:
+            return False
+        try:
+            return bool(
+                self._redis.eval(
+                    _PUBLISH_LOCKED_LUA,
+                    2,
+                    self._make_key(f"lock:{key}"),
+                    self._make_key(key),
+                    token,
+                    self._serialize(value),
+                    ttl if ttl > 0 else DEFAULT_REDIS_TTL,
+                )
+            )
+        except RECOVERABLE_ERRORS:
+            self._stats["errors"] += 1
+            return False
 
     def release_lock(self, key: str, token: str) -> bool:
         lock_key = self._make_key(f"lock:{key}")

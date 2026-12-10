@@ -11,6 +11,7 @@ import { ref, watch } from 'vue'
 import type { Router } from 'vue-router'
 import { getApiBase } from '@/utils/apiBase'
 import { captureAuthSession } from '@/utils/authSessionCache'
+import { resolveClientShellId } from '@/utils/clientShell'
 import { disableTrail, ensureTrail, moveTrail, pulseTrail } from './useAiOpenCursorTrail'
 
 const STORAGE_KEY = 'xcagi_aiopen_remote_control'
@@ -83,7 +84,9 @@ function wsUrl(): string {
   const base = devBase || getApiBase()
   const origin = base || (typeof window !== 'undefined' ? window.location.origin : '')
   const httpOrigin = origin || 'http://127.0.0.1:5000'
-  return httpOrigin.replace(/^http/i, 'ws') + '/api/aiopen/ws'
+  const shell = resolveClientShellId()
+  const query = shell === 'admin' ? '?client_shell=admin' : ''
+  return httpOrigin.replace(/^http/i, 'ws') + '/api/aiopen/ws' + query
 }
 
 // ---------------------------------------------------------------------------

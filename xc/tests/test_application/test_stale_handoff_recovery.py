@@ -427,3 +427,57 @@ def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, 
         assert repo.get(healthy.run_id).status == "running"
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    ("state", "generation", "lease_seconds", "preserve"),
+    [
+        ("running", 1, 300, True),
+        ("frozen", 1, 300, True),
+        ("frozen", 1, -300, False),
+        ("running", 2, 300, False),
+    ],
+)
+def test_startup_respects_live_inventory_owner_on_repeated_scan(
+    tmp_path, monkeypatch, state, generation, lease_seconds, preserve
+):
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
+    engine, factory, repo = _make_repo(tmp_path, "inventory-checkpoint.db")
+    try:
+        run = AgentRun(user_id="owner", message="inventory", status="running")
+        run.metadata["runtime_context"] = {"tenant_id": "tenant"}
+        repo.save(run)
+        _backdate_run(factory, run.run_id, status="running", updated_at=_iso(-300))
+        with factory.begin() as db:
+            record = db.get(AgentRunRecord, run.run_id)
+            payload = json.loads(record.payload_json)
+            payload["intent"] = record.intent = "xiaox.runtime"
+            payload["metadata"].update(
+                runtime_type="xiaox",
+                xiaox_runtime={
+                    "generation": 1,
+                    "coordinator_active": True,
+                    "expires_at": datetime.now(UTC).timestamp() + lease_seconds,
+                },
+                runtime_goal_inventory_task={"state": state, "generation": generation},
+            )
+            original = record.payload_json = json.dumps(payload)
+        observed = []
+        monkeypatch.setattr(
+            "app.infrastructure.xiaox.queued_runtime.recover_abandoned_goal_verification",
+            lambda store, run_id, **kwargs: observed.append(run_id) or False,
+        )
+        expected = 0 if preserve else 1
+        assert reconciler.reconcile_stale_running_runs(repository=repo, now=_iso()) == expected
+        assert reconciler.reconcile_stale_running_runs(repository=repo, now=_iso()) == 0
+        assert observed == [run.run_id] * (2 if preserve else 1)
+        with factory() as db:
+            record = db.get(AgentRunRecord, run.run_id)
+            assert record.status == ("running" if preserve else "failed")
+            if preserve:
+                assert record.payload_json == original
+                assert db.get(AgentTaskExecutionRecord, run.run_id) is None
+    finally:
+        engine.dispose()

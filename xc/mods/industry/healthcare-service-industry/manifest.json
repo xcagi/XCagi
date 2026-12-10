@@ -1,7 +1,7 @@
 {
   "id": "healthcare-service-industry",
   "name": "医疗与健康服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "医疗与健康服务独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
   "primary": false,
@@ -362,7 +362,9 @@
         ],
         "unique_fields": [
           "appointment"
-        ]
+        ],
+        "verify_parent_started": "appointment",
+        "allow_cancel_booking": true
       }
     ]
   }

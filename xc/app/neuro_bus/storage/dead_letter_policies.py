@@ -7,6 +7,7 @@ import sqlite3
 import threading
 from collections.abc import Callable
 from contextlib import closing
+from time import monotonic
 from typing import TYPE_CHECKING, Any, TypedDict
 
 from .sqlite import StorageRuntime
@@ -229,10 +230,22 @@ class GroupedAlerts:
         self._stats: dict[str, dict[str, int]] = {}
         self._window_clock = float("-inf")
         self._next_cleanup: float | None = None
+        self._rollback_origin: tuple[float, float] | None = None
 
     def _window_now(self, wall_now: float) -> float:
-        # Expired windows cannot resurrect after a wall-clock rollback.
-        self._window_clock = max(self._window_clock, wall_now)
+        # During a rollback, age windows by elapsed time until the wall clock
+        # catches up. Do not resurrect old windows or count clock recovery twice.
+        if wall_now < self._window_clock or self._rollback_origin is not None:
+            tick = monotonic()
+            if self._rollback_origin is None:
+                self._rollback_origin = (self._window_clock, tick)
+            origin, started = self._rollback_origin
+            elapsed_now = origin + (tick - started)
+            if wall_now >= elapsed_now:
+                self._rollback_origin = None
+            else:
+                wall_now = elapsed_now
+        self._window_clock = wall_now
         return self._window_clock
 
     def _cleanup_windows(self, now: float) -> int:

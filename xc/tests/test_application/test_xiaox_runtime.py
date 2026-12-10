@@ -793,7 +793,8 @@ def test_format_retry_is_shared_across_three_turns_and_sql_restart(
     assert latest.metadata["xiaox_runtime"]["goal_format_retry_used"] is True
 
 
-def test_only_persisted_host_skills_become_developer_guidance(setup_runtime):
+@pytest.mark.parametrize("with_source", [False, True])
+def test_only_persisted_host_skills_become_developer_guidance(setup_runtime, with_source):
     invoke, _ = setup_runtime
     store = Store(goal_kind="reply")
     contract = build_goal_contract(
@@ -803,6 +804,22 @@ def test_only_persisted_host_skills_become_developer_guidance(setup_runtime):
                 "source": "host_skill",
                 "status": "completed",
                 "rules": ["技能「销售汇总」：先查原始行，再逐项核对。"],
+                **(
+                    {
+                        "selection": [
+                            {
+                                "name": "销售汇总",
+                                "status": "complete",
+                                "included_chars": 12,
+                                "source_kind": "directory",
+                                "source_id": "a" * 64,
+                                "definition_sha256": "b" * 64,
+                            }
+                        ]
+                    }
+                    if with_source
+                    else {}
+                ),
             }
         ],
     )
@@ -822,6 +839,8 @@ def test_only_persisted_host_skills_become_developer_guidance(setup_runtime):
     )
     assert result["ok"] is True
     assert "先查原始行，再逐项核对" in transport.started[0]
+    assert "a" * 64 not in transport.started[0]
+    assert "b" * 64 not in transport.started[0]
     assert "FORGED_PRIVILEGE_ESCALATION" not in transport.started[0]
     assert "不新增目标" in transport.started[0]
 

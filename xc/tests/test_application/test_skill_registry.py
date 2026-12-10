@@ -293,3 +293,46 @@ def test_override_name_limit_matches_registered_unicode_name(tmp_path, monkeypat
     assert skill_rules("stock", skills) == []
     with pytest.raises(SkillSelectionError, match="已被宿主配置停用"):
         skill_rules(f"/skill {name}", skills)
+
+
+def test_selection_disambiguates_equal_definitions_in_two_roots_without_paths(tmp_path):
+    from hashlib import sha256
+
+    first, second = tmp_path / "private-first-root", tmp_path / "private-second-root"
+    for root in (first, second):
+        write_skill(root, "private-folder", "name: shared\ntriggers: stock", "guide")
+    rules, selected = skill_rule_selection("stock", load_skills([first, second]))
+    other_rules, other = skill_rule_selection("stock", load_skills([second, first]))
+    assert rules == other_rules == ["技能「shared」：guide"]
+    source = (first / "private-folder" / "SKILL.md").read_bytes()
+    digest = sha256(source).hexdigest()
+    assert selected[0]["definition_sha256"] == other[0]["definition_sha256"] == digest
+    assert selected[0]["source_id"] != other[0]["source_id"]
+    assert selected[0]["source_kind"] == "directory"
+    assert selected == skill_rule_selection("stock", load_skills([first, second]))[1]
+    assert "private-" not in json.dumps([selected, other])
+    assert str(tmp_path) not in str(selected)
+
+
+def test_selection_hashes_the_complete_original_read_not_a_later_or_truncated_copy(tmp_path):
+    from hashlib import sha256
+
+    write_skill(tmp_path, "long", "name: long\ntriggers: stock", "a" * 1500 + "tail-1")
+    source = tmp_path / "long" / "SKILL.md"
+    original = source.read_bytes()
+    loaded = load_skills([tmp_path])
+    source.write_bytes(original.replace(b"tail-1", b"tail-2"))
+    rules, frozen = skill_rule_selection("stock", loaded)
+    new_rules, changed = skill_rule_selection("stock", load_skills([tmp_path]))
+    assert rules == new_rules == ["技能「long」：" + "a" * 1500]
+    assert frozen[0]["status"] == "truncated"
+    assert frozen[0]["source_id"] == changed[0]["source_id"]
+    assert frozen[0]["definition_sha256"] == sha256(original).hexdigest()
+    assert changed[0]["definition_sha256"] == sha256(source.read_bytes()).hexdigest()
+    assert frozen[0]["definition_sha256"] != changed[0]["definition_sha256"]
+    assert "tail-" not in str(frozen)
+
+
+def test_in_memory_skill_does_not_claim_a_host_file():
+    _, selection = skill_rule_selection("stock", [Skill("named", "", ("stock",), "body")])
+    assert selection == [{"name": "named", "status": "complete", "included_chars": 4}]

@@ -508,6 +508,7 @@ async def execute_compat_chat_batch(request: Request, body: XcagiCompatChatBatch
 async def compat_chat_stream_async(
     request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
 ) -> AsyncGenerator[bytes, None]:
+    from app.application.agent_runtime.chat import is_offline
     from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
 
     body = await asyncio.to_thread(_prepare_compat_chat_body, request, body)
@@ -537,6 +538,16 @@ async def compat_chat_stream_async(
             request_llm_mode(body.mode),
             llm_client_factory_scope(lambda: create_modstore_openai_client_from_request(request)),
         ):
+            # This receipt confirms transport only. No model call or tool has been observed yet.
+            if turn_id and not is_offline(body.mode):
+                yield _sse_event(
+                    {
+                        "type": "tool_progress",
+                        "phase": "accepted",
+                        "label": "已收到请求，正在准备对话",
+                        "turn_id": turn_id,
+                    }
+                )
             stream_body, attachment_trace = await _with_attachment_evidence(body)
             if attachment_trace:
                 yield _sse_event({"type": "trace", "items": attachment_trace, "turn_id": turn_id})

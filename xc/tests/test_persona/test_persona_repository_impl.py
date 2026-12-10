@@ -110,7 +110,9 @@ class TestPersonaRepositoryRoundtrip:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("operation", ["get", "update"])
     @pytest.mark.parametrize("user_id", ["existing", "new"])
-    async def test_read_failure_does_not_cold_start(self, repo, session_factory, operation, user_id):
+    async def test_read_failure_does_not_cold_start(
+        self, repo, session_factory, operation, user_id
+    ):
         original = PersonaProfile.create("existing", "零售业").update_rapport(
             RapportScore(score=0.55, interaction_count=42)
         )
@@ -173,11 +175,23 @@ class TestPersonaRepositoryRoundtrip:
             ("axes", "structure", float("nan")),
             ("rapport", "score", float("nan")),
             ("rapport", "business_depth", float("nan")),
+            ("business_domain_counts", "retail", "7"),
+            ("business_domain_counts", "retail", None),
+            ("business_domain_counts", "retail", []),
+            ("business_domain_counts", "retail", {}),
+            ("business_domain_counts", "retail", True),
+            ("business_domain_counts", "retail", 1.5),
+            ("business_domain_counts", "retail", -1),
+            ("business_domain_counts", None, [[1, 2]]),
         ],
     )
-    async def test_same_account_corrupt_cache_recovers(self, repo, session_factory, section, key, bad):
-        original = PersonaProfile.create("existing", "零售业").update_rapport(
-            RapportScore(score=0.55, interaction_count=42)
+    async def test_same_account_corrupt_cache_recovers(
+        self, repo, session_factory, section, key, bad
+    ):
+        original = (
+            PersonaProfile.create("existing", "零售业")
+            .update_rapport(RapportScore(score=0.55, interaction_count=42))
+            .increment_domain("retail")
         )
         await repo.save(original)
         cached = original.to_dict()
@@ -195,11 +209,13 @@ class TestPersonaRepositoryRoundtrip:
         assert loaded.identity == original.identity
         assert loaded.axes == original.axes
         assert loaded.rapport == original.rapport
+        assert loaded.business_domain_counts == original.business_domain_counts
         redis.set.assert_called_once()
         assert redis.set.call_args.args[1]["rapport"]["interaction_count"] == 42
         persisted = await repo.find_by_user_id("existing")
         assert persisted is not None
         assert persisted.rapport == original.rapport
+        assert persisted.business_domain_counts == original.business_domain_counts
 
         def broken_factory():
             raise OperationalError(None, None, sqlite3.OperationalError("DB down"))
@@ -209,3 +225,49 @@ class TestPersonaRepositoryRoundtrip:
         with pytest.raises(OperationalError):
             await broken_repo.find_by_user_id("existing")
         redis.set.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_concurrent_cold_start_returns_winner_without_replacing_it(
+        self, repo, session_factory, monkeypatch
+    ):
+        winner = PersonaProfile.create("existing", "零售业").update_rapport(
+            RapportScore(score=0.8, interaction_count=57)
+        )
+        redis = MagicMock()
+        redis.get.return_value = None
+        contender = PersonaRepositoryImpl(redis=redis, session_factory=session_factory)
+        read = contender.find_by_user_id
+
+        async def insert_between_read_and_create(user_id):
+            assert await read(user_id) is None
+            await repo.save(winner)
+            return None
+
+        monkeypatch.setattr(contender, "find_by_user_id", insert_between_read_and_create)
+        service = PersonaService.__new__(PersonaService)
+        service._repo = contender
+        loaded = await service.get_persona("existing", "物流业")
+        assert loaded.identity == winner.identity and loaded.rapport == winner.rapport
+        persisted = await repo.find_by_user_id("existing")
+        assert persisted is not None and persisted.rapport == winner.rapport
+        redis.set.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "raw", ["{", "null", "[]", '{"retail":true}', '{"retail":-1}', '{"retail":"7"}']
+    )
+    async def test_broken_persisted_counts_never_become_a_new_profile(
+        self, repo, session_factory, raw
+    ):
+        await repo.save(PersonaProfile.create("existing", "零售业"))
+        with session_factory.begin() as db:
+            db.get(PersonaProfileModel, "existing").business_domain_counts = raw
+        redis = MagicMock()
+        redis.get.return_value = None
+        service = PersonaService.__new__(PersonaService)
+        service._repo = PersonaRepositoryImpl(redis=redis, session_factory=session_factory)
+        with pytest.raises(ValueError):
+            await service.get_persona("existing", "通用")
+        redis.set.assert_not_called()
+        with session_factory() as db:
+            assert db.get(PersonaProfileModel, "existing").business_domain_counts == raw

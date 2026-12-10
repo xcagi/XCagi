@@ -96,6 +96,8 @@ class PromptsMixin:
     ) -> str:
         lines: list[str] = ["【互联网检索摘要】"]
         if isinstance(meta, dict):
+            if meta.get("scope"):
+                lines.append("本轮限定网页来源。只引用本次返回的链接，无匹配时说明未查到。")
             prov = str(meta.get("provider") or "").strip()
             q = str(meta.get("query") or "").strip()
             if prov or q:
@@ -155,6 +157,7 @@ class PromptsMixin:
                 "kitten_include_business_db",
                 "kitten_business_snapshot",
                 "kitten_web_search",
+                "kitten_search_domains",
                 "web_search_results",
                 "web_search_error",
                 "web_search_meta",

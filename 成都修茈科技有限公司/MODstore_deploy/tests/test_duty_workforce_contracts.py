@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -282,6 +283,9 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
         def add_job(self, fn, trigger, **kwargs):
             jobs.append({"fn": fn, "trigger": trigger, **kwargs})
 
+        def get_jobs(self):
+            return [SimpleNamespace(id=job["id"]) for job in jobs]
+
     monkeypatch.setattr(workflow_scheduler, "_scheduler", FakeScheduler())
     monkeypatch.setattr(task_router, "_load_all_employee_profiles", lambda: profiles)
     monkeypatch.setattr(
@@ -307,7 +311,9 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         "modstore_server.scheduler_runtime.get_runtime_status",
-        lambda **_kwargs: {"jobs": []},
+        lambda **_kwargs: {
+            "jobs": [{"job_id": "employee_cron_registered:ecosystem-delivery-reporter"}]
+        },
     )
 
     workflow_scheduler._register_employee_cron_jobs()
@@ -332,7 +338,10 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
     assert {f"emp_cron_{employee_id}" for employee_id in high_risk_cron_ids}.isdisjoint(
         {job["id"] for job in employee_jobs}
     )
-    assert len(registration_rows) == 22
+    assert len(registration_rows) == 23
+    retired = [row for row in registration_rows if row["status"] == "retired"]
+    assert len(retired) == 1
+    assert retired[0]["job_id"] == "employee_cron_registered:ecosystem-delivery-reporter"
     deferred = [
         row
         for row in registration_rows
@@ -348,6 +357,7 @@ def test_scheduler_registers_contract_cron_jobs(monkeypatch) -> None:
         row["status"] == "success"
         for row in registration_rows
         if row["job_id"].removeprefix("employee_cron_registered:") not in high_risk_cron_ids
+        and row["status"] != "retired"
     )
     assert {row["job_id"] for row in registration_rows} >= {
         "employee_cron_registered:site-content-editor.seo-sitemap-curator",

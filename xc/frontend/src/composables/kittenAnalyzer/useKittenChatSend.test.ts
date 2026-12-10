@@ -25,6 +25,8 @@ function setup() {
     kittenSessionUserId: ref('kitten-session'),
     kittenIncludeBusinessDb: ref(false),
     kittenIncludeWebSearch: ref(true),
+    kittenSearchDomains: ref(''),
+    kittenSourceNote: ref(''),
     datasetSummary: ref(null),
     lastWebSearchHits: ref([]),
     addMessage(role, content) {
@@ -41,6 +43,75 @@ describe('Kitten execution receipts', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     boundary.streaming = true
+  })
+
+  it('freezes explicit domains and displays the returned sources', async () => {
+    const { deps, sendMessage } = setup()
+    deps.kittenSearchDomains.value = 'example.org， who.int'
+    const hit = { title: '公告', url: 'https://docs.example.org/a', snippet: '发布' }
+    const data = { web_search_results: [hit], web_search_meta: { scope: { status: 'matched', requested: ['example.org', 'who.int'], used: ['docs.example.org'] } } }
+    boundary.stream.mockResolvedValue(sse({ type: 'done', result: { success: true, response: '完成', data } }))
+    const pending = sendMessage()
+    deps.kittenSearchDomains.value = 'other.example'
+    await pending
+    expect(boundary.stream.mock.calls[0][0].context.kitten_search_domains).toEqual(['example.org', 'who.int'])
+    expect(deps.lastWebSearchHits.value).toEqual([hit])
+    expect(deps.kittenSourceNote.value).toContain('docs.example.org')
+    expect(deps.kittenSourceNote.value).not.toContain('other.example')
+  })
+
+  it.each([
+    ['other.test', 'docs.example.org', 'https://docs.example.org/a'],
+    ['example.org', 'docs.example.org', 'https://notexample.org/a'],
+    ['example.org', 'other.test', 'https://other.test/a'],
+    ['example.org', 'docs.example.org', 'https://other.example.org/a'],
+    ['example.org', 'docs.example.org', 'file://docs.example.org/a'],
+    ['example.org', 'docs.example.org', 'invalid'],
+  ])('does not export inconsistent receipt %s / %s / %s', async (requested, used, url) => {
+    const { deps, sendMessage } = setup()
+    deps.kittenSearchDomains.value = 'example.org'
+    const data = {
+      web_search_results: [{ title: '网页', url, snippet: '内容' }],
+      web_search_meta: { scope: { status: 'matched', requested: [requested], used: [used] } },
+    }
+    boundary.stream.mockResolvedValue(sse({ type: 'done', result: { success: true, response: '完成', data } }))
+    await sendMessage()
+    expect(deps.lastWebSearchHits.value).toEqual([])
+    expect(deps.kittenSourceNote.value).not.toContain('匹配来源')
+  })
+
+  it('matches IDNA, trailing dots and duplicates against the frozen source selection', async () => {
+    const { deps, sendMessage } = setup()
+    deps.kittenSearchDomains.value = 'bücher.de. XN--BCHER-KVA.DE'
+    const host = 'news.xn--bcher-kva.de'
+    const hit = { title: '公告', url: 'https://news.bücher.de/a', snippet: '内容' }
+    const data = {
+      web_search_results: [hit],
+      web_search_meta: { scope: { status: 'matched', requested: ['xn--bcher-kva.de'], used: [host] } },
+    }
+    boundary.stream.mockResolvedValue(sse({ type: 'done', result: { success: true, response: '完成', data } }))
+    await sendMessage()
+    expect(deps.lastWebSearchHits.value).toEqual([hit])
+  })
+
+  it('keeps a bad scope local and never falls back to unrestricted search', async () => {
+    const { deps, sendMessage } = setup()
+    deps.kittenSearchDomains.value = 'https://example.org'
+    await sendMessage()
+    expect(boundary.stream).not.toHaveBeenCalled()
+    expect(deps.inputText.value).not.toBe('')
+    expect(deps.kittenSourceNote.value).toContain('域名')
+  })
+
+  it('does not export old or unconfirmed results when a restricted search has no receipt', async () => {
+    const { deps, sendMessage } = setup()
+    deps.kittenSearchDomains.value = 'example.org'
+    const old = { title: '旧', url: 'https://other.example', snippet: '' }
+    deps.lastWebSearchHits.value = [old]
+    boundary.stream.mockResolvedValue(sse({ type: 'done', result: { success: true, response: '完成', data: { web_search_results: [old] } } }))
+    await sendMessage()
+    expect(deps.lastWebSearchHits.value).toEqual([])
+    expect(deps.kittenSourceNote.value).toContain('未取得')
   })
 
   it('keeps visible output and reads only the original run after an incomplete stream', async () => {

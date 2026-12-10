@@ -17,7 +17,9 @@ import {
   ElTimeline,
   ElTimelineItem,
 } from 'element-plus'
-import agentRunsApi from '@/api/agentRuns'
+import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
+import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
+import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { employeeDirectoryScope, fetchEmployeeDirectory, type DirectoryEmployee } from '@/api/employeeDirectory'
 import { taskStatusLabel, taskStatusOf } from '@/utils/taskWorkspacePresentation'
@@ -61,6 +63,69 @@ const selectedUncertain = computed(() => selectedStatus.value === 'unknown')
 const activeRun = computed(
   () => selected.value?.active_run || selected.value?.runs?.find((r) => r.run_id === selected.value?.active_run_id),
 )
+const historyId = ref('')
+const historyPage = ref<AgentTaskSummary | null>(null)
+const historyError = ref('')
+const loadingHistory = ref(false)
+let historyGeneration = 0
+function resetHistory() {
+  historyGeneration++
+  historyId.value = ''
+  historyPage.value = null
+  historyError.value = ''
+  loadingHistory.value = false
+}
+watch([selectedTaskId, () => selected.value?.active_run_id, employeeDirectoryScope, stale, error],
+  resetHistory, { flush: 'sync' })
+const historyDetail = computed(() => historyPage.value ?? selected.value)
+const slots = computed(() => {
+  const task = historyDetail.value
+  if (!task?.task_id.startsWith('employee_cron_') || typeof task.history_next !== 'string') return []
+  return (task.runs ?? []).slice(0, 20).filter(run => run.run_id && run.user_id === task.user_id
+    && typeof run.scheduled_for === 'string' && Number.isFinite(Date.parse(run.scheduled_for)))
+})
+const historical = computed(() => Boolean(historyId.value))
+const observedRun = computed(() => historical.value
+  ? slots.value.find(run => run.run_id === historyId.value) : activeRun.value)
+function slotStatus(run?: AgentRun) {
+  return !run || run.outcome_uncertain ? 'unknown' : run.status || 'unknown'
+}
+const observedStatus = computed(() => historical.value ? slotStatus(observedRun.value) : selectedStatus.value)
+const historyFiles = computed(() => observedRun.value && historical.value
+  ? readAgentArtifactDownloads(observedRun.value.artifacts, observedRun.value.run_id) : [])
+const historySummary = computed(() => {
+  const result = observedRun.value?.final_output
+  const text = [result?.summary, result?.message, result?.answer, result?.text, observedRun.value?.error]
+    .find(item => typeof item === 'string' && item.trim())
+  return typeof text === 'string' ? text : ''
+})
+async function earlierSlots() {
+  const before = historyDetail.value?.history_next
+  const current = selected.value
+  if (!current || !before || loadingHistory.value || stale.value || error.value) return
+  const version = ++historyGeneration
+  loadingHistory.value = true
+  historyError.value = ''
+  try {
+    const response = await agentRunsApi.getTask(current.task_id, before)
+    if (version !== historyGeneration) return
+    const next = response.data
+    if (!response.success || !next || next.task_id !== current.task_id || next.user_id !== current.user_id
+      || next.tenant_id !== current.tenant_id || next.active_run_id !== current.active_run_id
+      || typeof next.history_next !== 'string' || !next.runs?.length) throw new Error()
+    historyPage.value = next
+    if (!slots.value.length || slots.value.length !== next.runs.length) throw new Error()
+    historyId.value = slots.value[0].run_id
+  } catch {
+    if (version === historyGeneration) {
+      resetHistory()
+      historyError.value = '无法核对历史轮次，请刷新原任务。'
+      await store.refreshDetail()
+    }
+  } finally {
+    if (version === historyGeneration) loadingHistory.value = false
+  }
+}
 const assignedEmployee = computed(() => {
   const id = selected.value ? employeeIdOfTask(selected.value) : ''
   return employees.value.find((employee) => employee.pack_id === id)?.label || id
@@ -116,6 +181,7 @@ function openEmployeeSurface(name: string) {
   void router.push({ name, query: { employee: employee || undefined } })
 }
 async function refresh() {
+  resetHistory()
   await store.refresh()
   if (selectedTaskId.value) await store.refreshDetail()
 }
@@ -309,11 +375,25 @@ onActivated(() => void refresh())
             >
             <div class="workspace-task-heading">
               <h3>{{ selected.title }}</h3>
-              <el-tag :type="statusType(selectedStatus)">{{
-                selectedStatus === 'completed' ? '执行完成' : taskStatusLabel(selectedStatus)
+              <el-tag :type="statusType(observedStatus)">{{
+                observedStatus === 'completed' ? '执行完成' : taskStatusLabel(observedStatus)
               }}</el-tag>
             </div>
-            <div class="workspace-facts">
+            <div v-if="slots.length" class="workspace-history">
+              <label>历次运行
+                <select v-model="historyId" aria-label="历次运行" :disabled="loadingHistory || stale || !!error"
+                  @change="!historyId && resetHistory()">
+                  <option value="">当前轮次 {{ time(selected.runs?.find(r => r.run_id === selected?.active_run_id)?.scheduled_for) }}</option>
+                  <option v-for="run in slots.filter(row => row.run_id !== selected?.active_run_id)" :key="run.run_id" :value="run.run_id">
+                    {{ time(run.scheduled_for) }} · {{ taskStatusLabel(slotStatus(run)) }} · {{ run.run_id }}
+                  </option>
+                </select>
+              </label>
+              <button v-if="historyDetail?.history_next" type="button" :disabled="loadingHistory || stale || !!error" @click="earlierSlots">更早的轮次</button>
+              <span v-if="historical">历史轮次只读</span>
+            </div>
+            <p v-if="historyError" role="alert">{{ historyError }}</p>
+            <div v-if="!historical" class="workspace-facts">
               <span v-if="assignedEmployee">执行员工 <strong>{{ assignedEmployee }}</strong></span>
               <span
                 >工作目录 <strong>{{ location || '未记录' }}</strong></span
@@ -321,7 +401,7 @@ onActivated(() => void refresh())
                 >执行节点 <strong>{{ selected.execution?.lease_owner || '未记录' }}</strong></span
               >
             </div>
-            <div class="workspace-controls">
+            <div v-if="!historical" class="workspace-controls">
               <template v-for="action in actions" :key="action.key"
                 ><el-button
                   v-if="selected.capabilities?.[action.key] && (!archiveOnly || action.key === 'cancel')"
@@ -337,14 +417,14 @@ onActivated(() => void refresh())
           </header>
           <el-tabs v-model="pane" class="workspace-tabs">
             <el-tab-pane label="执行流程" name="flow">
-              <TaskExecutionGraph v-if="activeRun?.steps?.length" :steps="activeRun.steps" :run-id="activeRun.run_id" />
+              <TaskExecutionGraph v-if="observedRun?.steps?.length" :steps="observedRun.steps" :run-id="observedRun.run_id" />
               <el-empty v-else description="尚未生成执行步骤" :image-size="80" />
             </el-tab-pane>
-            <el-tab-pane :label="`执行记录 ${activeRun?.events?.length || 0}`" name="events">
+            <el-tab-pane :label="`执行记录 ${observedRun?.events?.length || 0}`" name="events">
               <div class="workspace-pane-scroll">
-                <el-timeline v-if="activeRun?.events?.length"
+                <el-timeline v-if="observedRun?.events?.length"
                   ><el-timeline-item
-                    v-for="event in [...activeRun.events].reverse()"
+                    v-for="event in [...observedRun.events].reverse()"
                     :key="event.event_id"
                     :timestamp="time(event.created_at)"
                     ><strong>{{ event.message || event.event_type }}</strong></el-timeline-item
@@ -352,10 +432,18 @@ onActivated(() => void refresh())
                 ><el-empty v-else description="暂无执行记录" :image-size="80" />
               </div>
             </el-tab-pane>
-            <el-tab-pane :label="`结果与产物 ${activeRun?.artifacts?.length || 0}`" name="results">
+            <el-tab-pane :label="`结果与产物 ${observedRun?.artifacts?.length || 0}`" name="results">
               <div class="workspace-pane-scroll">
+                <section v-if="historical" aria-label="历史运行结果">
+                  <p>{{ observedRun?.run_id }} · {{ taskStatusLabel(observedStatus) }}</p>
+                  <p>{{ historySummary || '原轮次未提供可核对的结果摘要。' }}</p>
+                  <AgentArtifactDownloadList v-if="historyFiles.length" :key="historyId"
+                    :files="historyFiles" :scope="historyId" />
+                  <p v-else>原轮次未提供可核验的附件。</p>
+                  <p v-if="historyFiles.length && historyFiles.length !== observedRun?.artifacts?.length">部分附件无法核对。</p>
+                </section>
                 <AgentTaskRuntimePanel
-                  v-if="taskItem"
+                  v-else-if="taskItem"
                   :task="taskItem"
                   :control-state="{ needsVerification: Boolean(archiveOnly || error || actionPending || stale || selectedUncertain) }"
                   @open="openConversation"

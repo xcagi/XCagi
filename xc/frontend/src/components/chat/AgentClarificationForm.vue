@@ -6,8 +6,18 @@
       <span v-if="expired"> · 已到期，请重新核对任务</span>
     </p>
     <template v-if="supported">
-      <label v-for="field in question.fields" :key="questionIdentity + field.key">
-        {{ field.label }}
+      <template v-for="field in question.fields" :key="questionIdentity + field.key">
+        <fieldset v-if="field.input_kind === 'workbook_pair'">
+          <legend>{{ field.label }}</legend>
+          <label v-for="(side, index) in ['左表', '右表']" :key="side">
+            {{ side }}
+            <input type="file" :accept="field.accept" :disabled="busy || submitted || expired" @change="selectWorkbook($event, field, index)" />
+          </label>
+          <span v-if="uploading" role="status">正在上传工作簿…</span>
+          <label v-else><input v-model="confirmed" type="checkbox" :disabled="!filesReady || busy || submitted || expired" />已核对左右表顺序</label>
+        </fieldset>
+        <label v-else>
+          {{ field.label }}
         <template v-if="field.input_kind === 'workbook_upload'">
           <input type="file" :accept="field.accept" :disabled="busy || submitted || expired" @change="selectWorkbook($event, field)" />
           <span v-if="uploading" role="status">正在上传工作簿…</span>
@@ -18,8 +28,9 @@
         </select>
         <input v-else v-model="answers[field.key]" :type="field.type === 'number' || field.type === 'integer' ? 'number' : 'text'"
           :step="field.type === 'integer' ? 1 : 'any'" required :disabled="busy || submitted || expired" />
-      </label>
-      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || expired || uploading || (needsWorkbook && !uploadId)">
+        </label>
+      </template>
+      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || expired || uploading || !canSubmit">
         {{ submitted ? '已提交，等待任务继续' : busy ? '正在提交…' : '补充信息并继续' }}
       </button>
     </template>
@@ -53,10 +64,16 @@ const props = defineProps<{ runId: string; question: ClarificationQuestion }>()
 const answers = reactive<Record<string, string | number>>({})
 const busy = ref(false)
 const submitted = ref(false)
-const uploading = ref(false)
-const uploadId = ref('')
+const pending = ref([false, false])
+const uploading = computed(() => pending.value.some(Boolean))
+const uploadIds = ref(['', ''])
+const confirmed = ref(false)
+const pair = computed(() => props.question.fields.length === 1 && props.question.fields[0].input_kind === 'workbook_pair'
+  && props.question.fields[0].type === 'array' && props.question.fields[0].key === 'file_paths')
+const filesReady = computed(() => uploadIds.value.every(Boolean) && uploadIds.value[0] !== uploadIds.value[1])
 const needsWorkbook = computed(() => props.question.fields.some(field => field.input_kind === 'workbook_upload'))
-let uploadAttempt = 0
+const canSubmit = computed(() => pair.value ? confirmed.value && filesReady.value : !needsWorkbook.value || !!uploadIds.value[0])
+const uploadAttempts = [0, 0]
 const error = ref('')
 const localElapsed = ref(false)
 const deadlineMs = computed(() => Date.parse(props.question.input_deadline?.at ?? ''))
@@ -71,28 +88,29 @@ function updateClock() {
   if (Number.isFinite(remaining) && remaining > 0) timer = setTimeout(updateClock, Math.min(remaining, 2147483647))
 }
 watch(deadlineMs, updateClock, { immediate: true })
-const supported = computed(() => props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
+const supported = computed(() => pair.value || props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
 const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields, props.question.input_deadline]))
 let revision = 0
 watch(questionIdentity, () => {
   revision++
-  uploadAttempt++
-  uploading.value = false
-  uploadId.value = ''
+  pending.value = [false, false]
+  uploadIds.value = ['', '']
+  confirmed.value = false
   busy.value = false
   Object.keys(answers).forEach(key => delete answers[key])
   submitted.value = false
   error.value = ''
 })
-onBeforeUnmount(() => { clearTimeout(timer); revision++; uploadAttempt++ })
-async function selectWorkbook(event: Event, field: ClarificationField) {
+onBeforeUnmount(() => { clearTimeout(timer); revision++ })
+async function selectWorkbook(event: Event, field: ClarificationField, index = 0) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
-  const attempt = ++uploadAttempt
-  const identity = questionIdentity.value
-  const current = () => attempt === uploadAttempt && identity === questionIdentity.value
-  uploading.value = false
-  uploadId.value = ''
+  const attempt = ++uploadAttempts[index]
+  const activeRevision = revision
+  const current = () => attempt === uploadAttempts[index] && activeRevision === revision
+  pending.value[index] = false
+  uploadIds.value[index] = ''
+  confirmed.value = false
   delete answers[field.key]
   error.value = ''
   if (!file || expired.value) return
@@ -102,27 +120,32 @@ async function selectWorkbook(event: Event, field: ClarificationField) {
     error.value = '请选择一份符合大小限制的 XLSX 工作簿'
     return
   }
-  uploading.value = true
+  pending.value[index] = true
   try {
     const rows = await uploadChatArtifactsDetailed([file], current, () => {})
-    if (!current()) return
+    if (!current() || expired.value) return
     if (rows.length !== 1 || !rows[0].uploadId) throw new Error()
-    uploadId.value = rows[0].uploadId
-    answers[field.key] = rows[0].uploadId
+    if (pair.value && rows[0].uploadId === uploadIds.value[1 - index]) throw new Error()
+    uploadIds.value[index] = rows[0].uploadId
+    if (!pair.value) answers[field.key] = rows[0].uploadId
   } catch {
     if (current()) {
       input.value = ''
       error.value = '工作簿上传失败，请重新选择'
     }
   } finally {
-    if (current()) uploading.value = false
+    if (current()) pending.value[index] = false
   }
 }
 async function submit() {
   updateClock()
-  if (expired.value || busy.value || submitted.value || uploading.value || (needsWorkbook.value && !uploadId.value) || !supported.value) return
+  if (expired.value || busy.value || submitted.value || uploading.value || !canSubmit.value || !supported.value) return
   const parameters: Record<string, unknown> = {}
   for (const field of props.question.fields) {
+    if (pair.value) {
+      parameters[field.key] = [...uploadIds.value]
+      continue
+    }
     const value = answers[field.key]
     if (value === undefined || String(value).trim() === '') { error.value = `请填写${field.label}`; return }
     if (field.options?.length) {
@@ -140,7 +163,7 @@ async function submit() {
   error.value = ''
   try {
     const response = await agentRunsApi.answerClarification(props.runId, {
-      step_id: props.question.step_id, parameters, ...(needsWorkbook.value ? { file_upload_id: uploadId.value } : {}),
+      step_id: props.question.step_id, parameters, ...(needsWorkbook.value ? { file_upload_id: uploadIds.value[0] } : {}),
     })
     if (activeRevision !== revision) return
     if (response.success === false) throw new Error(response.message || '提交失败，请重试')

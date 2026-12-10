@@ -100,6 +100,7 @@ def _parse_manifest_schedule(manifest: dict[str, Any]) -> dict[str, Any] | None:
         {"enabled": true, "hour": 9, "minute": 0,
          "task": "...", "max_retries": 2, "weekdays": [1, 2, 3, 4, 5]}
 
+    可用 monthdays: [1, 15] 代替 weekdays，短月缺失的日期跳过。
     未声明 schedule 或 enabled=false 返回 None。
     """
     if not isinstance(manifest, dict):
@@ -129,7 +130,8 @@ def _job_from_manifest(
     minute = int(schedule.get("minute", 0) if schedule.get("minute") is not None else 0)
     hour = max(0, min(23, hour))
     minute = max(0, min(59, minute))
-    task = str(schedule.get("task") or manifest.get("description") or f"每日定时执行 {employee_id}")
+    default_task = "每月定时执行" if "monthdays" in schedule else "每日定时执行"
+    task = str(schedule.get("task") or manifest.get("description") or f"{default_task} {employee_id}")
     max_retries = max(0, min(5, int(schedule.get("max_retries") or 0)))
     depends_on_raw = manifest.get("depends_on")
     depends_on = (
@@ -142,8 +144,14 @@ def _job_from_manifest(
         not isinstance(item, str) or not item.strip() for item in schedule_dependencies
     ):
         raise ValueError("invalid scheduled employee dependencies")
-    if "monthdays" in schedule:
-        raise ValueError("employee schedule monthdays is not supported")
+    monthdays = schedule.get("monthdays", [])
+    if "monthdays" in schedule and (
+        "weekdays" in schedule or not isinstance(monthdays, list)
+        or not 1 <= len(monthdays) <= 31
+        or any(type(day) is not int or not 1 <= day <= 31 for day in monthdays)
+        or len(set(monthdays)) != len(monthdays)
+    ):
+        raise ValueError("invalid employee schedule monthdays")
     weekdays = schedule.get("weekdays", list(_facade().DAILY_WEEKDAYS))
     if (
         not isinstance(weekdays, list)
@@ -157,7 +165,7 @@ def _job_from_manifest(
         job_id=employee_id,
         employee_id=employee_id,
         task=task,
-        schedule="daily",
+        schedule="monthly" if monthdays else "daily",
         hour=hour,
         minute=minute,
         timezone=str(tz.key),
@@ -166,9 +174,13 @@ def _job_from_manifest(
         source="manifest",
         depends_on=depends_on,
         schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
-        weekdays=tuple(sorted(weekdays)),
+        weekdays=() if monthdays else tuple(sorted(weekdays)),
+        monthdays=tuple(sorted(monthdays)),
     )
-    job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays)
+    if monthdays:
+        # Validate the confirmed plan at discovery, inside the per-pack error boundary.
+        _ = job.monthly_rule
+    job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays, job.monthdays)
     return cast("EmployeeCronJob", job)
 
 
@@ -205,9 +217,16 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
             continue
         if employee_id == "daily-orchestrator":
             continue
-        per_emp_flag = os.environ.get(
-            f"MODSTORE_EMPLOYEE_CRON_{employee_id.upper().replace('-', '_')}_ENABLED"
-        )
+        try:
+            # JSON can decode lone surrogate code points from ASCII escapes.
+            # Reject the invalid identity instead of normalizing it into another one.
+            employee_id.encode("utf-8")
+            per_emp_flag = os.environ.get(
+                f"MODSTORE_EMPLOYEE_CRON_{employee_id.upper().replace('-', '_')}_ENABLED"
+            )
+        except UnicodeError:
+            logger.warning("invalid employee identity skipped pack=%s", child.name)
+            continue
         if per_emp_flag is not None and (not _facade()._truthy(per_emp_flag, default=True)):
             continue
         try:

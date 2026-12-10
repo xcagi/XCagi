@@ -41,10 +41,38 @@ export interface KittenChatSendDeps {
   kittenSessionUserId: Ref<string>
   kittenIncludeBusinessDb: Ref<boolean>
   kittenIncludeWebSearch: Ref<boolean>
+  kittenSearchDomains: Ref<string>
+  kittenSourceNote: Ref<string>
   datasetSummary: Ref<KittenDatasetSummary | null>
   lastWebSearchHits: Ref<Array<{ title: string; url: string; snippet: string }>>
   addMessage: (role: 'user' | 'ai', content: string) => void
   scrollChatToBottom: () => void
+}
+
+function verifiedSources(
+  domains: string[],
+  scope: Record<string, unknown>,
+  hits: ReturnType<typeof extractWebSearchHits>,
+): string[] {
+  const { requested: expected, used: reported } = scope
+  if (scope.status !== 'matched' || !Array.isArray(expected) || !Array.isArray(reported)
+    || !hits.length || hits.length > 10) return []
+  try {
+    // Compare the exact request even on recovery, before admitting any link to the export list.
+    const requested = new Set(domains.map(name => new URL('https://' + name).hostname.replace(/\.$/, '')))
+    if (expected.length !== requested.size || ![...requested].every(d => expected.includes(d))) return []
+    const used = new Set<string>()
+    for (const { url } of hits) {
+      const link = new URL(url)
+      const host = link.hostname.replace(/\.$/, '')
+      if (!['https:', 'http:'].includes(link.protocol) || link.username || link.password
+        || ![...requested].some(d => host === d || host.endsWith('.' + d))) return []
+      used.add(host)
+    }
+    return reported.length === used.size && [...used].every(d => reported.includes(d)) ? [...used] : []
+  } catch {
+    return []
+  }
 }
 
 export function useKittenChatSend(deps: KittenChatSendDeps) {
@@ -59,6 +87,8 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     kittenSessionUserId,
     kittenIncludeBusinessDb,
     kittenIncludeWebSearch,
+    kittenSearchDomains,
+    kittenSourceNote,
     datasetSummary,
     lastWebSearchHits,
     addMessage,
@@ -79,6 +109,14 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       status: 'running',
       reason: '',
     }
+    const rawDomains = kittenIncludeWebSearch.value ? kittenSearchDomains.value.trim() : ''
+    const domains = rawDomains ? rawDomains.split(/[，,\s]+/).filter(Boolean) : []
+    if (rawDomains && (!domains.length || domains.length > 5 || domains.some((name) => /[/:@*?#]/.test(name)))) {
+      kittenSourceNote.value = '请填写 1 至 5 个域名，不含网址、端口或通配符。'
+      return
+    }
+    kittenSourceNote.value = ''
+    lastWebSearchHits.value = []
     const ds = datasetSummary.value
     const fields = Array.isArray(ds?.fieldNames) ? ds.fieldNames.map(String) : []
     // Construct once before the assistant placeholder, including a detached dataset/history snapshot.
@@ -96,6 +134,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
         task_id: receipt.task_id,
         kitten_include_business_db: kittenIncludeBusinessDb.value,
         kitten_web_search: kittenIncludeWebSearch.value,
+        ...(domains.length ? { kitten_search_domains: domains } : {}),
         has_dataset: Boolean(ds),
         kitten_dataset: ds
           ? {
@@ -125,7 +164,16 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       remember(envelope)
       if (streamMessage) streamMessage.content = textToHtml(text)
       else addMessage('ai', textToHtml(text))
-      lastWebSearchHits.value = extractWebSearchHits(envelope.result || envelope)
+      const reply = asRecord(envelope.result || envelope)
+      const data = asRecord(reply.data)
+      const scope = asRecord(asRecord(data.web_search_meta).scope)
+      const hits = extractWebSearchHits(reply)
+      const used = domains.length ? verifiedSources(domains, scope, hits) : []
+      lastWebSearchHits.value = !domains.length || used.length ? hits : []
+      if (domains.length) {
+        const outcome = used.length ? '匹配来源 ' + used.join('、') : asString(data.web_search_error) || '未取得限定来源的检索回执'
+        kittenSourceNote.value = '本轮限定 ' + domains.join('、') + '。' + outcome
+      }
       const failed = phase === KITTEN_PHASE.error
       currentResult.value = {
         id: Date.now(),

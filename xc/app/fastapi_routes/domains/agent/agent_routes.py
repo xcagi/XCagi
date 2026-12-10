@@ -590,7 +590,7 @@ def answer_agent_clarification(
                     parameters=parameters,
                     requested_by=principal.user_id,
                     queue=queue,
-                    expected_run=current if structured_file else None,
+                    expected_run=current if structured_file or "file_paths" in parameters else None,
                     file_upload_id=body.get("file_upload_id"),
                 )
             if run is None:
