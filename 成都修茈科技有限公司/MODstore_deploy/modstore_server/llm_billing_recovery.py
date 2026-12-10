@@ -59,6 +59,14 @@ def complete_receipt(
     save_chat=save_success_log,
 ) -> dict[str, Any]:
     """Publish the usage row and completed receipt in one database transaction."""
+    if (
+        receipt["operation"] == "responses"
+        and (receipt.get("rejection") or {}).get("code") == ledger.UPSTREAM_ACCOUNT_OVERDUE
+    ):
+        # The original request has no model result. Only a confirmed wallet
+        # release (or BYOK) may make this attempt eligible for a fresh claim.
+        ledger.finish_released_rejection(db, row, receipt)
+        return receipt
     locked = ledger.lock_request(db, row.user_id, row.client_request_id)
     if locked is None:
         raise RuntimeError("billable request missing")

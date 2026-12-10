@@ -1474,7 +1474,7 @@ async def llm_chat_request_state(
             request=request,
         )
         if recovered is not None:
-            state = "completed"
+            state = ledger.lookup(db, int(user.id), client_request_id, _chat_total_deadline_s())
     return response_request_state(db, int(user.id), client_request_id, state)
 
 
