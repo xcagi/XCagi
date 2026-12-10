@@ -914,3 +914,76 @@ def test_get_dlq_stats_shortcut(monkeypatch):
     enqueue_dead_letter(make_event("x"), "timeout", "boom")
     stats = get_dlq_stats()
     assert stats["current_size"] >= 1
+
+def test_alert_cleanup_retains_cumulative_statistics(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
+    sup = AlertSuppressor()
+    for index in range(50_000):
+        assert sup.record_and_check(DeadLetterReason.TIMEOUT, str(index)) == (True, 1)
+    stats = sup.get_stats()
+    clock["t"] += 301
+    assert sup.cleanup_expired() == 50_000
+    assert not sup._groups
+    assert sup.get_stats() == stats
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "0") == (True, 1)
+
+
+@pytest.mark.parametrize("threshold", [1, 2, 5])
+def test_alert_cleanup_preserves_window_and_last_alert_boundaries(monkeypatch, threshold):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
+    sup = AlertSuppressor(threshold=threshold)
+    for _ in range(threshold):
+        sup.record_and_check(DeadLetterReason.TIMEOUT, "a")
+    clock["t"] += 300
+    assert sup.cleanup_expired() == 0
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (True, threshold + 1)
+    clock["t"] += 1
+    assert sup.cleanup_expired() == 0
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (False, 1)
+    clock["t"] += 300
+    assert sup.cleanup_expired() == 0
+    clock["t"] += 1
+    assert sup.cleanup_expired() == 1
+
+
+def test_alert_cleanup_on_next_event_and_clock_rollback(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
+    sup = AlertSuppressor()
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (True, 1)
+    clock["t"] += 301
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "b") == (True, 1)
+    assert set(sup._groups) == {"timeout:b"}
+    clock["t"] -= 200
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (True, 1)
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (False, 2)
+    clock["t"] += 200
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (False, 3)
+
+
+def test_alert_cleanup_preserves_global_silence(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
+    sup = AlertSuppressor()
+    sup.silence(600)
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (False, 1)
+    clock["t"] += 301
+    assert sup.cleanup_expired() == 1
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (False, 1)
+    clock["t"] += 299
+    assert sup.record_and_check(DeadLetterReason.TIMEOUT, "a") == (True, 2)
+
+
+def test_dlq_cleanup_reclaims_alert_windows_without_changing_entry_count(monkeypatch):
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
+    dlq = DeadLetterQueue()
+    sup = dlq._alert_suppressor
+    sup.record_and_check(DeadLetterReason.TIMEOUT, "a")
+    stats = dlq.get_alert_stats()
+    clock["t"] += 301
+    assert dlq.cleanup_expired() == 0
+    assert not sup._groups
+    assert dlq.get_alert_stats() == stats

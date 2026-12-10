@@ -403,7 +403,9 @@ class DeadLetterQueue:
 
     def cleanup_expired(self) -> int:
         """清理过期条目"""
-        return self._management.cleanup_expired()
+        count = self._management.cleanup_expired()
+        self._alert_suppressor.cleanup_expired()
+        return count
 
     def get_archived_entries(self, limit: int = 100) -> list[DeadLetterEntry]:
         """List retained inactive dead letters for supervised recovery."""
