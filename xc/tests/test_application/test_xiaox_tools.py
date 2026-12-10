@@ -1113,7 +1113,14 @@ def test_projected_customer_read_returns_original_business_receipt(trusted_actor
     tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
     assert "execute_read" in tools
     arguments = {"tool_id": "customers", "action": "query", "params": {"keyword": "fixture-customer"}}
-    first = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
+    def unexpected_search(*args, **kwargs):
+        pytest.fail("an already published read must not rerank the capability catalogue")
+
+    monkeypatch.setattr(XiaoxToolBridge, "_task_specs", unexpected_search)
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    first = reopened.invoke(setup.grant.mcp_token, "execute_read", arguments)
     assert first["verified"] is True, first
     assert first["call_id"].startswith("read_")
     second = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
@@ -1239,3 +1246,50 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
     assert len(saved.metadata["calls"]) == 2
     assert all(row["reservation_state"] == "settled" for row in saved.metadata["calls"].values())
     assert saved.run.metadata["reserved_cost_units"] == 0
+
+
+@pytest.mark.parametrize("change", ["generation", "digest", "cleared"])
+def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, tmp_path, change):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    args = {"tool_id": "customers", "action": "query", "params": {}}
+    assert "execute_read" in {
+        tool.name for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)
+    }
+    if change == "cleared":
+        monkeypatch.setattr(XiaoxToolBridge, "_task_specs", lambda *args: [])
+        assert "execute_read" not in {
+            tool.name for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)
+        }
+    else:
+        def invalidate(_run, metadata):
+            snapshot = metadata["published_contracts"]
+            if change == "generation":
+                snapshot["generation"] -= 1
+            else:
+                snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+
+        setup.store.update(setup.run.run_id, invalidate)
+    rejected = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", args)
+    assert rejected["status"] == "not_started"
+    assert rejected["error_code"] == (
+        "schema_changed" if change == "digest" else "capability_not_projected"
+    )
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+def test_discovery_alone_does_not_publish_task_read_projection(bridge_setup):
+    setup = bridge_setup
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    assert description["success"] is True
+    rejected = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_read",
+        {"tool_id": "customers", "action": "query", "params": {}},
+    )
+    assert rejected["error_code"] == "capability_not_projected"
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}

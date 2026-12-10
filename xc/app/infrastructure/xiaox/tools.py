@@ -241,8 +241,10 @@ class XiaoxToolBridge:
             if isinstance(key, str) and isinstance(digest, str)
         }
 
-    def _remember_contracts(self, binding: XiaoxBinding, specs: list[ToolActionSpecV2]) -> None:
-        if not specs:
+    def _remember_contracts(
+        self, binding: XiaoxBinding, specs: list[ToolActionSpecV2], *, task_projection: bool = False,
+    ) -> None:
+        if not specs and not task_projection:
             return
         generation = binding.metadata["generation"]
         published = {self._contract_key(spec): spec.schema_digest for spec in specs}
@@ -255,7 +257,24 @@ class XiaoxToolBridge:
                 entries[key] = digest
             while len(entries) > 512:
                 entries.pop(next(iter(entries)))
-            metadata["published_contracts"] = {"generation": generation, "entries": entries}
+            previous = metadata.get("published_contracts") or {}
+            reads = (
+                {
+                    self._contract_key(spec): published[self._contract_key(spec)]
+                    for spec in specs
+                    if host_read_eligible(spec)
+                }
+                if task_projection else (
+                    previous.get("read_entries", {}) if previous.get("generation") == generation else {}
+                )
+            )
+            metadata["published_contracts"] = {
+                "generation": generation, "entries": entries,
+                "read_entries": {
+                    key: digest for key, digest in reads.items()
+                    if entries.get(key) == digest
+                },
+            }
 
         self.store.update(
             binding.run_id, remember, generation=generation, skip_unchanged=True
@@ -558,26 +577,31 @@ class XiaoxToolBridge:
                 if exc.code not in {"permission_denied", "capability_catalog_unavailable"}:
                     raise
                 selected = []
-            self._remember_contracts(binding, selected)
+            selected = [spec for spec in selected if inline_contract_supported(spec)][:8]
+            self._remember_contracts(binding, selected, task_projection=True)
             return project_task_tool_definitions(definitions, selected)
 
     def _prepare_host_read(
         self, binding: XiaoxBinding, arguments: dict[str, Any],
     ) -> dict[str, Any]:
         params = self.action_parameters(arguments)
-        pair = (arguments.get("tool_id"), arguments.get("action"))
-        if not any(
-            (spec.tool_id, spec.action) == pair and host_read_eligible(spec)
-            for spec in self._task_specs(binding)
-        ):
+        key = canonical_digest([arguments.get("tool_id"), arguments.get("action")])
+        snapshot = binding.metadata.get("published_contracts") or {}
+        projected = snapshot.get("read_entries") or {}
+        digest = projected.get(key) if snapshot.get("generation") == binding.metadata["generation"] else None
+        if not digest:
             raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
         spec = self.authorized_action_spec(binding, arguments, describe=True)
-        if not host_read_eligible(spec):
-            raise XiaoxBindingError("schema_changed", "能力不是无条件低风险只读，请使用当前完整执行契约")
+        if (
+            not host_read_eligible(spec)
+            or self._published_entries(binding.metadata).get(key) != digest
+            or spec.schema_digest != digest
+        ):
+            raise XiaoxBindingError("schema_changed", "只读契约已变化，请重新检索当前授权能力")
         params = coerce_schema_scalars(spec.input_schema, params)
         result = {**arguments, "params": params}
         if result.get("schema_digest") is None:
-            result["schema_digest"] = spec.schema_digest
+            result["schema_digest"] = digest
         if result.get("call_id") is None:
             # A lost response or repeated alias can recover the same durable read.
             # Explicit new call_id is supported when the user needs fresh facts.
