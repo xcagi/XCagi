@@ -655,9 +655,12 @@ def test_execute_task_freechat_strips_mode_but_still_forces_cli(monkeypatch):
     assert "mode" not in ctx
 
 
-@pytest.mark.parametrize("root_name", ["xcagi-wt-stale-1", "xcmax_product_scratch/stale-1"])
-def test_gc_removes_stale_keeps_fresh(monkeypatch, tmp_path, root_name):
-    """工作区 GC：超期残留清掉、近期(活跃)保留。"""
+@pytest.mark.parametrize(
+    ("root_name", "expected_removed"),
+    [("xcagi-wt-stale-1", 0), ("xcmax_product_scratch/stale-1", 1)],
+)
+def test_gc_removes_stale_keeps_fresh(monkeypatch, tmp_path, root_name, expected_removed):
+    """工作区 GC：仅清理超期 scratch，保留任务 worktree 和近期目录。"""
     import time as _t
 
     from app.services import mobile_relay_desktop_client as relay
@@ -674,8 +677,8 @@ def test_gc_removes_stale_keeps_fresh(monkeypatch, tmp_path, root_name):
     _os.utime(stale, (old, old))
 
     removed = relay._gc_orphan_workspaces()
-    assert removed == 1
-    assert not stale.exists()
+    assert removed == expected_removed
+    assert stale.exists() == (expected_removed == 0)
     assert fresh.exists()
 
 
