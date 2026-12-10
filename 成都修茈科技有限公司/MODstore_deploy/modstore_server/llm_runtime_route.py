@@ -264,9 +264,7 @@ async def platform_model_catalog(
             runtime_models = [
                 row["id"]
                 for row in detailed
-                if isinstance(row, dict)
-                and row.get("runtime_selectable") is True
-                and row.get("id")
+                if isinstance(row, dict) and row.get("runtime_selectable") is True and row.get("id")
             ]
         runtime_models = [str(mid).strip() for mid in runtime_models if str(mid).strip()]
         return {
@@ -445,7 +443,10 @@ async def rollback_runtime_route(
         catalog = await platform_model_catalog(provider)
         block = (catalog.get("providers") or [{}])[0]
         if not catalog.get("ok") or model not in (block.get("runtime_models") or []):
-            return {"ok": False, "error": "rollback target is outside the unified gateway runtime pool"}
+            return {
+                "ok": False,
+                "error": "rollback target is outside the unified gateway runtime pool",
+            }
     health = await _probe_route(provider, model)
     if not health.get("ok") and not force:
         return {
