@@ -463,6 +463,36 @@ class XiaoxToolBridge:
             ),
         )[:8]
 
+    def _discover_employees(
+        self, binding: XiaoxBinding, query: str,
+    ) -> tuple[list[dict[str, Any]], ToolActionSpecV2 | None]:
+        """Find installed staff through the existing catalog and bound run scope."""
+        from app.application.capability_catalog import (
+            available_employees,
+            rank_available_employees,
+        )
+
+        allowed = binding.metadata.get("allowed_actions")
+        if allowed is not None and not {"employee.list", "employee.execute"} <= set(allowed):
+            return [], None
+        try:
+            self.authorized_action_spec(
+                binding, {"tool_id": "employee", "action": "list"}, describe=True,
+            )
+            execute = self.authorized_action_spec(
+                binding, {"tool_id": "employee", "action": "execute"}, describe=True,
+            )
+        except XiaoxBindingError as exc:
+            if exc.code in {"permission_denied", "capability_not_found"}:
+                return [], None
+            raise
+        employees = [
+            row for row in available_employees(binding.context)
+            if self._allowed(execute, binding, {"employee_id": row["employee_id"]})
+        ]
+        matches = rank_available_employees(query, employees)
+        return matches, execute if matches else None
+
     def list_tool_definitions(self, token: str) -> list[Tool]:
         with self._scope(token) as binding:
             definitions = _static_tool_definitions()
@@ -672,6 +702,7 @@ class XiaoxToolBridge:
                         spec.action,
                     )
                 )
+            employees, employee_spec = self._discover_employees(binding, " ".join(words))
             end = offset + limit
             # These are display-only rows from this run's renderer. Describe and
             # _execute resolve exclusive authority from the server tool catalog.
@@ -688,6 +719,23 @@ class XiaoxToolBridge:
                 "capabilities": [capability_contract(spec) for spec in matches[offset:end]],
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
+                "employees": [
+                    {
+                        key: row[key]
+                        for key in (
+                            "employee_id", "label", "description", "allowed_actions",
+                            "actions_status",
+                        )
+                        if key in row
+                    }
+                    for row in employees[offset:end]
+                ],
+                "employee_total": len(employees),
+                "employee_next_offset": end if end < len(employees) else None,
+                **(
+                    {"employee_execution_contract": capability_contract(employee_spec)}
+                    if employee_spec is not None and employees[offset:end] else {}
+                ),
                 "desktop_navigation": navigation[offset:end],
                 "navigation_next_offset": end if end < len(navigation) else None,
             }
