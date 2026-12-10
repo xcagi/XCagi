@@ -256,6 +256,17 @@ def semantic_planning_messages(
 
 
 def _plan_ids(value, upper: int, *, required: bool = False) -> list[int]:
+    if isinstance(value, list):
+        value = [
+            (
+                item.get("id")
+                if isinstance(item, dict)
+                and set(item) <= {"id", "reason", "description"}
+                and "id" in item
+                else item
+            )
+            for item in value
+        ]
     if (
         not isinstance(value, list)
         or (required and not value)
@@ -356,6 +367,17 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
     if len(result) > 24000:
         raise WorkflowTooLarge("完整方案超出需求表容量，请分阶段核对。")
     summary = data.get("summary_steps")
+    if isinstance(summary, list):
+        summary = [
+            (
+                item.get("step")
+                if isinstance(item, dict)
+                and set(item) <= {"step", "reason", "description"}
+                and "step" in item
+                else item
+            )
+            for item in summary
+        ]
     if (
         not isinstance(summary, list)
         or not 1 <= len(summary) <= 3
