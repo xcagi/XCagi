@@ -163,10 +163,50 @@ def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
 
     def persist_before_poll(_, changes):
         assert not posts
-        assert changes == {key: (old, stopped) for key in rows}
+        assert changes == dict.fromkeys(rows, (old, stopped))
         return set(changes)
 
     delivery.ports.update_receipts.side_effect = persist_before_poll
     delivery.poll_once()
     delivery.ports.update_receipts.assert_called_once()
     assert len(posts) == 1
+
+
+@pytest.mark.parametrize("cas_succeeds", [True, False])
+def test_updated_receipts_validate_outside_lock_then_use_live_inflight(
+    tmp_path, monkeypatch, cas_succeeds
+):
+    rows = {
+        "claimed": receipt(last_attempt=1),
+        "released": receipt(last_attempt=2),
+        "later": receipt(last_attempt=3),
+        "bad": receipt(result={"ct": "bad"}),
+        "mismatch": receipt(state="receipt_mismatch"),
+    }
+    delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows=rows)
+    lock = delivery.ports.inflight_lock()
+    inflight = delivery.ports.inflight()
+    inflight.add("released")
+    delivery.ports.update_receipt.return_value = cas_succeeds
+    validate = delivery._valid_receipts
+    observed = []
+
+    def check(snapshot):
+        if snapshot:
+            assert lock.acquire(timeout=0.5), "worker blocked during envelope validation"
+            try:
+                inflight.remove("released")
+                inflight.add("claimed")
+                observed.append(snapshot)
+            finally:
+                lock.release()
+        return validate(snapshot)
+
+    monkeypatch.setattr(delivery, "_valid_receipts", check)
+    delivery.poll_once()
+    assert observed == [rows]
+    delivery.ports.update_receipt.assert_called_once()
+    _, task_id, before, retry = delivery.ports.update_receipt.call_args.args
+    assert (task_id, before) == ("released", rows["released"])
+    assert retry["last_attempt"] == 1000
+    assert delivery._deliver_receipt.call_count == int(cas_succeeds)

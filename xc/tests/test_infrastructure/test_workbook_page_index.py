@@ -592,3 +592,31 @@ def test_filtered_oversized_cell_is_explicitly_rejected_without_an_empty_continu
     assert partial["cells"] == first["cells"] and partial["has_more"] is True
     with pytest.raises(ValueError, match="native_fact_exceeds_page_byte_budget"):
         _page(path, **args, offset=partial["next_offset"], cursor=partial["next_cursor"])
+
+
+@pytest.mark.parametrize("selector", ["value", "style"])
+def test_single_posting_page_uses_direct_slice_and_keeps_offset_contract(
+    tmp_path, monkeypatch, selector
+):
+    document = reader.read_workbook_facts(_lookup_workbook(tmp_path), authorization_scope="owned")
+    index = pages.WorkbookPageIndex.build(document, reader.WORKBOOK_PAGE_CACHE_ENTRY_BYTES)
+    assert index is not None
+    cells = document["sheets"][0]["cells"]
+    style = next(cell["style_id"] for cell in cells if cell["address"] == "C1")
+    key, _ = pages.validate_lookup(_match("text", "styled"), None)
+    args = {"value_key": key} if selector == "value" else {"style_id": style}
+    page = dict(view="cells", sheet_name="Data", bounds=None, limit=2, **args)
+    count = pages.project_workbook_page(document, offset=0, **page)["total_items"]
+    assert count > 1
+    scan = Mock(side_effect=AssertionError("single posting must not scan matches"))
+    with monkeypatch.context() as patch:
+        patch.setattr(pages._CellIndex, "matches", scan)
+        for offset in (0, count - 1, count):
+            assert pages.project_workbook_page(index, offset=offset, **page) == (
+                pages.project_workbook_page(document, offset=offset, **page)
+            )
+        with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
+            pages.project_workbook_page(index, offset=count + 1, **page)
+    scan.assert_not_called()
+    page.update(dict.fromkeys(args, "missing"))
+    assert pages.project_workbook_page(index, offset=0, **page)["total_items"] == 0
