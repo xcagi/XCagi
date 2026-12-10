@@ -240,3 +240,38 @@ def test_mismatched_echoed_id_keeps_outbox_pending(store, monkeypatch):
     assert db.get_pending_outbox()[0]["delivery_id"] == event_id
     echoed = event_id
     assert service.push_outbox(remote_host="127.0.0.1", remote_port=9999)["sent"] == 1
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["{", "", "null", "[]", "false", "1", '"string"', pytest.param("[" * 2000, id="deep")],
+)
+def test_corrupt_source_page_cannot_publish_a_substitute_payload(store, invalid):
+    db, path = store
+    for number in range(3):
+        db.append_change("stock", str(number), "sync", {"qty": number})
+    with closing(sqlite3.connect(path)) as raw, raw:
+        raw.execute("UPDATE sync_changes SET payload_json=? WHERE id=2", (invalid,))
+    assert db.get_changes(limit=1)[0]["payload"] == {"qty": 0}
+    with pytest.raises(ValueError, match="invalid sync change payload"):
+        db.get_changes()
+    with closing(sqlite3.connect(path)) as raw, raw:
+        assert raw.execute("SELECT payload_json FROM sync_changes WHERE id=2").fetchone() == (
+            invalid,
+        )
+        raw.execute("UPDATE sync_changes SET payload_json='{}' WHERE id=2")
+    page = xcmax_sync.SyncDb().get_changes()
+    assert [row["payload"] for row in page] == [{"qty": 0}, {}, {"qty": 2}]
+
+
+@pytest.mark.parametrize("invalid", [None, False, [], [1], 0, "text"])
+def test_invalid_peer_payload_cannot_advance_past_unapplied_change(store, invalid):
+    db, path = store
+    assert db.store_pulled_changes([_change(1)]) == 1
+    with pytest.raises(ValueError, match="invalid sync change payload"):
+        db.store_pulled_changes([_change(2), {**_change(3), "payload": invalid}, _change(4)])
+    assert _physical_state(path) == (["1"], 1)
+    page = [_change(2), {**_change(3), "payload": {}}, _change(4)]
+    assert xcmax_sync.SyncDb().store_pulled_changes(page) == 3
+    assert db.store_pulled_changes(page) == 0
+    assert _physical_state(path) == (["1", "2", "3", "4"], 4)

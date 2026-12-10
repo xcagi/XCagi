@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime
@@ -191,8 +192,12 @@ def matches_original_receipt(receipt: dict, original: dict) -> bool:
     return all(receipt.get(key) == value for key, value in original.items() if key != "error_rows")
 
 
+def _sqlite_id(value: object) -> bool:
+    return type(value) is int and -(2**63) <= value < 2**63
+
+
 def _image(conn, table: str, row_id: int) -> dict:
-    if table not in TABLES or type(row_id) is not int or not -(2**63) <= row_id < 2**63:
+    if table not in TABLES or not _sqlite_id(row_id):
         raise _conflict()
     cursor = conn.execute(TABLE_SQL[table]["image"], (row_id,))
     row = cursor.fetchone()
@@ -278,7 +283,9 @@ def _verify_rows(conn, receipt: dict) -> None:
         ):
             raise _conflict()
         entities = proof["entities"]
-        if any(not isinstance(item, dict) or type(item.get("created")) is not bool for item in entities):
+        if any(
+            not isinstance(item, dict) or type(item.get("created")) is not bool for item in entities
+        ):
             raise _conflict()
         employees = sum(item.get("table") == "attendance_employees" for item in entities)
         if employees != 1:
@@ -301,14 +308,33 @@ def _verify_rows(conn, receipt: dict) -> None:
                 raise _conflict()
 
 
+def _validate_receipt_value(value: object, depth: int = 0) -> None:
+    # The deepest v2 fields are row_receipts[].entities[].<scalar>. Reject
+    # unsupported nesting before recursive comparison or output projection.
+    if depth > 5:
+        raise _conflict()
+    if isinstance(value, dict):
+        for key, item in value.items():
+            key.encode("utf-8")
+            _validate_receipt_value(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            _validate_receipt_value(item, depth + 1)
+    elif isinstance(value, str):
+        value.encode("utf-8")
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise _conflict()
+
+
 def _parse_receipt_json(raw: object) -> dict:
     if not isinstance(raw, (str, bytes, bytearray)):
         raise _conflict()
     try:
         receipt = json.loads(raw)
+        _validate_receipt_value(receipt)
     except (ValueError, TypeError, RecursionError) as exc:
         raise _conflict() from exc
-    if not isinstance(receipt, dict):
+    if not isinstance(receipt, dict) or not _sqlite_id(receipt.get("batch_id")):
         raise _conflict()
     return receipt
 
@@ -399,8 +425,7 @@ def read_rollback_receipt(context: dict) -> dict | None:
                 for table, row_id in created:
                     if (
                         table not in TABLES
-                        or type(row_id) is not int
-                        or not -(2**63) <= row_id < 2**63
+                        or not _sqlite_id(row_id)
                         or conn.execute(TABLE_SQL[table]["exists"], (row_id,)).fetchone()
                     ):
                         raise _conflict()
