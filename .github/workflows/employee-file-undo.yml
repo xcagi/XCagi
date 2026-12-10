@@ -9,6 +9,7 @@ on:
       - xc/app/mod_sdk/employee_tools/write_preview.py
       - xc/app/mod_sdk/employee_tools/policy.py
       - xc/tests/test_application/test_write_preview.py
+      - xc/tests/test_application/test_write_preview_publication.py
       - xc/tests/test_application/test_write_approval_flow.py
       - xc/app/infrastructure/payment/order_store.py
       - xc/app/utils/process_lock.py
@@ -46,6 +47,7 @@ jobs:
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - run: >-
           uv run --no-sync pytest -q --showlocals tests/test_application/test_write_preview.py
+          tests/test_application/test_write_preview_publication.py
           tests/test_application/test_write_approval_flow.py
           --junitxml=employee-file-undo.xml
       - name: Check workbench snapshot CAS on native filesystem
