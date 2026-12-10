@@ -122,6 +122,61 @@ def test_changed_mirror_cannot_publish_over_stale_canonical(repository):
         plan.discover(repository, commit_main(repository, "mirror only fix"))
 
 
+@pytest.mark.parametrize(
+    "kind",
+    ["dirty_manifest", "staged_manifest", "dirty_backend", "dirty_roster", "staged_roster", "untracked"],
+)
+def test_discover_rejects_source_changes_outside_exact_commit(repository, kind):
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+    sha = commit_main(repository, "tracked roster")
+    source = repository / "xc/mods/host-one"
+    if kind in {"dirty_manifest", "staged_manifest"}:
+        path = source / "manifest.json"
+        path.write_text(json.dumps({"id": "host-one", "version": "1.0.1", "public_listing": True}))
+    elif kind == "dirty_backend":
+        path = source / "backend/worker.py"
+        path.write_text("unreviewed source\n")
+    elif kind in {"dirty_roster", "staged_roster"}:
+        path = roster
+        path.write_text('{"retired_employee_ids":["host-one"]}')
+    else:
+        write_mod(repository, "xc/mods/tools/untracked")
+    if kind.startswith("staged"):
+        git(repository, "add", str(path.relative_to(repository)))
+    with pytest.raises(ValueError, match="differs from source_sha"):
+        plan.discover(repository, sha, "host-one")
+
+
+def test_discover_ignores_untracked_manifest_even_when_gitignored(repository):
+    git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+    sha = git(repository, "rev-parse", "HEAD")
+    git(repository, "update-ref", "refs/remotes/origin/main", sha)
+    (repository / ".git/info/exclude").write_text("xc/mods/tools/ignored/\n")
+    write_mod(repository, "xc/mods/tools/ignored")
+    with pytest.raises(ValueError, match="no source manifest"):
+        plan.discover(repository, sha, "ignored")
+    (repository / "unrelated.txt").write_text("unrelated")
+    assert plan.discover(repository, sha, "host-one") == [
+        {"id": "host-one", "source": "xc/mods/host-one", "version": "1.0.0"}
+    ]
+
+
+@pytest.mark.parametrize("kind", ["dirty", "staged", "untracked"])
+def test_public_source_filter_requires_exact_tracked_roster(repository, kind):
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+    if kind != "untracked":
+        commit_main(repository, "tracked roster")
+        roster.write_text('{"retired_employee_ids":["host-one"]}')
+        if kind == "staged":
+            git(repository, "add", str(roster.relative_to(repository)))
+    with pytest.raises(subprocess.CalledProcessError):
+        plan.public_source_filter(repository)
+
+
 def test_required_checks_use_exact_sha_latest_attempt_and_expected_app():
     sha = "a" * 40
     protection = {"checks": [{"context": "test", "app_id": 1}]}
