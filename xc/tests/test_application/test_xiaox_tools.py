@@ -1059,6 +1059,44 @@ def test_projected_customer_read_returns_original_business_receipt(trusted_actor
     assert parent.run.metadata.get("reserved_cost_units", 0) == 0
 
 
+
+def test_tool_schema_diagnostics_run_only_after_rejection(bridge_setup, monkeypatch):
+    from app.infrastructure.xiaox import tools as xiaox_tools
+
+    setup = bridge_setup
+    diagnostics = []
+    original = xiaox_tools.action_schema_violation
+
+    def trace_diagnostic(spec, params):
+        diagnostics.append((spec.tool_id, spec.action))
+        return original(spec, params)
+
+    monkeypatch.setattr(xiaox_tools, "action_schema_violation", trace_diagnostic)
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    args = {
+        "tool_id": "customers", "action": "query",
+        "schema_digest": description["capability"]["schema_digest"],
+    }
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_action",
+        {**args, "params": {"keyword": "direct"}, "call_id": "valid"},
+    )
+    assert result["verified"] is True, result
+    assert diagnostics == []
+    rejected = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_action",
+        {**args, "params": {"keyword": ["not a string"]}, "call_id": "invalid"},
+    )
+    assert rejected["status"] == "not_started"
+    assert rejected["error_code"] == "schema_validation_failed"
+    assert rejected["schema_violation"]["validator"] == "type"
+    assert diagnostics == [("customers", "query")]
+    assert set(setup.store.get(setup.run.run_id).metadata["calls"]) == {"valid"}
+
+
 def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
     setup = bridge_setup
     result = setup.bridge.invoke(
