@@ -81,7 +81,9 @@ def test_backfill_repairs_invalid_matching_vector(bad) -> None:
     assert original["_embedding"] == bad
 
 
-@pytest.mark.parametrize("bad", [["NaN", 1], {"old": "data"}, "not-a-list", 42, True, {}, "", 0, False])
+@pytest.mark.parametrize(
+    "bad", [["NaN", 1], {"old": "data"}, "not-a-list", 42, True, {}, "", 0, False, [], None]
+)
 @pytest.mark.parametrize("mode", ["no_io", "unavailable", "bad_dimension"])
 def test_backfill_preserves_invalid_vector_without_compatible_replacement(mode, bad) -> None:
     state = _DatasetState("ds")
@@ -103,9 +105,12 @@ def test_backfill_preserves_invalid_vector_without_compatible_replacement(mode, 
 
 @pytest.mark.parametrize(
     "bad",
-    [["NaN", 1], ["Infinity", 1], ["-Infinity", 1], [10**400, 1], ["1e400", 1]],
+    [
+        ["NaN", 1], ["Infinity", 1], ["-Infinity", 1], [10**400, 1], ["1e400", 1],
+        ["bad", 1], {"old": "data"}, "", 0, False,
+    ],
 )
-def test_invalid_projection_retains_previous_pg_rows(bad: list) -> None:
+def test_invalid_projection_retains_previous_pg_rows(bad) -> None:
     state = _DatasetState("ds")
     state.chunks = [
         RetrievedChunk(text="bad", score=0.0, metadata={"_embedding": bad}),

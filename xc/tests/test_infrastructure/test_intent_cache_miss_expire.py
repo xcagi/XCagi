@@ -331,3 +331,40 @@ def test_product_recheck_after_wait_does_not_compute_when_scope_changes_on_miss(
     assert len(calls) == 2
     compute.assert_not_called()
     assert not cache._product_locks
+
+
+def test_product_event_loop_keeps_hits_but_never_waits_for_worker_leases(monkeypatch):
+    import asyncio
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    model = MagicMock(return_value={"product_code": "ABC"})
+    assert cache.get_or_compute("ABC", model, "stock", should_cache=bool) == model.return_value
+    slot = MagicMock(side_effect=AssertionError("synchronous wait on an event loop"))
+    monkeypatch.setattr(cache, "_product_slot", slot)
+
+    async def parse():
+        assert cache.get_or_compute("ABC", model, "stock", should_cache=bool) == model.return_value
+        assert cache.get_or_compute("XYZ", model, "stock", should_cache=bool) is None
+        assert cache.get("XYZ", "stock") is None
+
+    asyncio.run(parse())
+    model.assert_called_once()
+    slot.assert_not_called()
+
+
+def test_product_exception_releases_key_and_does_not_cache_failure():
+    import pytest
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    model = MagicMock(side_effect=[ValueError("interrupted"), {"product_code": "ABC"}])
+    with pytest.raises(ValueError, match="interrupted"):
+        cache.get_or_compute("ABC", model, "stock", should_cache=bool)
+    assert not cache._product_locks
+    assert cache.get("ABC", "stock") is None
+    assert cache.get_or_compute("ABC", model, "stock", should_cache=bool) == {"product_code": "ABC"}
+    assert model.call_count == 2
+    assert not cache._product_locks

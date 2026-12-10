@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -257,6 +258,14 @@ class IntentCache:
                 _observe_error(self._scope, "lookup")
 
         if key is not None and backend is not None and self._scope == "product_parse":
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                # The synchronous product parser already falls back to rules on
+                # an event loop. Never wait here for a worker lock or Redis lease.
+                return None
             with self._product_slot(key, backend) as (acquired, token):
                 if not acquired:
                     # Product parsing already falls back to rules on timeout.

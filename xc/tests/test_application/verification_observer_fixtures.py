@@ -45,6 +45,7 @@ MALFORMED_STATES = [
     {"attempt": -1},
     {"attempt": []},
     {"attempt": 10**400},
+    {"attempt": 2**63 - 1},
     {"attempt": 2**63},
     {"lease_until": 10**400},
     {"next_attempt_at": 10**400},
