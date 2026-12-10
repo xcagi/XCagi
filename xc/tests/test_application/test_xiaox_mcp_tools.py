@@ -167,9 +167,11 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
             MCP_PATH, headers=headers, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
         )
         assert response.status_code == 200, response.text
-        assert {tool["name"] for tool in response.json()["result"]["tools"]} == set(
-            set(XIAOX_TOOL_NAMES) - {"execute_market_overview", "execute_delivery_overview"}
-        )
+        advertised = {tool["name"] for tool in response.json()["result"]["tools"]}
+        optional = {"execute_market_overview", "execute_delivery_overview", "execute_read"}
+        assert advertised <= set(XIAOX_TOOL_NAMES)
+        assert set(XIAOX_TOOL_NAMES) - optional <= advertised
+        assert not advertised.intersection({"execute_market_overview", "execute_delivery_overview"})
         # MCP SDK v2 removed automatic lowlevel tool-schema validation.
         # Extra model-supplied authority fields must fail before the business bridge.
         malformed = client.post(
@@ -294,8 +296,8 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
         assert found["next_offset"] is None
         if allowed_actions:
             for name in ("capability_describe", "execute_action"):
-                assert "customers" in visible[name]["properties"]["tool_id"]["enum"]
-                assert "query" in visible[name]["properties"]["action"]["enum"]
+                assert "enum" not in visible[name]["properties"]["tool_id"]
+                assert "enum" not in visible[name]["properties"]["action"]
             described = call("capability_describe", tool_id="customers", action="query")
             assert described["success"]
             assert found["capabilities"][0] == described["capability"]

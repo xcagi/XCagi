@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
@@ -166,6 +167,18 @@ def mcp_tool_definitions(
             ["tool_id", "action", "call_id", "schema_digest", "params"],
         ),
         (
+            "execute_read",
+            "调用本轮按任务投影的已授权低风险只读能力，宿主生成调用标识及契约摘要；需要刷新同一事实时可提供新的 call_id。",
+            {
+                "tool_id": {"type": "string", "minLength": 1},
+                "action": {"type": "string", "minLength": 1},
+                "params": {"type": "object"},
+                "call_id": {"type": "string", "minLength": 1, "maxLength": 160},
+                "goal_node_id": {"type": "string", "minLength": 1, "maxLength": 80},
+            },
+            ["tool_id", "action", "params"],
+        ),
+        (
             "task_evidence",
             "读取本次运行已提交动作的真实任务状态和证据。",
             {"call_id": {"type": "string"}},
@@ -248,7 +261,7 @@ def mcp_tool_definitions(
             "task_plan_revise",
             *DIRECT_ACTION_TOOLS,
         }
-        if visible != [] or name not in {"capability_describe", "execute_action"}
+        if visible != [] or name not in {"capability_describe", "execute_action", "execute_read"}
         for description, props, required in [definitions_by_name[name]]
     ]
     from app.application.agent_runtime.task_complexity import complexity_tool_schema
@@ -346,7 +359,7 @@ def mcp_tool_definitions(
         if spec is None:
             continue
         host_read = name in HOST_CONTRACT_READ_TOOLS
-        if host_read and (not spec.read_only or not spec.idempotent or spec.approval_required or spec.risk != "low"):
+        if host_read and not host_read_eligible(spec):
             continue
         generic = next(tool for tool in tools if tool.name == "execute_action")
         generic.input_schema.setdefault("allOf", []).append(
@@ -368,8 +381,7 @@ def mcp_tool_definitions(
         )
         direct_schema["required"] = [
             *direct_schema.get("required", []),
-            "call_id",
-            *([] if host_read else ["schema_digest"]),
+            *([] if host_read else ["call_id", "schema_digest"]),
         ]
         tools.append(
             Tool(
@@ -383,3 +395,80 @@ def mcp_tool_definitions(
             )
         )
     return tools
+
+
+def host_read_eligible(spec: ToolActionSpecV2) -> bool:
+    """Only unconditional, idempotent, low-risk reads may omit model control fields."""
+    return bool(spec.read_only and spec.idempotent and not spec.approval_required and spec.risk == "low")
+
+
+def inline_contract_supported(spec: ToolActionSpecV2) -> bool:
+    """Bound first-layer prompt size; complex refs remain available through search."""
+    encoded = json.dumps(spec.input_schema, ensure_ascii=False)
+    # Local references refer to the original schema root, not the MCP envelope.
+    return len(encoded.encode("utf-8")) <= 8000 and not any(
+        token in encoded for token in ('"$ref"', '"$dynamicRef"', '"$id"', '"$anchor"', '"$dynamicAnchor"')
+    )
+
+
+def project_task_tool_definitions(
+    definitions: Iterable[Tool], specs: Iterable[ToolActionSpecV2],
+) -> list[Tool]:
+    """Render a small live task projection of the existing authority, never a new catalog."""
+    selected = [spec for spec in specs if inline_contract_supported(spec)][:8]
+    reads = [spec for spec in selected if host_read_eligible(spec)]
+
+    def pair(spec: ToolActionSpecV2) -> dict[str, Any]:
+        return {
+            "required": ["tool_id", "action"],
+            "properties": {
+                "tool_id": {"const": spec.tool_id},
+                "action": {"const": spec.action},
+            },
+        }
+
+    projected = []
+    for original in definitions:
+        tool = copy.deepcopy(original)
+        if tool.name in {"execute_action", "capability_describe"}:
+            # Never publish the whole static registry (or the Cartesian product
+            # of its tool/action enums). Search remains the full-catalog path.
+            for field in ("tool_id", "action"):
+                tool.input_schema["properties"][field] = {"type": "string"}
+            tool.input_schema.pop("allOf", None)
+            if tool.name == "execute_action" and selected:
+                tool.input_schema["allOf"] = [
+                    {
+                        "if": pair(spec),
+                        "then": {
+                            "properties": {
+                                "params": copy.deepcopy(spec.input_schema),
+                                "schema_digest": {
+                                    "type": "string",
+                                    "description": f"{spec.description[:300]} 当前契约摘要：{spec.schema_digest}",
+                                },
+                            },
+                        },
+                    }
+                    for spec in selected
+                ]
+        elif tool.name == "execute_read":
+            if not reads:
+                continue
+            tool.input_schema["oneOf"] = [
+                {
+                    "title": f"{spec.tool_id}.{spec.action}",
+                    "description": spec.description[:300],
+                    "required": ["tool_id", "action", "params"],
+                    "properties": {
+                        **pair(spec)["properties"],
+                        "params": copy.deepcopy(spec.input_schema),
+                    },
+                }
+                for spec in reads
+            ]
+            tool.description += " 当前可直接读取：" + "、".join(
+                f"{spec.tool_id}.{spec.action}（{spec.description[:100]}）" for spec in reads
+            )
+        projected.append(tool)
+    return projected

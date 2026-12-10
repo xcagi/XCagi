@@ -12,6 +12,7 @@ export function executionActorLabel(text: string, admin = isAdminConsoleSpa()): 
 
 const HOST_TOOL_LABELS = new Map<string, string>([
   ['execute_action', '执行任务'],
+  ['execute_read', '读取业务数据'],
   ['assess_task', '评估任务'],
   ['capability_search', '查找可用能力'],
   ['capability_describe', '查看能力详情'],

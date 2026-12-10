@@ -109,6 +109,13 @@ def _production_server(app: Any):
                 # the model to repeat a search after a known authorization failure.
                 if params.name == "capability_describe" and exc.code == "capability_not_found":
                     result["message"] = "能力未注册，本次未执行；如有其他业务能力，可按目标重新检索一次。"
+            elif exc.code in {"capability_not_found", "capability_not_projected", "permission_denied", "schema_changed", "capability_catalog_unavailable"}:
+                # Unlike discovery, an execution error can arise after dispatch.
+                # Do not assert not_started without its durable receipt.
+                result["retryable"] = False
+                result["recovery"] = "reconcile_original_receipt_if_claimed"
+            elif exc.code == "reconciliation_required":
+                result.update(status="unknown", reconciliation_required=True, retryable=False)
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
             structured_content=result,

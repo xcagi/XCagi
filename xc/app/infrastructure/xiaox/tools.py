@@ -45,6 +45,9 @@ from app.infrastructure.xiaox.tool_names import (
 )
 from app.infrastructure.xiaox.tool_schemas import (
     action_schema_violation,
+    host_read_eligible,
+    inline_contract_supported,
+    project_task_tool_definitions,
 )
 from app.infrastructure.xiaox.tool_schemas import (
     mcp_tool_definitions as mcp_tool_definitions,
@@ -351,6 +354,8 @@ class XiaoxToolBridge:
         binding: XiaoxBinding,
         words: list[str],
         resolved_actor: Any | None = None,
+        *,
+        candidate_limit: int | None = None,
     ) -> Iterator[ToolActionSpecV2]:
         from app.application.capability_catalog import authorized_tool_specs
 
@@ -374,6 +379,17 @@ class XiaoxToolBridge:
                 candidates[key] = spec
             if not candidates:
                 return
+            if candidate_limit is not None:
+                ranked = sorted(
+                    candidates.items(),
+                    key=lambda item: (
+                        -capability_search_score(
+                            " ".join(words), f"{item[0][0]}.{item[0][1]}", item[1].description
+                        ),
+                        item[0],
+                    ),
+                )
+                candidates = dict(ranked[:candidate_limit])
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
         try:
@@ -388,11 +404,33 @@ class XiaoxToolBridge:
             if cls._allowed(spec, binding, resolved_actor=resolved_actor):
                 yield spec
 
+    @classmethod
+    def _task_specs(cls, binding: XiaoxBinding) -> list[ToolActionSpecV2]:
+        query = str(binding.run.message or "").strip()[:200]
+        if not query:
+            return []
+        words = query.split()
+        # Rank cheap static metadata first, then project at most 24 live candidates.
+        # The full catalog remains reachable through capability_search.
+        specs = cls.visible_actions(binding, words, candidate_limit=24)
+        return sorted(
+            (spec for spec in specs if inline_contract_supported(spec)),
+            key=lambda spec: (
+                -capability_search_score(query, f"{spec.tool_id}.{spec.action}", spec.description),
+                spec.tool_id,
+                spec.action,
+            ),
+        )[:8]
+
     def list_tool_definitions(self, token: str) -> list[Tool]:
         with self._scope(token) as binding:
             definitions = _static_tool_definitions()
-            # Only the small first-layer platform-read set is projected at startup.
-            # Do not load the full account/Mod catalog merely to open a session.
+            try:
+                selected = self._task_specs(binding)
+            except XiaoxBindingError as exc:
+                if exc.code not in {"permission_denied", "capability_catalog_unavailable"}:
+                    raise
+                selected = []
             visible = set()
             for name, (tool_id, action) in HOST_CONTRACT_READ_TOOLS.items():
                 try:
@@ -403,12 +441,37 @@ class XiaoxToolBridge:
                     if exc.code not in {"permission_denied", "capability_not_found", "capability_catalog_unavailable"}:
                         raise
                     continue
-                if spec.read_only and spec.idempotent and not spec.approval_required and spec.risk == "low":
+                if host_read_eligible(spec):
                     visible.add(name)
-            return [
-                tool for tool in definitions
-                if tool.name not in HOST_CONTRACT_READ_TOOLS or tool.name in visible
-            ]
+            return project_task_tool_definitions(
+                (tool for tool in definitions
+                 if tool.name not in HOST_CONTRACT_READ_TOOLS or tool.name in visible),
+                selected,
+            )
+
+    def _prepare_host_read(
+        self, binding: XiaoxBinding, arguments: dict[str, Any], *, task_projection: bool,
+    ) -> dict[str, Any]:
+        params = self.action_parameters(arguments)
+        if task_projection:
+            pair = (arguments.get("tool_id"), arguments.get("action"))
+            if not any((spec.tool_id, spec.action) == pair and host_read_eligible(spec)
+                       for spec in self._task_specs(binding)):
+                raise XiaoxBindingError("capability_not_projected", "本轮未暴露此只读契约，请检索当前授权能力")
+        spec = self.authorized_action_spec(binding, arguments, describe=True)
+        if not host_read_eligible(spec):
+            raise XiaoxBindingError("schema_changed", "能力不是无条件低风险只读，请使用当前完整执行契约")
+        params = coerce_schema_scalars(spec.input_schema, params)
+        result = {**arguments, "params": params}
+        if result.get("schema_digest") is None:
+            result["schema_digest"] = spec.schema_digest
+        if result.get("call_id") is None:
+            # A lost response or repeated alias can recover the same durable read.
+            # Explicit new call_id is supported when the user needs fresh facts.
+            result["call_id"] = "read_" + canonical_digest([
+                binding.run_id, spec.tool_id, spec.action, params, result.get("goal_node_id", ""),
+            ])[:48]
+        return result
 
     def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(arguments, dict):
@@ -422,12 +485,13 @@ class XiaoxToolBridge:
         with self._scope(token) as binding:
             if name not in XIAOX_TOOL_NAMES:
                 raise XiaoxBindingError("unknown_tool", "工具不属于当前运行接口")
-            if name == "execute_action" and isinstance(arguments.get("params"), dict):
+            if name in {"execute_action", "execute_read"} and isinstance(arguments.get("params"), dict):
                 self.action_parameters(arguments)
             # Receipt reads and user input remain available during handoff.
             # Resume the original prepared proposal before admitting new work.
             if name in {
                 "execute_action",
+                "execute_read",
                 "execute_employee",
                 "task_plan_read",
                 "task_plan_revise",
@@ -439,8 +503,8 @@ class XiaoxToolBridge:
             binding = self.store.admit_tool_invocation(
                 binding.run_id, name, arguments, generation=binding.metadata["generation"]
             )
+            direct_name = name
             if name == "execute_employee" or name in DIRECT_ACTION_TOOLS:
-                direct_name = name
                 tool_id, action = (
                     ("employee", "execute")
                     if name == "execute_employee"
@@ -458,25 +522,23 @@ class XiaoxToolBridge:
                         if key not in {"call_id", "schema_digest", "goal_node_id"}
                     },
                 }
-                if direct_name in HOST_CONTRACT_READ_TOOLS:
-                    # Resolve the live, authorized read contract on the host. A
-                    # caller cannot use the alias to bypass write/approval policy.
-                    spec = self.authorized_action_spec(binding, arguments)
-                    if not spec.read_only or not spec.idempotent or spec.approval_required or spec.risk != "low":
-                        raise XiaoxBindingError("schema_changed", "该直达工具不再是低风险只读能力，请重新检索")
-                    if arguments["schema_digest"] is None:
-                        arguments["schema_digest"] = spec.schema_digest
+                name = "execute_action"
+            if name == "execute_read":
                 name = "execute_action"
             # Execute and observe the same canonical action. Switching between
             # native and generic envelopes cannot disguise unchanged business results.
             try:
+                if direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS:
+                    arguments = self._prepare_host_read(
+                        binding, arguments, task_projection=direct_name == "execute_read"
+                    )
                 result = self._invoke_bound(binding, name, arguments)
             except XiaoxBindingError as exc:
                 # Discovery failures are observations too. Keep the original error
                 # contract, but charge repeated non-progress to the existing task
                 # loop detector instead of silently repeating failed descriptions.
-                if name in {"capability_search", "capability_describe"} and exc.code in {
-                    "capability_not_found", "permission_denied", "capability_catalog_unavailable",
+                if name in {"capability_search", "capability_describe", "execute_action"} and exc.code in {
+                    "capability_not_found", "capability_not_projected", "permission_denied", "capability_catalog_unavailable",
                 }:
                     self.store.observe_tool_result(
                         binding.run_id, name, arguments,
@@ -493,7 +555,10 @@ class XiaoxToolBridge:
             )
             from app.application.agent_runtime.task_complexity import observe_complexity
 
-            return observe_complexity(self, binding, name, result)
+            observed = observe_complexity(self, binding, name, result)
+            if direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS:
+                return {**observed, "call_id": arguments["call_id"]}
+            return observed
 
     def _invoke_bound(
         self, binding: XiaoxBinding, name: str, arguments: dict[str, Any]
@@ -616,13 +681,13 @@ class XiaoxToolBridge:
 
         try:
             spec = get_tool_action_spec(str(args.get("tool_id") or ""), str(args.get("action") or ""))
-            if spec is None and describe:
+            if spec is None:
                 raise XiaoxBindingError("capability_not_found", "该能力和动作组合未注册，请重新检索")
             if spec is not None:
                 action_key = (spec.tool_id, spec.action)
                 spec = authorized_tool_specs(
                     binding.context, include_aiopen=True, specs={action_key: spec},
-                    raise_on_unavailable=describe,
+                    raise_on_unavailable=True,
                 ).get(action_key)
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
