@@ -666,3 +666,46 @@ def test_parallel_read_claim_never_accepts_cost_or_write(lifecycle):
             )
         assert denied.value.code == "invalid_arguments"
     assert lifecycle.store.get(lifecycle.run.run_id).metadata["calls"] == {}
+
+
+def test_parallel_read_capacity_reports_actual_fence(lifecycle):
+    from app.infrastructure.xiaox.lifecycle import (
+        MAX_PARALLEL_READ_CHILDREN,
+        parallel_read_capacity,
+    )
+
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+    metadata = state.store.get(state.run.run_id).metadata
+    assert parallel_read_capacity(metadata)["available_parallel_read_slots"] == MAX_PARALLEL_READ_CHILDREN
+    for index in range(MAX_PARALLEL_READ_CHILDREN):
+        _, created = state.store.claim_call(
+            state.run.run_id,
+            f"capacity-{index}",
+            tool_id="customers",
+            action="query",
+            params={"keyword": str(index)},
+            read_only=True,
+            parallel_read=True,
+            generation=state.generation,
+        )
+        assert created
+        metadata = state.store.get(state.run.run_id).metadata
+        capacity = parallel_read_capacity(metadata)
+        assert capacity["active_children"] == index + 1
+        assert capacity["available_parallel_read_slots"] == MAX_PARALLEL_READ_CHILDREN - index - 1
+    assert parallel_read_capacity(metadata)["max_active_write_children"] == 1
+
+
+def test_parallel_capacity_keeps_unknown_and_approval_fences():
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    base = {"child_task_id": "task-a", "read_only": True, "parallel_read": True}
+    for row in (
+        {**base, "state": "unknown"},
+        {**base, "state": "submitted", "receipt": {"pending_approval": True}},
+        {**base, "state": "claimed", "parallel_read": False},
+    ):
+        assert parallel_read_capacity({"calls": {"a": row}})["available_parallel_read_slots"] == 0
+    done = {**base, "state": "failed"}
+    assert parallel_read_capacity({"calls": {"a": done}})["available_parallel_read_slots"] > 0
