@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 from app.application.dataset_rag.models import _DatasetState, _utc_now_iso, enabled_chunks
@@ -15,6 +17,66 @@ from app.infrastructure.rag.dataset_vector_index import (
     _embedding_from_metadata,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+_ACTIVE_MEMO_LOCAL = threading.local()
+
+
+class QueryEmbeddingMemo:
+    """Request-scoped, thread-safe singleflight cache for identical query embeddings."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cache: dict[tuple[str, str], list[float]] = {}
+        self._inflight: dict[tuple[str, str], threading.Event] = {}
+
+    def get_or_compute(
+        self,
+        embedder: Callable[[str], list[float]],
+        fingerprint: str | None,
+        query: str,
+    ) -> list[float] | None:
+        cache_key = (fingerprint or f"embedder:{id(embedder)}", query)
+        while True:
+            with self._lock:
+                cached = self._cache.get(cache_key)
+                if cached is not None:
+                    return list(cached)
+                event = self._inflight.get(cache_key)
+                if event is None:
+                    event = threading.Event()
+                    self._inflight[cache_key] = event
+                    is_leader = True
+                else:
+                    is_leader = False
+            if not is_leader:
+                event.wait()
+                continue
+            try:
+                vector = embedder(query)
+                if isinstance(vector, list) and vector:
+                    normalized = [float(value) for value in vector]
+                    with self._lock:
+                        self._cache[cache_key] = normalized
+                    return list(normalized)
+                return vector
+            finally:
+                with self._lock:
+                    self._inflight.pop(cache_key, None)
+                    event.set()
+
+
+def current_query_embedding_memo() -> QueryEmbeddingMemo | None:
+    return getattr(_ACTIVE_MEMO_LOCAL, "memo", None)
+
+
+@contextmanager
+def use_query_embedding_memo(memo: QueryEmbeddingMemo | None) -> Iterator[None]:
+    previous = getattr(_ACTIVE_MEMO_LOCAL, "memo", None)
+    _ACTIVE_MEMO_LOCAL.memo = memo
+    try:
+        yield
+    finally:
+        _ACTIVE_MEMO_LOCAL.memo = previous
 
 
 def _embedding_metadata(embedder: Callable[[str], list[float]] | None, text: str) -> dict[str, Any]:
@@ -151,7 +213,11 @@ class VectorIndexService:
                 return []
             metadata_filter = {**metadata_filter, key: fingerprint}
         try:
-            query_vector = self.embedder(query)
+            memo = current_query_embedding_memo()
+            if memo is not None:
+                query_vector = memo.get_or_compute(self.embedder, fingerprint, query)
+            else:
+                query_vector = self.embedder(query)
             if not isinstance(query_vector, list) or not query_vector:
                 return None
             hits = self.backend.query(
