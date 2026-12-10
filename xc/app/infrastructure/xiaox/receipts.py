@@ -787,7 +787,10 @@ def call_feedback(binding: XiaoxBinding, call_id: str) -> dict[str, Any]:
     disposition = "reconcile_original"
     if receipt_verified(call):
         disposition = "continue_remaining_plan"
-        actions.extend(("capability_search", "execute_action"))
+        # This receipt is already independently verified. Do not suggest a
+        # redundant evidence lookup; the original read-only tool remains
+        # available if new facts or a changed result actually need checking.
+        actions = ["capability_search", "execute_action"]
     elif state in WAITING_STATES:
         disposition = (
             "renew_authorization"
