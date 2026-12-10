@@ -162,6 +162,9 @@ def advance(contract: dict, entity_id: str, payload: dict, current: str, target:
         elif "reference_equals" in guard:
             ref_key, key, attribute = guard["reference_equals"]
             passed = related(ref_key).get(attribute) == values[key]
+        elif "reference_decimal_equals" in guard:
+            ref_key, key, attribute = guard["reference_decimal_equals"]
+            passed = _number(related(ref_key).get(attribute)) == _number(values[key])
         elif "max_reference" in guard:
             key, ref_key, attribute = guard["max_reference"]
             passed = _number(values[key]) <= _number(related(ref_key).get(attribute))
