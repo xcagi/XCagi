@@ -9,6 +9,7 @@ matching for that skill.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -43,6 +44,9 @@ class Skill:
     triggers: tuple[str, ...]
     content: str
     manual_only: bool = False
+    source_kind: str = ""
+    source_id: str = ""
+    definition_sha256: str = ""
 
 
 class SkillSelectionError(ValueError):
@@ -110,9 +114,9 @@ def _workspace_roots() -> list[Path]:
     return roots
 
 
-def _parse_skill(path: Path) -> Skill | None:
+def _parse_skill(path: Path, resolved: Path) -> Skill | None:
     try:
-        with path.open("rb") as stream:
+        with resolved.open("rb") as stream:
             raw = stream.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             return None
@@ -159,12 +163,28 @@ def _parse_skill(path: Path) -> Skill | None:
     manual_only = meta.get("manual_only", False)
     if not isinstance(manual_only, bool):
         return None
+    # Keep the file locator private. The opaque identity distinguishes equal
+    # definitions in two trusted roots. It never participates in authorization.
+    repository = Path(__file__).resolve().parents[4]
+    packaged = (
+        resolved.is_relative_to(repository)
+        and resolved.parent.parent.name == "skills"
+        and resolved.parent.parent.parent.name in {".agents", ".openhands"}
+    )
+    source_kind = "repository" if packaged else "directory"
+    locator = resolved.relative_to(repository) if source_kind == "repository" else resolved
+    source_id = hashlib.sha256(
+        b"host-skill-v1\0" + source_kind.encode() + b"\0" + os.fsencode(locator.as_posix())
+    ).hexdigest()
     return Skill(
         name=name,
         description=description,
         triggers=triggers,
         content=content,
         manual_only=manual_only,
+        source_kind=source_kind,
+        source_id=source_id,
+        definition_sha256=hashlib.sha256(raw).hexdigest(),
     )
 
 
@@ -178,10 +198,11 @@ def load_skills(roots: list[Path] | None = None) -> list[Skill]:
             if len(skills) >= _MAX_LOADED_SKILLS:
                 return skills
             try:
-                path.resolve().relative_to(root.resolve())
+                resolved = path.resolve()
+                resolved.relative_to(root.resolve())
             except (OSError, RuntimeError, ValueError):
                 continue
-            skill = _parse_skill(path)
+            skill = _parse_skill(path, resolved)
             if skill is None or skill.name.casefold() in seen:
                 continue
             seen.add(skill.name.casefold())
@@ -262,5 +283,12 @@ def skill_rule_selection(
             rules.append(rule)
             remaining -= len(rule)
             status = "complete" if len(body) == len(skill.content) else "truncated"
-        selection.append({"name": name, "status": status, "included_chars": len(body)})
+        row = {"name": name, "status": status, "included_chars": len(body)}
+        if body and skill.definition_sha256 and skill.source_id and skill.source_kind:
+            row.update(
+                source_kind=skill.source_kind,
+                source_id=skill.source_id,
+                definition_sha256=skill.definition_sha256,
+            )
+        selection.append(row)
     return rules, selection

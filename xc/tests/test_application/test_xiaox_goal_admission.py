@@ -241,6 +241,7 @@ def test_host_skill_guidance_keeps_switch_budget_paths_and_original_snapshot(
 def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
     trusted_actor, monkeypatch, tmp_path
 ):
+    from hashlib import sha256
     from types import SimpleNamespace
 
     from app.application.skills import skill_registry
@@ -268,11 +269,23 @@ def test_explicit_host_skill_is_frozen_and_unavailable_selection_rejected(
     run = AgentRun(user_id=str(actor.user_id), message="/skill inventory-check")
     run.metadata.update(runtime_context=actor.context, xiaox_runtime={})
     contract = prepare_runtime_goal(XiaoxBinding(run)).contract
+    source_id = contract["request"]["context_evidence"][0]["selection"][0]["source_id"]
+    assert len(bytes.fromhex(source_id)) == 32
+    assert str(tmp_path) not in str(contract["request"]["context_evidence"])
     assert contract["request"]["context_evidence"] == [
         {
             "source": "host_skill",
             "rules": ["技能「inventory-check」：original guidance"],
-            "selection": [{"name": "inventory-check", "status": "complete", "included_chars": 17}],
+            "selection": [
+                {
+                    "name": "inventory-check",
+                    "status": "complete",
+                    "included_chars": 17,
+                    "source_id": source_id,
+                    "source_kind": "directory",
+                    "definition_sha256": sha256(source.read_bytes()).hexdigest(),
+                }
+            ],
             "status": "completed",
         }
     ]
