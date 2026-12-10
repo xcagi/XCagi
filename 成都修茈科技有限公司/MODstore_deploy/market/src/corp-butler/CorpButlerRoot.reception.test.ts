@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
+import type { ASRResult } from '../composables/asr/types'
 import { shallowMount } from '@vue/test-utils'
 import CorpButlerRoot from './CorpButlerRoot.vue'
 import FloatingAgentPanel from '../components/floating-agent/FloatingAgentPanel.vue'
@@ -10,6 +11,18 @@ import type { XcContactIntake } from './contactIntakeBridge'
 import { bindCorpReceptionSession } from './corpReceptionSession'
 import { speakCorpIntro } from './corpPageIntro'
 import { api } from '../api'
+
+const voice = vi.hoisted(() => ({
+  startListening: vi.fn(),
+  stopListening: vi.fn(),
+  abort: vi.fn(),
+}))
+vi.mock('../composables/useSpeechRecognition', async () => {
+  const { ref } = await import('vue')
+  return { useSpeechRecognition: () => ({
+    ...voice, sessionReady: ref(true), loadingHint: ref(''),
+  }) }
+})
 
 vi.mock('../api', async (getActual) => {
   const actual = await getActual<typeof import('../api')>()
@@ -65,6 +78,43 @@ beforeEach(() => { localStorage.clear(); sessionStorage.clear() })
 afterEach(() => { vi.clearAllMocks(); vi.useRealTimers() })
 
 describe('public reception', () => {
+  it('adds ASR to the guest consultation draft without sending, and discards callbacks after role switches', async () => {
+    const originalPath = location.pathname + location.search + location.hash
+    const target = document.createElement('div')
+    target.id = 'xc-career-advisor'
+    document.body.append(target)
+    history.replaceState({}, '', '/solutions.html')
+    let recognize: ((result: ASRResult) => void) | undefined
+    voice.startListening.mockImplementation(async (onResult: (result: ASRResult) => void) => { recognize = onResult })
+    const { wrapper, store } = visit()
+    try {
+      const input = wrapper.get<HTMLTextAreaElement>('#career-advisor-input')
+      await input.setValue('现有需求')
+      await wrapper.get('.career-advisor-voice').trigger('click')
+      expect(voice.startListening).toHaveBeenCalledWith(expect.any(Function), expect.any(Function), undefined, { skipAuthenticatedBackend: true })
+      recognize?.({ text: '库存', isFinal: false })
+      await nextTick()
+      expect(wrapper.get('.career-advisor-voice-preview').text()).toBe('库存')
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('现有需求')
+      recognize?.({ text: '库存核对', isFinal: true })
+      await nextTick()
+      // Teleport/重渲染可能替换 textarea，不能继续持有旧 DOM 节点。
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('现有需求 库存核对')
+      expect(store.messages.filter(message => message.role === 'user')).toHaveLength(0)
+      await wrapper.get('.career-advisor-voice').trigger('click')
+      const stale = recognize
+      await wrapper.get('.career-role-switch').trigger('click')
+      stale?.({ text: '不可进入其他角色', isFinal: true })
+      await nextTick()
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('')
+      expect(voice.abort).toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+      target.remove()
+      history.replaceState({}, '', originalPath)
+    }
+  })
+
   it('prefills a callback once and respects a visitor who clears or edits the draft', async () => {
     const originalPath = location.pathname + location.search + location.hash
     const target = document.createElement('div')
