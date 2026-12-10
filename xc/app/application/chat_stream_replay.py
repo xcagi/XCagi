@@ -165,6 +165,22 @@ def append(
         return str(seq)
 
 
+def _complete_stream(info: dict[str, Any]) -> bool:
+    """Use native Redis 7 totals or the leased writer's Redis 6 sequence."""
+    length = info.get("length")
+    if type(length) is not int or length < 1:
+        return False
+    if "entries-added" in info:
+        return info["entries-added"] == length
+    first, last = info.get("first-entry"), info.get("last-entry")
+    if not first or not last or last[0] != info.get("last-generated-id"):
+        return False
+    for (_, fields), expected in ((first, "1"), (last, str(length))):
+        if fields.get("replay_n", fields.get(b"replay_n")) not in (expected, expected.encode()):
+            return False
+    return True
+
+
 def events_after(
     turn_id: str,
     after: str | int = 0,
@@ -194,15 +210,10 @@ def events_after(
                 count=None if limit is None else limit + int(not from_start),
             )
             if from_start and raw:
-                # Redis 7 retains entries-added even after MAXLEN/XDEL removes
-                # the prefix. Check the same first entry across the two reads.
+                # Reject MAXLEN/XDEL gaps and a change of first entry across reads.
                 info = client.xinfo_stream(stream_key)
                 first = info.get("first-entry")
-                if (
-                    info.get("entries-added") != info.get("length")
-                    or not first
-                    or first[0] != raw[0][0]
-                ):
+                if not first or first[0] != raw[0][0] or not _complete_stream(info):
                     raise ReplayBackendUnavailable("回放历史不完整，请核对原任务回执")
         except RECOVERABLE_ERRORS:
             raise ReplayBackendUnavailable("回放流读取失败") from None
@@ -355,7 +366,27 @@ def _fenced(
             """
             if redis.call('get', KEYS[3]) ~= ARGV[1] then return false end
             if ARGV[2] == 'append' then
-                local id = redis.call('xadd', KEYS[1], 'MAXLEN', ARGV[5], '*', 'payload', ARGV[3])
+                local id
+                if (redis.REDIS_VERSION_NUM or 0) >= 0x070000 then
+                    id = redis.call('xadd', KEYS[1], 'MAXLEN', ARGV[5], '*', 'payload', ARGV[3])
+                else
+                    -- Redis 6 lacks entries-added. Never restart the count on an
+                    -- existing, unmarked, trimmed or damaged stream, even after XDEL.
+                    local n = 1
+                    if redis.call('exists', KEYS[1]) == 1 then
+                        n = 0
+                        local raw = redis.call('xinfo', 'stream', KEYS[1])
+                        local info = {}
+                        for i = 1, #raw, 2 do info[raw[i]] = raw[i+1] end
+                        local tail = info['last-entry']
+                        if tail and tail[1] == info['last-generated-id']
+                            and tail[2][1] == 'replay_n' and tail[2][2] == tostring(info.length) then
+                            n = info.length + 1
+                        end
+                    end
+                    id = redis.call('xadd', KEYS[1], 'MAXLEN', ARGV[5], '*',
+                                    'replay_n', n, 'payload', ARGV[3])
+                end
                 redis.call('expire', KEYS[1], ARGV[4])
                 return id
             elseif ARGV[2] == 'finish' then
