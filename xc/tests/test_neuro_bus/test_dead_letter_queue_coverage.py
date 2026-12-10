@@ -915,6 +915,7 @@ def test_get_dlq_stats_shortcut(monkeypatch):
     stats = get_dlq_stats()
     assert stats["current_size"] >= 1
 
+
 def test_alert_cleanup_retains_cumulative_statistics(monkeypatch):
     clock = {"t": 1000.0}
     monkeypatch.setattr(dlq_mod.time, "time", lambda: clock["t"])
@@ -987,3 +988,25 @@ def test_dlq_cleanup_reclaims_alert_windows_without_changing_entry_count(monkeyp
     assert dlq.cleanup_expired() == 0
     assert not sup._groups
     assert dlq.get_alert_stats() == stats
+
+
+def test_alert_window_progresses_after_large_wall_clock_correction(monkeypatch):
+    wall = [1000.0]
+    ticks = [100.0]
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: wall[0])
+    monkeypatch.setattr(dlq_mod.time, "monotonic", lambda: ticks[0])
+    sup = AlertSuppressor()
+    reason = DeadLetterReason.TIMEOUT
+    assert sup.record_and_check(reason, "a") == (True, 1)
+    wall[0] = 100000.0
+    assert sup.record_and_check(reason, "a") == (True, 1)
+    wall[0] = 1001.0
+    assert sup.record_and_check(reason, "a") == (False, 2)
+    ticks[0] += 299
+    wall[0] += 299
+    assert sup.record_and_check(reason, "a") == (False, 3)
+    ticks[0] += 2
+    wall[0] += 2
+    assert sup.cleanup_expired() == 1
+    assert sup.record_and_check(reason, "a") == (True, 1)
+    assert sup.get_stats()["groups"]["timeout:a"] == {"total": 5, "fired": 3, "suppressed": 2}

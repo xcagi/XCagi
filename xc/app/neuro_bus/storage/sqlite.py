@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ class StorageRuntime:
     errors: Callable[[], tuple[type[Exception], ...]]
     sleep: Callable[[float], None]
     now_seconds: Callable[[], float]
+    monotonic: Callable[[], float] = lambda: time.monotonic()
 
 
 def fetch_rows(

@@ -228,11 +228,18 @@ class GroupedAlerts:
         self._silenced_until: float = 0.0
         self._stats: dict[str, dict[str, int]] = {}
         self._window_clock = float("-inf")
+        self._window_tick = runtime.monotonic()
         self._next_cleanup: float | None = None
 
     def _window_now(self, wall_now: float) -> float:
-        # Expired windows cannot resurrect after a wall-clock rollback.
-        self._window_clock = max(self._window_clock, wall_now)
+        # Never revive expired groups or freeze active ones until the wall
+        # clock catches up. Global silence still uses the wall-clock deadline.
+        tick = self._runtime.monotonic()
+        if wall_now < self._window_clock:
+            self._window_clock += max(0.0, tick - self._window_tick)
+        else:
+            self._window_clock = wall_now
+        self._window_tick = tick
         return self._window_clock
 
     def _cleanup_windows(self, now: float) -> int:
