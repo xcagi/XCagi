@@ -26,7 +26,7 @@ from .package import (
     compute_directory_hash,
 )
 from .package_hashing import compute_file_hash
-from .publication_state import read_receipt
+from .publication_state import read_receipt, write_receipt
 from .state_lock import state_lock
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def _same_install(source: Path, target: Path, pack_id: str, version: str, signed
         return False
     receipt = read_receipt(receipt_path) or {}
     if (
-        receipt.get("schema_version") != 1
+        receipt.get("schema_version") not in (1, 2)
         or receipt.get("pack_id") != pack_id
         or receipt.get("version") != version
         or receipt.get("signature_verified") is not signed
@@ -267,26 +267,36 @@ class EmployeeRegistry:
                     if existing and trusted_child_path(root, pack_id, directory=True) is None:
                         return False, "员工包目标不是本地目录"
                     version = str(manifest.get("version") or "")
-                    if not (existing and reuse_identical and _same_install(
+                    reused = existing and reuse_identical and _same_install(
                         Path(extract_path), Path(dest), pack_id, version, signature_verified
-                    )):
+                    )
+                    if not reused:
                         if existing:
                             shutil.rmtree(dest)
                         shutil.copytree(extract_path, dest)
-                        receipt = {
-                            "schema_version": 1,
-                            "pack_id": pack_id,
-                            "version": version,
-                            "signature_verified": bool(signature_verified),
-                            "content_sha256": compute_directory_hash(dest),
-                            "installed_at": datetime.now(UTC).isoformat(),
-                        }
-                        with open(
-                            os.path.join(dest, _RECEIPT),
-                            "w",
-                            encoding="utf-8",
-                        ) as receipt_file:
-                            json.dump(receipt, receipt_file, ensure_ascii=False, sort_keys=True)
+                    if not reused or signature_verified:
+                        receipt_path = Path(dest) / _RECEIPT
+                        previous = (read_receipt(receipt_path) or {}) if reused else {}
+                        # Only an explicitly verified, byte-identical reinstall may
+                        # renew an existing receipt. The digest is from the source.
+                        digest = compute_directory_hash(extract_path, schema_version=2)
+                        if (
+                            not reused
+                            or previous.get("schema_version") != 2
+                            or previous.get("content_sha256") != digest
+                        ):
+                            write_receipt(
+                                receipt_path,
+                                {
+                                    "schema_version": 2,
+                                    "pack_id": pack_id,
+                                    "version": version,
+                                    "signature_verified": bool(signature_verified),
+                                    "content_sha256": digest,
+                                    "installed_at": previous.get("installed_at")
+                                    or datetime.now(UTC).isoformat(),
+                                },
+                            )
                 logger.info("Installed employee_pack")
                 cfg = manifest.get("config") if isinstance(manifest.get("config"), dict) else {}
                 if not isinstance(cfg, dict):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Mapping
 
 
 def require_signed_mods() -> bool:
@@ -70,9 +71,14 @@ def compute_directory_hash(
     dir_path: str,
     algorithm: str = "sha256",
     exclude_prefixes: tuple[str, ...] = SIGNATURE_EXCLUDE_PREFIXES,
+    *,
+    schema_version: int = 1,
 ) -> str:
-    """Calculate the canonical digest for files below a MOD directory."""
+    """Hash installed files; v1 preserves old receipts, v2 sorts normalized paths."""
+    if type(schema_version) is not int or schema_version not in (1, 2):
+        raise ValueError("Unsupported directory hash schema")
     hash_func = hashlib.new(algorithm)
+    entries: list[tuple[str, str]] = []
     for root, _, files in os.walk(dir_path):
         for filename in sorted(files):
             if filename.startswith("."):
@@ -81,6 +87,25 @@ def compute_directory_hash(
             relative_path = os.path.relpath(file_path, dir_path)
             if is_excluded_rel_path(relative_path, exclude_prefixes):
                 continue
-            file_hash = compute_file_hash(file_path, algorithm)
-            hash_func.update(f"{relative_path}:{file_hash}".encode())
+            if schema_version == 2:
+                entries.append((relative_path.replace(os.sep, "/"), file_path))
+            else:
+                file_hash = compute_file_hash(file_path, algorithm)
+                hash_func.update(f"{relative_path}:{file_hash}".encode())
+    for relative_path, file_path in sorted(entries):
+        file_hash = compute_file_hash(file_path, algorithm)
+        hash_func.update(f"{relative_path}:{file_hash}".encode())
     return hash_func.hexdigest()
+
+
+def receipt_directory_hash_matches(dir_path: str, receipt: Mapping[str, object]) -> bool:
+    """Verify exactly the recorded format; never retry a mismatch as another schema."""
+    version = receipt.get("schema_version", 1)
+    expected = receipt.get("content_sha256")
+    return (
+        type(version) is int
+        and version in (1, 2)
+        and isinstance(expected, str)
+        and bool(expected)
+        and compute_directory_hash(dir_path, schema_version=version) == expected
+    )

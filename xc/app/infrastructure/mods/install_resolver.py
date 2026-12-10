@@ -24,6 +24,7 @@ from .employee_registry import get_employee_registry
 from .management.paths import is_package_directory_name
 from .mod_manager import ModManager, get_mod_manager
 from .package import ModPackage, ModPackageError, ModSignatureError
+from .package_hashing import receipt_directory_hash_matches
 from .state_lock import reserve_bundle_member
 
 logger = logging.getLogger(__name__)
@@ -91,8 +92,6 @@ class InstallResolver:
             if employee or not self.mm.get_mod(mid):
                 return target, False
         if employee and target.is_dir():
-            from .package import compute_directory_hash
-
             receipt_path = target / ".xcagi-install-receipt.json"
             if receipt_path.is_symlink():
                 raise ValueError(f"组合包成员收据无效：{mid}")
@@ -103,7 +102,7 @@ class InstallResolver:
                 and receipt.get("pack_id") == mid
                 and receipt.get("version") == manifest.get("version")
                 and receipt.get("signature_verified") is True
-                and receipt.get("content_sha256") == compute_directory_hash(str(target))
+                and receipt_directory_hash_matches(str(target), receipt)
             ):
                 files = signed["files_sha256"]
                 entries = list(target.rglob("*"))
