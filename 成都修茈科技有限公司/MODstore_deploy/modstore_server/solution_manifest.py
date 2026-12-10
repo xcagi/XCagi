@@ -734,16 +734,12 @@ def streaming_workflow_intro(questions: list[str], partial: str) -> str:
             if not remaining.startswith(","):
                 break
             remaining = remaining[1:].lstrip()
-        requirements, _ = parse_semantic_plan(
-            questions,
-            json.dumps(
-                {
-                    "steps": steps,
-                    "context_sources": json.loads(header[2]),
-                },
-                ensure_ascii=False,
-            ),
+        plan = (
+            partial
+            if remaining.startswith("]") and remaining[1:].strip()
+            else json.dumps({"steps": steps, "context_sources": json.loads(header[2])})
         )
+        requirements, _ = parse_semantic_plan(questions, plan)
         return reviewed_workflow_intro(requirements, tuple(summary))
     except (ValueError, TypeError):
         return ""
