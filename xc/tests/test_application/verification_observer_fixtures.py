@@ -20,6 +20,28 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
 from tests.test_application.test_verification_recovery import _add_failed_read, _run, _verified
 
+MALFORMED_STATES = [
+    "bad",
+    ["bad"],
+    7,
+    True,
+    {"status": []},
+    {"status": {}},
+    "",
+    [],
+    0,
+    False,
+    {"lease_until": -1},
+    {"lease_until": False},
+    {"lease_until": "bad"},
+    {"next_attempt_at": True},
+    {"next_attempt_at": []},
+    {"next_attempt_at": -1},
+    {"attempt": "one"},
+    {"attempt": {}},
+    {"attempt": 1.5},
+]
+
 
 @pytest.fixture
 def pending_receipt(trusted_actor, monkeypatch):
