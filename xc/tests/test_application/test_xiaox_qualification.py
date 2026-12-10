@@ -658,3 +658,64 @@ def test_failed_cold_vision_keeps_same_route_available_for_text(tmp_path, monkey
     assert fresh and certificate.read_bytes() == original
     settings.require_vision()
     assert probes == ["base", "vision", "vision"]
+
+
+@pytest.mark.parametrize("failure", ["deadline", "read_timeout", "connect"])
+def test_dispatched_market_probe_keeps_original_receipt_on_uncertain_transport(
+    tmp_path, monkeypatch, failure
+):
+    import time
+
+    probe = probe_at(tmp_path)
+    probe.network = {"scope": "host_model_egress", "denied_before_connect": True}
+    probe.model_deadline = time.monotonic() + (0.03 if failure == "deadline" else 120)
+    bound = route(
+        gateway_kind="market",
+        credential="fixture",
+        route_token="fixture",
+        config_revision="1",
+        key_source="platform",
+    )
+    sent = []
+
+    async def respond(request):
+        sent.append(request)
+        if failure == "deadline":
+            await asyncio.sleep(1)
+        if failure == "connect":
+            raise httpx.ConnectError("fixture", request=request)
+        raise httpx.ReadTimeout("fixture", request=request)
+
+    original = qualification.IndependentModelTransport
+
+    class Guard(original):
+        def __init__(self, selected):
+            super().__init__(selected)
+            self._http = httpx.MockTransport(respond)
+
+    monkeypatch.setattr(qualification, "IndependentModelTransport", Guard)
+
+    async def run():
+        app = qualification._probe_app(bound, probe, "model", "mcp")
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                "/v1/responses",
+                headers={"Authorization": "Bearer model"},
+                json={"stream": True, "model": bound.model, "input": "isolated probe", "tools": []},
+            )
+            assert response.status_code == 502
+
+    asyncio.run(run())
+    assert len(sent) == 1  # Never retry a potentially billed POST.
+    if failure != "deadline":
+        assert sent[0].extensions["timeout"]["read"] > 60
+    assert probe.error_code == (
+        "runtime_model_probe_failed"
+        if failure == "connect"
+        else "runtime_qualification_receipt_pending"
+    )
+    assert probe.models[0].get("receipt_pending", False) is (failure != "connect")
+    assert not probe.models[0]["completed"]
+    assert len(probe.models[0]["request_id"]) == 32
