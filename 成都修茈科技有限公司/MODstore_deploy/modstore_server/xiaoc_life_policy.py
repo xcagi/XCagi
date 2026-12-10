@@ -23,7 +23,11 @@ def parse_time(value: str) -> datetime:
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
         raise ValueError("timestamp must include its timezone")
-    return parsed.astimezone(UTC)
+    try:
+        return parsed.astimezone(UTC)
+    except OverflowError as exc:
+        # A valid local calendar date can fall outside years 1..9999 in UTC.
+        raise ValueError("timestamp outside representable UTC range") from exc
 
 
 class LifePolicy(BaseModel):

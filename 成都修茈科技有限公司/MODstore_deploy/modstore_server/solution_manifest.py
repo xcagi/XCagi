@@ -307,15 +307,25 @@ def _plan_text(value, limit: int) -> str:
 
 
 def semantic_requirements(questions: list[str], answer: str) -> str:
-    """Serialize the reviewed plan into the existing intake contract, not a second store."""
+    """Reuse the existing intake contract."""
     requirements, _ = parse_semantic_plan(questions, answer)
     return requirements
 
 
+def _plan_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("规划字段重复")
+    return fields
+
+
+_PLAN_JSON = json.JSONDecoder(object_pairs_hook=_plan_fields)
+
+
 def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[int, ...]]:
-    """Keep optional display references separate from the exact v1 quote handoff."""
+    """Separate optional display references from v1 quotes."""
     sources = planning_sources(questions)
-    data = json.loads(answer)
+    data = _PLAN_JSON.decode(answer)
     if isinstance(data, dict) and set(data) == {"clarifying_question"}:
         question = _plan_text(data["clarifying_question"], 180)
         if question[-1:] not in ("?", "？") or question.count("?") + question.count("？") != 1:
@@ -702,11 +712,10 @@ _STREAM_PLAN_HEADER = re.compile(
 
 
 def streaming_workflow_intro(questions: list[str], partial: str) -> str:
-    """Project only complete steps that already pass the normal plan and coverage checks."""
+    """Preview complete, covered steps."""
     header = _STREAM_PLAN_HEADER.match(partial)
     if header is None:
         return ""
-    decoder = json.JSONDecoder()
     remaining = partial[header.end() :].lstrip()
     steps: list[object] = []
     try:
@@ -717,7 +726,7 @@ def streaming_workflow_intro(questions: list[str], partial: str) -> str:
             return ""
         while len(steps) <= 32 and remaining.startswith("{"):
             try:
-                step, end = decoder.raw_decode(remaining)
+                step, end = _PLAN_JSON.raw_decode(remaining)
             except json.JSONDecodeError:
                 break
             steps.append(step)

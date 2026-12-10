@@ -628,15 +628,24 @@ def test_single_complete_lookup_pages_skip_linear_scan(tmp_path, monkeypatch, se
     assert not _page(path, style_id="missing", expected_sha256=digest)["cells"]
 
 
-def test_single_posting_terminal_offsets_and_range_fallback(tmp_path):
+@pytest.mark.parametrize("selector", ["value", "style"])
+def test_single_posting_terminal_offsets_and_range_fallback(tmp_path, selector):
     path = _workbook(tmp_path, rows=4)
     source = reader.read_workbook_facts(path)
     index = pages.WorkbookPageIndex.build(source, 1_000_000)
     key, _ = pages.validate_lookup(_match("text", "中文"), None)
-    args = {"view": "cells", "sheet_name": "Data", "limit": 2, "value_key": key}
-    last = pages.project_workbook_page(index, bounds=None, offset=3, **args)
-    assert [cell["address"] for cell in last["cells"]] == ["B4"]
-    assert not pages.project_workbook_page(index, bounds=None, offset=4, **args)["cells"]
+    style = source["sheets"][0]["cells"][0]["style_id"]
+    query = {"style_id": style} if selector == "style" else {"value_key": key}
+    args = {"view": "cells", "sheet_name": "Data", "limit": 2, **query}
+    total = 12 if selector == "style" else 4
+    for offset in (0, 1, total - 1, total):
+        assert pages.project_workbook_page(index, bounds=None, offset=offset, **args) == (
+            pages.project_workbook_page(source, bounds=None, offset=offset, **args)
+        )
     with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
-        pages.project_workbook_page(index, bounds=None, offset=5, **args)
-    assert not pages.project_workbook_page(index, bounds=(1, 1, 1, 4), offset=0, **args)["cells"]
+        pages.project_workbook_page(index, bounds=None, offset=total + 1, **args)
+    assert not pages.project_workbook_page(index, bounds=(4, 1, 4, 4), offset=0, **args)["cells"]
+    args.update(dict.fromkeys(query, "missing"))
+    assert pages.project_workbook_page(index, bounds=None, offset=0, **args) == (
+        pages.project_workbook_page(source, bounds=None, offset=0, **args)
+    )

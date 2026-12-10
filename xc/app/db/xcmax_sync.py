@@ -31,6 +31,17 @@ _lock = threading.Lock()
 _db_path: Path | None = None
 
 
+def _decode_change_payload(raw: str) -> dict[str, Any]:
+    """Never turn a damaged original into an acknowledged empty object."""
+    try:
+        payload = json.loads(raw)
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError("invalid sync change payload") from exc
+    if not isinstance(payload, dict):
+        raise ValueError("invalid sync change payload")
+    return payload
+
+
 def local_node_id() -> str:
     return (os.environ.get("XCMAX_NODE_ID") or "").strip() or "local"
 
@@ -408,6 +419,9 @@ class SyncDb:
             new_items = [item for cursor, item in zip(ids, items) if cursor > previous]
             if not new_items:
                 return 0
+            # Older peers omit an empty payload. Explicit non-objects are invalid.
+            if any(not isinstance(item.get("payload", {}), dict) for item in new_items):
+                raise ValueError("invalid sync change payload")
             count = self._insert_inbox_rows(conn, new_items, ids[-1], now)
             self._write_remote_cursor(conn, ids[-1], now)
             conn.commit()
@@ -478,10 +492,7 @@ class SyncDb:
         result = []
         for row in rows:
             d = dict(row)
-            try:
-                d["payload"] = json.loads(d.pop("payload_json") or "{}")
-            except RECOVERABLE_ERRORS:
-                d["payload"] = {}
+            d["payload"] = _decode_change_payload(d.pop("payload_json"))
             result.append(d)
         return result
 
@@ -586,11 +597,9 @@ class SyncDb:
             d = dict(row)
             d["delivery_id"] = str(uuid.uuid5(namespace, str(d["id"])))
             try:
-                payload = json.loads(d.pop("payload_json"))
-            except (ValueError, TypeError, RecursionError):
-                payload = None
-            # Invalid persisted data is not equivalent to a legitimate empty object.
-            d["payload"] = payload if isinstance(payload, dict) else None
+                d["payload"] = _decode_change_payload(d.pop("payload_json"))
+            except ValueError:
+                d["payload"] = None
             result.append(d)
         return result
 

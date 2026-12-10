@@ -71,6 +71,7 @@ it('lists current scheduler failures and stalls without relisting historical or 
     ok: false, status: 'degraded', summary: { actionable_failing: 1, actionable_stale: 1 },
     jobs: [
       { job_id: 'employee_cron:analyst.report', state: 'failing', diagnostic_scope: 'historical' },
+      { job_id: 'employee_cron:retired-worker', state: 'failing', diagnostic_scope: 'retired' },
       { job_id: 'employee_cron:analyst:report', state: 'healthy', diagnostic_scope: 'current' },
       { job_id: 'employee_cron:approver:payout', state: 'stale', diagnostic_scope: 'policy_held' },
       { job_id: 'employee_cron:worker:delivery', state: 'stale', diagnostic_scope: 'current' },
@@ -165,5 +166,27 @@ it('distinguishes registered cron receipts from the entire workforce capability 
     wrapper.unmount()
     runtime.mockRestore()
     coverage.mockRestore()
+  }
+})
+
+
+it('keeps new retired-role activity visible with its effective diagnostic', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValue({
+    ok: false, status: 'degraded', summary: { actionable_failing: 1, actionable_stale: 0 },
+    jobs: [{ job_id: 'employee_cron_registered:retired-worker', state: 'failing',
+      diagnostic_scope: 'current', last_status: 'retired',
+      last_error_code: 'employee_cron_retired:responsibility_migrated',
+      diagnostic_error_code: 'employee_cron_retired:unexpected_activity',
+      diagnostic_reason: '退役岗位仍有活跃注册或注销后的执行回执' }],
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.issue-row')).toHaveLength(1)
+    expect(wrapper.get('.issue-row').text()).toContain('退役岗位仍有活跃注册或注销后的执行回执')
+    expect(wrapper.get('.issue-row').text()).not.toContain('responsibility_migrated')
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
   }
 })

@@ -56,7 +56,7 @@
             <div v-for="job in issueJobs" :key="String(job.job_id)" class="issue-row">
               <span class="state-tag" :class="String(job.state || '')">{{ job.state || 'unknown' }}</span>
               <span>{{ job.job_id || '—' }}</span>
-              <code>{{ job.last_error_code || '无安全错误码' }}</code>
+              <code>{{ job.diagnostic_reason || job.diagnostic_error_code || job.last_error_code || '无安全错误码' }}</code>
             </div>
           </div>
           <div v-else class="empty compact">{{ ledgerKnown ? '没有失败或停摆任务' : '运行明细尚待核实' }}</div>
@@ -226,7 +226,7 @@ const issueJobs = computed<Row[]>(() => {
     const state = String(row.state || '')
     if (state !== 'failing' && state !== 'stale') return false
     if (row.diagnostic_scope === 'current') return true
-    if (row.diagnostic_scope === 'historical' || row.diagnostic_scope === 'policy_held') return false
+    if (row.diagnostic_scope === 'historical' || row.diagnostic_scope === 'policy_held' || row.diagnostic_scope === 'retired') return false
     // Older runtimes expose aggregate counts and approval holds without per-job scopes.
     return runtimeSummary.value[`actionable_${state}`] !== 0 && !policyHeld.has(String(row.job_id || ''))
   })

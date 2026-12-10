@@ -163,7 +163,7 @@ def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
 
     def persist_before_poll(_, changes):
         assert not posts
-        assert changes == {key: (old, stopped) for key in rows}
+        assert changes == dict.fromkeys(rows, (old, stopped))
         return set(changes)
 
     delivery.ports.update_receipts.side_effect = persist_before_poll
@@ -174,7 +174,13 @@ def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("cas_ok", [True, False])
 def test_updated_validation_allows_worker_change_and_rechecks_inflight(tmp_path, monkeypatch, cas_ok):
-    updated = {"claimed": receipt(last_attempt=1), "released": receipt(last_attempt=2)}
+    updated = {
+        "claimed": receipt(last_attempt=1),
+        "released": receipt(last_attempt=2),
+        "later": receipt(last_attempt=3),
+        "mismatch": receipt(state="receipt_mismatch"),
+        "broken": receipt(result={**_SEALED_RESULT, "ct": "invalid"}),
+    }
     delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows=updated)
     ports = delivery.ports
     lock = ports.inflight_lock()
@@ -183,6 +189,12 @@ def test_updated_validation_allows_worker_change_and_rechecks_inflight(tmp_path,
     ports.update_receipt.return_value = cas_ok
     validate = delivery._valid_receipts
     changed = threading.Event()
+
+    def live_inflight():
+        assert lock.locked()
+        return inflight
+
+    ports.inflight.side_effect = live_inflight
 
     def validate_snapshot(rows):
         if rows:
@@ -205,6 +217,7 @@ def test_updated_validation_allows_worker_change_and_rechecks_inflight(tmp_path,
     assert changed.is_set()
     ports.update_receipt.assert_called_once()
     assert ports.update_receipt.call_args.args[1:3] == ("released", updated["released"])
+    assert ports.update_receipt.call_args.args[3]["last_attempt"] == 1000
     if cas_ok:
         delivery._deliver_receipt.assert_called_once()
         assert delivery._deliver_receipt.call_args.args[1] == "released"
