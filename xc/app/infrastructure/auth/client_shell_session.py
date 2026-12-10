@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from typing import Literal, cast
+from urllib.parse import urlsplit
 
 from fastapi import Request
 from fastapi.responses import Response
@@ -29,7 +30,34 @@ def client_shell_from_request(request: HTTPConnection) -> str:
     referer = str(headers.get("referer") or "").lower()
     if ":5011/admin" in referer or referer.rstrip("/").endswith(":5011/admin"):
         return ADMIN_SHELL
+    if request.scope.get("type") == "websocket" and request.scope.get("path") == "/api/aiopen/ws":
+        if _same_origin_ws(request, str(headers.get("referer") or ""), admin_console=True):
+            return ADMIN_SHELL
+        if str(request.query_params.get("client_shell") or "") == ADMIN_SHELL and _same_origin_ws(
+            request, str(headers.get("origin") or "")
+        ):
+            return ADMIN_SHELL
     return ENTERPRISE_SHELL
+
+
+def _same_origin_ws(request: HTTPConnection, value: str, *, admin_console: bool = False) -> bool:
+    headers = getattr(request, "headers", {}) or {}
+    try:
+        parsed = urlsplit(value)
+        host = urlsplit("//" + str(headers.get("host") or ""))
+    except ValueError:
+        return False
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.netloc.lower() != host.netloc.lower()
+    ):
+        return False
+    if admin_console:
+        return parsed.path == "/admin" or parsed.path.startswith("/admin/")
+    return parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
 
 
 def session_cookie_name_for_shell(

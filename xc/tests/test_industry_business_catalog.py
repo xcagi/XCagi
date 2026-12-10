@@ -146,3 +146,71 @@ def test_resident_repair_corrected_dispatch_can_release_slot(open_workspace):
     assert client.patch(receipt, json={"revision": 1}).status_code == 200
     assert client.patch(order, json={"revision": 1}).json()["stage"] == -1
     assert client.post(f"{base}/bookings", json={**payload(dispatch), "code": "REBOOK"}).status_code == 201
+
+def test_healthcare_attendance_correction_and_archive(open_workspace):
+    client, base, user = open_workspace("医疗健康")
+    master, appointment, attendance = client.get(base).json()["sections"]
+    assert client.post(f"{base}/intake", json=payload(master)).status_code == 201
+    booking = payload(appointment)
+    assert client.post(f"{base}/appointments", json=booking).status_code == 201
+    receipt = {
+        **payload(attendance),
+        "code": "BAD",
+        "data": {
+            "appointment": "appointments",
+            "outcome": "未到场",
+            "evidence_ref": "TEST-ERR",
+            "recorded": "2027-01-10",
+        },
+    }
+
+    def transition(section, code, revision, action="advance"):
+        return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
+
+    receipts = f"{base}/attendance"
+    assert client.post(receipts, json=receipt).status_code == 201
+    assert transition("attendance", "BAD", 1).status_code == 409
+    assert client.post(receipts, json={**receipt, "code": "DUP"}).status_code == 409
+    assert transition("appointments", "appointments", 1, "cancel").status_code == 409
+    assert transition("attendance", "BAD", 2, "cancel").status_code == 409
+    cancelled = transition("attendance", "BAD", 1, "cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert transition("attendance", "BAD", 1, "cancel").json() == cancelled.json()
+    assert transition("attendance", "BAD", 2).status_code == 409
+    assert transition("appointments", "appointments", 1).status_code == 200
+    assert transition("appointments", "appointments", 2).status_code == 409
+    corrected = {
+        **receipt,
+        "code": "GOOD",
+        "data": {**receipt["data"], "outcome": "已到场", "evidence_ref": "TEST-OK"},
+    }
+    assert client.post(receipts, json=corrected).status_code == 201
+    assert transition("appointments", "appointments", 2).status_code == 409
+    assert transition("attendance", "GOOD", 1).status_code == 200
+    assert transition("attendance", "GOOD", 2, "cancel").status_code == 409
+    assert transition("appointments", "appointments", 2).json()["stage"] == 2
+    assert client.post(receipts, json={**corrected, "code": "LATE"}).status_code == 409
+    reopened, _, _ = open_workspace("医疗健康")
+    rows = reopened.get(receipts, params={"ref_field": "appointment", "ref_code": "appointments"}).json()["records"]
+    assert [(row["code"], row["stage"]) for row in rows] == [("BAD", -1), ("GOOD", 1)]
+    assert rows[0]["data"] == receipt["data"]
+    user.tenant_id = 2
+    assert reopened.get(receipts).json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403
+
+
+def test_healthcare_erroneous_attendance_can_release_booking_slot(open_workspace):
+    client, base, _ = open_workspace("医疗健康")
+    master, appointment, attendance = client.get(base).json()["sections"]
+    assert client.post(f"{base}/intake", json=payload(master)).status_code == 201
+    booking = payload(appointment)
+    assert client.post(f"{base}/appointments", json=booking).status_code == 201
+    receipt = payload(attendance)
+    receipt["data"]["outcome"] = "未到场"
+    assert client.post(f"{base}/attendance", json=receipt).status_code == 201
+    cancel = f"{base}/appointments/appointments/cancel"
+    assert client.patch(cancel, json={"revision": 1}).status_code == 409
+    assert client.patch(f"{base}/attendance/attendance/cancel", json={"revision": 1}).status_code == 200
+    assert client.patch(cancel, json={"revision": 1}).json()["stage"] == -1
+    assert client.post(f"{base}/appointments", json={**booking, "code": "REBOOK"}).status_code == 201
