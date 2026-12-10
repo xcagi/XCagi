@@ -3,6 +3,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from app.application.agent_orchestrator.context_window_manager import ContextWindowExceeded
@@ -110,6 +111,56 @@ async def test_prepared_route_and_authority_guard_are_preserved(bound_provider, 
 )
 def test_ambiguous_or_non_finite_json_is_never_accepted(raw):
     assert structured_output.extract_json(raw) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", ["refusal", "length", "cancelled", "forbidden", "timeout", "unknown_transport"]
+)
+async def test_non_json_completion_failures_do_not_replay_for_ambiguity(bound_provider, reason):
+    if reason == "refusal":
+        response = {
+            "choices": [
+                {
+                    "finish_reason": "stop",
+                    "message": {"content": '{"accepted": true}', "refusal": "denied"},
+                }
+            ]
+        }
+    elif reason in {"length", "cancelled"}:
+        response = {
+            "choices": [
+                {
+                    "finish_reason": reason,
+                    "message": {"content": '{"accepted": true}{"accepted": false}'},
+                }
+            ]
+        }
+    else:
+        if reason == "timeout":
+            error = TimeoutError("outcome unknown")
+        elif reason == "forbidden":
+            error = httpx.HTTPStatusError(
+                "forbidden",
+                request=httpx.Request("POST", "https://model.invalid"),
+                response=httpx.Response(403),
+            )
+        else:
+            error = ValueError("unknown")
+        bound_provider.chat_completion.side_effect = [error]
+        with pytest.raises(type(error)):
+            await structured_output.complete_structured(
+                [], schema=SCHEMA, provider=bound_provider, max_repairs=2
+            )
+        assert bound_provider.chat_completion.await_count == 1
+        return
+
+    bound_provider.chat_completion.side_effect = [response]
+    with pytest.raises(structured_output.StructuredOutputError):
+        await structured_output.complete_structured(
+            [], schema=SCHEMA, provider=bound_provider, max_repairs=2
+        )
+    assert bound_provider.chat_completion.await_count == 1
 
 
 @pytest.mark.asyncio

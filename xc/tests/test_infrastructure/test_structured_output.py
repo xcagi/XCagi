@@ -41,6 +41,15 @@ class TestExtractJson:
     def test_nested_braces(self):
         assert so.extract_json('{"a": {"b": [1, 2]}, "c": "}"}') == {"a": {"b": [1, 2]}, "c": "}"}
 
+    def test_escaped_quotes_backslashes_and_braces_stay_inside_strings(self):
+        raw = r'{"a": {"b": [1, 2]}, "c": "} {", "quote": "a \"quote\"", "backslash": "\\"}'
+        assert so.extract_json(raw) == {
+            "a": {"b": [1, 2]},
+            "c": "} {",
+            "quote": 'a "quote"',
+            "backslash": "\\",
+        }
+
     def test_no_json_returns_none(self):
         assert so.extract_json("完全没有 JSON") is None
 
@@ -51,6 +60,32 @@ class TestExtractJson:
         raw = '```json\n{"output_schema":{"can_slice": true}\n```'
         assert so.extract_json(raw) == {"output_schema": {"can_slice": True}}
         assert so.extract_json('{"a": "未写完') is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"a": 1}{"a": 1}',
+            '{"intent": "A"}\n更正：{"intent": "B"}',
+            '{"intent": "B"}\n更正：{"intent": "A"}',
+            '```json\n{"a": 1}\n```\n```json\n{"a": 2}\n```',
+            '{"a": 1}\n{"a": 2}\n{"a": 3}',
+        ],
+    )
+    def test_multiple_independent_complete_objects_are_ambiguous(self, raw):
+        assert so.extract_json(raw) is None
+
+    @pytest.mark.parametrize(
+        "raw",
+        [
+            '{"a": 1}\n无法确定：{"outer": {"b": 2}',
+            '{"a": 1}\n语法错误：{"outer": {"b": 2},}',
+        ],
+    )
+    def test_complete_object_in_uncertain_trailer_is_ambiguous(self, raw):
+        assert so.extract_json(raw) is None
+
+    def test_non_json_braces_in_trailing_prose_do_not_create_an_object(self):
+        assert so.extract_json('{"a": 1}\n备注：{不是 JSON') == {"a": 1}
 
 
 @pytest.mark.asyncio
@@ -66,6 +101,61 @@ class TestCompleteStructured:
         assert result.data["intent"] == "x"
         assert result.attempts == 1 and result.repaired is False
         assert mock_call.await_count == 1
+
+    async def test_complete_stop_with_two_objects_repairs_to_single_valid_b(self):
+        ambiguous = '{"intent": "A"}\n更正：{"intent": "B"}'
+        responses = [_llm_payload(ambiguous), _llm_payload('{"intent": "B"}')]
+        for response in responses:
+            response["choices"][0]["finish_reason"] = "stop"
+        with patch.object(
+            so.invoke,
+            "chat_completion_openai_format",
+            AsyncMock(side_effect=responses),
+        ) as call:
+            result = await so.complete_structured(
+                [{"role": "user", "content": "hi"}], schema=SCHEMA, max_repairs=1
+            )
+        assert result.data == {"intent": "B"}
+        assert result.attempts == 2 and result.repaired is True
+        assert call.await_count == 2
+        repair_messages = call.await_args_list[1].args[0]
+        assert "多个独立完整 JSON object" in repair_messages[-1]["content"]
+        assert "歧义" in repair_messages[-1]["content"]
+
+    async def test_ambiguous_objects_exhaust_bounded_repair_budget_and_fail_closed(self):
+        raw = '```json\n{"intent": "A"}\n```\n```json\n{"intent": "B"}\n```'
+        response = _llm_payload(raw)
+        response["choices"][0]["finish_reason"] = "stop"
+        with patch.object(
+            so.invoke,
+            "chat_completion_openai_format",
+            AsyncMock(return_value=response),
+        ) as call:
+            with pytest.raises(so.StructuredOutputError) as exc_info:
+                await so.complete_structured(
+                    [{"role": "user", "content": "hi"}], schema=SCHEMA, max_repairs=1
+                )
+        assert call.await_count == 2
+        assert exc_info.value.attempts == 2
+        assert exc_info.value.last_raw == raw
+        assert any("多个独立完整 JSON object" in error for error in exc_info.value.last_errors)
+        assert any("歧义" in error for error in exc_info.value.last_errors)
+
+    @pytest.mark.parametrize("first", ['{"intent": "A", "intent": "A2"}', '{"intent": NaN}'])
+    async def test_later_object_is_explicit_ambiguity_even_when_first_is_strictly_invalid(
+        self, first
+    ):
+        response = _llm_payload(first + '\n{"intent": "B"}')
+        response["choices"][0]["finish_reason"] = "stop"
+        with patch.object(
+            so.invoke, "chat_completion_openai_format", AsyncMock(return_value=response)
+        ) as call:
+            with pytest.raises(so.StructuredOutputError) as exc_info:
+                await so.complete_structured(
+                    [{"role": "user", "content": "hi"}], schema=SCHEMA, max_repairs=0
+                )
+        assert call.await_count == 1 and exc_info.value.attempts == 1
+        assert any("多个独立完整 JSON object" in error for error in exc_info.value.last_errors)
 
     async def test_bad_json_repaired_on_second_try(self):
         responses = [
@@ -334,42 +424,3 @@ class TestSyncBridge:
         ):
             result = so.complete_structured_sync([{"role": "user", "content": "hi"}], schema=SCHEMA)
         assert result.data["intent"] == "sync"
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        '{"intent":"first"} {"intent":"second"}',
-        '说明 {"intent":"first"} 更正 {"intent":"second"}',
-        '```json\n{"intent":"first"}\n```\n```json\n{"intent":"second"}\n```',
-        '{"intent":"first"} {"intent":',
-        '{"intent":"first"} 注释 {占位}',
-    ],
-)
-def test_multiple_or_uncertain_object_candidates_are_rejected(raw):
-    assert so.extract_json(raw) is None
-
-
-def test_nested_and_escaped_braces_remain_valid():
-    raw = '{"a":{"b":1},"c":"{\\\"}"}'
-    assert so.extract_json(raw) == {"a": {"b": 1}, "c": '{"}'}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("max_repairs", [0, 1])
-async def test_ambiguous_response_uses_only_existing_repair_budget(max_repairs):
-    first = _llm_payload('{"intent":"first"} 更正 {"intent":"second"}')
-    first["choices"][0]["finish_reason"] = "stop"
-    second = _llm_payload('{"intent":"second"}')
-    second["choices"][0]["finish_reason"] = "stop"
-    with patch.object(
-        so.invoke, "chat_completion_openai_format", AsyncMock(side_effect=[first, second])
-    ) as call:
-        if max_repairs == 0:
-            with pytest.raises(so.StructuredOutputError):
-                await so.complete_structured([], schema=SCHEMA, max_repairs=0)
-        else:
-            result = await so.complete_structured([], schema=SCHEMA, max_repairs=1)
-            assert result.data == {"intent": "second"}
-            assert result.attempts == 2 and result.repaired
-        assert call.await_count == max_repairs + 1
