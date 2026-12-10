@@ -569,3 +569,75 @@ class TestDigestExtra:
         # This documents the behavior.
         with pytest.raises(AttributeError):
             _digest(None)  # type: ignore[arg-type]
+
+@pytest.mark.parametrize("failure", [None, ConnectionError("redis down")])
+def test_backend_probe_cooldown_and_recovery(failure) -> None:
+    cache = IntentCache(backend=None, enabled=True)
+    backend = MagicMock()
+    backend.get.side_effect = lambda key: key
+    client = object()
+    with (
+        patch(
+            "app.infrastructure.cache.intent_cache._build_redis_client",
+            side_effect=[failure, client],
+        ) as build,
+        patch(
+            "app.infrastructure.cache.intent_cache.get_redis_cache",
+            return_value=backend,
+        ),
+        patch("app.infrastructure.cache.intent_cache.time.monotonic", return_value=100.0) as clock,
+    ):
+        for row in range(50):
+            assert cache.get_or_compute(str(row), lambda: row, mod_id="a") == row
+        assert build.call_count == 1
+        clock.return_value = 100.999
+        assert cache._resolve_backend() is None
+        assert build.call_count == 1
+        clock.return_value = 101.0
+        assert cache.get_or_compute("same", lambda: "fresh", mod_id="a") == cache.make_key(
+            "same", "a"
+        )
+        assert cache.get_or_compute("same", lambda: "fresh", mod_id="b") == cache.make_key(
+            "same", "b"
+        )
+        assert build.call_count == 2
+
+
+def test_concurrent_failed_backend_probe_is_shared() -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    cache = IntentCache(backend=None, enabled=True)
+    entered, release = Event(), Event()
+
+    def fail():
+        entered.set()
+        assert release.wait(5)
+        return None
+
+    with patch(
+        "app.infrastructure.cache.intent_cache._build_redis_client", side_effect=fail
+    ) as build:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            futures = [
+                pool.submit(cache.get_or_compute, str(row), lambda row=row: row)
+                for row in range(16)
+            ]
+            try:
+                assert entered.wait(5)
+            finally:
+                release.set()
+            assert [future.result(timeout=5) for future in futures] == list(range(16))
+        assert build.call_count == 1
+
+
+def test_backend_probe_programming_error_is_not_swallowed() -> None:
+    cache = IntentCache(backend=None, enabled=True)
+    with patch(
+        "app.infrastructure.cache.intent_cache._build_redis_client",
+        side_effect=TypeError("unexpected"),
+    ):
+        with pytest.raises(TypeError):
+            cache._resolve_backend()
+    with patch("app.infrastructure.cache.intent_cache._build_redis_client", return_value=None):
+        assert cache._resolve_backend() is None

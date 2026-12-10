@@ -26,6 +26,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from threading import Lock
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -91,20 +92,25 @@ class IntentCache:
         self._version = str(version)
         self._default_ttl = int(default_ttl)
         self._backend = backend
+        self._backend_lock = Lock()
+        self._backend_retry_at = 0.0
         self._enabled = _ENABLED if enabled is None else bool(enabled)
 
     def _resolve_backend(self) -> RedisCache | None:
         if self._backend is not None:
             return self._backend
-        try:
-            client = _build_redis_client()
-            if client is None:
-                return None
-            self._backend = get_redis_cache(client)
+        with self._backend_lock:
+            if self._backend is not None or time.monotonic() < self._backend_retry_at:
+                return self._backend
+            try:
+                client = _build_redis_client()
+                if client is not None:
+                    self._backend = get_redis_cache(client)
+            except RECOVERABLE_ERRORS as e:
+                logger.debug("IntentCache: Redis backend not available: %s", e)
+            if self._backend is None:
+                self._backend_retry_at = time.monotonic() + 1.0
             return self._backend
-        except RECOVERABLE_ERRORS as e:
-            logger.debug("IntentCache: Redis backend not available: %s", e)
-            return None
 
     def make_key(self, text: str, mod_id: str | None) -> str:
         norm = _normalize_text(text)
