@@ -286,6 +286,31 @@ def test_semantic_plan_rejects_missing_source_invalid_dependencies_and_partial_t
         semantic_requirements(questions, "预算1万可行，建议分阶段验收。")
 
 
+def test_semantic_plan_accepts_explained_reference_objects_without_relaxing_ids():
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    questions = [CUSTOMER_QUESTION]
+    data = _semantic_fixture(questions)
+    data["context_sources"] = [{"id": 1, "reason": "客户的行业与规模约束"}]
+    data["summary_steps"] = [
+        {"step": 1, "description": "核心业务场景"},
+        {"step": 2, "description": "客户验收结果"},
+    ]
+    requirements, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert "需求依据：1" in requirements
+    assert summary == (1, 2)
+
+    for bad in ([{"reason": "缺少编号"}], [{"id": 0}], [{"id": True}], [1, 1]):
+        invalid = _semantic_fixture(questions)
+        invalid["context_sources"] = bad
+        with pytest.raises(ValueError, match="引用"):
+            parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+    invalid = _semantic_fixture(questions)
+    invalid["summary_steps"] = [{"step": 99, "description": "越界编号"}]
+    assert parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))[1] == ()
+
+
 @pytest.mark.asyncio
 async def test_incomplete_enterprise_plan_retries_without_publishing_generic_answer(
     catalogue, monkeypatch
