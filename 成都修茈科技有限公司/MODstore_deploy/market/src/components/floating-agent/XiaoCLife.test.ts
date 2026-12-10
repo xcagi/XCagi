@@ -469,3 +469,68 @@ describe('企业唯一小 C 管理界面', () => {
     expect(approve).not.toHaveBeenCalled()
   })
 })
+
+describe('明确无限预算授权', () => {
+  it('按服务器回执显示不限额和长期有效', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot({
+      policy: { ...snapshot().policy, daily_token_unlimited: true, authorization_indefinite: true },
+    }))
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 } }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('不限额')
+    expect(wrapper.text()).toContain('长期有效（可随时撤销）')
+    expect(wrapper.text()).not.toContain('0 上限')
+    expect(wrapper.text()).not.toContain('未授权后台模型消费')
+  })
+
+  it('显式选择无限与长期授权后清除旧额度和旧到期时间', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot({
+      policy: { ...snapshot().policy, daily_token_limit: 1000, authorization_expires_at: '2030-01-01T00:00:00Z' },
+    }))
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockResolvedValue(snapshot({ revision: 5 }))
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    await wrapper.get('input[aria-label="每日 token 不限额"]').setValue(true)
+    await wrapper.get('input[aria-label="授权长期有效"]').setValue(true)
+    expect(wrapper.get('input[type=datetime-local]').attributes('disabled')).toBeDefined()
+    expect(wrapper.findAllComponents(ElInputNumber)[0].props('disabled')).toBe(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(4, { policy: expect.objectContaining({
+      daily_token_limit: 0, daily_token_unlimited: true,
+      authorization_expires_at: null, authorization_indefinite: true,
+    }) })
+  })
+
+  it('不限额仍须授权期限或明确长期有效', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockResolvedValue(snapshot({ revision: 5 }))
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    await wrapper.get('input[aria-label="每日 token 不限额"]').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('请填写授权到期时间')
+  })
+
+  it('管理员可通过原版本提交撤销两个无限模式', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot({
+      policy: { ...snapshot().policy, daily_token_unlimited: true, authorization_indefinite: true },
+    }))
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockResolvedValue(snapshot({ revision: 5 }))
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    await wrapper.get('input[aria-label="每日 token 不限额"]').setValue(false)
+    await wrapper.get('input[aria-label="授权长期有效"]').setValue(false)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledWith(4, { policy: expect.objectContaining({
+      daily_token_limit: 0, daily_token_unlimited: false,
+      authorization_expires_at: null, authorization_indefinite: false,
+    }) })
+  })
+})

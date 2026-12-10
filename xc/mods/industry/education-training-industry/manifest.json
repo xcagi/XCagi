@@ -1,7 +1,7 @@
 {
   "id": "education-training-industry",
   "name": "教育与培训行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "教育与培训独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
   "primary": false,
@@ -389,7 +389,9 @@
         "parent_limit": {
           "ref": "session",
           "maximum": "capacity"
-        }
+        },
+        "verify_parent_started": "session",
+        "allow_cancel_booking": true
       }
     ]
   }
