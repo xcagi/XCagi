@@ -7,6 +7,7 @@ import hashlib
 import json
 import subprocess
 from pathlib import Path
+from time import monotonic, sleep
 
 
 def sha256_file(path: Path) -> str:
@@ -26,45 +27,64 @@ def prepare_archive(archive: Path, digest: str, url: str) -> None:
     if archive.is_file() and sha256_file(archive) == digest:
         return
     temporary = archive.with_suffix(".download")
-    # curl owns transport retries and Range resume; the pinned digest remains
-    # the authority even if a remote representation changes during a retry.
-    command = [
-        "curl",
-        "--disable",
-        "--fail",
-        "--location",
-        "--show-error",
-        "--silent",
-        "--proto-redir",
-        "=https",
-        "--retry",
-        "4",
-        "--retry-all-errors",
-        "--retry-delay",
-        "2",
-        "--retry-max-time",
-        "900",
-        "--connect-timeout",
-        "20",
-        "--max-time",
-        "300",
-        "--continue-at",
-        "-",
-        "--output",
-        str(temporary),
-        "--",
-        url,
-    ]
-    try:
-        subprocess.run(command, check=True)
-    except subprocess.CalledProcessError as exc:
-        if exc.returncode != 33 or not temporary.is_file():
-            raise
-        # A server may refuse Range. Keep the original prefix, then make one
-        # bounded fresh attempt against exactly the same pinned URL.
-        retain_rejected_download(temporary)
-        start = command.index("--continue-at")
-        subprocess.run(command[:start] + command[start + 2 :], check=True)
+    deadline = monotonic() + 900
+    resume = True
+    # curl's internal retry rewinds an output file to its initial offset.
+    # New bounded invocations must re-read the current partial file length.
+    for attempt in range(5):
+        if temporary.is_file() and sha256_file(temporary) == digest:
+            temporary.replace(archive)
+            return
+        remaining = deadline - monotonic()
+        if remaining < 1:
+            raise TimeoutError("Legacy recovery transport budget exhausted")
+        command = [
+            "curl",
+            "--disable",
+            "--fail",
+            "--location",
+            "--show-error",
+            "--silent",
+            "--proto-redir",
+            "=https",
+            "--retry",
+            "0",
+            "--connect-timeout",
+            "20",
+            "--max-time",
+            str(min(300, int(remaining))),
+            "--write-out",
+            "%{http_code}",
+        ]
+        if resume:
+            command.extend(["--continue-at", "-"])
+        command.extend(["--output", str(temporary), "--", url])
+        try:
+            result = subprocess.run(command, check=True, stdout=subprocess.PIPE, text=True)
+            # curl may report a resumed HTTP 416 as a successful transfer.
+            # A mismatched partial is not a complete approved archive.
+            if result.stdout.strip() == "416":
+                raise subprocess.CalledProcessError(22, command, output="416")
+            break
+        except subprocess.CalledProcessError as exc:
+            status = str(exc.stdout or "").strip()
+            if (
+                resume
+                and temporary.is_file()
+                and (exc.returncode == 33 or (exc.returncode == 22 and status == "416"))
+            ):
+                retain_rejected_download(temporary)
+                resume = False
+            else:
+                retryable = exc.returncode in {5, 6, 7, 18, 28, 52, 55, 56, 92, 95} or (
+                    exc.returncode == 22 and status in {"408", "429", "500", "502", "503", "504"}
+                )
+                if not retryable:
+                    raise
+            remaining = deadline - monotonic()
+            if attempt == 4 or remaining <= 0:
+                raise
+            sleep(min(2, remaining))
     if sha256_file(temporary) != digest:
         retain_rejected_download(temporary)
         raise RuntimeError("Legacy recovery archive SHA256 mismatch; rejected download retained")

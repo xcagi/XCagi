@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-from bisect import bisect_right
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any, Protocol
@@ -19,7 +17,13 @@ from app.application.dataset_rag.access_policy import (
     _ensure_tenant_allowed,
     _resolve_tenant_for_access,
 )
-from app.application.dataset_rag.chunk_context import expanded_context, section_context
+from app.application.dataset_rag.chunk_context import (
+    _attach_document_contexts,
+    _named_sheet_context,
+    expanded_context,
+    section_context,
+)
+from app.application.dataset_rag.chunk_context import _table_context as _table_context
 from app.application.dataset_rag.document_acl import (
     document_acl,
     document_read_filter,
@@ -86,10 +90,6 @@ class RetrieverFactory(Protocol):
     ) -> EvidenceRetriever: ...
 
 
-_SHEET_MARKER = re.compile(r"(?m)^# sheet:([^\n\r]+)")
-_TABLE_MARKER = re.compile(r"(?m)^\[(table|page) \d+\]")
-
-
 def _hit_identity(chunk: RetrievedChunk) -> tuple[Any, ...]:
     meta = chunk.metadata or {}
     return (
@@ -120,156 +120,6 @@ def _current_hits(
             continue
         result.append(replace(chunk, score=hit.score, metadata=dict(chunk.metadata or {})))
     return result
-
-
-def _table_context(texts: list[str], *, max_chars: int = 4000) -> str:
-    """命中片段附近有 ``[table N]`` 时返回完整 Markdown 表格（跨块拼接、有预算）。"""
-    started = False
-    parts: list[str] = []
-    used = 0
-    for raw in texts:
-        text = str(raw or "")
-        markers = list(_TABLE_MARKER.finditer(text))
-        if not started:
-            marker = next((match for match in markers if match.group(1) == "table"), None)
-            if marker is None:
-                continue
-            started = True
-            segment = text[marker.start() :]
-        else:
-            if markers and markers[0].start() == 0:
-                break
-            segment = text
-        following = _TABLE_MARKER.search(segment, 1)
-        if following is not None:
-            segment = segment[: following.start()]
-        remaining = max_chars - used
-        if len(segment) > remaining:
-            segment = segment[:remaining]
-        parts.append(segment)
-        used += len(segment)
-        if used >= max_chars or following is not None:
-            break
-    return "\n".join(part for part in parts if part).strip()
-
-
-def _attach_document_contexts(
-    rows: list[dict[str, Any]], scoped_chunks: list[RetrievedChunk]
-) -> None:
-    """Project worksheet/table context from this query's current authorized chunks."""
-
-    def key(meta: dict[str, Any]) -> tuple[Any, Any, Any]:
-        return meta.get("tenant_id"), meta.get("document_id"), meta.get("document_version")
-
-    hits: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
-    for row in rows:
-        meta = row.get("metadata") or {}
-        if meta.get("document_id"):
-            hits.setdefault(key(meta), []).append(row)
-    if not hits:
-        return
-
-    documents: dict[tuple[Any, Any, Any], list[RetrievedChunk]] = {
-        identity: [] for identity in hits
-    }
-    for chunk in scoped_chunks:
-        siblings = documents.get(key(chunk.metadata or {}))
-        if siblings is not None:
-            siblings.append(chunk)
-
-    for identity, document_rows in hits.items():
-        siblings = documents[identity]
-        sheets: dict[int, str] = {}
-        for chunk in siblings:
-            for match in _SHEET_MARKER.finditer(chunk.text):
-                # Overlapping chunks can have markers at the same offset. Keep
-                # the first in the authorized snapshot, as in the original scan.
-                sheets.setdefault(chunk.char_start + match.start(), match.group(1).strip())
-        sheet_starts = sorted(sheets)
-        siblings.sort(key=lambda item: item.char_start)
-        first_position: dict[int, int] = {}
-        for index, chunk in enumerate(siblings):
-            first_position.setdefault(chunk.char_start, index)
-
-        for row in document_rows:
-            meta = row["metadata"]
-            start = row["char_start"]
-            markers = _SHEET_MARKER.findall(row.get("text") or "")
-            if markers:
-                meta["sheet_context"] = "片段含工作表边界：" + "、".join(markers)
-            else:
-                previous = bisect_right(sheet_starts, start) - 1
-                if previous >= 0:
-                    meta["sheet_context"] = sheets[sheet_starts[previous]]
-            pos = first_position.get(start, 0)
-            table = _table_context([item.text for item in siblings[max(0, pos - 1) : pos + 3]])
-            if table.startswith("[table"):
-                meta["table_context"] = table
-
-
-def _named_sheet_context(
-    query: str, top: list[RetrievedChunk], scoped_chunks: list[RetrievedChunk]
-) -> list[dict[str, Any]]:
-    """Expand matching worksheet text without crossing document or tenant boundaries."""
-    selected = {
-        ((c.metadata or {}).get("document_id"), (c.metadata or {}).get("document_version"))
-        for c in top
-        if (c.metadata or {}).get("document_id")
-    }
-    contexts: list[dict[str, Any]] = []
-    for document_id, version in sorted(selected, key=lambda item: (str(item[0]), str(item[1]))):
-        document = sorted(
-            (
-                c
-                for c in scoped_chunks
-                if (c.metadata or {}).get("document_id") == document_id
-                and (c.metadata or {}).get("document_version") == version
-            ),
-            key=lambda c: c.char_start,
-        )
-        headers = sorted(
-            {
-                (c.char_start + match.start(), match.group(1).strip())
-                for c in document
-                for match in re.finditer(r"(?m)^# sheet:([^\n\r]+)", c.text)
-            }
-        )
-        for index, (start, sheet) in enumerate(headers):
-            if len(sheet) < 2 or sheet not in query:
-                continue
-            end = headers[index + 1][0] if index + 1 < len(headers) else float("inf")
-            parts: list[str] = []
-            cursor = start
-            total = 0
-            truncated = False
-            for chunk in document:
-                chunk_end = chunk.char_start + len(chunk.text)
-                left = max(start, cursor, chunk.char_start)
-                right = min(end, chunk_end)
-                if left >= right:
-                    continue
-                part = chunk.text[int(left - chunk.char_start) : int(right - chunk.char_start)]
-                remaining = 12000 - total
-                if len(part) > remaining:
-                    part, truncated = part[:remaining], True
-                parts.append(part)
-                total += len(part)
-                cursor = int(right)
-                if truncated or total >= 12000:
-                    truncated = True
-                    break
-            if parts:
-                contexts.append(
-                    {
-                        "sheet": sheet,
-                        "source": str((document[0].metadata or {}).get("source") or ""),
-                        "text": "\n".join(parts),
-                        "truncated": truncated,
-                    }
-                )
-            if len(contexts) >= 4:
-                return contexts
-    return contexts
 
 
 def _auto_rerank_available() -> bool:
