@@ -650,11 +650,19 @@ def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(
     assert persisted.run.metadata["reserved_cost_units"] == 0
 
 
-def test_parallel_read_claim_never_accepts_cost_or_write(lifecycle):
-    for read_only, cost in ((False, 0), (True, 1)):
+def test_parallel_read_claim_rejects_writes_and_unbounded_cost(lifecycle):
+    state = lifecycle
+    state.store.update(
+        state.run.run_id,
+        lambda run, metadata: run.metadata.update(ai_cost_budget_units=None),
+    )
+    for read_only, cost, code in (
+        (False, 0, "invalid_arguments"),
+        (True, 1, "budget_required"),
+    ):
         with pytest.raises(XiaoxBindingError) as denied:
-            lifecycle.store.claim_call(
-                lifecycle.run.run_id,
+            state.store.claim_call(
+                state.run.run_id,
                 "invalid-parallel",
                 tool_id="customers",
                 action="query",
@@ -662,10 +670,47 @@ def test_parallel_read_claim_never_accepts_cost_or_write(lifecycle):
                 read_only=read_only,
                 parallel_read=True,
                 cost_units=cost,
-                generation=lifecycle.generation,
+                generation=state.generation,
             )
-        assert denied.value.code == "invalid_arguments"
-    assert lifecycle.store.get(lifecycle.run.run_id).metadata["calls"] == {}
+        assert denied.value.code == code
+    assert state.store.get(state.run.run_id).metadata["calls"] == {}
+
+
+def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle):
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+    state.store.update(
+        state.run.run_id,
+        lambda run, metadata: run.metadata.update(ai_cost_budget_units=10),
+    )
+
+    def claim(index, cost):
+        return _reopen(state).claim_call(
+            state.run.run_id,
+            f"paid-{index}",
+            tool_id="customers",
+            action="query",
+            params={"keyword": str(index)},
+            read_only=True,
+            parallel_read=True,
+            cost_units=cost,
+            generation=state.generation,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(claim, index, 4) for index in (1, 2)]
+        rows = [job.result(timeout=15) for job in jobs]
+    assert all(created for _, created in rows)
+    assert all(call["budget_units"] == call["reservation_units"] == 4 for call, _ in rows)
+    assert state.store.get(state.run.run_id).run.metadata["reserved_cost_units"] == 8
+    assert not claim(1, 4)[1]  # Receipt replay does not reserve again.
+    with pytest.raises(XiaoxBindingError) as denied:
+        claim(3, 3)
+    assert denied.value.code == "budget_exceeded"
+    assert claim(4, 0)[1]  # Free independent reads still fit.
+    persisted = _reopen(state).get(state.run.run_id)
+    assert len(persisted.metadata["calls"]) == 3
+    assert persisted.run.metadata["reserved_cost_units"] == 8
 
 
 def test_parallel_read_capacity_reports_actual_fence(lifecycle):

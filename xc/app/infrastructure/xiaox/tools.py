@@ -1132,7 +1132,14 @@ class XiaoxToolBridge:
             generation=binding.metadata["generation"],
             cost_units=spec.cost_units,
             isolated_artifact=isolated_artifact,
-            parallel_read=host_read_eligible(spec) and spec.cost_units == 0,
+            parallel_read=host_read_eligible(spec)
+            and (
+                spec.cost_units == 0
+                or (
+                    type(binding.run.metadata.get("ai_cost_budget_units")) is int
+                    and binding.run.metadata["ai_cost_budget_units"] >= 0
+                )
+            ),
             goal_node_id=args.get("goal_node_id", ""),
             schema_digest=args.get("schema_digest"),
         )
