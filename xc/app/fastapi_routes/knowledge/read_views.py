@@ -16,6 +16,7 @@ from app.application.dataset_rag_app_service import (
 from app.application.knowledge.protocols import AccessResolver
 from app.application.knowledge.serialization import _public_dataset_payload
 from app.application.persy_memory_app_service import PersyMemoryApplicationService
+from app.domain.dataset_rag.metadata_condition import with_query_tags
 from app.fastapi_routes.knowledge.schemas import QueryRequest
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -331,7 +332,9 @@ class DatasetViews:
             top_k=int(payload.top_k),
             tenant_id=str(getattr(payload, "tenant_id", "") or ""),
             version=getattr(payload, "version", "") or "",
-            metadata_filter=dict(getattr(payload, "metadata_filter", {}) or {}),
+            metadata_filter=with_query_tags(
+                getattr(payload, "metadata_filter", {}) or {}, getattr(payload, "tags", None)
+            ),
             rerank=bool(getattr(payload, "rerank", False)),
             rerank_score_threshold=getattr(payload, "rerank_score_threshold", None),
             history=list(getattr(payload, "history", []) or []),

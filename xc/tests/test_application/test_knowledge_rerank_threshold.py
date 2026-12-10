@@ -365,3 +365,80 @@ def test_auto_model_initialization_failure_is_not_an_empty_hit(service, monkeypa
     assert result["success"] is False
     assert result["error_code"] == "rerank_unavailable"
     assert result["chunks"] == [] and not result.get("rerank_filter")
+
+
+@pytest.mark.parametrize("threshold", [None, 0.70])
+@pytest.mark.parametrize("requested,expected", [("售后", ["EQUAL"]), ("财务", [])])
+def test_stream_matches_authoritative_tag_scope(
+    service,
+    model,
+    trusted_actor,
+    local_tools,
+    monkeypatch,
+    tmp_path,
+    threshold,
+    requested,
+    expected,
+):
+    """Match the mounted sync route even when a stronger untagged document is in scope."""
+    from app.application.agent_orchestrator import InMemoryAgentRunRepository
+    from app.fastapi_routes import knowledge_v1
+
+    actor = trusted_actor(user_id=7, tenant_id=7, permissions=["dataset.read"])
+    repo = InMemoryAgentRunRepository()
+    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository", lambda: repo
+    )
+    monkeypatch.setattr("app.application.dataset_rag_app_service._dataset_rag_app_service", service)
+    prompts = []
+
+    async def answer(query, prompt):
+        prompts.append(prompt)
+        yield "退款 [1]"
+
+    monkeypatch.setattr(
+        "app.infrastructure.llm.knowledge_answer.get_kb_answer_stream", lambda: answer
+    )
+    for word, tags, region in (
+        ("STRONG", ["渠道"], "西南"),
+        ("EQUAL", ["售后"], "西南"),
+        ("NOISE", ["售后"], "华东"),
+    ):
+        saved = service.ingest_document(
+            dataset_id="tagged",
+            document_id=word,
+            source=f"{word}.md",
+            tenant_id="7",
+            text=f"退款政策 {word} 签收后申请退款。",
+            access_context=READER,
+            metadata={"tags": tags, "region": region},
+        )
+        assert saved["success"]
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    path = "/api/knowledge/v1/datasets/tagged/query"
+    payload = {
+        "query": "退款政策",
+        "tags": [requested],
+        "metadata_filter": {"region": "西南"},
+        "rerank_score_threshold": threshold,
+    }
+    with TestClient(app, headers=actor.headers) as client:
+        direct = client.post(path, json={**payload, "include_answer": False})
+        assert direct.status_code == 200, direct.text
+        assert [r["metadata"]["document_id"] for r in direct.json()["chunks"]] == expected
+        model._model.batches.clear()
+        reply = client.post(path + "/stream", json=payload)
+        assert reply.status_code == 200
+        events = [
+            json.loads(line[6:]) for line in reply.text.splitlines() if line.startswith("data: ")
+        ]
+    assert events[0]["success"]
+    assert [r["metadata"]["document_id"] for r in events[0]["chunks"]] == expected
+    assert len(events[-1]["citations"]) == len(expected)
+    assert len(prompts) == len(expected)
+    assert "STRONG" not in str(prompts) and "NOISE" not in str(prompts)
+    if threshold is not None:
+        assert len(model._model.batches) == len(expected)
+        assert all("EQUAL" in text for batch in model._model.batches for text in batch)
