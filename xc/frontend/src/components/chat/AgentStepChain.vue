@@ -110,7 +110,8 @@ const durationLabel = computed(() => {
 })
 
 /** 执行中或有待处理事项时自动展开，用户手动设置优先。 */
-const autoOpen = computed(() => ['running', 'waiting', 'unknown', 'failed', 'deferred', 'partial'].includes(state.value))
+const autoOpen = computed(() => props.steps.length <= 5
+  && ['running', 'waiting', 'unknown', 'failed', 'deferred', 'partial'].includes(state.value))
 const userOpen = ref<boolean>()
 
 function traceStatus(value: AgentStepState): 'running' | 'error' | 'pending' | undefined {

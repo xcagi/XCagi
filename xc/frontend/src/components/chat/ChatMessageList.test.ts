@@ -505,6 +505,44 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('.trace-panel').exists()).toBe(false)
   })
 
+  it.each(['当前模型供应商的用量额度已用尽。', '当前模型尚未通过独立运行验收。'])('uses the explicit not-started receipt for %s', content => {
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
+      role: 'ai', content, time: '12:00', streamStatus: 'ready', workflowAction: 'blocked',
+      toolProgressLabel: '运行验收', execution: { idempotencyKey: '', intent: '', committed: false,
+        effect: 'none', outcome: 'not_executed' },
+    }] } })
+    expect(wrapper.get('.message-receipt__status').text()).toBe('未开始')
+    expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).toContain('本轮业务未开始')
+    expect(wrapper.find('[data-testid="chat-unknown-recovery"]').exists()).toBe(false)
+  })
+
+  it('renders the fixed runtime CLI hint in a fenced code block', () => {
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
+      role: 'ai', time: '12:00', workflowAction: 'blocked',
+      content: '当前模型尚未通过独立运行验收。修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。',
+    }] } })
+    expect(wrapper.get('.message-html pre code').text()).toContain('xcagi-brain --timeout 600 runtime-check --retry')
+  })
+
+  it('does not show an expansion control for a placeholder-only process record', () => {
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
+      role: 'ai', content: '本轮回复', time: '12:00', thinkingSteps: '正在分析你的需求…',
+    }] } })
+    expect(wrapper.get('.message-task-trace__activity').text()).toContain('正在分析你的需求')
+    expect(wrapper.find('.message-task-trace__trigger').exists()).toBe(false)
+  })
+
+  it('keeps a long process record collapsed during streaming', async () => {
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
+      role: 'ai', content: '正文', time: '12:00', streamStatus: 'streaming',
+      thinkingSteps: Array.from({ length: 18 }, (_, index) => `步骤 ${index + 1}`).join('\n'),
+    }] } })
+    const trigger = wrapper.get('.message-task-trace__trigger')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    await trigger.trigger('click')
+    expect(wrapper.get('.message-task-trace__activity').text()).toContain('步骤 18')
+  })
+
   it('opens and closes the original blocked qualification process record', async () => {
     const message: ChatMessage = {
       role: 'ai', content: '原模型验收终态待确认。', time: '12:00',
@@ -770,7 +808,8 @@ it('offers failure recovery in the message action row without repeating the orig
     { role: 'ai' as const, content: '处理失败：模型未返回正文', time: '12:00', turnId: 'turn-a', workflowAction: 'failed' },
   ]
   const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages } })
-  expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).toContain('结果未知')
+  expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).toContain('本轮请求失败')
+  expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).not.toContain('结果未知')
   expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).not.toContain('仅回答测试')
   expect(wrapper.get('[data-testid="chat-error-recovery"]').text()).not.toContain('已执行的业务操作不会撤销')
   expect(wrapper.find('[data-testid="proactive-suggestions"]').exists()).toBe(false)

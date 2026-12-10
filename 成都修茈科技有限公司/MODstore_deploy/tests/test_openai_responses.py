@@ -228,7 +228,10 @@ def billed(db, monkeypatch):
         if state["status"] != 200:
             result = httpx.Response(
                 state["status"],
-                json={"error": {"message": state.get("error_message", "upstream unavailable")}},
+                json=state.get(
+                    "error_body",
+                    {"error": {"message": state.get("error_message", "upstream unavailable")}},
+                ),
                 headers=state["headers"],
             )
         elif body.get("stream"):
@@ -652,6 +655,75 @@ async def test_terminal_refusal_is_recoverable_by_request_id(
     assert len(billed["requests"]) == 1 and db.query(LlmCallLog).count() == 0
     billed["wallet"].preauthorize.assert_awaited_once()
     billed["wallet"].release.assert_awaited_once()
+    billed["wallet"].settle.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("wallet_response_lost", [False, True])
+@pytest.mark.parametrize(
+    "error_body",
+    [
+        {"error": {"code": "AccountOverdueError", "message": "account overdue"}},
+        {"error": {"type": "AccountOverdueError", "message": "account overdue"}},
+        {
+            "error": {
+                "message": 'litellm.PermissionDeniedError: DashscopeException - {"error":{"code":"AccountOverdueError"}}'
+            }
+        },
+    ],
+)
+async def test_account_overdue_releases_original_request(
+    billed, db, stream, wallet_response_lost, error_body
+):
+    billed.update(status=403, error_body=error_body)
+    if wallet_response_lost:
+        billed["wallet"].release.side_effect = TimeoutError("lost release response")
+        with pytest.raises(HTTPException) as error:
+            await billed["call"](body=_payload(stream=stream))
+        assert error.value.status_code == 409
+        assert (await _request_state(db))["state"] == "settling"
+        billed["wallet"].read_hold.return_value = {
+            "status": "released",
+            "hold_no": "wallet-hold-7",
+            "request_id": ledger.attempt_request_id(7, KEY, 1),
+            "provider": "litellm",
+            "model": "account-model",
+        }
+    else:
+        response = await billed["call"](body=_payload(stream=stream))
+        assert response.status_code == 403
+        assert json.loads(response.body)["detail"] == {
+            "code": ledger.UPSTREAM_ACCOUNT_OVERDUE,
+            "message": "供应商账号欠费",
+            "retry_safe": True,
+        }
+    assert await _request_state(db) == {
+        "client_request_id": KEY, "state": "failed", "retry_safe": True,
+    }
+    assert await _request_state(db, uid=8) == {"client_request_id": KEY, "state": "not_found"}
+    assert len(billed["requests"]) == 1 and db.query(LlmCallLog).count() == 0
+    billed["wallet"].release.assert_awaited_once()
+    billed["wallet"].settle.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "error_body, headers",
+    [
+        ({"error": {"code": "AccessDenied", "message": "AccountOverdueError mentioned"}}, COUNTERS),
+        ({"error": {"code": "AccountOverdueError"}}, {}),
+        (
+            {"error": {"code": "AccountOverdueError"}},
+            {**COUNTERS, "x-litellm-attempted-retries": "1"},
+        ),
+    ],
+)
+async def test_unverified_403_remains_unresolved(billed, db, error_body, headers):
+    billed.update(status=403, error_body=error_body, headers=headers)
+    with pytest.raises(HTTPException) as error:
+        await billed["call"]()
+    assert error.value.status_code == 409
+    assert await _request_state(db) == {"client_request_id": KEY, "state": "settling"}
+    billed["wallet"].release.assert_not_awaited()
     billed["wallet"].settle.assert_not_awaited()
 
 

@@ -341,3 +341,19 @@ def test_password_login_records_first_login_once(monkeypatch):
     assert second is not None
     assert second.first_login_at == first_login_at
     assert second.last_login_at is not None
+
+
+def test_delivery_response_totals_are_not_limited_to_first_page():
+    from modstore_server.standard_delivery_api import _delivery_response
+
+    rows = [
+        {"status": status, "install": {"customer_installed_devices": 0, "internal_devices_excluded": 0}}
+        for status in ("pending_install", "pending_first_login", "completed")
+    ]
+    result = _delivery_response(rows, 1, "active_permanent_user_plan")
+    assert len(result["items"]) == result["returned"] == 1
+    assert result["total"] == result["summary"]["purchased_accounts"] == 3
+    assert result["summary_scope"] == "all_matching_accounts"
+    assert result["summary"]["pending_install"] == 1
+    assert result["summary"]["pending_first_login"] == 1
+    assert result["summary"]["completed"] == 1

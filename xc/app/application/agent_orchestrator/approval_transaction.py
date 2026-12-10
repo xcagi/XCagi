@@ -493,7 +493,7 @@ def approve_and_enqueue(
                 raise ApprovalGrantError("当前执行状态不能审批入队")
             book = SessionBook(db)
             tenant = str(execution.tenant_id or "") if execution is not None else ""
-            body = book.get("agent", tenant, run_id)
+            body = book.get("agent", tenant, run_id, strict=True)
             old_payload = record.payload_json
             run = agent_run_from_dict(json.loads(old_payload))
             claims = _validate_signed_approval(run, token, principal_id, body)

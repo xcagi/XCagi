@@ -123,12 +123,13 @@ afterEach(() => {
 })
 
 describe('workspace startup readiness', () => {
-  it.each(['open', 'visibility', 'bfcache'])('never purchases runtime qualification on workspace %s', async event => {
+  it.each(['open', 'visibility', 'bfcache'])('automatically prepares a required route once without blocking workspace %s', async event => {
     state.actualRuntime = true
     runtimePinia = createPinia()
     const boot = mountBoot()
     await settle()
     expect(boot.appReady.value).toBe(true)
+    expect(state.runtimePost).toHaveBeenCalledExactlyOnceWith('/api/desktop/agent-runtime/qualification', { retry: false }, expect.objectContaining({ retry: false }))
     if (event !== 'open') {
       state.runtimeGet.mockClear(); state.runtimePost.mockClear()
       if (event === 'visibility') {
@@ -138,7 +139,7 @@ describe('workspace startup readiness', () => {
       await settle()
     }
     expect(state.runtimeGet).toHaveBeenCalledWith('/api/desktop/agent-runtime/qualification', {}, expect.objectContaining({ cache: 'no-store', retry: false }))
-    expect(state.runtimePost).not.toHaveBeenCalled()
+    expect(state.runtimePost).toHaveBeenCalledTimes(event === 'open' ? 1 : 0)
     expect(boot.appReady.value).toBe(true)
   })
 

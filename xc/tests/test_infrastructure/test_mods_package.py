@@ -123,6 +123,43 @@ class TestComputeDirectoryHash:
         assert h1 == h2
 
 
+    def test_versioned_hash_is_order_independent_without_legacy_fallback(self, tmp_path, monkeypatch):
+        from app.infrastructure.mods.package_hashing import (
+            compute_members_hash,
+            receipt_directory_hash_matches,
+        )
+
+        for name in ("a", "b", "c"):
+            (tmp_path / name).mkdir()
+            (tmp_path / name / "logic.py").write_text(name, encoding="utf-8")
+        (tmp_path / "manifest.json").write_text("{}", encoding="utf-8")
+        path = str(tmp_path)
+        legacy = compute_directory_hash(path)
+        canonical = compute_directory_hash(path, schema_version=2)
+        members = [
+            (f.relative_to(tmp_path).as_posix(), f.read_bytes())
+            for f in tmp_path.rglob("*")
+            if f.is_file()
+        ]
+        assert canonical == compute_members_hash(members)
+        walk = os.walk
+
+        def reverse_walk(path):
+            rows = list(walk(path))
+            return iter([rows[0], *reversed(rows[1:])])
+
+        monkeypatch.setattr(os, "walk", reverse_walk)
+        assert compute_directory_hash(path) != legacy
+        assert not receipt_directory_hash_matches(
+            path, {"schema_version": 1, "content_sha256": legacy}
+        )
+        receipt = {"schema_version": 2, "content_sha256": canonical}
+        assert receipt_directory_hash_matches(path, receipt)
+        assert not receipt_directory_hash_matches(path, dict(receipt, schema_version=3))
+        (tmp_path / "a" / "logic.py").write_text("changed", encoding="utf-8")
+        assert not receipt_directory_hash_matches(path, receipt)
+
+
 # ---------------------------------------------------------------------------
 # ModPackage — __init__
 # ---------------------------------------------------------------------------

@@ -280,17 +280,15 @@ def verify_direct_python_pack_trust(
             manifest = json.loads((pdir / "manifest.json").read_text(encoding="utf-8"))
             if (
                 not isinstance(manifest, dict)
-                or receipt.get("schema_version") != 1
+                or receipt.get("schema_version") not in (1, 2)
                 or receipt.get("pack_id") != pdir.name
                 or manifest.get("id") != pdir.name
                 or receipt.get("version") != str(manifest.get("version") or "")
             ):
                 return False, "missing_or_invalid_install_receipt"
-        from app.infrastructure.mods.package import compute_directory_hash
+        from app.infrastructure.mods.package_hashing import receipt_directory_hash_matches
 
-        expected = str(receipt.get("content_sha256") or "")
-        actual = compute_directory_hash(str(pdir))
-        if not expected or actual != expected:
+        if not receipt_directory_hash_matches(str(pdir), receipt):
             return False, "installed_pack_content_hash_mismatch"
         return True, "signed_install_receipt"
     except (OSError, json.JSONDecodeError, ValueError):
