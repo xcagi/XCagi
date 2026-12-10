@@ -8,6 +8,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 
 VERIFICATION_RECOVERY_KEY = "verification_recovery"
 _KEY = VERIFICATION_RECOVERY_KEY
+_MAX_ATTEMPT = 2**63 - 2  # The next observation increments the persisted counter.
 _DONE = {"queued", "observed", "not_recoverable"}
 _OBSERVABLE_RUN_STATES = ("blocked", "failed", "running", "unknown")
 
@@ -24,7 +25,7 @@ def _eligible(run, now: float) -> bool:
     if status is not None and not isinstance(status, str):
         return False
     attempt = state.get("attempt", 0)
-    if type(attempt) is not int or not 0 <= attempt < 2**63:
+    if type(attempt) is not int or not 0 <= attempt <= _MAX_ATTEMPT:
         return False
     for key in ("next_attempt_at", "lease_until"):
         value = state.get(key, 0)
@@ -162,7 +163,7 @@ def _candidates(repository, now: float, limit: int):
                         field("metadata", "runtime_context", "source") == "super_employee",
                     ),
                 ),
-                number("attempt") >= 0,
+                number("attempt").between(0, _MAX_ATTEMPT),
                 number("next_attempt_at").between(0, now),
                 number("lease_until").between(0, now),
             )

@@ -124,10 +124,7 @@ def backfill_missing_embeddings(
     for chunk in state.chunks:
         meta = chunk.metadata if isinstance(chunk.metadata, dict) else {}
         existing = meta.get("_embedding")
-        invalid_existing = existing is not None and (
-            not isinstance(existing, list)
-            or (bool(existing) and document_embedding_count([meta], 1) != 1)
-        )
+        invalid_existing = "_embedding" in meta and document_embedding_count([meta], 1) != 1
         if isinstance(existing, list) and existing and not invalid_existing:
             same_model = not fingerprint or meta.get("_embedding_fingerprint") == fingerprint
             if same_model and (not expected_dim or len(existing) == expected_dim):
@@ -157,6 +154,11 @@ def document_embedding_count(metas: list[dict[str, Any]], expected: int) -> int 
     try:
         for meta in metas:
             vector = _embedding_from_metadata(meta)
+            # The adapter returns [] for both missing data and unparseable vectors.
+            # Only an absent or explicitly empty vector is a known zero-row projection.
+            raw = meta.get("_embedding")
+            if not vector and raw is not None and not (isinstance(raw, list) and not raw):
+                return None
             if not all(isfinite(value) for value in vector):
                 return None
             count += bool(vector)
