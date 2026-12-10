@@ -55,6 +55,36 @@ def test_repeated_discovery_stops_without_claiming_business_success(
     assert error.value.code == "tool_loop_detected"
 
 
+def test_repeated_pre_dispatch_rejections_stop_without_creating_children(bridge_setup, monkeypatch):
+    state = bridge_setup
+    monkeypatch.setattr(
+        "app.application.capability_catalog.authorized_tool_specs", lambda *a, **kw: {}
+    )
+    for index in range(12):
+        with pytest.raises(XiaoxBindingError) as caught:
+            state.bridge.invoke(
+                state.grant.mcp_token,
+                "execute_action",
+                {
+                    "tool_id": "customers",
+                    "action": "query",
+                    "params": {},
+                    "call_id": f"denied-{index}",
+                    "schema_digest": "a" * 64,
+                },
+            )
+        if caught.value.code == "tool_loop_detected":
+            break
+        assert caught.value.code == "permission_denied"
+        assert caught.value.before_dispatch is True
+    else:
+        pytest.fail("repeated execution denial did not stop")
+    saved = state.store.get(state.run.run_id)
+    assert saved.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
+    assert saved.metadata["calls"] == {}
+    assert len(state.store.repository.list_recent()) == 1
+
+
 def test_tool_count_is_atomic_and_survives_restart_and_new_grant(trusted_actor, monkeypatch):
     actor = trusted_actor()
     store, run, grant = make_binding(actor)

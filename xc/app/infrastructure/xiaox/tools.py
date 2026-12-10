@@ -619,9 +619,12 @@ class XiaoxToolBridge:
             except XiaoxBindingError as exc:
                 # Discovery cannot dispatch business work; execution can fail
                 # after dispatch. Never fabricate not_started for the latter.
-                if name in {"capability_search", "capability_describe"} and exc.code in {
-                    "capability_not_found", "permission_denied", "capability_catalog_unavailable",
-                }:
+                if exc.before_dispatch or (
+                    name in {"capability_search", "capability_describe"}
+                    and exc.code in {
+                        "capability_not_found", "permission_denied", "capability_catalog_unavailable",
+                    }
+                ):
                     self.store.observe_tool_result(
                         binding.run_id, name, arguments,
                         {"success": False, "status": "not_started", "error_code": exc.code},
