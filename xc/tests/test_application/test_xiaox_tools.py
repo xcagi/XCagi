@@ -291,6 +291,53 @@ def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(
     assert "call_id" not in args and "schema_digest" not in args
 
 
+def test_published_contract_survives_reopened_bridge_with_original_approval(bridge_setup):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "create"}
+    )
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    first = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert first["status"] == "waiting_user"
+    assert first["pending_approval"] is True and first["verified"] is False
+    second = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert second["run_id"] == first["run_id"]
+    assert second["call_id"] == first["call_id"]
+    assert len(setup.store.get(setup.run.run_id).metadata["calls"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("invalidated", "error_code"),
+    [("generation", "contract_not_published"), ("digest", "schema_changed")],
+)
+def test_published_contract_snapshot_fails_closed(bridge_setup, invalidated, error_code):
+    setup = bridge_setup
+    args = {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}}
+    setup.bridge.invoke(
+        setup.grant.mcp_token, "capability_describe", {"tool_id": "customers", "action": "create"}
+    )
+
+    def invalidate(_run, metadata):
+        snapshot = metadata["published_contracts"]
+        if invalidated == "generation":
+            snapshot["generation"] -= 1
+        else:
+            snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+
+    setup.store.update(setup.run.run_id, invalidate)
+    reopened = XiaoxToolBridge(
+        XiaoxBindingStore(setup.store.repository), setup.bridge.orchestrator
+    )
+    result = reopened.invoke(setup.grant.mcp_token, "execute_action", args)
+    assert result["status"] == "not_started"
+    assert result["error_code"] == error_code
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+    assert len(setup.store.repository.list_recent()) == 1
+
+
 def test_changed_write_cannot_reuse_an_approved_request_identity(bridge_setup):
     setup = bridge_setup
     args = {
