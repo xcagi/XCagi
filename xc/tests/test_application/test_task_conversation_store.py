@@ -967,3 +967,45 @@ def test_customer_evidence_preserves_authorized_full_name_only(store, monkeypatc
         actor_id="42", tenant_id="3", permissions=frozenset({"customer.view"})
     )
     assert "chat_customer_evidence" not in prepare_chat_evidence(object(), context, "验收客户甲")
+
+def test_indexed_client_message_retry_keeps_legacy_rows_and_query_plan(store):
+    from sqlalchemy import text
+
+    from app.application import task_conversation_store
+
+    scope = {"session_id": "indexed-client-retry", "user_id": 41}
+    first = store.save_message(
+        **scope, role="user", content="indexed", client_message_id="indexed-id"
+    )
+    legacy = store.save_message(
+        **scope, role="user", content="legacy", client_message_id="legacy-id"
+    )
+    with task_conversation_store.get_db() as db:
+        indexed_row = db.get(AIConversation, first)
+        legacy_row = db.get(AIConversation, legacy)
+        assert indexed_row.client_message_id == "indexed-id"
+        assert json.loads(legacy_row.conversation_metadata)["client_message_id"] == "legacy-id"
+        legacy_row.client_message_id = None
+        db.commit()
+        plan = db.execute(
+            text(
+                "EXPLAIN QUERY PLAN SELECT id FROM ai_conversations "
+                "WHERE session_id = :session AND user_id = :owner "
+                "AND client_message_id = :client"
+            ),
+            {"session": scope["session_id"], "owner": "41", "client": "indexed-id"},
+        ).fetchall()
+        assert any("ix_ai_conversations_client_message_id" in str(row) for row in plan)
+
+    assert store.save_message(
+        **scope, role="user", content="indexed", client_message_id="indexed-id"
+    ) == first
+    assert store.save_message(
+        **scope, role="user", content="legacy", client_message_id="legacy-id"
+    ) == legacy
+    for client_id in ("indexed-id", "legacy-id"):
+        with pytest.raises(ValueError, match="does not match"):
+            store.save_message(
+                **scope, role="user", content="different", client_message_id=client_id
+            )
+    assert store.get_history(**scope)["message_count"] == 2
