@@ -45,6 +45,26 @@ def _window_seconds() -> int:
 class GlobalRateLimitMiddleware(BaseHTTPMiddleware):
     """对 /api/* 请求做粗粒度限流，health/metrics/docs 除外。"""
 
+    # Route registration is trusted application state; raw request paths are not.
+    # Refresh when the router list is replaced or extended (deferred Mod routes).
+    _route_groups_snapshot: tuple[object, int, frozenset[str]] | None = None
+
+    def _endpoint(self, request: Request, path: str) -> str:
+        routes = getattr(request.app, "routes", ())
+        snapshot = self._route_groups_snapshot
+        if snapshot is None or snapshot[0] is not routes or snapshot[1] != len(routes):
+            groups = set()
+            for route in routes:
+                route_path = getattr(route, "path", "")
+                if route_path.startswith("/api/"):
+                    group = route_path.split("/", 3)[2]
+                    if group and "{" not in group and "}" not in group:
+                        groups.add(group)
+            snapshot = (routes, len(routes), frozenset(groups))
+            self._route_groups_snapshot = snapshot
+        group = path.split("/", 3)[2]
+        return f"global:{group}" if group in snapshot[2] else "global-unregistered"
+
     async def dispatch(self, request: Request, call_next):
         if not _global_rate_limit_enabled():
             return await call_next(request)
@@ -63,7 +83,7 @@ class GlobalRateLimitMiddleware(BaseHTTPMiddleware):
             get_client_ip(request.scope, os.environ.get("LAN_TRUSTED_PROXIES", "").split(","))
             or "unknown"
         )
-        endpoint = f"global:{path.split('/')[2] if path.count('/') >= 2 else 'api'}"
+        endpoint = self._endpoint(request, path)
         key = f"{client}:{endpoint}"
 
         result = await check_http_rate_limit(
