@@ -882,3 +882,60 @@ def test_patch_rejects_noncanonical_target_before_staging(tmp_path):
     assert not receipt["ok"]
     assert target.read_bytes() == b"old\n"
     assert not list(root.glob(".xc-patch-*"))
+
+
+@pytest.mark.parametrize("location", ["scope", "parent", "locks"])
+def test_write_refuses_linked_snapshot_directory(tmp_path, monkeypatch, location):
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path / "original.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(tmp_path)}
+    root = preview.snapshot_root(target, ctx)
+    external = tmp_path / "external"
+    external.mkdir()
+    sentinel = external / "sentinel"
+    sentinel.write_bytes(b"unchanged")
+    link = {"scope": root, "parent": root.parent, "locks": root.parent / "locks"}[location]
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(external, target_is_directory=True)
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("directory symlinks are unavailable")
+        raise
+
+    result = run(
+        write_file(None, {"confirm": True, "path": target.name, "content": "changed"}, ctx)
+    )
+    assert result["ok"] is False
+    assert result["snapshot_reason"] == "unverifiable_snapshot_scope"
+    assert target.read_bytes() == b"original"
+    assert list(external.iterdir()) == [sentinel]
+    assert sentinel.read_bytes() == b"unchanged"
+
+
+@pytest.mark.parametrize("location", ["scope", "parent"])
+def test_direct_save_refuses_linked_snapshot_directory(tmp_path, monkeypatch, location):
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path / "original.txt"
+    target.write_bytes(b"original")
+    ctx = {"workspace_root": str(tmp_path)}
+    root = preview.snapshot_root(target, ctx)
+    external = tmp_path / "external"
+    external.mkdir()
+    link = root if location == "scope" else root.parent
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        link.symlink_to(external, target_is_directory=True)
+    except OSError:
+        if os.name == "nt":
+            pytest.skip("directory symlinks are unavailable")
+        raise
+
+    with pytest.raises(preview.SnapshotBudgetBlocked) as exc:
+        preview.save_snapshot(
+            target.name, b"original", None, target=target, context=ctx, pending=True
+        )
+    assert exc.value.receipt["snapshot_reason"] == "unverifiable_snapshot_scope"
+    assert list(external.iterdir()) == []
+    assert target.read_bytes() == b"original"

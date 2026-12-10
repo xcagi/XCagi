@@ -730,6 +730,22 @@ def _finish(
             call.setdefault(digest_key, digest)
         if terminal:
             return
+        if (
+            reconciled_response is not None
+            and expected_request is not None
+            and market_route is not None
+            and reconciled_response.get("model") == market_route.response_model
+        ):
+            # Record the measured original input only during its first settled
+            # CAS. Historical terminal rows must never acquire new evidence.
+            call.setdefault(
+                "_context_input_receipt",
+                {
+                    "basis": "responses.usage.input_tokens",
+                    "count": usage["prompt_tokens"],
+                    "observed_at": time.time(),
+                },
+            )
         call.update(usage=usage, cost_units=settled["cost_units"])
         if state == "failed" and (reconciled_response is not None or reconciled_rejection is not None):
             from app.infrastructure.xiaox.model_checkpoint import record_checkpoint_rejection

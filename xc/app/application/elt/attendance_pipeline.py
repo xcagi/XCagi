@@ -18,16 +18,25 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from app.application.elt.attendance_time import (
-    _clock_text, _hours, _iso_date,
-    _parse_date as _parse_date,
-    _overlap as _overlap,
-    _parse_clock as _parse_clock,
-    _round_half_hour_with_25_minute_grace as _round_half_hour_with_25_minute_grace,
-)
-
 from openpyxl import Workbook, load_workbook
 
+from app.application.elt.attendance_time import (
+    _clock_text,
+    _hours,
+    _iso_date,
+)
+from app.application.elt.attendance_time import (
+    _overlap as _overlap,
+)
+from app.application.elt.attendance_time import (
+    _parse_clock as _parse_clock,
+)
+from app.application.elt.attendance_time import (
+    _parse_date as _parse_date,
+)
+from app.application.elt.attendance_time import (
+    _round_half_hour_with_25_minute_grace as _round_half_hour_with_25_minute_grace,
+)
 from app.application.elt.errors import EltError
 from app.application.elt.parser_types import ParsedDataset, ParsedRow
 from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
@@ -405,12 +414,15 @@ def persist_attendance_rows(
     }
 
 
-def _write_output(run_id: str, rows: list[dict[str, Any]]) -> Path:
+def _write_output(run_id: str, rows: list[dict[str, Any]], *, unique: bool = False) -> Path:
+    from uuid import uuid4
+
     from app.utils.path_io.path_utils import get_app_data_dir
 
     root = Path(get_app_data_dir()).resolve() / "elt" / "exports"
     root.mkdir(parents=True, exist_ok=True)
-    path = root / f"elt-{run_id}.xlsx"
+    artifact_name = f"{run_id}-{uuid4().hex}" if unique else run_id
+    path = root / f"elt-{artifact_name}.xlsx"
     book = Workbook()
     sheet = book.worksheets[0]
     sheet.title = "考勤结果"
@@ -660,7 +672,9 @@ def _insert_monthly(
     )
 
 
-def _committed_rows(db_path: Path, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _committed_rows(
+    db_path: Path, rows: list[dict[str, Any]], *, connection: sqlite3.Connection | None = None
+) -> list[dict[str, Any]]:
     """Read written rows back from the committed database, not from the cleaning cache."""
     ids = [
         str(row["business_id"])
@@ -669,7 +683,7 @@ def _committed_rows(db_path: Path, rows: list[dict[str, Any]]) -> list[dict[str,
     ]
     if not ids:
         return rows
-    conn = sqlite3.connect(str(db_path))
+    conn = connection or sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     try:
         found: dict[str, dict[str, Any]] = {}
@@ -694,7 +708,8 @@ def _committed_rows(db_path: Path, rows: list[dict[str, Any]]) -> list[dict[str,
                     "clock_out": times[1],
                 }
     finally:
-        conn.close()
+        if connection is None:
+            conn.close()
     missing = [business_id for business_id in ids if business_id not in found]
     if missing:
         raise EltError("ELT_OUTPUT_SOURCE_MISSING", f"{len(missing)} 条已写入记录无法从数据库读回")

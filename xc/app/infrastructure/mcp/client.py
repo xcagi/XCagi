@@ -42,6 +42,7 @@ from app.infrastructure.mcp.persistent_sessions import (
     close_all_sessions,
     close_scope,
 )
+from app.infrastructure.mcp.stdio_policy import stdio_command
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -282,6 +283,11 @@ async def _with_session(
     config: McpServerConfig,
     action: Callable[[Any], Awaitable[T]],
 ) -> T:
+    command, args, environment = (
+        stdio_command(config)
+        if config.network_policy == "inherit"
+        else await asyncio.to_thread(stdio_command, config)
+    )
     try:
         from mcp import ClientSession
     except ImportError as exc:
@@ -314,9 +320,9 @@ async def _with_session(
     from mcp.client.stdio import StdioServerParameters, stdio_client
 
     params = StdioServerParameters(
-        command=config.command,
-        args=list(config.args),
-        env=dict(config.env) or None,
+        command=command,
+        args=args,
+        env=environment,
     )
     async with stdio_client(params) as (read_stream, write_stream):
         return await run_session(read_stream, write_stream)
@@ -384,7 +390,7 @@ def list_tools(config: McpServerConfig) -> list[McpToolInfo]:
         raw_tools, resource_actions = _sync(
             lambda: _with_session(config, _list_discovered_tools), config.timeout_seconds
         )
-    except McpClientError as exc:
+    except (McpClientError, McpSessionError) as exc:
         logger.warning("MCP 服务器 %s 工具发现失败：%s", config.name, exc)
         return []
     except RECOVERABLE_ERRORS as exc:
@@ -599,6 +605,17 @@ def call_tool(
     session_id = ""
     try:
         if config.session_mode == "persistent":
+            # Fail before creating a stateful generation when the OS cannot
+            # enforce the selected policy. The SDK launch repeats enforcement.
+            if config.network_policy != "inherit":
+                try:
+                    stdio_command(config)
+                except McpSessionError as exc:
+                    # Narrowing policy must also retire a previous unrestricted
+                    # process when the replacement policy cannot be enforced.
+                    if exc.code.startswith("mcp_network_policy_") and isinstance(session_scope, str):
+                        close_scope(session_scope, server_name=config.name)
+                    raise
             async def operation(session):
                 if tool_name in RESOURCE_ACTIONS:
                     return await _run_synthetic(session, tool_name, copy.deepcopy(frozen_arguments))
@@ -694,7 +711,11 @@ def call_tool(
         return {
             "success": False,
             "error_code": exc.code,
-            "message": ("MCP 原会话已丢失，需核对原操作结果" if lost else "MCP 会话不可用"),
+            "message": (
+                "本地 MCP 网络隔离不可用，服务未启动"
+                if exc.code.startswith("mcp_network_policy_")
+                else "MCP 原会话已丢失，需核对原操作结果" if lost else "MCP 会话不可用"
+            ),
             "outcome": "unknown" if lost else "not_started",
             "retryable": False,
             "reconciliation_required": lost,

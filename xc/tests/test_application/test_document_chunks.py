@@ -76,6 +76,7 @@ def test_ingest_receipt_overflow_preserves_committed_document(tmp_path, monkeypa
     service = _service(tmp_path)
     kwargs = {
         "dataset_id": "kb",
+        "document_id": "receipt-overflow-document",
         "source": "receipt.md",
         "text": "receipt overflow",
         "tenant_id": "t1",

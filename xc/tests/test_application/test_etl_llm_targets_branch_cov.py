@@ -2431,9 +2431,12 @@ def test_attendance_existing_batch_db(session, tmp_path):
 
 
 def test_attendance_execute_and_rollback(tmp_path, monkeypatch):
+    from app.application.elt.attendance_target import installed_target
     from app.application.elt.targets.batch import AttendanceAdapter
 
     monkeypatch.setattr("app.application.elt.targets.batch.get_app_data_dir", lambda: tmp_path)
+    monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: tmp_path)
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     a = AttendanceAdapter()
 
     # unsupported suffix
@@ -2465,6 +2468,14 @@ def test_attendance_execute_and_rollback(tmp_path, monkeypatch):
         for index in range(3)
     ]
     ctx2 = {
+        "attendance_target": {
+            **installed_target(),
+            "tenant_id": 1,
+            "owner_user_id": 7,
+            "owner_key": "test-owner",
+        },
+        "tenant_id": 1,
+        "owner_user_id": 7,
         "upload_path": str(tmp_path / "a.xlsx"),
         "file_sha256": "f",
         "file_name": "a.xlsx",
@@ -2478,7 +2489,7 @@ def test_attendance_execute_and_rollback(tmp_path, monkeypatch):
     assert result["receipt"]["product_rows"] == 0
     with pytest.raises(EltError) as unverified:
         a.execute_batch(rows, {**ctx2, "run_id": "run-attendance-2"})
-    assert unverified.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
+    assert unverified.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
 
     # rollback data missing
     with patch.object(AttendanceAdapter, "_db_path", return_value=tmp_path / "missing.db"):

@@ -980,6 +980,7 @@ class TestGenerateShipmentDocument:
         assert result["success"] is True
         assert result["record_id"] == 42
         assert result["order_id"] == 42
+        assert result["record_persistence"] == {"status": "completed", "record_id": 42}
         assert len(record_store.recorded) == 1
 
     def test_repeat_order_number_reuses_existing_slip(self):
@@ -1080,6 +1081,34 @@ class TestGenerateShipmentDocument:
             products=[{"name": "产品A", "quantity_kg": 2}],
         )
         assert result["success"] is True
+        assert result["record_persistence"] == {
+            "status": "unknown",
+            "error_code": "record_persistence_unavailable",
+        }
+
+    @pytest.mark.parametrize("record_id", [None, 42])
+    def test_generate_explicit_record_failure_never_claims_completion(self, record_id):
+        store = MagicMock()
+        store.record_document_generation.return_value = {
+            "success": False,
+            "record_id": record_id,
+            "error_code": "customer_deleted",
+        }
+        service = ShipmentApplicationService(
+            repository=DummyRepository(),
+            document_generator=DummyDocumentGenerator(success=True),
+            record_store=store,
+        )
+        result = service.generate_shipment_document(
+            unit_name="测试单位", products=[{"name": "产品A", "quantity_kg": 2}]
+        )
+        assert result["success"] is True
+        assert result["file_path"].endswith("_shipment.xlsx")
+        assert "record_id" not in result and "order_id" not in result
+        assert result["record_persistence"] == {
+            "status": "failed",
+            "error_code": "customer_deleted",
+        }
 
     def test_generate_with_no_record_id(self):
         doc_gen = DummyDocumentGenerator(success=True)
@@ -1096,6 +1125,10 @@ class TestGenerateShipmentDocument:
         assert result["success"] is True
         # No record_id/order_id should be set when record_id is None
         assert "record_id" not in result or result.get("record_id") is None
+        assert result["record_persistence"] == {
+            "status": "unknown",
+            "error_code": "record_not_confirmed",
+        }
 
     def test_generate_strict_template_missing_fails(self, monkeypatch):
         doc_gen = DummyDocumentGenerator(success=True)

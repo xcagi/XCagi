@@ -16,6 +16,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _indexed_client_message_id(context) -> str:
+    """Mark current ORM writes as indexed, preserving legacy metadata producers."""
+    try:
+        metadata = json.loads(context.get_current_parameters().get("conversation_metadata") or "{}")
+    except (TypeError, ValueError):
+        return ""
+    value = metadata.get("client_message_id") if isinstance(metadata, dict) else None
+    return value if isinstance(value, str) else ""
+
+
 class AIToolCategory(Base):
     __tablename__ = "ai_tool_categories"
 
@@ -74,7 +84,9 @@ class AIConversation(Base):
     role: Mapped[str] = mapped_column(String, nullable=False)
     content: Mapped[str] = mapped_column(String, nullable=False)
     intent: Mapped[Optional[str]] = mapped_column(String)
-    client_message_id: Mapped[Optional[str]] = mapped_column(String)
+    client_message_id: Mapped[Optional[str]] = mapped_column(
+        String, default=_indexed_client_message_id
+    )
     conversation_metadata: Mapped[Optional[str]] = mapped_column(String)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 

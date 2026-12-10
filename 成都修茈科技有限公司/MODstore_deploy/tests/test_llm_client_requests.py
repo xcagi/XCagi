@@ -855,15 +855,62 @@ def _settling_row(db, *, draft: dict | None):
     return digest
 
 
-def test_orphan_settling_expires_past_the_recovery_bound(db):
+def test_orphan_settling_never_reexecutes_the_original_request(db):
     digest = _settling_row(db, draft=None)
     assert ledger.lookup(db, 7, KEY, 90) == "receipt_missing"
     assert ledger.existing_state(db, 7, KEY, digest) == "settling"
-    assert ledger.begin(db, 7, KEY, digest, 90) == ("processing", None)
-    assert ledger.lookup(db, 8, KEY, 90) == "not_found"
+    state, row = ledger.begin(db, 7, KEY, digest, 90)
+    assert state == "processing" and row is None
+    original = db.query(ledger.LlmClientRequest).one()
+    assert original.state == "settling" and original.attempts == 1
+    assert original.done_json is None
 
 
 def test_saved_settlement_draft_is_never_expired(db):
     digest = _settling_row(db, draft={"operation": "chat", "hold_no": "hold-1"})
     assert ledger.lookup(db, 7, KEY, 90) == "settling"
     assert ledger.existing_state(db, 7, KEY, digest) == "settling"
+
+
+def test_only_original_known_nonexecuting_state_allows_qualification_retry(db):
+    from modstore_server.llm_billing_recovery import response_request_state
+
+    digest = ledger.request_digest({"operation": "chat", "payload": "synthetic"})
+    outcome, row = ledger.begin(db, 7, KEY, digest, 90)
+    assert outcome == "run"
+    ledger.finish(db, row, None)
+    proof = response_request_state(db, 7, KEY, "failed")
+    assert proof["client_request_id"] == KEY and proof["retry_safe"] is True
+
+
+def test_missing_request_never_proves_a_delayed_original_cannot_start(db):
+    from modstore_server.llm_billing_recovery import response_request_state
+
+    state = ledger.lookup(db, 7, KEY, 90)
+    assert state == "not_found"
+    assert not response_request_state(db, 7, KEY, state).get("retry_safe")
+    # The original POST may arrive after the lookup; it still has its original
+    # first claim, so this read must not release a second qualification call.
+    outcome, row = ledger.begin(db, 7, KEY, ledger.request_digest({}), 90)
+    assert outcome == "run" and row.attempts == 1
+
+
+@pytest.mark.parametrize("claimed", ["failed", "not_found", "settling"])
+def test_unknown_settlement_never_claims_retry_safe(db, claimed):
+    from modstore_server.llm_billing_recovery import response_request_state
+
+    _settling_row(db, draft=None)
+    assert not response_request_state(db, 7, KEY, claimed).get("retry_safe")
+
+
+def test_expired_processing_label_is_not_an_original_terminal_receipt(db):
+    from datetime import UTC, datetime, timedelta
+    from modstore_server.llm_billing_recovery import response_request_state
+
+    outcome, row = ledger.begin(db, 7, KEY, ledger.request_digest({}), 90)
+    assert outcome == "run"
+    row.updated_at = datetime.now(UTC) - timedelta(hours=2)
+    db.commit()
+    state = ledger.lookup(db, 7, KEY, 90)
+    assert state == "failed"
+    assert not response_request_state(db, 7, KEY, state).get("retry_safe")

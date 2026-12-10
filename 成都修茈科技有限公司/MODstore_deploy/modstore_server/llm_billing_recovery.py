@@ -210,6 +210,22 @@ def response_receipt(db: Session, user_id: int, key: str) -> dict[str, Any] | No
     return {"response": response, "headers": saved.get("headers") or {}}
 
 
-def response_request_state(db: Session, user_id: int, key: str, state: str) -> dict[str, Any]:
+def response_request_state(
+    db: Session, user_id: int, key: str, state: str
+) -> dict[str, Any]:
     terminal = response_receipt(db, user_id, key) if state == "completed" else None
-    return {"client_request_id": key, "state": state, **(terminal or {})}
+    result = {"client_request_id": key, "state": state, **(terminal or {})}
+    if state == "failed":
+        row = (
+            db.query(LlmClientRequest)
+            .filter_by(user_id=user_id, client_request_id=key)
+            .populate_existing()
+            .one_or_none()
+        )
+        # A projected timeout or a lost terminal is not proof that execution had
+        # no effect. Only the original nonexecuting state can release setup.
+        # Absence is not a cancellation fence: the original POST may still be
+        # in transit and acquire its first claim after this read.
+        if row is not None and row.state == "failed" and not row.done_json:
+            result["retry_safe"] = True
+    return result

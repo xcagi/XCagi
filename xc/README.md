@@ -537,6 +537,16 @@ cd XCagi/xc
 
 仓库技能以 [OpenHands Software Agent SDK 的 `SKILL.md` 解析格式](https://github.com/OpenHands/software-agent-sdk/blob/ae4fd87f9b86a9362943d29771192816877646a9/openhands-sdk/openhands/sdk/skills/skill.py)（参考提交 `ae4fd87f9b86a9362943d29771192816877646a9`，[MIT](https://github.com/OpenHands/software-agent-sdk/blob/ae4fd87f9b86a9362943d29771192816877646a9/LICENSE)）为协议参考；使用锁定的 [PyYAML 6.0.3](https://github.com/yaml/pyyaml/tree/6.0.3)（MIT）解析元数据。宿主仅适配 `name`、`description`、`triggers` 和 Markdown 正文，不引入另一套 Agent 运行时；仅命中的技能作为宿主指导进入原 Codex 任务，受服务端开关、路径和输入总量限制，不能用客户端 `active_skills` 冒充技能规则。此适配不宣称支持上游完整技能发现、资源调用或插件协议。
 
+宿主进程可通过 `XCAGI_AGENT_SKILL_OVERRIDES` 提供仅收紧技能选择的 JSON 配置，例如：
+
+```json
+{"inventory-check":"disabled","pricing-review":"manual_only"}
+```
+
+`disabled` 禁止该技能的自动匹配及 `/skill <name>` 显式选择；`manual_only` 仅保留显式选择，含空格的名称须加引号。键名去除首尾空格并忽略大小写；只接受上述两种模式，配置无效时拒绝新选择。该配置不能恢复原本仅限手动的自动匹配，也不能扩大工具、业务操作或租户权限。
+
+配置只对随后发生的技能选择生效。历史冻结任务继续使用原目标合同与技能回执，环境配置变更不会撤销已冻结的执行或原工具授权；停止任务或收回权限仍须经过原任务控制和授权入口。
+
 ## 许可证与安全
 
 账号许可记录保存本人的业务授权及原到期时间；现有 Session 只绑定同次核验所得的更窄凭据截止，普通会话续期和共享租户套餐变化不能延长它。Alembic `2026_11_24_trial_session` 只增加 nullable 截止字段，旧记录保持未知，不回填授权；旧试用会话须重新通过真实市场登录取得证据。桌面继续使用原启动迁移与备份互斥；非桌面既有数据库须先经原 Alembic 升级入口到 head，再启用新版 ORM。受限宿主的缺列校验和冻结补列清单保持，未执行部署数据库迁移不能视为已升级。

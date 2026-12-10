@@ -146,7 +146,7 @@ def test_real_same_source_followup_is_preserved_on_partial_rollback(attendance_s
         )["id"]
     store.executor.futures[-1].result(timeout=10)
     second = snapshot(store, second_id)
-    assert second["summary"]["new"] == 2  # Roster rows have no daily/monthly dedup key.
+    assert second["summary"]["new"] == 1 and second["summary"]["skip"] == 1
     with store.factory() as db:
         store.service.execute(
             db,
@@ -157,17 +157,24 @@ def test_real_same_source_followup_is_preserved_on_partial_rollback(attendance_s
             preview_revision=second["preview_revision"],
         )
     store.executor.futures[-1].result(timeout=10)
-    assert snapshot(store, second_id)["summary"]["executed"] == 2
+    assert snapshot(store, second_id)["summary"]["executed"] == 1
     with sqlite3.connect(store.attendance_db) as connection:
         before = tuple(connection.iterdump())
         assert connection.execute(
             "select employee_name from attendance_employees order by employee_name"
         ).fetchall() == [("SYNTHETIC-EXCLUDE",), ("SYNTHETIC-KEEP",)]
-    for run_id in (store.run_id, second_id):
-        with store.factory() as db, pytest.raises(EltError):
-            store.service.rollback(db, run_id=run_id, owner_user_id=7)
-        with sqlite3.connect(store.attendance_db) as connection:
-            assert tuple(connection.iterdump()) == before
+    # The first batch created the department now referenced by the followup.
+    with store.factory() as db, pytest.raises(EltError):
+        store.service.rollback(db, run_id=store.run_id, owner_user_id=7)
+    with sqlite3.connect(store.attendance_db) as connection:
+        assert tuple(connection.iterdump()) == before
+    # Exact row receipts let the independent second batch withdraw its own row.
+    with store.factory() as db:
+        store.service.rollback(db, run_id=second_id, owner_user_id=7)
+    with sqlite3.connect(store.attendance_db) as connection:
+        assert connection.execute("SELECT employee_name FROM attendance_employees").fetchall() == [
+            ("SYNTHETIC-KEEP",)
+        ]
 
 
 @pytest.mark.parametrize("overlap", ["employee", "department", "legacy"])

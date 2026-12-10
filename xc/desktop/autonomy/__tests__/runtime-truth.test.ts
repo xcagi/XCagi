@@ -11,6 +11,8 @@ import {
   computeRuntimeTruth,
   deriveSignalsFromTruth,
   appendTruthLog,
+  DEFAULT_TRUTH_LOG_MAX_BYTES,
+  DEFAULT_TRUTH_LOG_MAX_BACKUPS,
 } from '../runtime-truth.js'
 import type { BackendRuntimeInfo, RuntimeTruthSnapshot } from '../types.js'
 
@@ -462,6 +464,39 @@ describe('deriveSignalsFromTruth', () => {
 })
 
 describe('appendTruthLog', () => {
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 0])('无效容量不能关闭有界轮转: %s', (value) => {
+    const truth = computeRuntimeTruth({
+      userDataDir: tmpDir, backend: { pid: 1, running: true, startedAt: 1 },
+      portInUse: true, configPath: null, knownGoodFingerprint: null,
+      appVersion: '1.0.1.2', buildSha: 'a'.repeat(40), restartCount: 0,
+    })
+    const logDir = path.join(tmpDir, 'autonomy')
+    fs.mkdirSync(logDir, { recursive: true })
+    const logPath = path.join(logDir, 'truth.jsonl')
+    fs.writeFileSync(logPath, 'x'.repeat(DEFAULT_TRUTH_LOG_MAX_BYTES))
+    appendTruthLog(tmpDir, truth, { maxBytes: value, maxBackups: Number.POSITIVE_INFINITY })
+    expect(fs.statSync(`${logPath}.1`).size).toBe(DEFAULT_TRUTH_LOG_MAX_BYTES)
+    expect(JSON.parse(fs.readFileSync(logPath, 'utf8')).build_sha).toBe(truth.build_sha)
+    expect(fs.readdirSync(logDir).length).toBeLessThanOrEqual(DEFAULT_TRUTH_LOG_MAX_BACKUPS + 1)
+  })
+
+  it('过大的单条诊断不破坏原日志，也不阻塞后续有效记录', () => {
+    const truth = computeRuntimeTruth({
+      userDataDir: tmpDir, backend: { pid: 1, running: true, startedAt: 1 },
+      portInUse: true, configPath: null, knownGoodFingerprint: null,
+      appVersion: '1.0.1.2', buildSha: 'a'.repeat(40), restartCount: 0,
+    })
+    appendTruthLog(tmpDir, truth)
+    const logPath = path.join(tmpDir, 'autonomy', 'truth.jsonl')
+    const before = fs.readFileSync(logPath)
+    appendTruthLog(tmpDir, { ...truth, build_sha: 'x'.repeat(DEFAULT_TRUTH_LOG_MAX_BYTES + 1) })
+    expect(fs.readFileSync(logPath)).toEqual(before)
+    appendTruthLog(tmpDir, { ...truth, ts: truth.ts + 1 })
+    const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n')
+    expect(lines).toHaveLength(2)
+    expect(JSON.parse(lines[1]).ts).toBe(truth.ts + 1)
+  })
+
   it('写入 truth.jsonl', () => {
     const truth: RuntimeTruthSnapshot = {
       ts: Date.now(),

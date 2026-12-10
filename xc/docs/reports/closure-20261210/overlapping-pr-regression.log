@@ -1,0 +1,13 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0
+rootdir: /workspace/scratch/618825eae4c1/data-closure/xc
+configfile: pyproject.toml
+plugins: mock-3.17.0, langsmith-0.16.10, cov-7.1.0, asyncio-1.2.0, anyio-4.14.2
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 45 items
+
+tests/test_application/test_memory_v2_snapshot_bounds.py ....            [  8%]
+tests/test_application/test_model_original_receipt_reconciliation.py ... [ 15%]
+......................................                                   [100%]
+
+============================== 45 passed in 4.01s ==============================

@@ -68,11 +68,13 @@ class SQLAlchemyShipmentRecordStore(ShipmentRecordStorePort):
             if unit_id is not None:
                 bind = db.get_bind()
                 dialect = getattr(getattr(bind, "dialect", None), "name", "")
-                if dialect == "sqlite" and not db.in_transaction():
+                if dialect == "sqlite":
                     db.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 customer_query = db.query(PurchaseUnit).filter(PurchaseUnit.id == unit_id)
                 if isinstance(tenant_id, int):
                     customer_query = customer_query.filter(PurchaseUnit.tenant_id == tenant_id)
+                else:
+                    customer_query = customer_query.filter(PurchaseUnit.tenant_id.is_(None))
                 if dialect != "sqlite":
                     customer_query = customer_query.with_for_update()
                 if customer_query.first() is None:

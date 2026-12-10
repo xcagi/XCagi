@@ -9,6 +9,7 @@ matching for that skill.
 
 from __future__ import annotations
 
+import json
 import os
 import shlex
 from dataclasses import dataclass
@@ -17,7 +18,14 @@ from typing import Any
 
 import yaml
 
-__all__ = ["Skill", "SkillSelectionError", "load_skills", "match_skills", "skill_rules", "skill_rule_selection"]
+__all__ = [
+    "Skill",
+    "SkillSelectionError",
+    "load_skills",
+    "match_skills",
+    "skill_rules",
+    "skill_rule_selection",
+]
 
 _SKILL_GLOB = "*/SKILL.md"
 _MAX_SKILL_CHARS = 1500
@@ -41,6 +49,37 @@ class SkillSelectionError(ValueError):
     """An explicit host skill selection cannot be fulfilled."""
 
 
+def _host_skill_overrides() -> dict[str, str]:
+    """Read only restrictive, operator-owned settings; never accept request overrides."""
+    raw = os.environ.get("XCAGI_AGENT_SKILL_OVERRIDES", "").strip()
+    if not raw:
+        return {}
+    if len(raw.encode("utf-8")) > 16 * 1024:
+        raise SkillSelectionError("宿主技能覆盖配置超过容量限制")
+
+    def normalize(pairs):
+        result = {}
+        for name, mode in pairs:
+            name = name.strip()
+            key = name.casefold()
+            if (
+                not 1 <= len(name) <= _MAX_NAME_CHARS
+                or key in result
+                or mode not in ("disabled", "manual_only")
+            ):
+                raise SkillSelectionError("宿主技能覆盖配置无效")
+            result[key] = mode
+        return result
+
+    try:
+        result = json.loads(raw, object_pairs_hook=normalize)
+    except (ValueError, RecursionError) as exc:
+        raise SkillSelectionError("宿主技能覆盖配置无效") from exc
+    if not isinstance(result, dict) or len(result) > _MAX_LOADED_SKILLS:
+        raise SkillSelectionError("宿主技能覆盖配置无效")
+    return result
+
+
 def _explicit_skill_name(message: str) -> str | None:
     # Only the reserved command at the start of the message is explicit.
     parts = str(message or "").split(maxsplit=2)
@@ -49,7 +88,7 @@ def _explicit_skill_name(message: str) -> str | None:
     if len(parts) < 2:
         return ""
     if parts[1].startswith(('"', "'")):
-        lexer = shlex.shlex(message[len("/skill"):].lstrip(), posix=True)
+        lexer = shlex.shlex(message[len("/skill") :].lstrip(), posix=True)
         lexer.whitespace_split = True
         lexer.commenters = ""
         try:
@@ -121,7 +160,10 @@ def _parse_skill(path: Path) -> Skill | None:
     if not isinstance(manual_only, bool):
         return None
     return Skill(
-        name=name, description=description, triggers=triggers, content=content,
+        name=name,
+        description=description,
+        triggers=triggers,
+        content=content,
         manual_only=manual_only,
     )
 
@@ -153,20 +195,34 @@ def match_skills(message: str, skills: list[Skill] | None = None) -> list[Skill]
     if not text:
         return []
     available = load_skills() if skills is None else skills
+    overrides = _host_skill_overrides()
     explicit = _explicit_skill_name(message)
     if explicit is not None:
-        # Give already-registered literal tokens their historical interpretation.
+        # Preserve complete single-token literal quoted names, but never let an
+        # incomplete quote prefix intercept a multi-word or malformed command.
         tokens = message.split(maxsplit=2)
-        if len(tokens) > 1 and tokens[1].startswith(('"', "'")):
-            literal = next((s for s in available if s.name.casefold() == tokens[1].casefold()), None)
+        if (
+            len(tokens) > 1
+            and len(tokens[1]) >= 2
+            and tokens[1][0] in ('"', "'")
+            and tokens[1][-1] == tokens[1][0]
+        ):
+            literal = next(
+                (s for s in available if s.name.casefold() == tokens[1].casefold()), None
+            )
             if literal is not None:
-                return [literal]
+                explicit = literal.name
         if not 1 <= len(explicit) <= _MAX_NAME_CHARS:
             return []
+        if overrides.get(explicit.casefold()) == "disabled":
+            raise SkillSelectionError("指定宿主技能已被宿主配置停用")
         return [skill for skill in available if skill.name.casefold() == explicit.casefold()][:1]
     return [
-        skill for skill in available
-        if not skill.manual_only and any(t in text for t in skill.triggers)
+        skill
+        for skill in available
+        if not skill.manual_only
+        and skill.name.casefold() not in overrides
+        and any(t in text for t in skill.triggers)
     ]
 
 
@@ -197,7 +253,7 @@ def skill_rule_selection(
     for skill in matched[:_MAX_LOADED_SKILLS]:
         name = skill.name[:_MAX_NAME_CHARS]
         prefix = f"技能「{name}」："
-        body = skill.content[:min(_MAX_SKILL_CHARS, max(0, remaining - len(prefix)))]
+        body = skill.content[: min(_MAX_SKILL_CHARS, max(0, remaining - len(prefix)))]
         if len(rules) >= _MAX_MATCHED_SKILLS or not body:
             body = ""
             status = "omitted"

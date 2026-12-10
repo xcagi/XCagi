@@ -1,7 +1,7 @@
 {
   "id": "hotel-accommodation-industry",
   "name": "酒店行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "客房档案、客房预订与退房查房，可按时段预约和查回履约结果。",
   "primary": false,
@@ -157,7 +157,12 @@
             "label": "房间检查与交还结果",
             "type": "text"
           }
-        ]
+        ],
+        "unique_fields": [
+          "booking"
+        ],
+        "verify_parent_started": "booking",
+        "allow_cancel_booking": true
       }
     ]
   }

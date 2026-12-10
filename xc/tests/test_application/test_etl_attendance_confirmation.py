@@ -26,6 +26,7 @@ EMPTY = "ELT_ATTENDANCE_EMPTY_SELECTION"
 def attendance_store(preview_store, tmp_path, monkeypatch):
     store = preview_store
     monkeypatch.setenv("FHD_ELT_LLM", "off")
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     store.workbook = tmp_path / "synthetic-attendance.xlsx"
     workbook = Workbook()
     sheet = workbook.active
@@ -40,10 +41,10 @@ def attendance_store(preview_store, tmp_path, monkeypatch):
         sheet.append(row)
     workbook.save(store.workbook)
     workbook.close()
-    store.attendance_db = tmp_path / "attendance.sqlite"
+    store.attendance_db = tmp_path / "data" / "mod_dbs" / "taiyangniao_pro.db"
+    store.attendance_db.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(store.attendance_db) as db:
         _ensure_schema(db)
-    monkeypatch.setattr(AttendanceAdapter, "_db_path", staticmethod(lambda: store.attendance_db))
     monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(tmp_path))
     with store.factory() as db, store.workbook.open("rb") as stream:
         upload = store.service.save_upload(
@@ -59,6 +60,12 @@ def attendance_store(preview_store, tmp_path, monkeypatch):
         )["id"]
     store.executor.futures[-1].result(timeout=10)
     reviewed = snapshot(store, store.run_id)
+    from app.application.elt.service_support import load_json
+
+    with store.factory() as db:
+        store.attendance_target = load_json(db.get(EltRun, store.run_id).draft_json, {})[
+            "attendance_target"
+        ]
     assert reviewed["status"] == "preview_ready" and reviewed["summary"]["new"] == 2
     return store
 
@@ -153,6 +160,9 @@ def test_attendance_adapter_writes_only_the_rows_it_is_given(attendance_store):
     store = attendance_store
     before = attendance_contents(store)
     context = {
+        "attendance_target": store.attendance_target,
+        "owner_user_id": 7,
+        "tenant_id": 1,
         "upload_path": str(store.workbook),
         "file_sha256": hashlib.sha256(store.workbook.read_bytes()).hexdigest(),
         "run_id": "scope-check",
@@ -183,6 +193,9 @@ def test_attendance_batch_all_skipped_still_returns_verified_workbook(attendance
     result = AttendanceAdapter().execute_batch(
         (),
         {
+            "attendance_target": store.attendance_target,
+            "owner_user_id": 7,
+            "tenant_id": 1,
             "upload_path": str(store.workbook),
             "file_sha256": hashlib.sha256(source).hexdigest(),
             "run_id": "all-skipped",
@@ -213,6 +226,7 @@ def test_attendance_replay_requires_the_originating_accounts_unchanged_receipt(
 
     store = preview_store
     monkeypatch.setenv("FHD_ELT_LLM", "off")
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(batch, "get_app_data_dir", lambda: str(tmp_path))
     monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(tmp_path))
     path = tmp_path / "attendance.xlsx"
@@ -252,49 +266,39 @@ def test_attendance_replay_requires_the_originating_accounts_unchanged_receipt(
     first, competing = preview(7), preview(8)
     assert first["summary"]["new"] == competing["summary"]["new"] == 1
     assert confirm(7, first)["status"] == "completed"
-    db_path = AttendanceAdapter._db_path()
-    with sqlite3.connect(db_path) as conn:
-        original = tuple(conn.iterdump())
+    db_path = tmp_path / "data" / "mod_dbs" / "taiyangniao_pro.db"
     raced = confirm(8, competing)
-    assert raced["status"] != "completed" and raced["summary"]["executed"] == 0
+    assert raced["status"] == "completed" and raced["summary"]["executed"] == 1
     with sqlite3.connect(db_path) as conn:
-        assert tuple(conn.iterdump()) == original
+        assert conn.execute(
+            "SELECT owner_user_id,COUNT(*) FROM attendance_daily_records GROUP BY owner_user_id ORDER BY owner_user_id"
+        ).fetchall() == [("isolated-7", 1), ("isolated-8", 1)]
 
+    # Each account may skip only its own independently committed target receipt.
     foreign = preview(8)
-    assert foreign["summary"]["error"] == 1 and foreign["summary"]["skip"] == 0
-    with pytest.raises(EltError):
-        confirm(8, foreign)
+    assert foreign["summary"]["skip"] == 1 and foreign["summary"]["error"] == 0
     owned = preview(7)
     assert owned["summary"]["skip"] == 1 and owned["summary"]["error"] == 0
     replay = confirm(7, owned)
     assert replay["status"] == "completed" and replay["summary"]["executed"] == 0
-
-    with sqlite3.connect(db_path) as conn:
-        existing = {
-            row[0] for row in conn.execute("SELECT business_id FROM attendance_daily_records")
-        }
-    # Model a preview issued before replay checks were scoped to the actor.
-    with monkeypatch.context() as old_preview:
-        old_preview.setattr(AttendanceAdapter, "_verified_ids", lambda *args: existing)
-        legacy = preview(8)
-        assert legacy["summary"]["skip"] == 1
-    with pytest.raises(EltError) as exc:
-        confirm(8, legacy)
-    assert exc.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"
 
     with store.factory() as db:
         origin = db.get(EltRun, first["id"])
         saved_receipt = origin.receipt_json
         origin.receipt_json = "{}"
         db.commit()
-    assert preview(7)["summary"]["error"] == 1
+    # Losing the host projection does not discard the atomic target receipt.
+    assert preview(7)["summary"]["skip"] == 1
     with store.factory() as db:
         db.get(EltRun, first["id"]).receipt_json = saved_receipt
         db.commit()
 
     stale = preview(7)
     with sqlite3.connect(db_path) as conn:
-        conn.execute("UPDATE attendance_daily_records SET employee_name=?", ("复核",))
+        conn.execute(
+            "UPDATE attendance_daily_records SET employee_name=? WHERE owner_user_id=?",
+            ("复核", "isolated-7"),
+        )
     with pytest.raises(EltError) as exc:
         confirm(7, stale)
     assert exc.value.code == "ELT_ATTENDANCE_REPLAY_UNVERIFIED"

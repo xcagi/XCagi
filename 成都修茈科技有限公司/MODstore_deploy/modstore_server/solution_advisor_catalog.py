@@ -240,7 +240,10 @@ _BUSINESS_BUDGET = re.compile(
     rf"|(?<![\d.])(?<![\d.,，][,，])[¥￥]?\s*(?P<before>{_BUDGET_AMOUNT})"
     rf"\s*(?:元|人民币)?\s*(?:的)?预算)"
 )
-_BUDGET_RANGE = re.compile(r"\d\s*(?:元|人民币)?\s*[-‐‑‒–—―−－~～至到]\s*[¥￥]?\s*\d")
+_BUDGET_RANGE = re.compile(
+    r"\d\s*(?:元|人民币)?\s*(?:[-‐‑‒–—―−－~～至到/]|或者?)"
+    r"\s*(?:大约|大概|约)?\s*[¥￥]?\s*\d"
+)
 _BUDGET_DELIMITERS = "，,。.;；:：!?！？、()（）[]【】"
 _BUSINESS_WORK = (
     (
