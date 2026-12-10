@@ -113,3 +113,45 @@ def test_synonyms_can_be_configured_before_import(tmp_path) -> None:
     assert result["success"] is True and result["count"] == 1
     assert reopened.synonyms("kb-new", access_context=_ctx())["synonyms"] == {"返金": ["退货"]}
     assert empty["success"] is True and empty["synonyms"] == {}
+
+
+def test_shared_synonyms_require_explicit_admin(tmp_path) -> None:
+    service = _service(tmp_path)
+    _seed(service)
+    assert service.set_synonyms("kb-policy", {"返金": ["退货"]}, access_context=_ctx())["success"]
+    other = DatasetAccessContext(
+        actor_id="bob", tenant_id="t2",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+    )
+    assert service.ingest_document(
+        dataset_id="kb-policy", source="other.md", text=_POLICY,
+        tenant_id="t2", access_context=other,
+    )["success"]
+    for actor in (_ctx(), other):
+        denied = service.set_synonyms("kb-policy", {}, access_context=actor)
+        assert denied["error_code"] == "dataset_permission_denied"
+    reopened = _service(tmp_path)
+    assert reopened.synonyms("kb-policy", access_context=other)["synonyms"] == {"返金": ["退货"]}
+    admin = _ctx(permissions=frozenset({"dataset.admin"}))
+    assert reopened.set_synonyms("kb-policy", {}, access_context=admin)["success"]
+    assert _service(tmp_path).synonyms("kb-policy", access_context=other)["synonyms"] == {}
+
+
+def test_shared_synonyms_protect_other_tenant_qa(tmp_path) -> None:
+    service = _service(tmp_path)
+    other = DatasetAccessContext(
+        actor_id="bob", tenant_id="t2",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+    )
+    assert service.set_qa_pairs(
+        "kb-policy", [{"question": "退货", "answer": "七天"}],
+        tenant_id="t2", access_context=other,
+    )["success"]
+    result = service.set_synonyms("kb-policy", {"返金": ["退货"]}, access_context=_ctx())
+    assert result["error_code"] == "dataset_permission_denied"
+
+
+def test_synonym_edit_requires_tenant_context(tmp_path) -> None:
+    actor = DatasetAccessContext(actor_id="alice", permissions=frozenset({"dataset.write"}))
+    result = _service(tmp_path).set_synonyms("kb-new", {}, access_context=actor)
+    assert result["error_code"] == "dataset_permission_denied"

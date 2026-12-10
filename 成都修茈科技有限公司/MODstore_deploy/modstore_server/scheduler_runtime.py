@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any, Iterator
 
+from modstore_server.employee_cron_registration_ledger import REGISTRATION_PREFIX, RETIRED_STATUS
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -240,7 +241,9 @@ def _job_summary(
             break
     last_success_at = _as_utc(last_success.started_at) if last_success else None
     age = (now - last_success_at).total_seconds() if last_success_at else None
-    if last.status == _DEFERRED_STATUS:
+    if last.status == RETIRED_STATUS:
+        state = RETIRED_STATUS if job_id.startswith(REGISTRATION_PREFIX) else "failing"
+    elif last.status == _DEFERRED_STATUS:
         state = _DEFERRED_STATUS
     elif last.status == "failed":
         state = "failing"
@@ -567,7 +570,9 @@ def _summary_from_health(
     last_run_at = _as_utc(row.last_started_at)
     last_success_at = _as_utc(row.last_success_started_at)
     age = (now - last_success_at).total_seconds() if last_success_at else None
-    if last_status == _DEFERRED_STATUS:
+    if last_status == RETIRED_STATUS:
+        state = RETIRED_STATUS if row.job_id.startswith(REGISTRATION_PREFIX) else "failing"
+    elif last_status == _DEFERRED_STATUS:
         state = _DEFERRED_STATUS
     elif last_status == "failed":
         state = "failing"
@@ -644,6 +649,7 @@ def get_runtime_status(
         "failing": sum(1 for job in jobs if job["state"] == "failing"),
         "stale": sum(1 for job in jobs if job["state"] == "stale"),
         "deferred": sum(1 for job in jobs if job["state"] == _DEFERRED_STATUS),
+        "retired": sum(1 for job in jobs if job["state"] == "retired"),
     }
     return {
         "generated_at": now.isoformat(),
