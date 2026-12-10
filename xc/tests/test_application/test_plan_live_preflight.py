@@ -138,3 +138,23 @@ def test_denied_later_node_preserves_reason_without_earlier_dispatch(trusted_act
     assert all(step.status == "pending" for step in run.steps)
     assert run.tool_calls == []
     dispatcher.execute_with_deadline.assert_not_called()
+
+
+def test_invalid_downstream_index_blocks_entire_plan_before_first_call(trusted_actor, monkeypatch):
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    actor = trusted_actor(role="admin", tier="admin")
+    lookup = _node("lookup", "customers", "query")
+    read = _node("read", "business_db", "read", ["lookup"])
+    read.params = {"entity": "customers", "id": "{{lookup.data[1].id}}"}
+    dispatcher = Mock()
+    repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    runner = AgentOrchestrator(repository=repository, tool_executor=dispatcher)
+    run = runner.start_run_from_plan(
+        user_id=str(actor.user_id),
+        message="查询客户详情",
+        plan=PlanGraph("bad-index", "query customers", nodes=[lookup, read]),
+        runtime_context=actor.context,
+    )
+    assert run.status == "blocked" and "参数引用路径无效" in run.error
+    assert not run.tool_calls
+    dispatcher.execute_with_deadline.assert_not_called()

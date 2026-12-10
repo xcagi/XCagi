@@ -11,6 +11,7 @@ tool (and therefore any business write) is called.
 from __future__ import annotations
 
 import re
+import sys
 from typing import Any
 
 _FULL = re.compile(r"^\s*\{\{([^{}]+)\}\}\s*$")
@@ -116,7 +117,15 @@ def _tokens(path: str) -> list[str | int]:
         match = _TOKEN.match(path, pos)
         if match is None or match.end() == pos:
             raise UnresolvedReference(f"无法识别的引用 {{{{{path}}}}}")
-        tokens.append(int(match.group(1)) if match.group(1) is not None else match.group(2))
+        index = match.group(1)
+        if index is None:
+            tokens.append(match.group(2))
+        else:
+            # [0] denotes a unique row, never a positional choice. Keep admission
+            # and replay identical, even when Python limits integer conversion.
+            if len(index) > sys.int_info.str_digits_check_threshold or int(index) != 0:
+                raise UnresolvedReference("引用的下标无法唯一确定")
+            tokens.append(0)
         pos = match.end()
     while len(tokens) > 1 and tokens[0] in _PREFIXES:
         tokens.pop(0)

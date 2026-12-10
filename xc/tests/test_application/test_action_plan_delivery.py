@@ -416,3 +416,37 @@ async def test_completed_sdk_invalid_plan_reaches_original_goal_review(
         turn["state"] == "completed"
         for turn in store.run.metadata["xiaox_runtime"]["lifecycle"]["turns"].values()
     )
+
+
+@pytest.mark.parametrize("index", ["0", "1"])
+def test_plan_proof_requires_resolvable_lookup_index(plan, trusted_actor, monkeypatch, index):
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    actor = trusted_actor(permissions=["customer.view", "business_db.read"])
+    plan.run.user_id = str(actor.user_id)
+    plan.run.metadata["runtime_context"] = actor.context
+    plan.run.metadata["runtime_goal_contract"] = build_goal_contract(plan.run)
+    lookup = {
+        "kind": "tool",
+        "node_id": "lookup",
+        "tool_id": "customers",
+        "action": "query",
+        "params": {},
+        "depends_on": [],
+        "approval_required": False,
+    }
+    read = {
+        **lookup,
+        "node_id": "read",
+        "tool_id": "business_db",
+        "action": "read",
+        "params": {"entity": "customers", "id": "{{lookup.data[" + index + "].id}}"},
+        "depends_on": ["lookup"],
+    }
+    raw = json.dumps({"plan": {"kind": "steps", "steps": [lookup, read]}})
+    delivery = render_action_plan(XiaoxBinding(plan.run), raw)
+    if index == "0":
+        assert delivery.proof, delivery.error
+    else:
+        assert "参数引用路径无效" in delivery.error
+        assert not delivery.proof and not delivery.output
+    assert not plan.requests
