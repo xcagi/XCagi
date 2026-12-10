@@ -1,4 +1,4 @@
-"""Age-based cleanup restricted to known, non-symlink temporary directories."""
+"""Age-based cleanup of scratch directories, not task-owned Git worktrees."""
 
 from __future__ import annotations
 
@@ -28,7 +28,10 @@ class WorkspaceCollector:
             max_age = 6 * 3600.0
         now = self.ports.now()
         root = self.ports.temporary_root().resolve()
-        targets = [(path, root) for path in root.glob("xcagi-wt-*")]
+        # Worktree age cannot prove task completion, archival or absence of late writes.
+        # Leave all xcagi-wt-* paths to the existing task-owned Git cleanup, even
+        # if the .git marker is missing or unreadable.
+        targets: list[tuple[Path, Path]] = []
         scratch = root / "xcmax_product_scratch"
         if not scratch.is_symlink() and scratch.is_dir():
             targets.extend((path, scratch) for path in scratch.iterdir())
