@@ -38,6 +38,8 @@ from app.domain.shared_services.purchase_receipts import (
     _existing_auto_inbound,
     _line_amount,
     _line_values,
+    _purchase_write_line,
+    _purchase_write_total,
     confirmed_order_receipt,
     order_created_delivery,
 )
@@ -159,8 +161,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     product = (
                         db.query(Product).filter(Product.id == item_data.get("product_id")).first()
                     )
-                    quantity, unit_price = _line_values(item_data)
-                    amount = _line_amount(quantity, unit_price)
+                    quantity, unit_price, amount = _purchase_write_line(item_data)
                     total_amount += amount
 
                     item = PurchaseOrderItem(
@@ -180,7 +181,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     )
                     db.add(item)
 
-                order.total_amount = Decimal(str(total_amount))
+                order.total_amount = _purchase_write_total(total_amount)
                 db.flush()
                 db.refresh(order)
                 receipt = self._model_to_dict(order)
@@ -255,8 +256,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                             .filter(Product.id == item_data.get("product_id"))
                             .first()
                         )
-                        quantity, unit_price = _line_values(item_data)
-                        amount = _line_amount(quantity, unit_price)
+                        quantity, unit_price, amount = _purchase_write_line(item_data)
                         total_amount += amount
 
                         item = PurchaseOrderItem(
@@ -278,7 +278,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                         )
                         db.add(item)
 
-                    order.total_amount = Decimal(str(total_amount))
+                    order.total_amount = _purchase_write_total(total_amount)
 
                 db.commit()
                 db.refresh(order)
@@ -484,8 +484,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     product = (
                         db.query(Product).filter(Product.id == item_data.get("product_id")).first()
                     )
-                    quantity, unit_price = _line_values(item_data)
-                    amount = _line_amount(quantity, unit_price)
+                    quantity, unit_price, amount = _purchase_write_line(item_data)
                     total_amount += amount
 
                     item = PurchaseInboundItem(
@@ -523,7 +522,7 @@ class PurchaseService(PurchaseSupplierMixin, NeuroEventPublisherMixin):
                     if not result.get("success"):
                         raise ValueError(result.get("message") or "库存入库失败")
 
-                inbound.total_amount = Decimal(str(total_amount))
+                inbound.total_amount = _purchase_write_total(total_amount)
                 inbound.status = "completed"
                 order_id = data.get("order_id")
                 if order_id is not None:
