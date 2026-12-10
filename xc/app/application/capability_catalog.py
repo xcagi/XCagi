@@ -11,7 +11,10 @@ from dataclasses import replace
 from typing import Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, build_tool_specs_v2
-from app.application.capability_search_rank import capability_search_score
+from app.application.capability_search_rank import (
+    capability_search_scores,
+    historical_success_rate,
+)
 from app.application.workflow.tool_profile import RETIRED_PLANNER_TOOLS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -542,28 +545,23 @@ def rank_available_employees(query: str, employees: list[dict[str, Any]]) -> lis
     The existing owner/tenant/Mod-scoped observation is advisory only. Unknown,
     unverified or missing observations cannot establish a successful execution.
     """
-    def rank(row):
-        score = capability_search_score(
-            query, str(row["employee_id"]),
-            str(row.get("label", "")) + " " + str(row.get("description", "")),
-        )
-        history = (row.get("execution_facts") or {}).get("history") or {}
-        completed = history.get("verified_completed")
-        failed = history.get("failed")
-        observed = (
-            history.get("status") == "observed"
-            and type(completed) is int and completed >= 0
-            and type(failed) is int and failed >= 0
-            and completed + failed > 0
-        )
-        # Laplace smoothing prevents one lucky result outranking established
-        # evidence. Unknown history gets no preference over equal relevance.
-        rate = (completed + 1) / (completed + failed + 2) if observed else 0.5
-        return (-score, -rate, str(row["employee_id"]))
-
     if not query:
         return sorted(employees, key=lambda row: str(row["employee_id"]))
-    return [row for row in sorted(employees, key=rank) if rank(row)[0] < 0]
+    scores = capability_search_scores(
+        query,
+        (
+            (str(row["employee_id"]), str(row.get("label", "")) + " "
+             + str(row.get("description", "")), "")
+            for row in employees
+        ),
+    )
+
+    def rank(row):
+        identity = str(row["employee_id"])
+        history = (row.get("execution_facts") or {}).get("history") or {}
+        return (-scores[identity], -historical_success_rate(history), identity)
+
+    return [row for row in sorted(employees, key=rank) if scores[str(row["employee_id"])] > 0]
 
 
 def discover_capabilities(
@@ -582,16 +580,14 @@ def discover_capabilities(
         employees = available_employees(context, include_execution_facts=include_execution_facts)
         term = str(query or "").strip().casefold()
         if term:
-            scored = [
+            scores = capability_search_scores(
+                term,
                 (
-                    capability_search_score(
-                        term, entry["capability_id"], entry["description"],
-                        domain=str(entry.get("owner_mod_id") or ""),
-                    ),
-                    entry,
-                )
-                for entry in entries
-            ]
+                    (entry["capability_id"], entry["description"], str(entry.get("owner_mod_id") or ""))
+                    for entry in entries
+                ),
+            )
+            scored = [(scores[entry["capability_id"]], entry) for entry in entries]
             entries = [entry for score, entry in sorted(
                 scored, key=lambda item: (-item[0], item[1]["capability_id"])
             ) if score > 0]
