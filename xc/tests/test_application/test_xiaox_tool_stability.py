@@ -157,7 +157,7 @@ def test_fresh_read_call_ids_cannot_disguise_repeated_unchanged_results(trusted_
     assert not reopened.get(run.run_id).run.metadata.get("non_retryable")
 
 
-def test_native_and_generic_read_share_original_sql_progress_budget(workbook_runtime):
+def test_generic_read_preserves_original_sql_progress_budget(workbook_runtime):
     state = workbook_runtime
     description = state.bridge.invoke(
         state.grant.mcp_token,
@@ -175,15 +175,10 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
                 state.bridge.orchestrator,
             )
         common = {"call_id": f"alias-read-{index}", "schema_digest": description["schema_digest"]}
-        name, arguments = (
-            ("execute_excel_read", {**common, **params})
-            if index % 2 == 0
-            else (
-                "execute_action",
-                {**common, "tool_id": "excel_analysis", "action": "read", "params": params},
-            )
-        )
-        result = bridge.invoke(state.grant.mcp_token, name, arguments)
+        arguments = {
+            **common, "tool_id": "excel_analysis", "action": "read", "params": params,
+        }
+        result = bridge.invoke(state.grant.mcp_token, "execute_action", arguments)
         assert result["success"] is True and result["verified"] is True, result
         assert result["status"] == "completed"
         child = state.repository.get(result["run_id"])
@@ -198,8 +193,8 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
     with pytest.raises(XiaoxBindingError) as error:
         bridge.invoke(
             state.grant.mcp_token,
-            "execute_excel_read",
-            {**common, **params, "call_id": "extra-read"},
+            "execute_action",
+            {**arguments, "call_id": "extra-read"},
         )
     assert error.value.code == "tool_loop_detected"
     assert bridge.store.get(state.parent.run_id).metadata["calls"] == calls
@@ -207,19 +202,35 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
 
 
 @pytest.mark.parametrize(
-    "name", ["execute_excel_read", "execute_excel_structure", "execute_employee"]
+    "name", [
+        "execute_excel_read", "execute_excel_structure", "execute_employee",
+        "execute_market_overview", "execute_delivery_overview",
+    ],
 )
-def test_native_action_cannot_drop_caller_supplied_authority(bridge_setup, name):
+def test_retired_business_aliases_never_dispatch(bridge_setup, name):
     state = bridge_setup
     with pytest.raises(XiaoxBindingError) as error:
-        state.bridge.invoke(
-            state.grant.mcp_token, name, {"call_id": "identity-override", "tenant_id": 999}
-        )
-    assert error.value.code == "identity_override"
+        state.bridge.invoke(state.grant.mcp_token, name, {"call_id": "old-call"})
+    assert error.value.code == "unknown_tool"
+    assert error.value.before_dispatch is True
     saved = state.store.get(state.run.run_id)
-    assert saved.metadata["tool_invocation_count"] == 1
+    assert saved.metadata.get("tool_invocation_count", 0) == 0
     assert saved.metadata["calls"] == {}
     assert len(state.store.repository.list_recent()) == 1
+
+
+@pytest.mark.parametrize("tool_id, action", [
+    ("excel_analysis", "read"), ("excel_analysis", "structure"), ("employee", "execute"),
+])
+def test_generic_action_cannot_accept_caller_supplied_authority(bridge_setup, tool_id, action):
+    state = bridge_setup
+    with pytest.raises(XiaoxBindingError) as error:
+        state.bridge.invoke(state.grant.mcp_token, "execute_action", {
+            "tool_id": tool_id, "action": action,
+            "call_id": "identity-override", "params": {"tenant_id": 999},
+        })
+    assert error.value.code == "identity_override"
+    assert state.store.get(state.run.run_id).metadata["calls"] == {}
 
 
 def test_changing_business_results_do_not_trigger_loop_detection(trusted_actor):

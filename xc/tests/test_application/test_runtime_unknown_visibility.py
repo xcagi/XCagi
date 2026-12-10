@@ -34,43 +34,17 @@ def test_static_tool_catalog_avoids_authorization_and_is_cached(monkeypatch):
     from app.infrastructure.xiaox import tools as xi
     from app.infrastructure.xiaox.tool_names import XIAOX_TOOL_NAMES
 
-    catalog = dict(tool_spec.build_tool_specs_v2())
-    original_pairs = tuple(sorted(catalog))
-    builds = []
-    render = xi.mcp_tool_definitions
+    def forbidden(**_options):
+        raise AssertionError("static protocol schemas must not compile business capabilities")
 
-    def counted(pairs):
-        builds.append(pairs)
-        return render(pairs)
-
-    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **_options: catalog)
-    monkeypatch.setattr(xi, "mcp_tool_definitions", counted)
-    monkeypatch.setattr(xi, "_STATIC_TOOL_DEFINITIONS", ((), []))
-
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", forbidden)
+    monkeypatch.setattr(xi, "_STATIC_TOOL_DEFINITIONS", None)
     first = xi._static_tool_definitions()
     assert first is xi._static_tool_definitions()
     assert sorted(tool.name for tool in first) == sorted(XIAOX_TOOL_NAMES)
-    assert builds == [original_pairs]
-
-    from dataclasses import replace
-
-    key = ("excel_analysis", "read")
-    original = catalog[key]
-    catalog[key] = replace(original, description=original.description + " revised")
-    refreshed = xi._static_tool_definitions()
-    assert refreshed is not first
-    assert refreshed is xi._static_tool_definitions()
-    assert builds == [original_pairs, original_pairs]
-
-    del catalog[("excel_analysis", "read")]
-    changed = xi._static_tool_definitions()
-    assert changed is not first
-    assert changed is xi._static_tool_definitions()
-    assert sorted(tool.name for tool in changed) == sorted(
-        name for name in XIAOX_TOOL_NAMES if name != "execute_excel_read"
+    assert "allOf" not in next(
+        tool.input_schema for tool in first if tool.name == "execute_action"
     )
-    assert builds == [original_pairs, original_pairs, tuple(sorted(catalog))]
-
 
 def test_unknown_result_keeps_interrupted_reply_visible():
     result = {"output": "16 个文件结构已核对，等待写入确认。"}

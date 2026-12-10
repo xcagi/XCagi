@@ -1,5 +1,4 @@
 from app.application.capability_search_rank import capability_search_score
-from app.infrastructure.xiaox.tool_names import HOST_CONTRACT_READ_TOOLS
 from app.infrastructure.xiaox.tool_schemas import mcp_tool_definitions
 
 
@@ -13,15 +12,19 @@ def test_natural_chinese_market_and_delivery_queries_rank_real_domains():
     assert capability_search_score("market.overview", "market.overview", "市场总览") == 1000
 
 
-def test_platform_overview_schema_has_no_model_digest_requirement():
-    tools = {tool.name: tool for tool in mcp_tool_definitions(list(HOST_CONTRACT_READ_TOOLS.values()))}
-    for name in HOST_CONTRACT_READ_TOOLS:
-        schema = tools[name].input_schema
-        assert "call_id" not in schema["required"]
-        assert "schema_digest" not in schema["required"]
-        assert schema["additionalProperties"] is False
-    assert "schema_digest" in tools["execute_action"].input_schema["required"]
+def test_platform_overviews_use_dynamic_read_without_fixed_shortcuts():
+    from jsonschema import Draft202012Validator
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.infrastructure.xiaox.tool_schemas import project_task_tool_definitions
 
+    specs = [get_tool_action_spec("market", "overview"), get_tool_action_spec("delivery", "overview")]
+    tools = {tool.name: tool for tool in project_task_tool_definitions(mcp_tool_definitions(), specs)}
+    assert not {"execute_market_overview", "execute_delivery_overview"} & tools.keys()
+    schema = tools["execute_read"].input_schema
+    validator = Draft202012Validator(schema)
+    for spec in specs:
+        assert validator.is_valid({"tool_id": spec.tool_id, "action": spec.action, "params": {}})
+    assert "call_id" not in schema["required"] and "schema_digest" not in schema["required"]
 
 
 def test_task_projection_exposes_only_exact_authorized_pairs_and_keeps_search_fallback():
@@ -41,7 +44,7 @@ def test_task_projection_exposes_only_exact_authorized_pairs_and_keeps_search_fa
     assert not validator.is_valid({**valid, "params": {"tenant_id": "other"}})
     assert "call_id" not in read["required"] and "schema_digest" not in read["required"]
     assert "enum" not in projected["execute_action"].input_schema["properties"]["tool_id"]
-    assert "schema_digest" in projected["execute_action"].input_schema["required"]
+    assert "schema_digest" not in projected["execute_action"].input_schema["required"]
     assert "execute_read" not in {
         tool.name for tool in project_task_tool_definitions(definitions, [])
     }

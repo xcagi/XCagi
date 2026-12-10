@@ -634,25 +634,26 @@ def test_multiterm_capability_search_finds_authorized_workbook_writer(workbook_r
     }
 
 
-def test_native_employee_mcp_tool_keeps_review_and_approval(workbook_runtime):
+def test_unified_employee_mcp_action_keeps_review_and_approval(workbook_runtime):
     from jsonschema import Draft202012Validator
 
     from app.infrastructure.xiaox.tools import mcp_tool_definitions
 
     state = workbook_runtime
-    tools = mcp_tool_definitions([("employee", "execute")])
-    direct = next(tool for tool in tools if tool.name == "execute_employee")
-    assert "execute_employee" not in {
-        tool.name for tool in mcp_tool_definitions([("customers", "query")])
-    }
+    tools = mcp_tool_definitions()
+    direct = next(tool for tool in tools if tool.name == "execute_action")
+    assert "execute_employee" not in {tool.name for tool in tools}
     digest = state.bridge.invoke(
         state.grant.mcp_token,
         "capability_describe",
         {"tool_id": "employee", "action": "execute"},
     )["capability"]["schema_digest"]
-    args = {**state.params, "call_id": "direct-writer", "schema_digest": digest}
+    args = {
+        "tool_id": "employee", "action": "execute", "params": state.params,
+        "call_id": "direct-writer", "schema_digest": digest,
+    }
     assert not list(Draft202012Validator(direct.input_schema).iter_errors(args))
-    result = state.bridge.invoke(state.grant.mcp_token, "execute_employee", args)
+    result = state.bridge.invoke(state.grant.mcp_token, "execute_action", args)
     assert result["status"] == "waiting_user"
     assert result["pending_approval"] is True
     assert not state.workspace_copy.with_name("answer.xlsx").exists()
