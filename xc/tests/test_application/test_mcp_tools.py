@@ -566,6 +566,48 @@ def test_mcp_distinct_identity_still_isolates_unavailable_server(monkeypatch):
     assert set(mcp_registry.merge_mcp_tools({})) == {"mcp__healthy"}
 
 
+@pytest.mark.parametrize("bad_first", [False, True])
+@pytest.mark.parametrize("conflicting_name", ["read", "mcp_list_resources"])
+def test_mcp_catalog_conflict_isolates_entire_server(monkeypatch, bad_first, conflicting_name):
+    healthy = mcp_config.McpServerConfig(name="healthy", command="x")
+    bad = mcp_config.McpServerConfig(name="bad", command="y")
+    configs = [bad, healthy] if bad_first else [healthy, bad]
+    malformed = False
+    calls = []
+
+    def discover(config):
+        names = ["read", conflicting_name] if config == bad and malformed else ["read"]
+        return [
+            McpToolInfo(name=name, description="", input_schema={}, read_only=True)
+            for name in names
+        ]
+
+    monkeypatch.setattr(mcp_registry, "mcp_enabled", lambda: True)
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: configs)
+    monkeypatch.setattr(mcp_registry, "list_tools", discover)
+    monkeypatch.setattr(mcp_registry, "call_tool", lambda *a, **k: calls.append(a))
+    original = {"customers": {"actions": {"query": {}}}}
+
+    assert set(mcp_registry.merge_mcp_tools(original)) == {
+        "customers", "mcp__healthy", "mcp__bad"
+    }
+    malformed = True
+    monkeypatch.setitem(mcp_registry._CACHE, "at", -1000.0)
+    merged = mcp_registry.merge_mcp_tools(original)
+    assert set(merged) == {"customers", "mcp__healthy"}
+    assert merged["customers"] == original["customers"]
+    assert merged["mcp__healthy"]["actions"]["read"]["requires_write_approval"] is True
+    assert set(mcp_registry._CACHE["servers"]) == {"mcp__healthy"}
+    assert mcp_registry.call_mcp_tool("mcp__bad", "read")["success"] is False
+    assert calls == []
+
+    malformed = False
+    monkeypatch.setitem(mcp_registry._CACHE, "at", -1000.0)
+    assert set(mcp_registry.merge_mcp_tools(original)) == {
+        "customers", "mcp__healthy", "mcp__bad"
+    }
+
+
 def test_disabled_or_unregistered_calls_never_reach_transport(monkeypatch):
     calls = []
     config = mcp_config.McpServerConfig(name="demo", command="x")
