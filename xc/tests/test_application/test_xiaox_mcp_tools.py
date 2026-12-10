@@ -168,7 +168,10 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         )
         assert response.status_code == 200, response.text
         advertised = {tool["name"] for tool in response.json()["result"]["tools"]}
-        optional = {"execute_market_overview", "execute_delivery_overview", "execute_read"}
+        optional = {
+            "execute_market_overview", "execute_delivery_overview", "execute_read",
+            "execute_employee", "execute_excel_read", "execute_excel_structure",
+        }
         assert advertised <= set(XIAOX_TOOL_NAMES)
         assert set(XIAOX_TOOL_NAMES) - optional <= advertised
         assert not advertised.intersection({"execute_market_overview", "execute_delivery_overview"})
@@ -289,7 +292,14 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
         visible = {tool["name"]: tool["inputSchema"] for tool in rpc("tools/list")["tools"]}
         for schema in visible.values():
             Draft202012Validator.check_schema(schema)
+        assert not {
+            "execute_employee", "execute_excel_read", "execute_excel_structure",
+            "execute_market_overview", "execute_delivery_overview",
+        }.intersection(visible)
         found = call("capability_search", limit=1)
+        assert found["employees"] == []
+        assert found["employee_total"] == 0
+        assert "employee_execution_contract" not in found
         assert [
             f"{row['tool_id']}.{row['action']}" for row in found["capabilities"]
         ] == allowed_actions
