@@ -3,7 +3,7 @@
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.orm import sessionmaker
 
 from modstore_server import employee_cron_registration_ledger as ledger
@@ -85,6 +85,15 @@ def test_confirmed_retirement_keeps_original_failure_and_current_owner(database)
         assert history[-1].status == "retired"
     # A fresh runtime reader uses the original SQL projection, never a local hide list.
     assert runtime.get_runtime_status()["summary"]["retired"] == 1
+    with database() as session:
+        session.execute(delete(JobHealth))
+        session.execute(delete(SchedulerHealthCheckpoint))
+        session.commit()
+    rebuilt = api.scheduler_runtime()
+    assert rebuilt["employee_duty"]["retired_registration_count"] == 1
+    assert rebuilt["summary"]["actionable_failing"] == 0
+    with database() as session:
+        assert len(session.scalars(select(JobRun)).all()) == 4
 
 
 def test_roster_only_and_unknown_missing_registration_remain_failures(database):
