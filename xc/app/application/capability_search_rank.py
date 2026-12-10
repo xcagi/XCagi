@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
+from collections import OrderedDict
+from collections.abc import Iterable
+from threading import Lock
+
+from app.domain.dataset_rag.vector_similarity import cosine_similarity
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _WORDS = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]+")
 _ALIASES = (
@@ -135,6 +142,91 @@ def capability_search_score(
         99, 10 * len(matches) + sum(len(term) for term in matches)
         + 24 * len(domains) + 6 * len(actions),
     )
+
+
+# Cache immutable descriptor vectors only; never cache task queries or authority.
+_VECTOR_LIMIT = 1024
+_VECTOR_CACHE: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+_VECTOR_LOCK = Lock()
+_SEMANTIC_MIN = 0.80
+
+
+def _semantic_scores(query: str, descriptors: dict[str, str]) -> dict[str, float]:
+    """Reuse the host's already-loaded local model without external disclosure."""
+    from app.infrastructure.llm.embedding_service import get_default_embedding_service
+
+    try:
+        service = get_default_embedding_service()
+        if service is None or service.mode not in {"local", "fastembed"}:
+            return {}
+        vectors = service.embed_cached_local([query])
+        if len(vectors) != 1 or not vectors[0]:
+            return {}
+        query_vector = vectors[0]
+        if not all(map(math.isfinite, query_vector)):
+            return {}
+        fingerprint = service.embedding_fingerprint
+        missing: dict[str, str] = {}
+        found: dict[str, list[float]] = {}
+        with _VECTOR_LOCK:
+            for identity, descriptor in descriptors.items():
+                key = (fingerprint, descriptor)
+                vector = _VECTOR_CACHE.get(key)
+                if vector is None:
+                    missing[identity] = descriptor
+                else:
+                    _VECTOR_CACHE.move_to_end(key)
+                    found[identity] = vector
+        pending = list(missing.items())
+        for start in range(0, len(pending), 64):
+            batch = pending[start:start + 64]
+            values = service.embed_cached_local([description for _, description in batch])
+            if len(values) != len(batch):
+                continue
+            with _VECTOR_LOCK:
+                for (identity, descriptor), vector in zip(batch, values):
+                    if len(vector) != len(query_vector) or not all(map(math.isfinite, vector)):
+                        continue
+                    found[identity] = vector
+                    key = (fingerprint, descriptor)
+                    _VECTOR_CACHE[key] = vector
+                    _VECTOR_CACHE.move_to_end(key)
+                while len(_VECTOR_CACHE) > _VECTOR_LIMIT:
+                    _VECTOR_CACHE.popitem(last=False)
+        result = {}
+        for identity, vector in found.items():
+            similarity = cosine_similarity(query_vector, vector)
+            if math.isfinite(similarity) and similarity >= _SEMANTIC_MIN:
+                result[identity] = similarity
+        return result
+    except RECOVERABLE_ERRORS + (RuntimeError, TypeError, OverflowError):
+        return {}
+
+
+def capability_search_scores(
+    query: str, candidates: Iterable[tuple[str, str, str]]
+) -> dict[str, int]:
+    """Hybrid search: lexical priority, dense paraphrase recall, no grants."""
+    rows = list(candidates)
+    query = str(query or "").strip()[:200]
+    lexical = {
+        identity: capability_search_score(query, identity, description, domain=domain)
+        for identity, description, domain in rows
+    }
+    if not query or not rows or any(score == 1000 for score in lexical.values()):
+        return lexical
+    # Only descriptions, never task data or tool inputs, are indexed.
+    descriptors = {
+        identity: f"{identity} {description} {domain}"[:1000]
+        for identity, description, domain in rows
+    }
+    for identity, similarity in _semantic_scores(query, descriptors).items():
+        old = lexical[identity]
+        if old >= 100:
+            continue
+        semantic = 20 + int(40 * (min(1.0, similarity) - _SEMANTIC_MIN) / (1 - _SEMANTIC_MIN))
+        lexical[identity] = min(99, max(old, semantic) + (8 if old else 0))
+    return lexical
 
 
 def capability_contract(spec) -> dict:
