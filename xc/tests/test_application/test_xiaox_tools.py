@@ -812,6 +812,16 @@ def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_syn
         "ai_cost_units_total"
     )
     assert syncs == []
+    assert result["call_id"] == result["feedback"]["call_id"] == "original"
+    for call_id in after.metadata["calls"]:
+        observed = setup.bridge.invoke(
+            setup.grant.mcp_token, "task_evidence", {"call_id": call_id}
+        )
+        assert observed["call_id"] == observed["feedback"]["call_id"] == call_id
+        assert observed["task_id"] == result["task_id"]
+        assert observed["run_id"] == result["run_id"]
+        assert observed["status"] == state
+    assert syncs == []
 
 
 def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setup):
