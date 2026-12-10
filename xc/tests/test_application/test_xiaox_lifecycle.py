@@ -677,7 +677,10 @@ def test_parallel_read_capacity_reports_actual_fence(lifecycle):
     state = lifecycle
     assert _record(state, _notice("turn/started", "inProgress"))
     metadata = state.store.get(state.run.run_id).metadata
-    assert parallel_read_capacity(metadata)["available_parallel_read_slots"] == MAX_PARALLEL_READ_CHILDREN
+    assert (
+        parallel_read_capacity(metadata)["available_parallel_read_slots"]
+        == MAX_PARALLEL_READ_CHILDREN
+    )
     for index in range(MAX_PARALLEL_READ_CHILDREN):
         _, created = state.store.claim_call(
             state.run.run_id,
