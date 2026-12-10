@@ -225,9 +225,9 @@ def render_action_plan(binding: Any, output: str) -> PlanVerdict:
     """Produce the only displayed steps, using validated identities and parameters."""
     try:
         decoded = json.loads(output, object_pairs_hook=unique_goal_json)
-        json.dumps(decoded, allow_nan=False)
+        json.dumps(decoded, ensure_ascii=False, allow_nan=False).encode("utf-8")
         plan = PlanDelivery.model_validate(decoded).plan
-    except (ValueError, ValidationError):
+    except (ValueError, ValidationError, RecursionError):
         return PlanVerdict(error="方案交付缺少可核对的结构。")
     if isinstance(plan, UnavailablePlan):
         explanations = {
@@ -256,9 +256,7 @@ def render_action_plan(binding: Any, output: str) -> PlanVerdict:
         # A numbered, mixed manual/tool plan is an ordered deliverable. A valid
         # DAG alone cannot justify telling the customer to consume a later step.
         positions = {
-            step.node_id: i
-            for i, step in enumerate(plan.steps, 1)
-            if isinstance(step, ToolStep)
+            step.node_id: i for i, step in enumerate(plan.steps, 1) if isinstance(step, ToolStep)
         }
         if any(
             positions[dependency] >= positions[call["node_id"]]
