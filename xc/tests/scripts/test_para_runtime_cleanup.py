@@ -380,7 +380,8 @@ def test_watchdog_triggers_cleanup_below_watermark_and_respects_cooldown(
 
 @pytest.mark.parametrize("explicit_root", [True, False])
 def test_apply_removes_only_old_clean_worktree_already_merged_to_main(
-    tmp_path: Path, explicit_root: bool,
+    tmp_path: Path,
+    explicit_root: bool,
 ) -> None:
     env, _, _, _ = _runtime(tmp_path)
     repo = tmp_path / "repo"
@@ -592,3 +593,110 @@ def test_ephemeral_cleanup_rejects_broad_root(tmp_path: Path) -> None:
 
     assert result.returncode == 2
     assert "拒绝不安全的临时目录根" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ignored",
+        "hidden_untracked",
+        "tracked",
+        "clean",
+        "active",
+        "status_failed",
+        "final_status_failed",
+        "late_ignored",
+        "late_untracked",
+        "remove_failed",
+        "dry_run",
+    ],
+)
+def test_maintenance_preserves_private_worktree_results(tmp_path, case):
+    import shutil
+
+    env, _, _, _ = _runtime(tmp_path)
+    repo = tmp_path / "repo"
+    root = tmp_path / "worktrees"
+    worktree = root / "candidate worktree"
+    repo.mkdir()
+    root.mkdir()
+    real_git = shutil.which("git")
+
+    def git(*args):
+        return subprocess.run(
+            [real_git, "-C", str(repo), *args], check=True, capture_output=True, text=True
+        )
+
+    git("init", "-b", "main")
+    git("config", "user.name", "Test")
+    git("config", "user.email", "test@example.test")
+    git("config", "status.showUntrackedFiles", "no")
+    (repo / ".gitignore").write_text("private-report.xlsx\n")
+    (repo / "tracked.txt").write_text("published\n")
+    git("add", ".")
+    git("commit", "-m", "published")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+    git("worktree", "add", "--detach", str(worktree), "HEAD")
+    private = worktree / (
+        "private-report.xlsx" if case in {"ignored", "late_ignored"} else "output.txt"
+    )
+    if case in {"ignored", "hidden_untracked"}:
+        private.write_text("original private result\n")
+    if case == "tracked":
+        (worktree / "tracked.txt").write_text("unpublished edit\n")
+    _age(worktree, minutes=10)
+    fake_bin = tmp_path / "fake-bin"
+    wrapper = fake_bin / "git"
+    wrapper.write_text("""#!/bin/bash
+set -eu
+case " $* " in
+  *" status "*)
+    count=0
+    if [[ -f "$TEST_STATUS_COUNT" ]]; then count=$(cat "$TEST_STATUS_COUNT"); fi
+    count=$((count + 1))
+    printf '%s' "$count" > "$TEST_STATUS_COUNT"
+    if [[ "$TEST_CASE" == status_failed || ( "$TEST_CASE" == final_status_failed && "$count" == 2 ) ]]; then
+      exit 128
+    fi
+    ;;
+  *" merge-base "*)
+    "$TEST_REAL_GIT" "$@"
+    if [[ "$TEST_CASE" == late_ignored ]]; then printf 'late result' > "$TEST_PRIVATE"; fi
+    exit 0
+    ;;
+  *" worktree remove "*)
+    if [[ "$TEST_CASE" == late_untracked ]]; then printf 'late result' > "$TEST_PRIVATE"; fi
+    if [[ "$TEST_CASE" == remove_failed ]]; then exit 128; fi
+    ;;
+esac
+exec "$TEST_REAL_GIT" "$@"
+""")
+    wrapper.chmod(0o755)
+    env.update(
+        {
+            "XCMAX_WORKTREE_GC_ENABLED": "1",
+            "XCMAX_REPO_ROOT": str(repo),
+            "XCMAX_WORKTREE_ROOT": str(root),
+            "XCMAX_WORKTREE_RETENTION_MINUTES": "1",
+            "TEST_REAL_GIT": real_git,
+            "TEST_CASE": case,
+            "TEST_STATUS_COUNT": str(tmp_path / "status-count"),
+            "TEST_PRIVATE": str(private),
+        }
+    )
+    if case == "active":
+        env["PARA_TEST_ACTIVE_CWD"] = str(worktree)
+    args = ["bash", str(CLEANUP_SCRIPT), "--reason", "test"]
+    if case != "dry_run":
+        args.append("--apply")
+    result = subprocess.run(args, env=env, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+    assert worktree.exists() is (case != "clean")
+    if case in {"ignored", "hidden_untracked"}:
+        assert private.read_text() == "original private result\n"
+    if case in {"late_ignored", "late_untracked"}:
+        assert private.read_text() == "late result"
+    if case == "tracked":
+        assert (worktree / "tracked.txt").read_text() == "unpublished edit\n"
+    if case not in {"clean", "dry_run"}:
+        assert "candidates=0 reclaimable_kb=0" in result.stdout
