@@ -262,6 +262,42 @@ def test_async_business_progress_breaks_repeated_descriptions_but_polling_is_bou
     assert saved.metadata["tool_invocation_count"] == 120
 
 
+def test_unchanged_receipt_poll_keeps_budget_but_skips_full_snapshot_save(
+    trusted_actor, monkeypatch
+):
+    from unittest.mock import Mock
+
+    store, run, grant = make_binding(trusted_actor())
+    generation = grant.binding.metadata["generation"]
+    arguments = {"call_id": "original"}
+    result = {
+        "task_id": "original-task",
+        "run_id": "original-child",
+        "status": "running",
+        "success": False,
+        "verified": False,
+    }
+    store.admit_tool_invocation(
+        run.run_id, "task_evidence", arguments, generation=generation
+    )
+    store.observe_tool_result(
+        run.run_id, "task_evidence", arguments, result, generation=generation
+    )
+    store.admit_tool_invocation(
+        run.run_id, "task_evidence", arguments, generation=generation
+    )
+    before = store.get(run.run_id)
+    save = Mock(wraps=store.repository.save_in_session)
+    monkeypatch.setattr(store.repository, "save_in_session", save)
+    store.observe_tool_result(
+        run.run_id, "task_evidence", arguments, result, generation=generation
+    )
+    after = store.get(run.run_id)
+    assert after.metadata["tool_invocation_count"] == 2
+    assert after.metadata == before.metadata
+    save.assert_not_called()
+
+
 def test_polling_unchanged_receipt_cannot_reset_a_discovery_loop(trusted_actor):
     store, run, grant = make_binding(trusted_actor())
     _observe(store, run, grant, 0, name="task_evidence")
