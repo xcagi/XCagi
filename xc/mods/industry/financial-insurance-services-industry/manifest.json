@@ -1,7 +1,7 @@
 {
   "id": "financial-insurance-services-industry",
   "name": "金融与保险服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "金融保险服务受理、申请材料核对、机构回执交接。",
   "primary": false,
@@ -126,7 +126,13 @@
             "label": "负责人代号",
             "type": "text"
           }
-        ]
+        ],
+        "unique_fields": [
+          "case",
+          "category",
+          "document_ref"
+        ],
+        "allow_cancel_booking": true
       },
       {
         "id": "receipts",
@@ -158,7 +164,13 @@
             "label": "回执日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "case",
+          "institution",
+          "receipt_ref"
+        ],
+        "allow_cancel_booking": true
       }
     ]
   }

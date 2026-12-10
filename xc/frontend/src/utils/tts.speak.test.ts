@@ -253,6 +253,23 @@ describe('TTS speech dispatch and playback', () => {
     expect(audio).toHaveLength(2)
     expect(audio[0].src).toBe(audio[1].src)
   })
+  it.each(['empty', 'context', 'buffer', 'connect', 'start'] as const)('reports real offline playback failure: %s', async (failure) => {
+    const actual = await vi.importActual<typeof import('./offlineTts')>('./offlineTts')
+    mocks.offline.playOfflinePcm.mockImplementation(actual.playOfflinePcm)
+    tts.setEngineMode('offline')
+    const fail = () => { throw new Error(failure) }
+    const source = { buffer: null, onended: null, connect: vi.fn(failure === 'connect' ? fail : () => {}), start: vi.fn(failure === 'start' ? fail : () => {}), stop: vi.fn(), disconnect: vi.fn() }
+    vi.stubGlobal('AudioContext', vi.fn(function () {
+      if (failure === 'context') fail()
+      return { destination: {}, createBuffer: failure === 'buffer' ? fail : () => ({ copyToChannel: vi.fn() }), createBufferSource: () => source }
+    }))
+    if (failure === 'empty') mocks.offline.synthesizeOffline.mockResolvedValue({ audio: new Float32Array(0), samplingRate: 16000 })
+    const onEnd = vi.fn(), onError = vi.fn()
+    expect(await tts.speakText('测试', { onEnd, onError })).toBe(false)
+    expect(onEnd).toHaveBeenCalledOnce(); expect(onError).toHaveBeenCalledOnce()
+    expect(mocks.toast).toHaveBeenCalledOnce(); expect(mocks.apiFetch).not.toHaveBeenCalled()
+    if (failure === 'connect' || failure === 'start') expect(source.disconnect).toHaveBeenCalledOnce()
+  })
   it('uses ready offline audio when the online request fails', async () => {
     mocks.offline.isOfflineReady.mockReturnValue(true)
     mocks.apiFetch.mockRejectedValue(new Error('upstream down'))

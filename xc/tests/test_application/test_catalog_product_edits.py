@@ -707,3 +707,38 @@ def test_registered_catalog_routes_require_auth_and_reject_client_authority(cata
         )
         assert response.status_code == 409, response.text
     assert authority_images(c) == before
+
+
+def test_price_history_state_reuses_only_current_product_dimension(catalog):
+    c = catalog
+    first, _ = prepare(c)
+    assert dispatch(c, first)[0]["success"]
+    second, _ = prepare(c, request(c, price="14.00", period=("2026-03-01", "2026-04-01")))
+    assert dispatch(c, second)[0]["success"]
+    with tenant_scope(c.actor.tenant_id), c.factory() as db:
+        counts = {"dimension": 0, "receipt": 0}
+
+        def count(_conn, _cursor, statement, _params, _ctx, _many):
+            if statement.lstrip().upper().startswith("SELECT"):
+                if "FROM elt_price_dimensions" in statement:
+                    counts["dimension"] += 1
+                if "FROM workflow_plans" in statement:
+                    counts["receipt"] += 1
+
+        connection = db.connection()
+        event.listen(connection, "before_cursor_execute", count)
+        try:
+            _, history, dimension, _, view = store.state(db, c.pid, c.actor.tenant_id)
+        finally:
+            event.remove(connection, "before_cursor_execute", count)
+        assert counts == {"dimension": 1, "receipt": 2}
+        assert len(history) == 3 and view["price"] == "14.00"
+        provenance = json.loads(history[-1].provenance_json)
+        assert store.verify_manual_row(db, history[-1], provenance, dimension=dimension)
+        wrong_scope = SimpleNamespace(
+            tenant_id=c.actor.tenant_id + 1,
+            product_id=c.pid,
+            currency=dimension.currency,
+            price_unit=dimension.price_unit,
+        )
+        assert not store.verify_manual_row(db, history[-1], provenance, dimension=wrong_scope)

@@ -184,6 +184,8 @@ jobs:
           tests/test_industry_quantity_handovers.py
           tests/test_consumer_service_bookings.py
           tests/test_business_services_industries.py
+          tests/test_business_services_feedback_correction.py
+          tests/test_accounting_tax_service_closeout.py
           tests/test_construction_industry_closeouts.py
           tests/test_building_materials_delivery_host.py
           tests/test_construction_renovation_host.py

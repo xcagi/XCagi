@@ -179,7 +179,7 @@ def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
     ):
         raise AuditReceiptError(error)
 
-    # Verify CSV shape and cardinality without recomputing the key audit.
+    # Verify CSV shape, cardinality and the declared key partition.
     if len(raw) > 200_000 or len(set(keys)) != len(keys):
         raise AuditReceiptError(error)
     try:
@@ -192,9 +192,24 @@ def _verify_receipt(source: tuple[str, list[str]] | None, result: dict) -> None:
             or any(key not in header for key in keys)
         ):
             raise AuditReceiptError(error)
+        indexes = [header.index(key) for key in keys]
+        missing_records = set(missing)
+        # Positive labels identify declared duplicate groups; negative labels
+        # identify individual records. Verify the claimed partition, not a new receipt.
+        group_by_record = {record: label for label, group in enumerate(groups, 1) for record in group}
+        label_by_key: dict[tuple[str, ...], int] = {}
+        key_by_label: dict[int, tuple[str, ...]] = {}
         actual_count = 0
         for actual_count, row in enumerate(reader, 1):
             if actual_count > count or len(row) != len(header):
+                raise AuditReceiptError(error)
+            key = tuple(row[index].strip() for index in indexes)
+            if (actual_count in missing_records) != (not all(key)):
+                raise AuditReceiptError(error)
+            if actual_count in missing_records:
+                continue
+            label = group_by_record.get(actual_count, -actual_count)
+            if label_by_key.setdefault(key, label) != label or key_by_label.setdefault(label, key) != key:
                 raise AuditReceiptError(error)
     except csv.Error:
         raise AuditReceiptError(error) from None

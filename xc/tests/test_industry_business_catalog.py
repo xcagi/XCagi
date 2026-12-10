@@ -1,11 +1,14 @@
 """Each public company choice resolves to an explicit enterprise business entry."""
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
 from app.mod_sdk.industry_baseline import build_onboarding_industry_catalog
 from app.mod_sdk.industry_seed import industry_mod_id_for
 from tests.fixtures.industry_entry import installed_entry
+from tests.test_business_services_industries import open_workspace as open_workspace
+from tests.test_business_services_industries import payload
 from app.mod_sdk.mod_source_paths import mod_source_dir
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,3 +42,49 @@ def test_all_company_choices_reach_their_business_package():
         assert (directory / (manifest["frontend"]["routes"] + ".js")).is_file()
         assert any(entry["path"].startswith(f"/mod/{mid}/") for entry in manifest["frontend"]["menu"])
     assert len(ids) == 63
+
+def test_event_convention_acceptance_correction(open_workspace):
+    client, base, user = open_workspace("会展")
+    venue, event, work, acceptance = client.get(base).json()["sections"]
+    for section in (venue, event, work):
+        assert client.post(f"{base}/{section['id']}", json=payload(section)).status_code == 201
+    work_url = f"{base}/work_orders"
+    receipt_url = f"{base}/acceptance"
+    event_url = f"{base}/events"
+
+    def transition(url, code, revision, action="advance"):
+        return client.patch(f"{url}/{code}/{action}", json={"revision": revision})
+
+    evidence = payload(acceptance)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda code: client.post(receipt_url, json={**evidence, "code": code}),
+            ["A", "B"],
+        ))
+    assert sorted(result.status_code for result in results) == [201, 409]
+    winner = next(result.json()["code"] for result in results if result.status_code == 201)
+    assert client.post(receipt_url, json={**evidence, "code": winner}).status_code == 201
+    assert transition(receipt_url, winner, 1).status_code == 409
+    assert transition(receipt_url, winner, 2, "cancel").status_code == 409
+    cancelled = transition(receipt_url, winner, 1, "cancel")
+    assert cancelled.status_code == 200
+    assert cancelled.json()["stage"] == -1
+    assert transition(receipt_url, winner, 1, "cancel").json() == cancelled.json()
+    assert transition(receipt_url, winner, 2).status_code == 409
+    assert client.post(receipt_url, json={**evidence, "code": "REBUILT"}).status_code == 201
+    assert transition(work_url, work["id"], 1).status_code == 200
+    assert transition(event_url, event["id"], 1).status_code == 200
+    assert transition(work_url, work["id"], 2).status_code == 409
+    assert transition(event_url, event["id"], 2).status_code == 409
+    assert transition(receipt_url, "REBUILT", 1).status_code == 200
+    assert transition(receipt_url, "REBUILT", 2, "cancel").status_code == 409
+    assert transition(work_url, work["id"], 2).status_code == 200
+    assert transition(event_url, event["id"], 2).status_code == 200
+
+    reopened, _, _ = open_workspace("会展")
+    rows = reopened.get(receipt_url).json()["records"]
+    assert {row["code"]: row["stage"] for row in rows} == {winner: -1, "REBUILT": 1}
+    user.tenant_id = 2
+    assert reopened.get(receipt_url).json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403

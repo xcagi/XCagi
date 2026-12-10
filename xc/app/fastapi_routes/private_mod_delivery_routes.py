@@ -101,12 +101,17 @@ async def mod_store_private_delivery(request: Request) -> ModStoreSimpleResponse
         remote = remote_by_id.get(runtime_id) or remote_by_id.get(mod_id, {})
         local_version = _safe_text(row.get("version"))
         latest_version = _safe_text(remote.get("version"))
-        project = project_state(
-            scope,
-            mod_id,
-            name=_safe_text(delivery.get("customer_brand") or row.get("name") or mod_id),
-            version=local_version,
-        )
+        try:
+            project = project_state(
+                scope,
+                mod_id,
+                name=_safe_text(delivery.get("customer_brand") or row.get("name") or mod_id),
+                version=local_version,
+            )
+        except OSError as exc:
+            raise HTTPException(
+                status_code=503, detail="私有 Mod 交付状态暂不可用，请核对后重试"
+            ) from exc
         modules, employees = _private_mod_items(row)
         declared = _private_mod_declared_nodes(mod_id, row)
         track_nodes = attach_track_nodes(project, declared)

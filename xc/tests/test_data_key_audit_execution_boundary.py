@@ -280,3 +280,45 @@ def test_employee_install_lock_busy_then_recovers_without_affecting_manual_audit
         assert boundary.control.imports == 0
         assert bridge.audit_request(None, boundary.payload)["verdict"] == "review_required"
     assert boundary.worker.run(boundary.payload, {"run_data_key_audit": run})["ok"]
+
+
+@pytest.mark.parametrize(
+    "missing,groups",
+    [
+        ([], []),
+        ([], [[1, 2, 3, 4]]),
+        ([5, 6], [[1, 2, 3, 4]]),
+        ([5], []),
+        ([5], [[1, 2, 3]]),
+        ([5], [[1, 2], [3, 4]]),
+        ([5], [[1, 2, 3, 4, 6]]),
+        ([5], [[1, 2, 3, 4], [6, 7]]),
+        ([6], [[1, 2, 3, 4]]),
+    ],
+)
+def test_receipt_rejects_structurally_valid_wrong_partition(boundary, missing, groups):
+    payload = {
+        "csv_text": "id,site\n001,A\n001,A\n001,A\n001,A\n,B\n1,A\n002,A",
+        "key_columns": ["id", "site"],
+    }
+
+    def corrupt(current):
+        return {
+            **boundary.audit.audit(current),
+            "missing_key_records": missing,
+            "duplicate_groups": groups,
+            "duplicate_record_count": sum(map(len, groups)),
+            "verdict": "review_required" if missing or groups else "pass",
+        }
+
+    boundary.control.receipt_override = corrupt
+    with pytest.raises(bridge.HTTPException) as exc:
+        bridge.audit_request(None, payload)
+    assert exc.value.status_code == 502
+    run = bridge.employee_audit_runner(boundary.actor)
+    failed = boundary.worker.run(payload, {"run_data_key_audit": run})
+    assert failed["ok"] is False and failed["items"] == []
+    boundary.control.receipt_override = None
+    expected = boundary.audit.audit(payload)
+    assert bridge.audit_request(None, payload) == expected
+    assert boundary.worker.run(payload, {"run_data_key_audit": run})["items"] == [expected]

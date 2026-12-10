@@ -14,6 +14,19 @@ from .missing_local_state import clear_mod_missing_locally
 logger = logging.getLogger(__name__)
 
 
+def employee_pack_manifest_matches(
+    manifest: Any, pack_id: str, *, allow_untyped: bool = False
+) -> bool:
+    """Match employee identity; allow untyped legacy manifests only for local display."""
+    if not isinstance(manifest, dict):
+        return False
+    untyped = "artifact" not in manifest and "kind" not in manifest
+    return (
+        (normalize_artifact(manifest) == ARTIFACT_EMPLOYEE_PACK or (allow_untyped and untyped))
+        and str(manifest.get("id") or pack_id).strip() == pack_id
+    )
+
+
 def is_installed_employee_pack(mod_manager: Any, pack_id: str) -> bool:
     """Check the separately managed ``mods/_employees`` store safely."""
     root = getattr(mod_manager, "mods_root", "")
@@ -27,11 +40,7 @@ def is_installed_employee_pack(mod_manager: Any, pack_id: str) -> bool:
             manifest = json.load(handle)
     except (OSError, json.JSONDecodeError):
         return False
-    return (
-        isinstance(manifest, dict)
-        and normalize_artifact(manifest) == ARTIFACT_EMPLOYEE_PACK
-        and str(manifest.get("id") or pack_id).strip() == pack_id
-    )
+    return employee_pack_manifest_matches(manifest, pack_id)
 
 
 def ensure_employee_pack_api_ready(
