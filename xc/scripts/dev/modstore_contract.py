@@ -29,7 +29,9 @@ PINNED_STORE_TREES = {
     # (#1180), planner output budget (#2312), equivalent reference shapes (#2318),
     # integer reference normalization (#2325), and pinned-Black/size-gate restoration.
     # Reviewed #2319 / #2316: preserve rewritten artifacts when readiness fails.
-    "modstore_server": "04eb521167ae3c3ff776f130c732bd2327cbfb9b",
+    # Reviewed #1663: reject invalid persisted life policy before budget arithmetic.
+    # Explicit administrator-only unlimited daily tokens / indefinite grant (#1663).
+    "modstore_server": "a99d1bc900939c6544629315d834d1755fd40ac3",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

@@ -559,6 +559,15 @@ if __name__ == "__main__":
 PY_BOOTSTRAP
 REMOTE_PROMOTE
 
+emit_production_diagnostic() {
+  local phase="$1" payload="${2:-}"
+  # Public repository: only emit fixed, allowlisted fields from the existing probe.
+  # No additional server command, raw logs, credentials, or customer data.
+  if ! printf '%s' "$payload" | python3 "$SCRIPT_DIR/lib/production_diagnostic_receipt.py" "$GIT_SHA" "$phase"; then
+    echo '[production-diagnostic] receipt generation unavailable' >&2
+  fi
+}
+
 if [[ "$APPLY_NOW" == "1" ]]; then
   REMOTE_DEPLOY_ROOT="${FHD_PUSH_REMOTE_DEPLOY_ROOT:-/opt/fhd-full}"
   REMOTE_HEALTH_URL="${FHD_PUSH_HEALTH_URL:-http://127.0.0.1:5100/api/health?lite=true}"
@@ -584,6 +593,7 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   deploy_emit apply started "host=$HOST git_sha=$GIT_SHA mode=${DEPLOY_MODE:-tarball}"
   if ! "${SSH[@]}" "$REMOTE" "$APPLY_COMMAND"; then
     deploy_emit apply failed "remote_auto_update_failed"
+    emit_production_diagnostic apply_failed
     echo "[err] 远端自动应用失败；发布未通过" >&2
     exit 1
   fi
@@ -599,6 +609,8 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   HEALTH_STATE="remote_health_unreachable"
   HEALTH_READY=0
   for ((attempt = 1; attempt <= HEALTH_RETRIES; attempt++)); do
+    REMOTE_HEALTH_PAYLOAD=""
+    HEALTH_STATE="remote_health_unreachable"
     if REMOTE_HEALTH_PAYLOAD="$("${SSH[@]}" "$REMOTE" "$HEALTH_COMMAND")"; then
       HEALTH_STATE="remote_identity_mismatch"
       if verify_release_identity_payload \
@@ -610,6 +622,8 @@ if [[ "$APPLY_NOW" == "1" ]]; then
         HEALTH_READY=1
         break
       fi
+    else
+      REMOTE_HEALTH_PAYLOAD=""
     fi
     if [[ "$attempt" -lt "$HEALTH_RETRIES" ]]; then
       sleep "$HEALTH_INTERVAL"
@@ -617,9 +631,11 @@ if [[ "$APPLY_NOW" == "1" ]]; then
   done
   if [[ "$HEALTH_READY" != "1" ]]; then
     deploy_emit verify failed "$HEALTH_STATE attempts=$HEALTH_RETRIES"
+    emit_production_diagnostic verify_failed "$REMOTE_HEALTH_PAYLOAD"
     echo "[err] 远端 exact-SHA 健康身份在 ${HEALTH_RETRIES} 次探测内未就绪；发布未通过" >&2
     exit 1
   fi
+  emit_production_diagnostic verified "$REMOTE_HEALTH_PAYLOAD"
   deploy_emit verify ok "git_sha=$GIT_SHA"
   deploy_emit apply ok "host=$HOST git_sha=$GIT_SHA"
 

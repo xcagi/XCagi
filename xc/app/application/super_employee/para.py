@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -12,6 +13,8 @@ import httpx
 from .common import DEFAULT_PARA_API_URL
 from .profiles import SuperEmployeeToolProfile
 from .protocols import JsonObject, ParaPorts
+
+_TOKEN_CACHE_LOCK = threading.RLock()
 
 
 class ParaRemoteError(RuntimeError):
@@ -53,13 +56,16 @@ class ParaClient:
             return ""
         return value
 
-    def para_token(self, client: httpx.Client, api_url: str) -> str:
-        token = (
+    def configured_token(self) -> str:
+        return (
             os.environ.get(f"{self._p.env_super_prefix}_PARA_TOKEN")
             or os.environ.get("MODSTORE_PARA_TOKEN")
             or os.environ.get("DEVFLEET_TOKEN")
             or ""
         ).strip()
+
+    def para_token(self, client: httpx.Client, api_url: str) -> str:
+        token = self.configured_token()
         if token:
             return token
         cache_key = (api_url, self._p.env_super_prefix)
@@ -77,10 +83,8 @@ class ParaClient:
         if not token:
             self._token_cache.pop(cache_key, None)
             raise ParaRemoteError("Para guest 登录未返回 token")
-        self._token_cache[cache_key] = (
-            token,
-            time.time() + self._token_ttl(),
-        )
+        with _TOKEN_CACHE_LOCK:
+            self._token_cache[cache_key] = (token, time.time() + self._token_ttl())
         return token
 
     def para_request(
@@ -99,6 +103,12 @@ class ParaClient:
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
             json=json_body,
         )
+        if resp.status_code == 401 and not self.configured_token():
+            key = (api_url, self._p.env_super_prefix)
+            with _TOKEN_CACHE_LOCK:
+                cached = self._token_cache.get(key)
+                if cached and cached[0] == token:
+                    self._token_cache.pop(key, None)
         body = self._decode(resp)
         if resp.status_code >= 400:
             raise ParaRemoteError(

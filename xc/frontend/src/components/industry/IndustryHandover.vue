@@ -8,7 +8,7 @@
       <label>{{ workflow.subject }} <input v-model.trim="dispatch.subject" required maxlength="200" /></label>
       <label>{{ workflow.source }} <input v-model.trim="dispatch.source_ref" required maxlength="200" /></label>
       <label>{{ workflow.receiver }} <input v-model.trim="dispatch.receiver" required maxlength="200" /></label>
-      <label>应交量 <input v-model="dispatch.expected" type="text" inputmode="decimal" required /></label>
+      <label>应交量 <input v-model="dispatch.expected" type="text" :inputmode="modId === 'automotive-sales-service-industry' ? 'numeric' : 'decimal'" required /></label>
       <label>单位 <select v-model="dispatch.unit" required><option v-for="unit in workflow.units" :key="unit">{{ unit }}</option></select></label>
       <button :disabled="busy">登记交接</button>
     </form>
@@ -30,12 +30,13 @@
       <h2>{{ detail.code }} · {{ detail.subject }}</h2>
       <p>{{ workflow.source }} {{ detail.source_ref }}，{{ workflow.receiver }} {{ detail.receiver }}</p>
       <p v-if="modId === 'pharma-medical-industry'" role="note">验收量仅表示实物点收，不代表资料真实性、质量放行或库存过账。当天到期按差异处理。</p>
+      <p v-if="modId === 'automotive-sales-service-industry' && [detail.expected, detail.accepted, detail.rejected, detail.outstanding].some(value => !Number.isInteger(Number(value)))" role="note">历史车辆数量含小数，保留原凭证；新增回执前须核对原单据。</p>
       <p>应交 {{ detail.expected }}，验收 {{ detail.accepted }}，差异 {{ detail.rejected }}，待确认 {{ detail.outstanding }} {{ detail.unit }}</p>
       <form v-if="Number(detail.outstanding) > 0" @submit.prevent="submitReceipt">
         <label>回执编号 <input v-model.trim="receipt.code" required maxlength="64" pattern="[A-Za-z0-9_\-]+" /></label>
         <label>{{ workflow.evidence }} <input v-model.trim="receipt.evidence" required maxlength="200" /></label>
-        <label>验收量 <input v-model="receipt.accepted" inputmode="decimal" required /></label>
-        <label>差异量 <input v-model="receipt.rejected" inputmode="decimal" required /></label>
+        <label>验收量 <input v-model="receipt.accepted" :inputmode="modId === 'automotive-sales-service-industry' ? 'numeric' : 'decimal'" required /></label>
+        <label>差异量 <input v-model="receipt.rejected" :inputmode="modId === 'automotive-sales-service-industry' ? 'numeric' : 'decimal'" required /></label>
         <template v-if="modId === 'pharma-medical-industry' && Number(receipt.accepted)>0">
           <label>实物包装规格及批号 <input v-model.trim="receipt.label" maxlength="200" required /></label>
           <label>有效期 <input v-model="receipt.expiry" type="date" required /></label>

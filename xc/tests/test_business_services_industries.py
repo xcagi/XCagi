@@ -278,3 +278,89 @@ def test_financial_insurance_evidence_correction(open_workspace):
     assert reopened.get(f"{base}/{receipt['id']}").json()["records"] == []
     user.is_owner = False
     assert reopened.get(base).status_code == 403
+
+
+def _education_setup(open_workspace):
+    client, base, user = open_workspace("教育")
+    course = {"code": "COURSE", "title": "课程", "data": {"course_ref": "C1", "department": "教务"}}
+    session = {"code": "SESSION", "title": "课次", "data": {
+        "course": "COURSE", "teacher": "T1", "room": "R1", "capacity": "1",
+        "start": "2027-01-10T10:00:00+08:00", "end": "2027-01-10T11:00:00+08:00",
+    }}
+    roster = {"code": "BAD", "title": "出勤", "data": {
+        "session": "SESSION", "student": "ST1", "outcome": "未到场", "evidence_ref": "ERR",
+    }}
+    assert client.post(f"{base}/courses", json=course).status_code == 201
+    assert client.post(f"{base}/sessions", json=session).status_code == 201
+    return client, base, user, session, roster
+
+
+def test_education_roster_correction_and_archive(open_workspace):
+    client, base, user, _, roster = _education_setup(open_workspace)
+    url = f"{base}/roster"
+
+    def transition(section, code, revision, action="advance"):
+        return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
+
+    original = client.post(url, json=roster)
+    assert original.status_code == 201
+    assert client.post(url, json=roster).json() == original.json()
+    assert transition("roster", "BAD", 1).status_code == 409
+    assert client.post(url, json={**roster, "code": "DUP"}).status_code == 409
+    other = {**roster, "code": "OTHER", "data": {**roster["data"], "student": "ST2"}}
+    assert client.post(url, json=other).status_code == 409
+    assert transition("sessions", "SESSION", 1, "cancel").status_code == 409
+    assert transition("roster", "BAD", 2, "cancel").status_code == 409
+    cancelled = transition("roster", "BAD", 1, "cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert transition("roster", "BAD", 1, "cancel").json() == cancelled.json()
+    assert transition("roster", "BAD", 2).status_code == 409
+    assert client.post(url, json=roster).json() == cancelled.json()
+    corrected = {**roster, "code": "GOOD", "data": {
+        **roster["data"], "outcome": "已到场", "evidence_ref": "OK",
+    }}
+    assert client.post(url, json=corrected).status_code == 201
+    assert client.post(url, json=other).status_code == 409
+    assert transition("sessions", "SESSION", 1).status_code == 200
+    assert transition("sessions", "SESSION", 2).status_code == 409
+    assert transition("roster", "GOOD", 1).status_code == 200
+    assert transition("roster", "GOOD", 2, "cancel").status_code == 409
+    assert transition("sessions", "SESSION", 2).json()["stage"] == 2
+    assert client.post(url, json={**other, "code": "LATE"}).status_code == 409
+    assert transition("courses", "COURSE", 1).status_code == 200
+
+    reopened, _, _ = open_workspace("教育")
+    rows = reopened.get(url, params={"ref_field": "session", "ref_code": "SESSION"}).json()["records"]
+    assert {r["code"]: r["stage"] for r in rows} == {"BAD": -1, "GOOD": 1}
+    assert next(r for r in rows if r["code"] == "BAD")["data"] == roster["data"]
+    user.tenant_id = 2
+    assert reopened.get(url).json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403
+
+
+def test_education_roster_correction_releases_unstarted_session(open_workspace):
+    client, base, _, session, roster = _education_setup(open_workspace)
+    assert client.post(f"{base}/roster", json=roster).status_code == 201
+    cancel = f"{base}/sessions/SESSION/cancel"
+    assert client.patch(cancel, json={"revision": 1}).status_code == 409
+    assert client.patch(f"{base}/roster/BAD/cancel", json={"revision": 1}).status_code == 200
+    assert client.patch(cancel, json={"revision": 1}).json()["stage"] == -1
+    assert client.post(f"{base}/sessions", json={**session, "code": "REBOOK"}).status_code == 201
+    assert client.post(f"{base}/roster", json={**roster, "code": "ORPHAN"}).status_code == 409
+
+
+def test_education_roster_concurrent_capacity_after_correction(open_workspace):
+    client, base, _, _, roster = _education_setup(open_workspace)
+    url = f"{base}/roster"
+    assert client.post(url, json=roster).status_code == 201
+    assert client.patch(f"{url}/BAD/cancel", json={"revision": 1}).status_code == 200
+
+    def create(code):
+        return client.post(url, json={**roster, "code": code, "data": {**roster["data"], "student": code}})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(create, ["ST2", "ST3"]))
+    assert sorted(r.status_code for r in results) == [201, 409]
+    rows = client.get(url).json()["records"]
+    assert len(rows) == 2 and sorted(r["stage"] for r in rows) == [-1, 0]
