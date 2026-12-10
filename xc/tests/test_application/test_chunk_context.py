@@ -92,6 +92,38 @@ def test_section_metadata_batch_preserves_prefix_scan(text: str) -> None:
     assert section_metadata_batch(text, []) == []
 
 
+
+def test_fixed_chunk_ingestion_scans_document_headings_once(
+    tmp_path, monkeypatch
+) -> None:
+    from app.application.dataset_rag import chunk_context
+
+    original = chunk_context._HEADING
+    calls: list[tuple[object, ...]] = []
+
+    class _CountingHeading:
+        def finditer(self, *args, **kwargs):
+            calls.append(args)
+            return original.finditer(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+    monkeypatch.setattr(chunk_context, "_HEADING", _CountingHeading())
+    service = _service(tmp_path)
+    service.ingest_document(
+        dataset_id="kb",
+        source="repeat.md",
+        text="# 标题\n" + "库存核对与出库记录。\n" * 30,
+        tenant_id="t1",
+        chunk_strategy="fixed",
+        chunk_size=60,
+        chunk_overlap=0,
+        access_context=_ctx(),
+    )
+    assert len(calls) == 1
+
+
 def test_expanded_context_stays_inside_same_document() -> None:
     def chunk(index: int, text: str, document_id: str = "doc") -> RetrievedChunk:
         return RetrievedChunk(
