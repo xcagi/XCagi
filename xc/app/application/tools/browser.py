@@ -22,6 +22,10 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 
 
+class _UploadArtifactUnavailable(Exception):
+    """The original upload could not be read before browser execution started."""
+
+
 def allowed_origins(tenant_id: str) -> frozenset[str]:
     """Operator policy is per tenant, never supplied by the model or webpage."""
     policy = json.loads(os.environ.get("XCAGI_BROWSER_ALLOWED_ORIGINS", "{}"))
@@ -247,7 +251,20 @@ def execute_browser(action: str, params: dict, context: dict) -> dict:
 
         plan = request.model_dump(exclude_none=True)
         plan["observe"] = action == "observe"
-        _uploads(plan, int(actor.id), str(context["tenant_id"]))
+        try:
+            _uploads(plan, int(actor.id), str(context["tenant_id"]))
+        except PermissionError:
+            raise
+        except OSError as exc:
+            raise _UploadArtifactUnavailable from exc
+    except _UploadArtifactUnavailable:
+        return {
+            "success": False,
+            "error_code": "browser_upload_artifact_unavailable",
+            "execution_status": "not_started",
+            "retryable": False,
+            "message": "原上传附件或其存储暂时无法读取，本次浏览器操作未执行；请核对并补齐附件后重新发起。",
+        }
     except UnsupportedDownloadCount as exc:
         return {
             "success": False,

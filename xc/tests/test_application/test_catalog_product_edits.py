@@ -731,7 +731,7 @@ def test_price_history_state_reuses_only_current_product_dimension(catalog):
             _, history, dimension, _, view = store.state(db, c.pid, c.actor.tenant_id)
         finally:
             event.remove(connection, "before_cursor_execute", count)
-        assert counts == {"dimension": 1, "receipt": 2}
+        assert counts == {"dimension": 1, "receipt": 1}
         assert len(history) == 3 and view["price"] == "14.00"
         provenance = json.loads(history[-1].provenance_json)
         assert store.verify_manual_row(db, history[-1], provenance, dimension=dimension)
@@ -742,3 +742,42 @@ def test_price_history_state_reuses_only_current_product_dimension(catalog):
             price_unit=dimension.price_unit,
         )
         assert not store.verify_manual_row(db, history[-1], provenance, dimension=wrong_scope)
+
+
+def test_catalog_receipt_batch_boundary_and_fresh_read(catalog):
+    c = catalog
+    with tenant_scope(c.actor.tenant_id), c.factory() as db:
+        keys = [store.RECEIPT + f"{index:064x}" for index in range(201)]
+        for index, key in enumerate(keys):
+            payload = {"binding": db.info["elt_owned_source"], "index": index}
+            db.add(
+                WorkflowPlan(
+                    plan_id=key,
+                    intent=store.TOOL,
+                    status="succeeded",
+                    runtime_context=store.encoded({"payload": payload, "proof": store.proof(payload)}),
+                )
+            )
+        db.flush()
+        queries = []
+
+        def count(_conn, _cursor, statement, _params, _ctx, _many):
+            if statement.lstrip().upper().startswith("SELECT") and "FROM workflow_plans" in statement:
+                queries.append(statement)
+
+        connection = db.connection()
+        event.listen(connection, "before_cursor_execute", count)
+        try:
+            read = store._batch_receipt_reader(db, keys)
+            assert [read(key)["index"] for key in keys] == list(range(201))
+        finally:
+            event.remove(connection, "before_cursor_execute", count)
+        assert len(queries) == 2
+        last = db.query(WorkflowPlan).filter_by(plan_id=keys[-1]).one()
+        last.runtime_context = '{"payload":{},"proof":"bad"}'
+        db.flush()
+        with pytest.raises(ValueError, match="proof differs"):
+            store._batch_receipt_reader(db, keys)(keys[-1])
+        with pytest.raises(ValueError, match="proof differs"):
+            store.receipt_payload(db, keys[-1])
+        db.rollback()

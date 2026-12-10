@@ -5,9 +5,11 @@ Actual Chromium behavior is covered separately by test_browser_runtime.py.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 from copy import deepcopy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -393,7 +395,18 @@ def test_missing_tenant_origin_policy_prevents_runtime(harness, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "source", ["owned", "foreign-user", "foreign-tenant", "corrupt", "oversize"]
+    "source",
+    [
+        "owned",
+        "foreign-user",
+        "foreign-tenant",
+        "corrupt",
+        "oversize",
+        "missing-file",
+        "missing-directory",
+        "stat-eio",
+        "read-eio",
+    ],
 )
 def test_upload_resolves_only_verified_owned_artifacts(harness, monkeypatch, source):
     reference = harness.upload(
@@ -404,8 +417,32 @@ def test_upload_resolves_only_verified_owned_artifacts(harness, monkeypatch, sou
         artifact_files.artifact_path(reference["run_id"], reference["artifact_id"]).write_bytes(
             b"tampered"
         )
+    path = artifact_files.artifact_path(reference["run_id"], reference["artifact_id"])
     if source == "oversize":
         monkeypatch.setattr(browser, "MAX_ARTIFACT_BYTES", 4)
+    if source == "missing-file":
+        path.unlink()
+    if source == "missing-directory":
+        path.unlink()
+        path.parent.rmdir()
+    if source == "stat-eio":
+        original_stat = Path.stat
+
+        def fail_stat(self, *args, **kwargs):
+            if self == path:
+                raise OSError(errno.EIO, "injected stat I/O failure")
+            return original_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "stat", fail_stat)
+    if source == "read-eio":
+        original_read = artifact_files.read_verified_run_file
+
+        def fail_read(run_id, artifact):
+            if run_id == reference["run_id"] and artifact["artifact_id"] == reference["artifact_id"]:
+                raise OSError(errno.EIO, "injected read I/O failure")
+            return original_read(run_id, artifact)
+
+        monkeypatch.setattr(artifact_files, "read_verified_run_file", fail_read)
     params = execute_params()
     params["steps"] = [{"action": "upload", "locator": {"label": "Evidence"}, "files": [reference]}]
     _, step, context = harness.task(params=params)
@@ -417,6 +454,42 @@ def test_upload_resolves_only_verified_owned_artifacts(harness, monkeypatch, sou
         ]
     else:
         assert result["success"] is False and not harness.calls
+    if source in {"missing-file", "missing-directory", "stat-eio", "read-eio"}:
+        assert result["error_code"] == "browser_upload_artifact_unavailable"
+        assert result["execution_status"] == "not_started"
+        assert result["retryable"] is False
+
+
+def test_file_chooser_io_failure_after_start_remains_an_unknown_execution(
+    harness, monkeypatch
+):
+    reference = harness.upload()
+    params = execute_params()
+    params["steps"] = [
+        {
+            "action": "upload",
+            "locator": {"label": "Evidence"},
+            "chooser_origin": "https://allowed.example",
+            "files": [reference],
+        }
+    ]
+    _, step, context = harness.task(params=params)
+
+    def fail_read(run_id, artifact):
+        raise OSError(errno.EIO, "injected read I/O after browser start")
+
+    def fail_at_click(plan, options):
+        monkeypatch.setattr(artifact_files, "read_verified_run_file", fail_read)
+        options["recheck_upload"](0)
+
+    harness.behavior["build"] = fail_at_click
+    result = AgentToolExecutor().execute(step, runtime_context=context)
+
+    assert result["success"] is False
+    assert result.get("execution_status") != "not_started"
+    assert result["retryable"] is False
+    assert result["reconciliation_required"] is True
+    assert len(harness.calls) == 1
 
 
 @pytest.mark.parametrize("change", ["corrupt", "tenant", "origin"])

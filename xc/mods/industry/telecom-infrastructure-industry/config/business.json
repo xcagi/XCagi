@@ -85,6 +85,15 @@
               "available"
             ]
           }
+        ],
+        "installed": [
+          {
+            "reference": "resource_id",
+            "states": [
+              "planned",
+              "available"
+            ]
+          }
         ]
       },
       "metrics": {}
@@ -133,6 +142,15 @@
               "operational"
             ]
           }
+        ],
+        "assigned": [
+          {
+            "reference": "device_id",
+            "states": [
+              "installed",
+              "operational"
+            ]
+          }
         ]
       },
       "metrics": {}
@@ -176,9 +194,19 @@
               "resolved"
             ]
           }
+        ],
+        "performed": [
+          {
+            "reference": "ticket_id",
+            "states": [
+              "assigned",
+              "resolved"
+            ]
+          }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "verified"
     }
   ],
   "delivery_status": "workspace_candidate",
