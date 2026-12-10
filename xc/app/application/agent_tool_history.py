@@ -11,7 +11,13 @@ from app.application.agent_tool_registry_store import _connect, _public_tool, _t
 
 
 def read_calls(
-    conn: sqlite3.Connection, actor: Actor, tool_id: str, page: int, page_size: int
+    conn: sqlite3.Connection,
+    actor: Actor,
+    tool_id: str,
+    page: int,
+    page_size: int,
+    *,
+    include_arguments: bool = True,
 ) -> tuple[list[dict[str, Any]], int]:
     total = int(
         conn.execute(
@@ -24,17 +30,21 @@ def read_calls(
         "WHERE tenant_id = ? AND tool_id = ? ORDER BY rowid ASC LIMIT ? OFFSET ?",
         (actor.tenant_id, tool_id, page_size, (page - 1) * page_size),
     )
-    return [
-        {
+    calls = []
+    for row in rows:
+        call = {
             "id": row["id"],
             "version_id": row["version_id"],
             "definition": json.loads(row["definition_json"]),
-            "arguments": json.loads(row["args_json"]),
-            "status": row["status"],
-            "started_at": row["started_at"],
         }
-        for row in rows
-    ], total
+        if include_arguments:
+            call["arguments"] = json.loads(row["args_json"])
+        else:
+            # Preserve malformed-history failure semantics without retaining the payload.
+            json.loads(row["args_json"])
+        call.update(status=row["status"], started_at=row["started_at"])
+        calls.append(call)
+    return calls, total
 
 
 def tool_history(
@@ -69,10 +79,10 @@ def tool_history(
         for item in versions
     ]
     if actor.role == "admin":
-        calls, total = read_calls(conn, actor, tool_id, page, page_size)
-        payload["calls"] = [
-            {key: value for key, value in call.items() if key != "arguments"} for call in calls
-        ]
+        calls, total = read_calls(
+            conn, actor, tool_id, page, page_size, include_arguments=False
+        )
+        payload["calls"] = calls
         payload["calls_total"] = total
     return payload
 

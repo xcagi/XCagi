@@ -67,7 +67,9 @@ def customer_ticket_identity(monkeypatch):
     )
     monkeypatch.setattr(desktop_admin_gate, "is_desktop_runtime", lambda: False)
     monkeypatch.setattr(
-        market_account, "_MARKET_SESSION_TOKENS", {"current-session": "test-bound-market-identity"}
+        market_account,
+        "session_market_token",
+        lambda sid: "test-bound-market-identity" if sid == "current-session" else "",
     )
     db = MagicMock()
     db.query.return_value.filter.return_value.first.return_value = None
@@ -224,7 +226,7 @@ def test_customer_ticket_reply_uses_bound_market_identity(client, customer_ticke
 @pytest.mark.parametrize("suffix", ["", "/42"])
 @pytest.mark.parametrize("failure", ["no_user", "resolver_error", "inactive", "no_bound_token"])
 def test_customer_ticket_identity_failures_never_use_another_session(
-    client, customer_ticket_identity, suffix, failure
+    client, customer_ticket_identity, monkeypatch, suffix, failure
 ):
     from types import SimpleNamespace
 
@@ -236,7 +238,7 @@ def test_customer_ticket_identity_failures_never_use_another_session(
     elif failure == "inactive":
         service.validate_session.return_value = SimpleNamespace(id=7, is_active=False)
     else:
-        market._MARKET_SESSION_TOKENS.clear()
+        monkeypatch.setattr(market, "session_market_token", lambda _sid: "")
     with patch("app.fastapi_routes.market_account._proxy_json", new_callable=AsyncMock) as proxy:
         response = client.get(
             f"/api/xcmax/admin/customer-service/tickets{suffix}",

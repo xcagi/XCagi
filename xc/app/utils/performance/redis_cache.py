@@ -190,6 +190,10 @@ class RedisCache:
             self._local_cache.pop(k, None)
 
         if not self.is_available:
+            # A transient PING failure must not skip an entire batch of keys.
+            if len(keys) > 1 and self._redis is not None:
+                for key in keys:
+                    self.delete(key)
             return True
 
         try:
@@ -199,6 +203,11 @@ class RedisCache:
         except RECOVERABLE_ERRORS as e:
             logger.error("Redis DELETE 失败: %s", e)
             self._stats["errors"] += 1
+            if len(keys) > 1:
+                deleted_any = False
+                for key in keys:
+                    deleted_any = self.delete(key) or deleted_any
+                return deleted_any
             return False
 
     def exists(self, *keys: str) -> bool:

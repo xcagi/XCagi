@@ -53,6 +53,8 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
   const status = ref<RuntimeStatus | null>(null)
   const loading = ref(false), checking = ref(false), errorMessage = ref('')
   let started = false, generation = 0, polls = 0, failures = 0
+  let attemptObserved = false
+  let lastKnownInProgress: RuntimeStatus | null = null
   const automaticAttempts = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let operation: { controller: AbortController; mode: ReadMode; promise?: Promise<void> } | null = null
@@ -83,6 +85,8 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
     clearTimeout(timer); timer = undefined; polls = 0; failures = 0
     operation?.controller.abort()
     operation = null
+    attemptObserved = false
+    lastKnownInProgress = null
     status.value = null
     loading.value = checking.value = false
     errorMessage.value = ''
@@ -96,9 +100,9 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
     }
     clearTimeout(timer); timer = undefined
     if (!polling) { polls = 0; failures = 0 }
-    const observing = polling || status.value?.qualification === 'in_progress'
+    const observing = polling || attemptObserved || status.value?.qualification === 'in_progress'
     let observedAttempt = observing
-    let lastKnown = status.value?.qualification === 'in_progress' ? status.value : null
+    let lastKnown = lastKnownInProgress || (status.value?.qualification === 'in_progress' ? status.value : null)
     const owner = generation, sameAccount = captureAuthSession()
     const request = { controller: new AbortController(), mode, promise: undefined as Promise<void> | undefined }
     operation = request
@@ -118,7 +122,15 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
       if (current()) {
         status.value = result
         failures = 0
-        if (result.qualification === 'in_progress') { observedAttempt = true; lastKnown = result }
+        if (result.qualification === 'in_progress') {
+          observedAttempt = true
+          attemptObserved = true
+          lastKnown = result
+          lastKnownInProgress = result
+        } else {
+          attemptObserved = false
+          lastKnownInProgress = null
+        }
         // A durable pass ends this attempt; a later expiry can be checked again.
         if (result.qualification === 'passed' && result.route?.route_identity) {
           automaticAttempts.delete(result.route.route_identity)
@@ -150,6 +162,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
           // Only this explicit/automatic transition may start an attempt. Every
           // later timer is a read-only observation of the original attempt.
           observedAttempt = true
+          attemptObserved = true
           // Read the persisted result even after a lost POST response. It may be
           // in progress or complete; neither state permits another automatic POST.
           const confirmed = await readStatus()
@@ -161,6 +174,8 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
             status.value = lastKnown
             errorMessage.value = observationUnavailable
           } else {
+            attemptObserved = false
+            lastKnownInProgress = null
             status.value = null
             errorMessage.value = failureMessage(error)
           }

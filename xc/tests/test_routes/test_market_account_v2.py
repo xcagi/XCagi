@@ -486,15 +486,17 @@ class TestSessionMarketToken:
         ma._MARKET_SESSION_TOKENS.clear()
         ma._MARKET_SESSION_REFRESH_TOKENS.clear()
 
-    def test_save_and_get(self):
+    def test_save_updates_local_compatibility_cache_when_db_unavailable(self):
         with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
             ma.save_session_market_token("sid1", "tok1")
-        assert ma.session_market_token("sid1") == "tok1"
+        assert ma._MARKET_SESSION_TOKENS["sid1"] == "tok1"
+        assert ma.session_market_token("sid1") == ""
 
-    def test_save_with_refresh(self):
+    def test_save_with_refresh_updates_only_compatibility_cache(self):
         with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
             ma.save_session_market_token("sid1", "tok1", "rt1")
-        assert ma.session_market_refresh_token("sid1") == "rt1"
+        assert ma._MARKET_SESSION_REFRESH_TOKENS["sid1"] == "rt1"
+        assert ma.session_market_refresh_token("sid1") == ""
 
     def test_empty_session_id_ignored(self):
         ma.save_session_market_token("", "tok")
@@ -568,12 +570,9 @@ class TestAuthorizationFromRequest:
         request = MagicMock()
         request.cookies = {"session_id": "sid1"}
         request.headers = {}
-        ma._MARKET_SESSION_TOKENS["sid1"] = "sess_tok"
-        try:
+        with patch.object(ma, "session_market_token", return_value="sess_tok"):
             result = ma._authorization_from_request(request, {})
-            assert "sess_tok" in result
-        finally:
-            ma._MARKET_SESSION_TOKENS.pop("sid1", None)
+        assert "sess_tok" in result
 
     def test_body_token(self):
         request = MagicMock()
@@ -842,9 +841,12 @@ class TestRefreshSessionMarketToken:
         with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
             ma.save_session_market_token("sid1", "old_tok", "old_rt")
         refresh_resp = {"data": {"access_token": "new_tok", "refresh_token": "new_rt"}}
-        with patch.object(ma, "_proxy_json", return_value=refresh_resp):
-            with patch("app.db.session.get_host_db", side_effect=ImportError("no db")):
-                result = await ma.refresh_session_market_token("sid1")
+        with (
+            patch.object(ma, "_proxy_json", return_value=refresh_resp),
+            patch.object(ma, "session_market_refresh_token", return_value="old_rt"),
+            patch("app.db.session.get_host_db", side_effect=ImportError("no db")),
+        ):
+            result = await ma.refresh_session_market_token("sid1")
         assert result == "new_tok"
 
     @pytest.mark.asyncio

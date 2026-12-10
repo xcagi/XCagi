@@ -91,8 +91,7 @@ def execute_guarded_batch_delete(
             from app.services import get_products_service
 
             service = get_products_service()
-            for product_id in ids:
-                service._invalidate_single_product_cache(product_id)
+            service._invalidate_product_caches(ids)
         return {"success": True, "deleted_count": deleted}
     except (SQLAlchemyError, ValueError, TypeError):
         return {"success": False, "message": "删除结果未确认，请核对业务数据"}

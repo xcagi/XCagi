@@ -379,3 +379,65 @@ def test_asset_rental_receipt_correction(workspace, section_id, evidence_key):
     reopened, _, _ = workspace("租赁")
     rows = reopened.get(url).json()["records"]
     assert sorted(row["stage"] for row in rows) == [-1, 1]
+
+
+def test_eldercare_handover_after_admission_and_correction(workspace):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, base, sections = workspace("养老护理")
+
+    def create(section, code, **data):
+        return client.post(f"{base}/{section}", json=new_record(sections[section], code, **data))
+
+    def transition(section, code, revision=1, action="advance"):
+        return client.patch(f"{base}/{section}/{code}/{action}", json={"revision": revision})
+
+    def stay(code):
+        return create(
+            "stays", code, bed="B1", resident="R1", admission_ref=code,
+            start="2030-05-06T08:00:00+08:00", end="2030-05-07T08:00:00+08:00",
+        )
+
+    def handover(code, stay_code="S1"):
+        return create("handovers", code, stay=stay_code)
+
+    assert create("beds", "B1").status_code == 201
+    assert stay("S1").status_code == 201
+    assert stay("OVERLAP").status_code == 409
+    first = handover("H1")
+    assert first.status_code == 201
+    assert handover("H1").json() == first.json()
+    assert handover("DUP").status_code == 409
+    assert transition("handovers", "H1").status_code == 409
+    assert transition("stays", "S1", action="cancel").status_code == 409
+    assert transition("handovers", "H1", 2, "cancel").status_code == 409
+    cancelled = transition("handovers", "H1", action="cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert transition("handovers", "H1", action="cancel").json() == cancelled.json()
+    assert handover("H1").json() == cancelled.json()
+    assert transition("stays", "S1").status_code == 200
+    assert transition("stays", "S1", 2).status_code == 409
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(handover, ("H2", "H3")))
+    assert sorted(reply.status_code for reply in replies) == [201, 409]
+    winner = next(reply.json()["code"] for reply in replies if reply.status_code == 201)
+    assert transition("stays", "S1", 2).status_code == 409
+    assert transition("handovers", winner).status_code == 200
+    assert transition("handovers", winner, 2, "cancel").status_code == 409
+    assert transition("stays", "S1", 2).status_code == 200
+    reopened, _, _ = workspace("养老护理")
+    rows = reopened.get(base + "/handovers").json()["records"]
+    assert {row["code"]: row["stage"] for row in rows} == {"H1": -1, winner: 1}
+
+    assert create(
+        "stays", "S2", bed="B1", resident="R1", admission_ref="S2",
+        start="2030-05-08T08:00:00+08:00", end="2030-05-09T08:00:00+08:00",
+    ).status_code == 201
+    assert handover("ERR", "S2").status_code == 201
+    assert transition("stays", "S2", action="cancel").status_code == 409
+    assert transition("handovers", "ERR", action="cancel").status_code == 200
+    assert transition("stays", "S2", action="cancel").status_code == 200
+    assert create(
+        "stays", "S3", bed="B1", resident="R1", admission_ref="S3",
+        start="2030-05-08T08:00:00+08:00", end="2030-05-09T08:00:00+08:00",
+    ).status_code == 201
