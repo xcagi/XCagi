@@ -15,8 +15,9 @@ interface RuntimeStatus {
   message?: string
   error_code?: string
   checks?: Record<string, 'PASS' | 'FAIL'>
+  retry_required?: boolean
 }
-type ReadMode = 'read' | 'retry'
+type ReadMode = 'read' | 'auto' | 'retry'
 const path = '/api/desktop/agent-runtime/qualification'
 const states = new Set<Qualification>(['passed', 'required', 'failed', 'interrupted', 'in_progress', 'blocked'])
 const unavailable = '运行状态未能确认，请检查登录状态、模型配置和本机运行环境后重试。'
@@ -36,12 +37,14 @@ function failureMessage(error: unknown): string {
 }
 
 // This is a read-through view of the server's qualification, never a saved readiness flag.
-// Lifecycle events only read; a shared operation may post only after an explicit user check.
+// Authenticated workspace lifecycle can request one automatic qualification per route.
+// Only the original server may grant qualification or reconcile an attempted call.
 export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
   const account = useAccountProfileStore()
   const status = ref<RuntimeStatus | null>(null)
   const loading = ref(false), checking = ref(false), errorMessage = ref('')
   let started = false, generation = 0, polls = 0
+  const automaticAttempts = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let operation: { controller: AbortController; mode: ReadMode; promise?: Promise<void> } | null = null
   const eligible = () => account.workspaceReady && account.workspaceHydrationReady &&
@@ -49,7 +52,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
   const busy = computed(() => loading.value || checking.value || status.value?.qualification === 'in_progress')
   const failed = computed(() => !!errorMessage.value || ['failed', 'interrupted', 'blocked'].includes(status.value?.qualification || ''))
   const message = computed(() => {
-    if (checking.value) return '正在验收当前账号的模型与本机执行器，首次验收可能需要数分钟。'
+    if (checking.value) return '正在自动检查当前账号的模型与本机执行器，首次验收可能需要数分钟。'
     if (loading.value) return '正在读取当前账号的运行状态…'
     if (errorMessage.value) return errorMessage.value
     if (!status.value) return ''
@@ -58,7 +61,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
     }
     if (status.value.message) return status.value.message
     return {
-      required: '当前配置尚未完成运行验收。',
+      required: '当前配置尚未完成运行验收，系统会自动检查可用模型。',
       failed: '运行验收未通过，修复模型配置或本机环境后可重新验收。',
       interrupted: '上次运行验收被中断，请核对后重新验收。',
       in_progress: '当前账号正在运行验收，完成后会自动更新状态。',
@@ -79,7 +82,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
   function read(mode: ReadMode, polling = false): Promise<void> {
     if (!eligible()) return Promise.resolve()
     if (operation) {
-      if (mode === 'retry') operation.mode = mode
+      if (mode === 'retry' || (mode === 'auto' && operation.mode === 'read')) operation.mode = mode
       return operation.promise!
     }
     clearTimeout(timer); timer = undefined
@@ -100,7 +103,13 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
         if (failure.status !== 409) throw error
         result = statusPayload(failure.data)
       }
-      if (current()) status.value = result
+      if (current()) {
+        status.value = result
+        // A durable pass ends this attempt; a later expiry can be checked again.
+        if (result.qualification === 'passed' && result.route?.route_identity) {
+          automaticAttempts.delete(result.route.route_identity)
+        }
+      }
       return result
     }
     request.promise = (async () => {
@@ -108,12 +117,20 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
         const initial = await readStatus()
         if (!current()) return
         const needsAttempt = ['required', 'failed', 'interrupted'].includes(initial.qualification)
-        if (request.mode === 'retry' && initial.managed_by === 'account' && needsAttempt) {
+        const routeIdentity = initial.route?.route_identity
+        const explicit = request.mode === 'retry' && needsAttempt
+        const automatic = request.mode === 'auto' && initial.qualification === 'required' &&
+          initial.retry_required !== true && typeof routeIdentity === 'string' && !!routeIdentity.trim() &&
+          !automaticAttempts.has(routeIdentity)
+        if (initial.managed_by === 'account' && (explicit || automatic)) {
+          // Automatic checks never force retries of previous model attempts or
+          // bypass pending receipts. The server's lock/journal remains authoritative.
+          if (routeIdentity) automaticAttempts.add(routeIdentity)
           loading.value = false
           checking.value = true
           let postFailure = ''
           try {
-            await api.post(path, { retry: true }, { signal: request.controller.signal, timeoutMs: 600_000, retry: false, quiet: true })
+            await api.post(path, { retry: explicit }, { signal: request.controller.signal, timeoutMs: 600_000, retry: false, quiet: true })
           } catch (error) { postFailure = failureMessage(error) }
           if (!current()) return
           // Read the persisted result even after a lost POST response. It may be
@@ -138,13 +155,14 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
 
   const refresh = () => read('read')
   const retry = () => read('retry')
-  const start = () => { started = true; return read('read') }
-  function stop() { started = false; invalidate() }
-  function modelChanged() { invalidate(); if (started) void read('read') }
+  const start = () => { started = true; return read('auto') }
+  function stop() { started = false; automaticAttempts.clear(); invalidate() }
+  function modelChanged() { invalidate(); if (started) void read('auto') }
+  function accountChanged() { automaticAttempts.clear(); modelChanged() }
   const storageChanged = (event: StorageEvent) => { if (event.key === PLATFORM_MODEL_CHANGED_KEY) modelChanged() }
-  watch(() => [getAuthSessionEpoch(), productReadAccountEpoch.value, account.localUserId, account.isImpersonating], modelChanged, { flush: 'sync' })
+  watch(() => [getAuthSessionEpoch(), productReadAccountEpoch.value, account.localUserId, account.isImpersonating], accountChanged, { flush: 'sync' })
   watch(() => account.workspaceReady && account.workspaceHydrationReady, ready => {
-    if (ready && started && !status.value) void read('read')
+    if (ready && started && !status.value) void read('auto')
   })
   window.addEventListener(PLATFORM_MODEL_CHANGED_EVENT, modelChanged)
   window.addEventListener('storage', storageChanged)

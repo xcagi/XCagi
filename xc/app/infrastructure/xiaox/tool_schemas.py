@@ -145,7 +145,7 @@ def mcp_tool_definitions(
         ),
         (
             "capability_describe",
-            "读取当前能力的精确参数和结果契约、风险及 schema_digest；执行动作必须使用此摘要。",
+            "仅使用 capability_search 实际返回的 tool_id 和 action 配对；读取精确参数、结果契约、风险及 schema_digest。静态工具枚举不代表当前账号权限；未找到能力时不要猜测配对或循环重试。",
             fields,
             ["tool_id", "action"],
         ),

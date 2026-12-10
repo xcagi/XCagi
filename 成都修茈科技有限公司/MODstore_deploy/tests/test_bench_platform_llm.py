@@ -35,7 +35,10 @@ def test_resolve_platform_bench_llm_env_override(monkeypatch):
     monkeypatch.setenv("MODSTORE_EMPLOYEE_BENCH_PROVIDER", "deepseek")
     monkeypatch.setenv("MODSTORE_EMPLOYEE_BENCH_MODEL", "deepseek-reasoner")
 
-    with patch("modstore_server.llm_key_resolver.platform_api_key", return_value="sk-test"):
+    with patch(
+        "modstore_server.llm_key_resolver.platform_api_key",
+        side_effect=lambda provider: "sk-test" if provider == "deepseek" else None,
+    ):
         from modstore_server.services.llm import resolve_platform_bench_llm
 
         prov, mdl = resolve_platform_bench_llm()

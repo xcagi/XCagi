@@ -254,11 +254,12 @@ def build_trial_delivery_rows(db: Session) -> list[dict[str, Any]]:
 
 
 def _delivery_response(rows: list[dict[str, Any]], limit: int, ssot: str) -> dict[str, Any]:
-    rows = rows[:limit]
     internal_ids = configured_internal_installation_ids()
     return {
-        "items": rows,
+        "items": rows[:limit],
         "total": len(rows),
+        "returned": min(limit, len(rows)),
+        "summary_scope": "all_matching_accounts",
         "summary": {
             "purchased_accounts": len(rows),
             "pending_install": sum(1 for row in rows if row["status"] == "pending_install"),

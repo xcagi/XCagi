@@ -339,6 +339,14 @@ def actor_tool_denial(
         str(action),
     ):
         spec = None
+    if tool_id in {"market", "delivery"}:
+        from app.application.tools.platform_read import platform_read_allowed
+
+        if not platform_read_allowed(ctx, resolved_actor=resolved_actor):
+            return _denial(
+                "tool_permission_denied", "仅当前已登录的平台管理员可读取平台经营数据",
+                context=ctx, tool_id=tool_id, action=action, reason="platform_read_scope_denied",
+            )
     if (
         not isinstance(ctx.get("_actor_authorization"), dict)
         and "employee_tool_allowlist" not in ctx

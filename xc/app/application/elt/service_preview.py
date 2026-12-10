@@ -105,7 +105,7 @@ class PreviewServiceMixin(SourceServiceMixin, PreviewWorkerMixin):
             "ocr_confirmed": False,
         }
         if adapter.type == "attendance":
-            from app.application.elt.attendance_target import TARGET_KEY, capture_target
+            from app.application.elt.attendance_target_store import TARGET_KEY, capture_target
 
             draft[TARGET_KEY] = capture_target(
                 db, tenant_id=upload.tenant_id, owner_user_id=owner_user_id

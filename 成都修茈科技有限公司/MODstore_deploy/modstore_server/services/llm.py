@@ -214,8 +214,20 @@ _BENCH_DEFAULT_MODELS: dict[str, str] = {
 }
 
 
-async def _resolve_platform_gateway_default() -> tuple[str, str] | tuple[None, None]:
+async def _resolve_platform_gateway_default(
+    preferred_models: tuple[str, ...] = (),
+) -> tuple[str, str] | tuple[None, None]:
     from fastapi import HTTPException
+
+    if preferred_models:
+        from modstore_server.llm_runtime_route import platform_model_catalog
+
+        catalog = await platform_model_catalog("litellm")
+        block = (catalog.get("providers") or [{}])[0]
+        available = set(block.get("runtime_models") or [])
+        for model in preferred_models:
+            if model in available:
+                return "litellm", model
 
     from modstore_server.llm_api import resolve_default_llm_route
     from modstore_server.models import get_session_factory
@@ -233,13 +245,10 @@ async def _resolve_platform_gateway_default() -> tuple[str, str] | tuple[None, N
 def resolve_platform_bench_llm() -> tuple[str, str] | tuple[None, None]:
     """Resolve provider + model for bench evaluation using platform keys only.
 
-    Priority:
-    1. Runtime route selected from the canonical platform model catalog
-    2. With a unified gateway: explicit bench env override, then the same
-       platform-only default resolver and runtime model catalog used by chat
-    3. Without a gateway: saved platform default, then explicit bench env override
-    4. First ``KNOWN_PROVIDERS`` entry with a ``platform_api_key`` configured,
-       paired with the ``_BENCH_DEFAULT_MODELS`` fallback for that provider.
+    With the unified gateway configured, only runtime-selectable models from
+    the desktop's existing gateway catalog are eligible. Employee route state
+    and environment preferences may select a member of that pool, not another
+    provider. Without the gateway, retain the legacy deployment precedence.
 
     Returns ``(provider, model)`` or ``(None, None)`` when no platform key is
     available.  Never touches user BYOK credentials.
@@ -257,28 +266,30 @@ def resolve_platform_bench_llm() -> tuple[str, str] | tuple[None, None]:
         runtime = current_runtime_route()
     except RECOVERABLE_ERRORS:
         runtime = None
-    if runtime:
-        runtime_prov = str(runtime.get("provider") or "").strip()
-        runtime_model = str(runtime.get("model") or "").strip()
-        if runtime_prov in KNOWN_PROVIDERS and runtime_model and platform_api_key(runtime_prov):
-            return runtime_prov, runtime_model
-
-    from modstore_server.platform_model_config import default_config, stored_config
-
+    runtime_prov = str((runtime or {}).get("provider") or "").strip()
+    runtime_model = str((runtime or {}).get("model") or "").strip()
     env_prov = (os.environ.get("MODSTORE_EMPLOYEE_BENCH_PROVIDER") or "").strip()
     env_mdl = (os.environ.get("MODSTORE_EMPLOYEE_BENCH_MODEL") or "").strip()
-    env_route = bool(env_prov and env_mdl and platform_api_key(env_prov))
 
     if platform_api_key("litellm"):
-        if env_route:
-            return env_prov, env_mdl
         from modstore_server.runtime_async import run_coro_sync
 
+        preferred = tuple(
+            model
+            for provider, model in ((runtime_prov, runtime_model), (env_prov, env_mdl))
+            if provider == "litellm" and model
+        )
         route: tuple[str, str] | tuple[None, None] = run_coro_sync(
-            _resolve_platform_gateway_default()
+            _resolve_platform_gateway_default(preferred)
         )
         return route
 
+    if runtime_prov in KNOWN_PROVIDERS and runtime_model and platform_api_key(runtime_prov):
+        return runtime_prov, runtime_model
+
+    from modstore_server.platform_model_config import default_config, stored_config
+
+    env_route = bool(env_prov and env_mdl and platform_api_key(env_prov))
     configured_default = default_config()
     if configured_default:
         return configured_default["provider"], configured_default["model"]
@@ -334,7 +345,9 @@ async def chat_dispatch_via_platform_only(
         base_url = platform_base_url(provider)
 
     fallback_kwargs: dict[str, Any] = {}
-    fallback_enabled = allow_fallback and os.environ.get(
+    # The gateway owns its internal routing; do not secretly fall back to a
+    # separately configured provider after a gateway request.
+    fallback_enabled = provider != "litellm" and allow_fallback and os.environ.get(
         "MODSTORE_EMPLOYEE_PLATFORM_FALLBACK_ENABLED", "1"
     ).strip().lower() not in {"0", "false", "no", "off"}
     fallback_provider = (

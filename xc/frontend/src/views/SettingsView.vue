@@ -159,7 +159,8 @@
                     :checking="accountRuntime.checking || accountRuntime.status?.qualification === 'in_progress'" />
                   <section class="settings-model-runtime" :aria-busy="accountRuntime.busy">
                     <div>
-                      <h3 class="settings-model-service-empty__title">运行验收</h3>
+                      <h3 class="settings-model-service-empty__title">自动运行验收</h3>
+                      <p v-if="accountRuntime.status?.managed_by === 'account'" class="muted">系统自动检查已配置模型，可能产生模型用量；手动验收仅用于诊断与明确重试。</p>
                       <p v-if="accountRuntime.status?.managed_by === 'deployment'" class="muted">由部署方管理</p>
                       <p v-if="accountRuntime.message" class="muted" :role="accountRuntime.failed ? 'alert' : 'status'">{{ accountRuntime.message }}</p>
                     </div>
