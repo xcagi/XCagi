@@ -113,3 +113,11 @@ def _another(runtime, *, unknown=False, failed_read=False):
     if failed_read:
         _add_failed_read(run)
     return run
+
+
+def _invalid_states():
+    yield from ["bad", ["bad"], 7, True, {"status": []}, {"status": {}}, "", [], 0, False]
+    for key in ("lease_until", "next_attempt_at", "attempt"):
+        for value in ("bad", [], {}, False, -1, 10**400):
+            yield {key: value}
+    yield {"attempt": 0.5}

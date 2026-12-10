@@ -5,9 +5,9 @@ from typing import Any
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 
-
 VERIFICATION_RECOVERY_KEY = "verification_recovery"
 _KEY = VERIFICATION_RECOVERY_KEY
+_MAX_ATTEMPT = 2**63 - 2
 _DONE = {"queued", "observed", "not_recoverable"}
 _OBSERVABLE_RUN_STATES = ("blocked", "failed", "running", "unknown")
 
@@ -22,6 +22,13 @@ def _eligible(run, now: float) -> bool:
         return False
     status = state.get("status")
     if status is not None and not isinstance(status, str):
+        return False
+    for key in ("lease_until", "next_attempt_at"):
+        clock = state.get(key, 0)
+        if type(clock) not in (int, float) or not 0 <= clock <= now:
+            return False
+    attempt = state.get("attempt", 0)
+    if type(attempt) is not int or not 0 <= attempt <= _MAX_ATTEMPT:
         return False
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
@@ -38,14 +45,12 @@ def _eligible(run, now: float) -> bool:
                 and (run.metadata.get("runtime_context") or {}).get("source") == "super_employee"
             )
         )
-        and float(state.get("next_attempt_at") or 0) <= now
-        and float(state.get("lease_until") or 0) <= now
     )
 
 
 def _candidates(repository, now: float, limit: int):
     """Filter due original rows before LIMIT, including recovery after startup."""
-    from sqlalchemy import JSON, Float, and_, case, cast, func, or_
+    from sqlalchemy import JSON, BigInteger, Float, and_, case, cast, func, or_
     from sqlalchemy.sql.elements import ColumnElement
 
     from app.application.agent_orchestrator.result_verification import PROTOCOL
@@ -81,10 +86,7 @@ def _candidates(repository, now: float, limit: int):
             )
 
             def field(*path):
-                value = func.json_extract_path_text(payload, *path)
-                return (
-                    cast(value, Float) if path[-1] in {"next_attempt_at", "lease_until"} else value
-                )
+                return func.json_extract_path_text(payload, *path)
 
             def field_type(*path):
                 return func.json_typeof(func.json_extract_path(payload, *path))
@@ -93,6 +95,25 @@ def _candidates(repository, now: float, limit: int):
 
         else:
             return []
+
+        def valid_number(key: str, *, integer: bool = False):
+            path = ("metadata", _KEY, key)
+            kind, raw = field_type(*path), field(*path)
+            if dialect == "postgresql":
+                # Apply the cast inside CASE. PostgreSQL can reorder WHERE predicates.
+                valid = and_(
+                    kind == "number",
+                    func.pg_input_is_valid(raw, "bigint" if integer else "double precision"),
+                )
+                value = cast(raw, BigInteger if integer else Float)
+            else:
+                valid = kind == "integer" if integer else kind.in_(("integer", "real"))
+                value = raw
+            # Only absent legacy fields have a zero default. Invalid fields stay unknown.
+            return case((kind.is_(None), 0), (valid, value)).between(
+                0, _MAX_ATTEMPT if integer else now
+            )
+
         rows = (
             db.query(Run)
             .join(Execution, Execution.run_id == Run.run_id)
@@ -138,8 +159,9 @@ def _candidates(repository, now: float, limit: int):
                         field("metadata", "runtime_context", "source") == "super_employee",
                     ),
                 ),
-                func.coalesce(field("metadata", _KEY, "next_attempt_at"), 0) <= now,
-                func.coalesce(field("metadata", _KEY, "lease_until"), 0) <= now,
+                valid_number("next_attempt_at"),
+                valid_number("lease_until"),
+                valid_number("attempt", integer=True),
             )
             .order_by(Run.updated_at.asc(), Run.run_id.asc())
             .limit(limit)
