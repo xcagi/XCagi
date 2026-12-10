@@ -128,3 +128,23 @@ def test_groups_are_bounded_and_never_echo_dynamic_details():
     )
     assert result["failure_groups"]["optional"] == ["memory", "other", "relay", "routes"]
     assert "PRIVATE" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b'{"status":"unhealthy","status":"healthy"}',
+        b'{"runtime":{"status":"unhealthy","status":"healthy"}}',
+        b'{"runtime":{"components":{"employee_scheduler":{"ok":false,"ok":true}}}}',
+        b'{"runtime":{"blockers":[{"x":1}],"blockers":[]}}',
+        b'{"build":{"git_sha":"bad","git_sha":"' + SHA.encode() + b'"} }',
+        b'{"status":"unhealthy","statu\\u0073":"healthy"}',
+    ],
+)
+def test_ambiguous_probe_is_not_observed(raw):
+    result = receipt(raw, SHA, "verified")
+    assert result["probe"] == "invalid_payload"
+    assert result["health"] == result["runtime"] == "unknown"
+    assert result["dispatcher"] == result["scheduler"] == "unknown"
+    assert result["observed_sha"] is result["sha_match"] is None
+    assert result["required_blockers_present"] is result["failure_groups"] is None

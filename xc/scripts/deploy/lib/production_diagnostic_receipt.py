@@ -65,6 +65,16 @@ def failure_groups(failures):
     return {key: sorted(values) for key, values in groups.items()}
 
 
+def unique_object(pairs):
+    """Reject ambiguous input rather than trusting the last occurrence of a key."""
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate diagnostic key")
+        result[key] = value
+    return result
+
+
 def receipt(raw, expected, phase):
     payload = {}
     probe = "unavailable"
@@ -72,7 +82,7 @@ def receipt(raw, expected, phase):
         probe = "invalid_payload"
         if len(raw) <= MAX_PAYLOAD:
             try:
-                decoded = json.loads(raw)
+                decoded = json.loads(raw, object_pairs_hook=unique_object)
                 if isinstance(decoded, dict):
                     payload, probe = decoded, "received"
             except (ValueError, RecursionError):
