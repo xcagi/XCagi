@@ -128,7 +128,12 @@ def test_engineering_discovery_and_execution_require_original_management_authori
 ):
     chat = engineering_chat
     rows = chat.bridge.invoke(chat.token, "capability_search", {"query": "super_employee.develop"})
-    assert rows["capabilities"] == []
+    # Semantic recall may return other authorized employee capabilities; it must
+    # never make the denied engineering action discoverable.
+    assert all(
+        (row["tool_id"], row["action"]) != ("super_employee", "develop")
+        for row in rows["capabilities"]
+    )
     with pytest.raises(XiaoxBindingError):
         chat.bridge.invoke(chat.token, "capability_describe", _ACTION)
     with pytest.raises(XiaoxBindingError):
