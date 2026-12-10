@@ -59,6 +59,18 @@ def test_read_rollback_receipt_malformed_json_raises_elt_conflict(tmp_path, monk
     assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
 
 
+@pytest.mark.parametrize("rolling_back", [False, True], ids=["execute", "rollback"])
+def test_read_receipt_deep_json_is_a_controlled_conflict(tmp_path, monkeypatch, rolling_back):
+    raw = '{"nested":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+    ctx = _make_receipt_db(tmp_path, raw, rolled_back=int(rolling_back))
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+    reader = store.read_rollback_receipt if rolling_back else store.read_original_receipt
+
+    with pytest.raises(EltConflict) as raised:
+        reader(ctx)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+
+
 def test_read_rollback_receipt_rejects_out_of_range_created_id(tmp_path, monkeypatch):
     receipt = {
         "target_binding": {
