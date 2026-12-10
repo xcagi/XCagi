@@ -17,6 +17,7 @@ from datetime import UTC, timedelta
 from typing import Any, Callable, Iterator, TypeVar, cast
 from zoneinfo import ZoneInfo
 
+from pydantic import ValidationError
 from sqlalchemy import select, text, update
 from sqlalchemy.engine import CursorResult, Engine
 from sqlalchemy.exc import IntegrityError, OperationalError
@@ -147,9 +148,28 @@ def _active_principal(session: Session, user_id: int | None) -> bool:
     return bool(user_id and portfolio_principal_active(session.get(User, user_id)))
 
 
+def _policy_blockers(data: dict[str, Any]) -> list[str]:
+    policy = data.get("policy")
+    numeric = {
+        "daily_token_limit",
+        "daily_cycle_limit",
+        "exploration_percent",
+        "wake_interval_seconds",
+    }
+    if isinstance(policy, dict) and numeric <= policy.keys():
+        try:
+            LifePolicy.model_validate(policy)
+            return []
+        except ValidationError:
+            pass
+    return ["自主活动策略状态无效，请管理员核对原授权与预算"]
+
+
 def _blockers(data: dict[str, Any], session: Session) -> list[str]:
     from modstore_server.strategic_remote_life import waiting_deadline
 
+    if problems := _policy_blockers(data):
+        return problems
     if data["level"] < 4 or data["paused"]:
         return []
     blocked = []
@@ -171,6 +191,8 @@ def _blockers(data: dict[str, Any], session: Session) -> list[str]:
 
 def _admission_blockers(data: dict[str, Any]) -> list[str]:
     """Daily exhaustion blocks new cycles, never settlement of an existing lease."""
+    if problems := _policy_blockers(data):
+        return problems
     budget, policy = data["budget"], data["policy"]
     if budget["date"] != _day():
         return []
