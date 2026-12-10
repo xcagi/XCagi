@@ -135,7 +135,7 @@ def brain_server(tmp_path, monkeypatch, request):
         state.counter += 1
         return {"success": True, "data": {"session_id": f"chat-{state.counter}"}}
 
-    @app.post("/api/ai/unified_chat")
+    @app.post("/api/ai/chat")
     async def chat(request: Request):
         if state.chat_error:
             return {

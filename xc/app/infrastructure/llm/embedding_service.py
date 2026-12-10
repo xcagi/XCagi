@@ -280,6 +280,17 @@ class EmbeddingService(EmbedderPort):
     def embed_query(self, text: str) -> list[float]:
         return self.embed_one(text)
 
+    def embed_cached_local(self, texts: list[str]) -> list[list[float]]:
+        """Reuse a loaded local semantic model without remote requests or downloads.
+
+        Disabled, hash, remote and unprovisioned models explicitly return no vectors.
+        """
+        if self._mode == "fastembed" and self._fastembed_model is not None:
+            return self._embed_fastembed(texts)
+        if self._mode == "local" and self._model is not None:
+            return self._embed_local(texts)
+        return []
+
     # ---------------- local 模式 ----------------
     def _embed_local(self, texts: list[str]) -> list[list[float]]:
         model = self._get_local_model()

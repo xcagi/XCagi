@@ -12,12 +12,15 @@ export function executionActorLabel(text: string, admin = isAdminConsoleSpa()): 
 
 const HOST_TOOL_LABELS = new Map<string, string>([
   ['execute_action', '执行任务'],
+  ['execute_read', '读取业务数据'],
   ['assess_task', '评估任务'],
   ['capability_search', '查找可用能力'],
   ['capability_describe', '查看能力详情'],
   ['execute_employee', '安排员工执行'],
   ['execute_excel_read', '读取表格'],
   ['execute_excel_structure', '检查表格结构'],
+  ['execute_market_overview', '读取市场总览'],
+  ['execute_delivery_overview', '读取客户交付统计'],
   ['task_evidence', '核验任务结果'],
   ['task_plan_read', '查看执行计划'],
   ['task_plan_revise', '调整执行计划'],
@@ -152,6 +155,7 @@ export function executionToolTitle(toolId: string, action: string, state: string
 export function toolIconClass(toolId: string, action = ''): string {
   // A generic host dispatch is not a terminal command. Keep its existing
   // status icon separate from the business tool/category icon.
+  if ([toolId, action].some(value => labelKey(value) === 'execute_read')) return 'fa-database'
   if ([toolId, action].some(value => labelKey(value) === 'execute_action')) return 'fa-wrench'
   const raw = `${toolId} ${action}`
   if (/business[_-]?db|database|sql|customer|product|material|inventory/i.test(raw)) return 'fa-database'

@@ -450,6 +450,81 @@ def test_http_get_run_keeps_unknown_for_incomplete_row_proofs(
     assert store.attendance_db.read_bytes() == before
 
 
+@pytest.mark.parametrize("rolling_back", [False, True], ids=["execute", "rollback"])
+def test_http_get_run_maps_preflight_lock_and_deep_json_without_replay(
+    attendance_store, monkeypatch, rolling_back
+):
+    from app.application.elt import attendance_target_store
+
+    store = attendance_store
+    if rolling_back:
+        assert _execute(store)["status"] == "completed"
+        original = attendance_target_store.rollback_rows
+
+        def lost_ack(*args, **kwargs):
+            original(*args, **kwargs)
+            raise EltError("ELT_TEST_ACK_LOST", "injected interruption after rollback commit")
+
+        monkeypatch.setattr(attendance_target_store, "rollback_rows", lost_ack)
+        with store.factory() as db, pytest.raises(EltError):
+            store.service.rollback(db, run_id=store.run_id, owner_user_id=7)
+        monkeypatch.setattr(attendance_target_store, "rollback_rows", original)
+    else:
+        _interrupt_after_target_commit(store, monkeypatch)
+
+    before = store.attendance_db.read_bytes()
+    real_connect = sqlite3.connect
+    target_uri = store.attendance_db.resolve().as_uri() + "?mode=ro"
+
+    def no_wait_target_connect(database, *args, **kwargs):
+        if database == target_uri:
+            kwargs["timeout"] = 0
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(attendance_target_store.sqlite3, "connect", no_wait_target_connect)
+    lock = real_connect(store.attendance_db, timeout=0)
+    lock.execute("BEGIN EXCLUSIVE")
+    client = _elt_run_client(store, monkeypatch)
+    try:
+        response = client.get(f"/api/elt/runs/{store.run_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "outcome_unknown"
+        lock.rollback()
+
+        with sqlite3.connect(store.attendance_db) as conn:
+            raw = conn.execute(
+                "SELECT receipt_json FROM attendance_elt_receipts WHERE run_id=?", (store.run_id,)
+            ).fetchone()[0]
+            deep = '{"nested":' + "[" * 10000 + "0" + "]" * 10000 + "}"
+            conn.execute(
+                "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?",
+                (deep, store.run_id),
+            )
+            conn.commit()
+        corrupted = store.attendance_db.read_bytes()
+        response = client.get(f"/api/elt/runs/{store.run_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "outcome_unknown"
+        assert store.attendance_db.read_bytes() == corrupted
+    finally:
+        client.close()
+        lock.close()
+
+    with sqlite3.connect(store.attendance_db) as conn:
+        conn.execute(
+            "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?", (raw, store.run_id)
+        )
+        conn.commit()
+    recovered = snapshot(store, store.run_id)
+    assert recovered["status"] == "completed"
+    if rolling_back:
+        assert recovered["rollback_status"] == "completed"
+    else:
+        assert recovered["rollback_status"] is None
+    assert store.attendance_db.read_bytes() != corrupted
+    assert before != corrupted
+
+
 def test_http_get_run_maps_second_read_lock_then_recovers_without_replay(
     attendance_store, monkeypatch
 ):
