@@ -311,6 +311,41 @@ def test_semantic_plan_accepts_explained_reference_objects_without_relaxing_ids(
     assert parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))[1] == ()
 
 
+def test_semantic_plan_accepts_requirement_id_and_numbered_summary_text():
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    questions = [CUSTOMER_QUESTION]
+    data = _semantic_fixture(questions)
+    data["context_sources"] = [{"requirement_id": 1, "reason": "行业与规模"}]
+    data["summary_steps"] = ["1. 梳理生产流程", "2. 核对工单与库存"]
+    _, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert summary == (1, 2)
+
+    data["steps"][1]["requires"] = [{"step": 1, "reason": "先完成首步"}]
+    requirements, _ = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert "前置环节：1" in requirements
+
+    invalid = _semantic_fixture(questions)
+    invalid["context_sources"] = [{"requirement_id": 1, "id": 2, "reason": "冲突编号"}]
+    with pytest.raises(ValueError, match="引用"):
+        parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+    invalid = _semantic_fixture(questions)
+    invalid["context_sources"] = [{"requirement_id": 1, "unexpected": "未知字段"}]
+    with pytest.raises(ValueError, match="引用"):
+        parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+
+def test_planning_prompt_shows_integer_reference_arrays():
+    from modstore_server.solution_manifest import semantic_planning_messages
+
+    prompt = semantic_planning_messages([CUSTOMER_QUESTION])[0]["content"]
+    assert "sources:[1]" in prompt
+    assert "requires:[1,2]" in prompt
+    assert "summary_steps:[1,2,8]" in prompt
+    assert "禁止输出" in prompt and "requirement_id" in prompt
+
+
 @pytest.mark.asyncio
 async def test_incomplete_enterprise_plan_retries_without_publishing_generic_answer(
     catalogue, monkeypatch
