@@ -236,9 +236,10 @@ class TestTavilySearch:
         assert hits == []
 
     @pytest.mark.asyncio
-    async def test_results_none(self) -> None:
+    @pytest.mark.parametrize("body", [{}, {"results": None}], ids=["missing", "null"])
+    async def test_results_none(self, body) -> None:
         mock_response = MagicMock()
-        mock_response.json.return_value = {}  # no "results" key
+        mock_response.json.return_value = body
         mock_response.raise_for_status = MagicMock()
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -247,8 +248,9 @@ class TestTavilySearch:
             mock_client.__aexit__ = AsyncMock(return_value=False)
             mock_client.post = AsyncMock(return_value=mock_response)
             mock_client_cls.return_value = mock_client
-            hits = await _tavily_search("query", "key", 5)
-        assert hits == []
+            with pytest.raises(ValueError, match="未取得可核对的结果"):
+                await _tavily_search("query", "key", 5)
+            mock_client.post.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_long_content_truncated(self) -> None:
@@ -366,9 +368,10 @@ class TestSerpapiSearch:
         assert hits == []
 
     @pytest.mark.asyncio
-    async def test_organic_results_none(self) -> None:
+    @pytest.mark.parametrize("body", [{}, {"organic_results": None}], ids=["missing", "null"])
+    async def test_organic_results_none(self, body) -> None:
         mock_response = MagicMock()
-        mock_response.json.return_value = {}  # no "organic_results" key
+        mock_response.json.return_value = body
         mock_response.raise_for_status = MagicMock()
 
         with patch("httpx.AsyncClient") as mock_client_cls:
@@ -377,8 +380,9 @@ class TestSerpapiSearch:
             mock_client.__aexit__ = AsyncMock(return_value=False)
             mock_client.get = AsyncMock(return_value=mock_response)
             mock_client_cls.return_value = mock_client
-            hits = await _serpapi_search("query", "key", 5)
-        assert hits == []
+            with pytest.raises(ValueError, match="未取得可核对的结果"):
+                await _serpapi_search("query", "key", 5)
+            mock_client.get.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_long_snippet_truncated(self) -> None:
