@@ -390,22 +390,37 @@ def test_notification_loss_while_original_turn_receipt_is_pending(
     assert reads == [{"threadId": "thread-1", "includeTurns": True}] * (2 if settles else 3)
 
 
-def test_timeout_closes_runtime_without_starting_another_turn(config, fake_runtime):
+@pytest.mark.parametrize("settles", [True, False])
+def test_timeout_reads_original_turn_without_starting_another_turn(config, fake_runtime, settles):
     binary, log = fake_runtime
 
     async def scenario():
         async with XiaoxTransport(
-            replace(config, codex_bin=str(binary), turn_timeout_seconds=0.1)
+            replace(config, codex_bin=str(binary), turn_timeout_seconds=0.3)
         ) as runtime:
             await runtime.start_thread()
-            with pytest.raises(XiaoxTransportError) as caught:
-                _ = [event async for event in runtime.stream_turn("wait")]
-            assert caught.value.code == "xiaox_timeout"
-            assert caught.value.outcome_unknown is True
+            mode = "late-terminal-receipt" if settles else "still-running-receipt"
+            if settles:
+                events = [event async for event in runtime.stream_turn(mode)]
+                assert [event["method"] for event in events] == [
+                    "turn/started", "item/agentMessage/delta", "turn/completed", "item/completed",
+                ]
+                assert events[-2]["payload"]["turn"]["status"] == "completed"
+                assert events[-1]["payload"]["item"]["text"] == "readback reply"
+                assert all(event["observation_source"] == "native_snapshot" for event in events[-2:])
+            else:
+                with pytest.raises(XiaoxTransportError) as caught:
+                    _ = [event async for event in runtime.stream_turn(mode)]
+                assert caught.value.code == "xiaox_timeout"
+                assert caught.value.outcome_unknown is True
+                assert runtime._client is None
+            assert not runtime._streaming and runtime.turn_id == ""
 
     asyncio.run(scenario())
     messages = [json.loads(line) for line in log.read_text().splitlines()]
     assert len([m for m in messages if m.get("method") == "turn/start"]) == 1
+    reads = [row["params"] for row in messages if row.get("method") == "thread/read"]
+    assert reads == [{"threadId": "thread-1", "includeTurns": True}] * (2 if settles else 3)
 
 
 @pytest.mark.parametrize("operation", ["turn", "compact"])
