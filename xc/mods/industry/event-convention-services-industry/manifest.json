@@ -1,7 +1,7 @@
 {
   "id": "event-convention-services-industry",
   "name": "会展与商务活动行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "可预订场地、活动排期、现场服务工单、服务验收记录。",
   "primary": false,
@@ -202,7 +202,13 @@
             "label": "验收日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "order",
+          "evidence_ref"
+        ],
+        "verify_parent_started": "order",
+        "allow_cancel_booking": true
       }
     ]
   }

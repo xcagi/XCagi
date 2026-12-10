@@ -345,3 +345,37 @@ def test_legal_service_deadline_and_delivery_correction(workspace):
     assert next(
         r for r in reopened.get(f"{base}/matters").json()["records"] if r["code"] == "M1"
     )["stage"] == 2
+
+
+@pytest.mark.parametrize("section_id,evidence_key", [("handovers", "evidence_ref"), ("returns", "return_ref")])
+def test_asset_rental_receipt_correction(workspace, section_id, evidence_key):
+    from concurrent.futures import ThreadPoolExecutor
+
+    client, base, sections = workspace("租赁")
+    assert client.post(base + "/assets", json=new_record(sections["assets"])).status_code == 201
+    booking = new_record(sections["reservations"], end="2027-05-04")
+    assert client.post(base + "/reservations", json=booking).status_code == 201
+    url = f"{base}/{section_id}"
+    doc = new_record(sections[section_id], "A", **{evidence_key: "E-01"})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda code: client.post(url, json={**doc, "code": code}), ["A", "B"]))
+    assert sorted(r.status_code for r in responses) == [201, 409]
+    winner = next(r.json()["code"] for r in responses if r.status_code == 201)
+    assert client.post(url, json={**doc, "code": winner}).status_code == 201
+    assert client.patch(f"{url}/{winner}/advance", json={"revision": 1}).status_code == 409
+    assert client.patch(f"{url}/{winner}/cancel", json={"revision": 2}).status_code == 409
+    for _ in range(2):
+        assert client.patch(f"{url}/{winner}/cancel", json={"revision": 1}).json()["stage"] == -1
+    assert client.post(url, json={**doc, "code": "NEW"}).status_code == 201
+    assert client.patch(base + "/reservations/reservations/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(f"{url}/NEW/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(f"{url}/NEW/cancel", json={"revision": 2}).status_code == 409
+    other = "returns" if section_id == "handovers" else "handovers"
+    close = base + "/reservations/reservations/advance"
+    assert client.patch(close, json={"revision": 2}).status_code == 409
+    assert client.post(f"{base}/{other}", json=new_record(sections[other])).status_code == 201
+    assert client.patch(f"{base}/{other}/{other}/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(close, json={"revision": 2}).status_code == 200
+    reopened, _, _ = workspace("租赁")
+    rows = reopened.get(url).json()["records"]
+    assert sorted(row["stage"] for row in rows) == [-1, 1]

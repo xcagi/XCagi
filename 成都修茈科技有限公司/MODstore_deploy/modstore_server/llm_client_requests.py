@@ -24,8 +24,8 @@ from modstore_server.db.llm_chat import LlmClientRequest
 
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 _STALE_GRACE_S = 60.0
-# A settling row without a saved wallet draft can never be recovered. After this
-# bound it is reported as failed so callers stop waiting on a lost settlement.
+# A settling row without a saved wallet draft may have already incurred an
+# external cost. After this bound only the read-only status reports missing evidence.
 _SETTLING_TIMEOUT_S = float(os.environ.get("MODSTORE_LLM_SETTLING_TIMEOUT_SEC", "3600"))
 
 
@@ -48,7 +48,7 @@ def _stale(row: LlmClientRequest, deadline_s: float) -> bool:
 
 
 def _settling_expired(row: LlmClientRequest) -> bool:
-    """An unrecoverable settlement (no saved wallet draft) must not block forever."""
+    """Identify an overdue settlement with no durable wallet draft, not a failure."""
     if row.done_json:
         return False
     updated = row.updated_at
@@ -61,7 +61,7 @@ def _visible_state(row: LlmClientRequest, deadline_s: float) -> str:
     if row.state == "processing" and _stale(row, deadline_s):
         return "failed"
     if row.state == "settling" and _settling_expired(row):
-        return "failed"
+        return "receipt_missing"
     return str(row.state)
 
 
@@ -100,11 +100,8 @@ def existing_state(db: Session, user_id: int, client_request_id: str, digest: st
     )
     if row is None:
         return "not_found"
-    if row.request_sha256 != digest:
-        return "conflict"
-    if row.state == "settling" and _settling_expired(row):
-        return "failed"
-    return str(row.state)
+    # Admission must retain the durable state, regardless of read-only age diagnostics.
+    return str(row.state) if row.request_sha256 == digest else "conflict"
 
 
 def begin(

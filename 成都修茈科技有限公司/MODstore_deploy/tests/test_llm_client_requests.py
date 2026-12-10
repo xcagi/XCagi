@@ -857,8 +857,10 @@ def _settling_row(db, *, draft: dict | None):
 
 def test_orphan_settling_expires_past_the_recovery_bound(db):
     digest = _settling_row(db, draft=None)
-    assert ledger.lookup(db, 7, KEY, 90) == "failed"
-    assert ledger.existing_state(db, 7, KEY, digest) == "failed"
+    assert ledger.lookup(db, 7, KEY, 90) == "receipt_missing"
+    assert ledger.existing_state(db, 7, KEY, digest) == "settling"
+    assert ledger.begin(db, 7, KEY, digest, 90) == ("processing", None)
+    assert ledger.lookup(db, 8, KEY, 90) == "not_found"
 
 
 def test_saved_settlement_draft_is_never_expired(db):

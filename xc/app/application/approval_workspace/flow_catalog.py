@@ -8,6 +8,7 @@ from datetime import datetime
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models.approval import ApprovalFlow, ApprovalFlowNode, ApprovalRequest, ApprovalStatus
@@ -66,16 +67,15 @@ class FlowCatalog:
             for node in nodes_payload
         ):
             return unsupported_approval_policy()
+        conflict_payload = {
+            "success": False,
+            "message": f"flow_key 已存在：{flow_key}，请使用未占用的标识",
+        }
         with self.repository.session() as db:
-            existed = (
-                db.query(ApprovalFlow)
-                .filter(ApprovalFlow.flow_key == flow_key, ApprovalFlow.is_deleted == False)
-                .first()
-            )
+            # The global unique key also reserves soft-deleted history.
+            existed = db.query(ApprovalFlow).filter(ApprovalFlow.flow_key == flow_key).first()
             if existed:
-                return JSONResponse(
-                    {"success": False, "message": f"flow_key 已存在：{flow_key}"}, status_code=409
-                )
+                return JSONResponse(conflict_payload, status_code=409)
             flow = self.flow_factory(
                 flow_key=flow_key,
                 flow_name=flow_name,
@@ -92,7 +92,20 @@ class FlowCatalog:
                 created_by=actor,
             )
             db.add(flow)
-            db.flush()
+            try:
+                db.flush()
+            except IntegrityError as exc:
+                db.rollback()
+                cause = exc.orig
+                # Only a unique violation with an authoritative matching key is a conflict.
+                if (
+                    getattr(cause, "sqlite_errorname", None) != "SQLITE_CONSTRAINT_UNIQUE"
+                    and (getattr(cause, "sqlstate", None) or getattr(cause, "pgcode", None)) != "23505"
+                ):
+                    raise
+                if db.query(ApprovalFlow).filter(ApprovalFlow.flow_key == flow_key).first() is None:
+                    raise
+                return JSONResponse(conflict_payload, status_code=409)
             for idx, node_data in enumerate(nodes_payload, start=1):
                 approver_ids = node_data.get("approver_ids") or []
                 if not isinstance(approver_ids, list):

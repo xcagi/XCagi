@@ -128,24 +128,25 @@ class DocumentLifecycle:
         def document_output(
             document: DatasetDocument, state: _DatasetState, **extra: Any
         ) -> dict[str, Any]:
-            chunks = [
-                chunk
+            metas = [
+                meta
                 for chunk in state.chunks
                 if (meta := chunk.metadata or {}).get("document_id") == document.document_id
                 and meta.get("tenant_id") == document.tenant_id
                 and meta.get("document_version") == document.version
             ]
-            embedding_count = (
-                sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in chunks)
-                if len(chunks) == document.chunk_count
-                else None
-            )
+            count = None
+            if len(metas) == document.chunk_count:
+                try:
+                    count = sum(bool(_embedding_from_metadata(m)) for m in metas)
+                except OverflowError:
+                    pass
             return {
                 "success": True,
                 "dataset_id": dataset_key,
                 "document": document.to_dict(),
                 "chunk_count": document.chunk_count,
-                "document_embedding_count": embedding_count,
+                "document_embedding_count": count,
                 "document_persisted": True,
                 "vector_backend_sync_status": state.index.get(
                     "vector_backend_sync_status", "unverified"

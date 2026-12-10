@@ -1,8 +1,7 @@
 """Refresh an unresolved qualification attempt through its original receipt key.
 
-A receipt that is still settling keeps waiting. Once it is terminal and past its
-own deadline it is released so the next attempt can qualify again, without ever
-replaying the original paid request.
+Only a verified original terminal receipt can authorize a fresh qualification.
+An expired or missing receipt is not proof of a failed or unbilled request.
 """
 
 from __future__ import annotations
@@ -28,15 +27,6 @@ def _check_qualification_receipt(
         if diagnostic is not None:
             diagnostic["reason"] = reason
         return receipt
-
-    def release(reason: str) -> dict:
-        if time.time() < previous.get("pending_receipt_until", float("inf")):
-            return unresolved(reason, pending)
-        if diagnostic is not None:
-            diagnostic["reason"] = reason
-        return {**previous, "pending_request_id": None,
-                "error_code": "runtime_qualification_receipt_unavailable",
-                "receipt_timeout_released": True}
 
     key = previous.get("pending_request_id")
     if (
@@ -65,7 +55,7 @@ def _check_qualification_receipt(
         if status in {401, 403}:
             reason = "access_denied"
         elif status == 404:
-            return release("not_found")
+            reason = "not_found"
         elif status >= 500:
             reason = "read_unavailable"
         else:
@@ -84,8 +74,11 @@ def _check_qualification_receipt(
     if state != "completed":
         if state in ("processing", "settling"):
             return unresolved(state, pending)
-        reason = "not_found" if state == "not_found" else "terminal_unverified"
-        return release(reason)
+        if state == "not_found":
+            return unresolved("not_found", pending)
+        if state == "receipt_missing":
+            return unresolved("receipt_missing", pending)
+        return unresolved("terminal_unverified", pending)
     rejection = payload.get("rejection")
     if isinstance(rejection, dict):
         if rejection.get("code") not in (
@@ -123,6 +116,12 @@ def _check_qualification_receipt(
     return {
         **previous,
         "pending_request_id": None,
+        "reconciled_request_id": key,
+        "receipt_timeout_released": (
+            not quota
+            and time.time() >= previous.get("pending_receipt_until", float("inf"))
+            and previous.get("automatic_receipt_retry_used") is not True
+        ),
         "error_code": "runtime_model_quota_exhausted"
         if quota
         else "runtime_qualification_receipt_unavailable",

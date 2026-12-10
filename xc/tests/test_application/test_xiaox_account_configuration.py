@@ -219,10 +219,9 @@ def test_qualification_conflict_reads_only_original_receipt(account, prefix, key
     assert retry.value.code == account.error_code
     attempt.write_text(json.dumps({**original, "pending_receipt_until": 0}))
     status = configuration.get_account_runtime_status("41")
-    assert status["qualification"] == "failed" and status["retry_required"] is True
-    assert status["error_code"] == "runtime_qualification_receipt_unavailable"
-    assert json.loads(attempt.read_text())["pending_request_id"] is None
-    attempt.write_text(json.dumps(original))
+    assert status["qualification"] == "blocked" and status["retry_required"] is False
+    assert status["error_code"] == "runtime_qualification_receipt_unknown"
+    assert json.loads(attempt.read_text())["pending_request_id"] == key
     account.receipt.update(
         state="completed",
         rejection={

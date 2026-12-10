@@ -50,7 +50,12 @@ async def mod_store_private_delivery_status(request: Request) -> ModStoreSimpleR
     if track not in TRACKS or status not in STAGES:
         raise HTTPException(status_code=400, detail="未知交付轨道或阶段")
     scope_key = _enterprise_delivery_scope(context, {mod_id})
-    prior = account_projects(scope_key, {mod_id})[0]
+    try:
+        prior = account_projects(scope_key, {mod_id}, strict=True)[0]
+    except (OSError, ValueError) as exc:
+        raise HTTPException(
+            status_code=503, detail="私有 Mod 交付状态暂不可用，请核对后重试"
+        ) from exc
     track_row = (prior.get("tracks") or {}).get(track) or {}
     target_row = (track_row.get("nodes") or {}).get(node_id) or {} if node_id else track_row
     try:
@@ -112,6 +117,10 @@ async def mod_store_private_delivery_status(request: Request) -> ModStoreSimpleR
             version=_safe_text(local.get("version")),
             node_id=node_id,
         )
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503, detail="私有 Mod 交付状态暂不可用，请核对后重试"
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     # 企业端出队 + best-effort 后台推送：进度不滞留本机等管理端手动拉

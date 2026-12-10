@@ -21,6 +21,7 @@ from filelock import FileLock, Timeout
 if TYPE_CHECKING:
     from app.application.agent_runtime.model_feedback import RoutingScope
 
+from app.application.agent_runtime.receipt_reconciliation import _check_qualification_receipt
 from app.application.agent_runtime.runtime_error_surface import (
     _QUALIFICATION_ERRORS as _QUALIFICATION_ERRORS,
 )
@@ -68,10 +69,33 @@ class RuntimeSetupError(RuntimePolicyError):
         super().__init__(message)
 
 
-from app.application.agent_runtime.receipt_reconciliation import (
-    _check_qualification_receipt,
-)
-
+def _persist_reconciled_attempt(attempt: Path, previous: dict, current: dict) -> None:
+    """Keep the verified original request journal before advancing its active pointer."""
+    key = previous.get("pending_request_id")
+    if key and current.get("pending_request_id") is None:
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{32}", key):
+            raise OSError("Invalid original qualification request identity")
+        if current.get("reconciled_request_id") != key:
+            raise OSError("Original qualification receipt has not been verified")
+        archive = attempt.with_name(f"attempt-reconciled-{key}.json")
+        if archive.is_symlink():
+            raise OSError("Invalid qualification archive")
+        if archive.exists():
+            # Do not overwrite the original reconciliation record after a crash.
+            try:
+                saved = json.loads(archive.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise OSError("Invalid existing qualification archive") from exc
+            if (
+                not isinstance(saved, dict)
+                or saved.get("reconciled_request_id") != key
+                or saved.get("route_identity") != previous.get("route_identity")
+                or saved.get("host_identity") != previous.get("host_identity")
+            ):
+                raise OSError("Qualification archive identity mismatch")
+        else:
+            _write_private(archive, json.dumps(current))
+    _write_private(attempt, json.dumps(current))
 
 
 def _account_connection(owner: str) -> Connection:
@@ -254,15 +278,13 @@ def _qualified_settings(
                 diagnostic: dict[str, str] = {}
                 current = _check_qualification_receipt(route, previous, diagnostic=diagnostic)
                 if current != previous:
-                    _write_private(attempt, json.dumps(current))
-                # Only explicit retry may probe after receipt reconciliation.
-                # The probe must still produce valid qualification evidence.
-                # A receipt released by its deadline is terminal, so retry is
-                # implicit and never replays the original paid request.
+                    _persist_reconciled_attempt(attempt, previous, current)
+                # After a verified terminal and an expired deadline, allow at
+                # most one fresh automatic probe. Missing evidence never authorizes retry.
                 if not (
                     current.get("pending_request_id") is None
                     and current.get("error_code") == "runtime_qualification_receipt_unavailable"
-                    and (retry or current.get("receipt_timeout_released"))
+                    and (retry or current.get("receipt_timeout_released") is True)
                 ):
                     raise _qualification_failure(
                         current, retry_hint=retry_hint, receipt_problem=diagnostic.get("reason", "")
@@ -281,6 +303,13 @@ def _qualified_settings(
                 )
             ):
                 raise _qualification_failure(previous, retry_hint=retry_hint)
+            automatic_receipt_retry_used = (
+                not _attempt_binding_changed(previous, settings)
+                and (
+                    previous.get("automatic_receipt_retry_used") is True
+                    or (not retry and previous.get("receipt_timeout_released") is True)
+                )
+            )
             _private_directory(qualification.parent)
             binding = {
                 "route_identity": route.identity,
@@ -293,6 +322,7 @@ def _qualified_settings(
                         "state": "started",
                         **binding,
                         "qualification_before_sha256": journal_settings.qualification_digest(),
+                        "automatic_receipt_retry_used": automatic_receipt_retry_used,
                     }
                 ),
             )
@@ -322,6 +352,8 @@ def _qualified_settings(
                         "checks": failure.checks,
                         "model_attempted": result.get("model_attempted") is not False,
                         "pending_request_id": result.get("pending_request_id"),
+                        "automatic_receipt_retry_used": automatic_receipt_retry_used
+                        and result.get("ok") is not True,
                         "pending_receipt_until": time.time() + settings.turn_timeout_seconds,
                         "qualified_at": time.time() if result.get("ok") is True else None,
                     }
@@ -737,7 +769,7 @@ def _runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
                         settings.route, previous, diagnostic=diagnostic
                     )
                     if current != previous:
-                        _write_private(attempt, json.dumps(current))
+                        _persist_reconciled_attempt(attempt, previous, current)
                     previous = current
                 failure = _qualification_failure(
                     previous, receipt_problem=diagnostic.get("reason", "")

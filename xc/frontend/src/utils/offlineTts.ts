@@ -307,12 +307,12 @@ export function playOfflinePcm(pcm: Float32Array, samplingRate: number, signal?:
       return
     }
     if (!pcm || !pcm.length) {
-      resolve()
+      reject(new Error('离线语音合成未返回音频'))
       return
     }
     let src: AudioBufferSourceNode | null = null
     let settled = false
-    const finish = (aborted = false, stop = false) => {
+    const finish = (stop = false, failure?: { reason: unknown }) => {
       if (settled) return
       settled = true
       signal?.removeEventListener('abort', onAbort)
@@ -324,11 +324,11 @@ export function playOfflinePcm(pcm: Float32Array, samplingRate: number, signal?:
         }
         try { src.disconnect() } catch (error) { void error }
       }
-      if (aborted) reject(signal?.reason)
+      if (failure) reject(failure.reason)
       else resolve()
     }
-    const onAbort = () => finish(true, true)
-    const cancel = () => finish(false, true)
+    const onAbort = () => finish(true, { reason: signal?.reason })
+    const cancel = () => finish(true)
     try {
       const ctx = getAudioContext()
       const buffer = ctx.createBuffer(1, pcm.length, samplingRate)
@@ -347,8 +347,8 @@ export function playOfflinePcm(pcm: Float32Array, samplingRate: number, signal?:
         return
       }
       src.start()
-    } catch {
-      finish()
+    } catch (error) {
+      finish(true, { reason: error })
     }
   })
 }

@@ -50,9 +50,10 @@ def test_only_an_unsettled_attempt_may_run_again(db):
     ledger.finish(db, again, None)
     again.updated_at = datetime.now(UTC) - timedelta(days=1)
     db.commit()
-    # The bound reports the orphan as failed, but the original key is never
-    # replayed: an already-dispatched call may have been billed upstream.
-    assert ledger.lookup(db, 7, KEY, 90) == "failed"
+    # The read-only diagnostic is missing evidence, never a confirmed failure.
+    # An already-dispatched call may have been billed upstream.
+    assert ledger.lookup(db, 7, KEY, 90) == "receipt_missing"
+    assert ledger.existing_state(db, 7, KEY, "d1") == "settling"
     assert ledger.begin(db, 7, KEY, "d1", 90) == ("processing", None)
 
 
