@@ -333,6 +333,7 @@ class DatasetViews:
             version=getattr(payload, "version", "") or "",
             metadata_filter=dict(getattr(payload, "metadata_filter", {}) or {}),
             rerank=bool(getattr(payload, "rerank", False)),
+            rerank_score_threshold=getattr(payload, "rerank_score_threshold", None),
             history=list(getattr(payload, "history", []) or []),
             min_relevance=getattr(payload, "min_relevance", 0.0),
             max_context_chars=getattr(payload, "max_context_chars", 0),
@@ -373,7 +374,9 @@ class DatasetViews:
             )
             return {
                 **receipt,
-                "error_code": "dataset_permission_denied" if denied else "dataset_overview_unavailable",
+                "error_code": (
+                    "dataset_permission_denied" if denied else "dataset_overview_unavailable"
+                ),
             }
         datasets = overview.get("datasets")
         if not isinstance(datasets, dict):

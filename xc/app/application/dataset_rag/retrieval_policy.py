@@ -6,10 +6,15 @@ import math
 import os
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.application.dataset_rag.models import _clean_key
-from app.domain.dataset_rag.metadata_condition import CONDITION, compile_condition, legacy_metadata_matches
+from app.domain.dataset_rag.metadata_condition import (
+    CONDITION,
+    compile_condition,
+    legacy_metadata_matches,
+)
 from app.domain.dataset_rag.vector_similarity import embedding_fingerprint
 from app.infrastructure.rag import RetrievedChunk
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -73,7 +78,9 @@ def _filter_chunks(
         condition = compile_condition(metadata_filter)
         if condition is not None:
             selected = [chunk for chunk in selected if condition(chunk.metadata or {})]
-            metadata_filter = {key: value for key, value in metadata_filter.items() if key != CONDITION}
+            metadata_filter = {
+                key: value for key, value in metadata_filter.items() if key != CONDITION
+            }
         if metadata_filter:
             selected = [chunk for chunk in selected if _metadata_matches(chunk, metadata_filter)]
     version_text = str(version or "").strip()
@@ -145,36 +152,85 @@ def _rerank_chunks(query: str, chunks: list[RetrievedChunk], *, top_k: int) -> l
     return sorted(reranked, key=lambda item: item.score, reverse=True)[:top_k]
 
 
+def valid_rerank_score(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value <= 1
+
+
+def rerank_failure(*, invalid: bool = False, **scope: Any) -> dict[str, Any]:
+    return {
+        **scope,
+        "success": False,
+        "error_code": "invalid_rerank_threshold" if invalid else "rerank_unavailable",
+        "message": (
+            "rerank_score_threshold 必须是 0 至 1 的数值"
+            if invalid
+            else "逐片精排不可用，请检查模型、分数尺度及打分结果"
+        ),
+        "chunks": [],
+        "answer": "",
+        "citations": [],
+        "answer_grounded": False,
+    }
+
+
+@dataclass
+class RerankFloor:
+    """One final ranking pass. Report a contract only after validating the entire batch."""
+
+    threshold: float
+    report: dict[str, Any] = field(default_factory=dict, init=False)
+
+
 def _semantic_rerank_chunks(
-    query: str, chunks: list[RetrievedChunk], *, top_k: int, auto: bool = False
+    query: str,
+    chunks: list[RetrievedChunk],
+    *,
+    top_k: int,
+    auto: bool = False,
+    floor: RerankFloor | None = None,
 ) -> list[RetrievedChunk] | None:
-    """用 cross-encoder 精排；未启用或模型不可用时返回 None，由调用方回退词法。"""
+    """None means unavailable. An empty filtered list must never trigger lexical fallback."""
     if not chunks:
-        return None
+        return [] if floor is not None else None
     try:
         from app.infrastructure.rag.reranker import get_default_reranker
 
         reranker = get_default_reranker(auto=True) if auto else get_default_reranker()
-        if reranker is None:
+        if reranker is None or not callable(getattr(reranker, "score", None)):
             return None
         scores = reranker.score(query, [chunk.text for chunk in chunks])
+        contract = getattr(reranker, "unit_score_contract", None) if floor else None
+    except (RuntimeError, TypeError, OverflowError):
+        if floor is not None:
+            return None
+        raise
     except RECOVERABLE_ERRORS:
         return None
-    if len(scores) != len(chunks):
+    if not isinstance(scores, (list, tuple)) or len(scores) != len(chunks):
         return None
+    if floor is not None:
+        if (
+            not isinstance(contract, dict)
+            or contract.get("scale") != "unit_interval"
+            or not contract.get("backend")
+            or not contract.get("model_sha256")
+            or not all(valid_rerank_score(score) for score in scores)
+        ):
+            return None
+        floor.report["rerank_filter"] = {
+            **contract,
+            "threshold": floor.threshold,
+            "mode": "text_cross_encoder",
+            "evidence_scope": "anchors_only",
+        }
     reranked = [
-        RetrievedChunk(
-            text=chunk.text,
+        replace(
+            chunk,
             score=float(score),
             source=chunk.source if "rerank" in chunk.source else f"{chunk.source}+rerank",
-            chunk_index=chunk.chunk_index,
-            char_start=chunk.char_start,
-            char_end=chunk.char_end,
-            metadata=chunk.metadata,
-            source_url=chunk.source_url,
-            page=chunk.page,
         )
         for chunk, score in zip(chunks, scores, strict=True)
+        if floor is None or score >= floor.threshold
     ]
     return sorted(reranked, key=lambda item: item.score, reverse=True)[:top_k]
 
