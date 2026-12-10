@@ -180,7 +180,7 @@ def matches_original_receipt(receipt: dict, original: dict) -> bool:
 
 
 def _image(conn, table: str, row_id: int) -> dict:
-    if table not in TABLES or type(row_id) is not int:
+    if table not in TABLES or type(row_id) is not int or not -(2**63) <= row_id < 2**63:
         raise _conflict()
     cursor = conn.execute(TABLE_SQL[table]["image"], (row_id,))
     row = cursor.fetchone()
@@ -253,11 +253,12 @@ def _verify_rows(conn, receipt: dict) -> None:
         != receipt["batch_sha256"]
     ):
         raise _conflict()
+    seen_entities = set()
     for proof in proofs:
         if not isinstance(proof, dict) or not isinstance(proof.get("entities"), list):
             raise _conflict()
         entities = proof["entities"]
-        if any(not isinstance(item, dict) for item in entities):
+        if any(not isinstance(item, dict) or type(item.get("created")) is not bool for item in entities):
             raise _conflict()
         employees = sum(item.get("table") == "attendance_employees" for item in entities)
         if employees != 1:
@@ -265,6 +266,13 @@ def _verify_rows(conn, receipt: dict) -> None:
             raise _conflict()
         for item in entities:
             image = _image(conn, item["table"], item["id"])
+            identity = (item["table"], item["id"])
+            first_seen = identity not in seen_entities
+            if item["created"] != (
+                first_seen and image.get("source_file") == receipt.get("source_file")
+            ):
+                raise _conflict()
+            seen_entities.add(identity)
             if image.get("owner_user_id") != owner or _digest(image) != item["sha256"]:
                 raise _conflict()
 
@@ -706,6 +714,8 @@ def finish_output(receipt: dict, rows: list[dict], context: dict) -> dict:
                 raise _conflict()
             materialized = []
             for row, proof in zip(rows, receipt["row_receipts"], strict=True):
+                if proof.get("business_id") != row.get("business_id"):
+                    raise _conflict()
                 employee = next(
                     item for item in proof["entities"] if item["table"] == "attendance_employees"
                 )
