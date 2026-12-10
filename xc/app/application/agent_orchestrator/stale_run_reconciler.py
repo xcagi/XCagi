@@ -581,6 +581,15 @@ def reconcile_stale_running_runs(
     from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
     from app.infrastructure.xiaox.queued_runtime import recover_abandoned_goal_verification
 
+    def active_checkpoint(metadata: dict[str, Any]) -> dict[str, Any] | None:
+        # Use the same precedence for direct recovery and generic restart fencing.
+        review = metadata.get(JOB_KEY)
+        if review:
+            states = {"running", "pending", "needs_work", "verified", "blocked"}
+            return review if review.get("state") in states else None
+        inventory = metadata.get(INVENTORY_KEY) or {}
+        return inventory if inventory.get("state") in {"running", "frozen"} else None
+
     repository = repository if repository is not None else get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return 0
@@ -616,17 +625,7 @@ def reconcile_stale_running_runs(
             metadata = _load_payload(record.payload_json).get("metadata") or {}
             if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
                 continue
-            verification = metadata.get(JOB_KEY) or {}
-            inventory = metadata.get(INVENTORY_KEY) or {}
-            verification_ready = verification.get("state") in {
-                "running",
-                "pending",
-                "needs_work",
-                "verified",
-                "blocked",
-            }
-            inventory_ready = not verification and inventory.get("state") in {"running", "frozen"}
-            if verification_ready or inventory_ready:
+            if active_checkpoint(metadata) is not None:
                 direct_ids.append(record.run_id)
         probe = _handoff_probe_candidate(db, repository, retry_handoff) if retry_handoff else None
     # An external authority pool can remain unavailable while unrelated tasks need
@@ -689,13 +688,12 @@ def reconcile_stale_running_runs(
                 # A second process can start while the original caller or child
                 # still owns its delivery. No background execution was published.
                 continue
-            verification = metadata.get(JOB_KEY) or {}
+            checkpoint = active_checkpoint(metadata)
             runtime = metadata.get("xiaox_runtime") or {}
             if (
                 metadata.get("runtime_type") == "xiaox"
-                and verification.get("state")
-                in {"running", "pending", "needs_work", "verified", "blocked"}
-                and verification.get("generation") == runtime.get("generation")
+                and checkpoint is not None
+                and checkpoint.get("generation") == runtime.get("generation")
                 and runtime.get("coordinator_active")
                 and (
                     (execution is not None and execution.state in {"queued", "running", "claimed"})
