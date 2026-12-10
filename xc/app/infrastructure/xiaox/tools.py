@@ -24,7 +24,7 @@ from app.application.agent_orchestrator.tool_spec import (
     validate_tool_call,
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
-from app.application.capability_search_rank import capability_contract, capability_search_scores
+from app.application.capability_catalog import capability_contract, capability_search_scores
 from app.domain.workbook_write_contract import (
     WORKBOOK_READER,
     WORKBOOK_WRITE_REVIEW,

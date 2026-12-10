@@ -1,4 +1,4 @@
-from app.application.capability_search_rank import capability_search_score
+from app.application.capability_catalog import capability_search_score
 from app.infrastructure.xiaox.tool_schemas import mcp_tool_definitions
 
 
@@ -135,7 +135,7 @@ def test_semantic_domain_matches_bilingual_paraphrases():
 
 
 def test_hybrid_search_recovers_semantic_only_paraphrase(monkeypatch):
-    from app.application import capability_search_rank as ranking
+    from app.application import capability_catalog as ranking
 
     rows = [
         ("fixture.alpha", "处理周转异常", ""),
@@ -150,7 +150,7 @@ def test_hybrid_search_recovers_semantic_only_paraphrase(monkeypatch):
 
 
 def test_hybrid_search_unavailable_preserves_lexical_results(monkeypatch):
-    from app.application import capability_search_rank as ranking
+    from app.application import capability_catalog as ranking
 
     monkeypatch.setattr(ranking, "_semantic_scores", lambda query, rows: {})
     rows = [("inventory.balance", "库存明细", ""), ("payroll.list", "薪资明细", "")]
@@ -177,7 +177,7 @@ def test_cached_local_embedding_never_uses_remote_or_unloaded_models(monkeypatch
 def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
     from types import SimpleNamespace
 
-    from app.application import capability_catalog, capability_search_rank
+    from app.application import capability_catalog
     from app.application.agent_orchestrator import tool_spec
     from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
@@ -189,7 +189,7 @@ def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
         (spec.tool_id, spec.action): spec,
     })
     monkeypatch.setattr(
-        capability_search_rank, "_semantic_scores", lambda *_: {"fixture_alpha.query": 0.95}
+        capability_catalog, "_semantic_scores", lambda *_: {"fixture_alpha.query": 0.95}
     )
     monkeypatch.setattr(capability_catalog, "authorized_tool_specs", lambda *a, **kw: {})
     binding = SimpleNamespace(metadata={}, context={})
@@ -199,7 +199,7 @@ def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
 def test_business_history_breaks_only_relevance_ties(monkeypatch):
     from types import SimpleNamespace
 
-    from app.application import capability_catalog, capability_search_rank
+    from app.application import capability_catalog
     from app.application.agent_orchestrator import tool_spec
     from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
@@ -211,7 +211,7 @@ def test_business_history_breaks_only_relevance_ties(monkeypatch):
         for name in ("fixture_a", "fixture_b", "fixture_c")
     }
     monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
-    monkeypatch.setattr(capability_search_rank, "_semantic_scores", lambda *_: {})
+    monkeypatch.setattr(capability_catalog, "_semantic_scores", lambda *_: {})
     monkeypatch.setattr(
         capability_catalog, "authorized_tool_specs",
         lambda context, **kwargs: kwargs["specs"],
@@ -229,7 +229,7 @@ def test_business_history_breaks_only_relevance_ties(monkeypatch):
 def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch):
     from types import SimpleNamespace
 
-    from app.application import capability_catalog, capability_search_rank
+    from app.application import capability_catalog
     from app.application.agent_orchestrator import tool_spec
     from app.domain.task_lifecycle import hierarchy
     from app.infrastructure.xiaox.tools import XiaoxToolBridge
@@ -246,7 +246,7 @@ def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch
         )
     }
     monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
-    monkeypatch.setattr(capability_search_rank, "_semantic_scores", lambda *_: {})
+    monkeypatch.setattr(capability_catalog, "_semantic_scores", lambda *_: {})
     monkeypatch.setattr(
         capability_catalog, "authorized_tool_specs",
         lambda context, **kwargs: {
