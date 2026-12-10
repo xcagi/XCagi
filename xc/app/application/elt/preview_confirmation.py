@@ -110,7 +110,7 @@ def _snapshot(db: Session, run: EltRun, nonce: str) -> tuple[str, dict[str, Any]
     target = None
     draft = load_json(run.draft_json, {})
     if run.target_type == "attendance":
-        from app.application.elt.attendance_target import TARGET_KEY, verify_target
+        from app.application.elt.attendance_target_store import TARGET_KEY, verify_target
 
         verify_target(
             db,

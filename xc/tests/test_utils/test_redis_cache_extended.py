@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -512,3 +514,63 @@ class TestGlobalFunctions:
             mock_from_url.return_value = mock_client
             result = rc.init_redis_cache_from_app(mock_app)
             assert result is not None
+
+
+def test_empty_singleton_accepts_late_client(monkeypatch, fake_redis):
+    monkeypatch.setattr(rc, "_redis_cache_instance", None)
+    early = rc.get_redis_cache()
+    assert not early.is_available
+    assert rc.get_redis_cache(fake_redis) is early
+    assert early.is_available
+    fake_redis.set.return_value = True
+    assert early.set("late", {"value": 1}, ttl=30, use_local=False)
+    fake_redis.set.assert_called_once_with(
+        early._make_key("late"), '{"value": 1}', ex=30, nx=False
+    )
+
+
+def test_app_initialization_preserves_existing_holder(monkeypatch, fake_redis):
+    monkeypatch.setattr(rc, "_redis_cache_instance", None)
+    early = rc.get_redis_cache()
+    app = MagicMock()
+    app.extensions = {"cache": MagicMock(_client=fake_redis)}
+    assert rc.init_redis_cache_from_app(app) is early
+    assert early._redis is fake_redis
+    other = MagicMock()
+    app.extensions = {"cache": MagicMock(_client=other)}
+    assert rc.init_redis_cache_from_app(app) is early
+    assert rc.get_redis_cache(other) is early
+    assert early._redis is fake_redis
+
+
+def test_concurrent_singleton_attachment(monkeypatch):
+    monkeypatch.setattr(rc, "_redis_cache_instance", None)
+    early = rc.get_redis_cache()
+    clients = [MagicMock() for _ in range(8)]
+    barrier = Barrier(len(clients))
+
+    def attach(client):
+        barrier.wait(timeout=5)
+        return rc.get_redis_cache(client)
+
+    with ThreadPoolExecutor(max_workers=len(clients)) as pool:
+        results = list(pool.map(attach, clients))
+    assert all(cache is early for cache in results)
+    assert any(early._redis is client for client in clients)
+    assert rc.get_redis_cache() is early
+
+
+def test_intent_cache_uses_late_shared_client(monkeypatch, fake_redis):
+    from app.infrastructure.cache import intent_cache
+
+    monkeypatch.setattr(rc, "_redis_cache_instance", None)
+    early = rc.get_redis_cache()
+    monkeypatch.setattr(intent_cache, "_build_redis_client", lambda: fake_redis)
+    cache = intent_cache.IntentCache(enabled=True)
+    assert cache._resolve_backend() is early
+    fake_redis.set.return_value = True
+    assert cache.set("query", {"intent": "test"}, mod_id="a", ttl=15)
+    fake_redis.set.assert_called_once_with(
+        early._make_key(cache.make_key("query", "a")), '{"intent": "test"}', ex=15, nx=False
+    )
+    assert cache.make_key("query", "a") != cache.make_key("query", "b")

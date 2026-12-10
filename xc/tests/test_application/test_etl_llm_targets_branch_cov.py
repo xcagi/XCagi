@@ -2431,7 +2431,7 @@ def test_attendance_existing_batch_db(session, tmp_path):
 
 
 def test_attendance_execute_and_rollback(tmp_path, monkeypatch):
-    from app.application.elt.attendance_target import installed_target
+    from app.application.elt.attendance_target_store import installed_target
     from app.application.elt.targets.batch import AttendanceAdapter
 
     monkeypatch.setattr("app.application.elt.targets.batch.get_app_data_dir", lambda: tmp_path)

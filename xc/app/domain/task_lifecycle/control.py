@@ -122,7 +122,9 @@ class SessionBook:
     def __init__(self, db: Session) -> None:
         self._db = db
 
-    def get(self, module: str, tenant: str, task_id: str) -> dict[str, Any]:
+    def get(
+        self, module: str, tenant: str, task_id: str, *, strict: bool = False
+    ) -> dict[str, Any]:
         row = self._db.execute(
             text(
                 "SELECT body_json FROM task_lifecycle_records "
@@ -130,13 +132,20 @@ class SessionBook:
             ),
             {"m": module, "t": tenant, "id": task_id},
         ).first()
-        return self.decode_body(row[0] if row is not None else None)
+        return self.decode_body(row[0] if row is not None else None, strict=strict)
 
     @staticmethod
-    def decode_body(payload: str | None) -> dict[str, Any]:
+    def decode_body(payload: str | None, *, strict: bool = False) -> dict[str, Any]:
         if payload is None:
             return empty_body()
-        loaded = json.loads(payload)
+        try:
+            loaded = json.loads(payload)
+        except ValueError as exc:
+            if strict:
+                raise TaskLifecycleError("审批原始回执无效，需核对原始记录") from exc
+            raise
+        if strict and not isinstance(loaded, dict):
+            raise TaskLifecycleError("审批原始回执无效，需核对原始记录")
         return loaded if isinstance(loaded, dict) else empty_body()
 
     def put(self, module: str, tenant: str, task_id: str, body: dict[str, Any]) -> None:

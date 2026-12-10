@@ -88,3 +88,61 @@ def test_event_convention_acceptance_correction(open_workspace):
     assert reopened.get(receipt_url).json()["records"] == []
     user.is_owner = False
     assert reopened.get(base).status_code == 403
+
+def test_resident_repair_acceptance_correction(open_workspace):
+    client, base, user = open_workspace("生活服务")
+    resource, dispatch, acceptance = client.get(base).json()["sections"]
+    for section in (resource, dispatch):
+        assert client.post(f"{base}/{section['id']}", json=payload(section)).status_code == 201
+    orders, receipts = f"{base}/bookings", f"{base}/deliveries"
+    evidence = payload(acceptance)
+
+    def transition(url, code, revision, action="advance"):
+        return client.patch(f"{url}/{code}/{action}", json={"revision": revision})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(
+            lambda code: client.post(receipts, json={**evidence, "code": code}), ["A", "B"]
+        ))
+    assert sorted(result.status_code for result in results) == [201, 409]
+    original = next(result.json() for result in results if result.status_code == 201)
+    winner = original["code"]
+    assert client.post(receipts, json={**evidence, "code": winner}).json() == original
+    assert transition(receipts, winner, 1).status_code == 409
+    assert transition(receipts, winner, 2, "cancel").status_code == 409
+    cancelled = transition(receipts, winner, 1, "cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert transition(receipts, winner, 1, "cancel").json() == cancelled.json()
+    assert transition(receipts, winner, 2).status_code == 409
+    assert transition(orders, dispatch["id"], 1).status_code == 200
+    assert transition(orders, dispatch["id"], 2).status_code == 409
+    corrected = {**evidence, "code": "FINAL", "data": {**evidence["data"], "outcome": "维修完成"}}
+    assert client.post(receipts, json=corrected).status_code == 201
+    assert client.post(receipts, json={**corrected, "code": "DUP"}).status_code == 409
+    assert transition(orders, dispatch["id"], 2).status_code == 409
+    assert transition(receipts, "FINAL", 1).status_code == 200
+    assert transition(receipts, "FINAL", 2, "cancel").status_code == 409
+    assert transition(orders, dispatch["id"], 2).json()["stage"] == 2
+    assert client.post(receipts, json={**corrected, "code": "LATE"}).status_code == 409
+
+    reopened, _, _ = open_workspace("生活服务")
+    rows = reopened.get(receipts, params={"ref_field": "booking", "ref_code": dispatch["id"]}).json()["records"]
+    assert {row["code"]: row["stage"] for row in rows} == {winner: -1, "FINAL": 1}
+    assert next(row for row in rows if row["code"] == winner)["data"] == evidence["data"]
+    user.tenant_id = 2
+    assert reopened.get(receipts).json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403
+
+
+def test_resident_repair_corrected_dispatch_can_release_slot(open_workspace):
+    client, base, _ = open_workspace("生活服务")
+    resource, dispatch, acceptance = client.get(base).json()["sections"]
+    for section in (resource, dispatch, acceptance):
+        assert client.post(f"{base}/{section['id']}", json=payload(section)).status_code == 201
+    order = f"{base}/bookings/{dispatch['id']}/cancel"
+    receipt = f"{base}/deliveries/{acceptance['id']}/cancel"
+    assert client.patch(order, json={"revision": 1}).status_code == 409
+    assert client.patch(receipt, json={"revision": 1}).status_code == 200
+    assert client.patch(order, json={"revision": 1}).json()["stage"] == -1
+    assert client.post(f"{base}/bookings", json={**payload(dispatch), "code": "REBOOK"}).status_code == 201

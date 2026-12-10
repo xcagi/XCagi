@@ -175,9 +175,31 @@ describe('shipped chat Mod task navigation', () => {
       expect(chatComposerText(wrapper!.get('#messageInput').element)).toBe('')
       expect(chatApi.sendMessage).not.toHaveBeenCalled()
       expect(chatApi.retryModelOnly).toHaveBeenCalledWith('仅回答测试', 'test-turn')
-      expect(wrapper!.get('[data-testid="chat-error-recovery"]').text()).toContain('结果未知')
+      const recovery = wrapper!.get('[data-testid="chat-error-recovery"]').text()
+      expect(recovery).toContain('本轮请求失败')
+      expect(recovery).toContain('请先核对原任务及回执')
+      expect(recovery).not.toContain('结果未知')
+      expect(recovery).not.toContain('本轮业务未开始')
       expect(wrapper!.text()).not.toContain('已执行的业务操作不会撤销')
       expect(wrapper!.text()).not.toContain('查看模型状态')
+    },
+  )
+  it.each([['host', HostChatView], ['desktop Mod', ModChatView]] as const)(
+    'keeps %s unknown business effects subject to reconciliation instead of retry', async (_label, component) => {
+      await mountView(summary(), false, component, true)
+      ;(chatApi.messages as Ref<UiChatMessage[]>).value = [
+        { role: 'user', content: '导入这些附件', time: '12:00', turnId: 'unknown-turn' },
+        { role: 'ai', content: '工具进程退出，请核对原任务', time: '12:01', turnId: 'unknown-turn', workflowAction: 'failed',
+          execution: { idempotencyKey: 'unknown-turn', intent: 'elt_import', committed: false, effect: 'unknown', outcome: 'unknown' } },
+      ]
+      await flushPromises()
+      const recovery = wrapper!.get('[data-testid="chat-error-recovery"]').text()
+      expect(recovery).toContain('结果未知')
+      expect(recovery).toContain('不要重复提交')
+      expect(wrapper!.find('[data-testid="chat-retry-model"]').exists()).toBe(false)
+      expect(wrapper!.find('[data-testid="chat-reconcile-turn"]').exists()).toBe(true)
+      expect(chatApi.sendMessage).not.toHaveBeenCalled()
+      expect(chatApi.retryModelOnly).not.toHaveBeenCalled()
     },
   )
   it.each([['host', HostChatView], ['desktop Mod', ModChatView]] as const)(

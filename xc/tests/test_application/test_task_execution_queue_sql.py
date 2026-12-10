@@ -120,6 +120,36 @@ def _one_business_write(case):
         ]
 
 
+def test_sql_queue_priority_receipts_match_storage_and_memory(tmp_path):
+    from app.application.agent_orchestrator.task_execution_repository import (
+        InMemoryTaskExecutionRepository,
+    )
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'priority-receipts.sqlite'}")
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=sessionmaker(bind=engine))
+    memory = InMemoryTaskExecutionRepository()
+    try:
+        pairs = [(AgentRun(user_id="owner", message=f"priority {p}"), p) for p in (100, 1, 0)]
+        for run, priority in pairs:
+            expected = memory.enqueue(run, priority=priority)
+            receipt = queue.enqueue(run, priority=priority)
+            assert receipt.priority == expected.priority == priority
+            assert queue.get(run.run_id).to_dict()["priority"] == priority
+            with queue.transaction(read_only=True) as db:
+                assert db.get(AgentTaskExecutionRecord, run.run_id).priority == priority
+        receipts = queue.list_for_run_ids([run.run_id for run, _ in pairs])
+        assert {key: row.priority for key, row in receipts.items()} == {
+            run.run_id: priority for run, priority in pairs
+        }
+        claim = queue.claim("priority-worker", lease_seconds=60)
+        expected_claim = memory.claim("priority-worker", lease_seconds=60)
+        assert claim is not None and expected_claim is not None
+        assert claim.run_id == expected_claim.run_id == pairs[-1][0].run_id
+        assert claim.priority == expected_claim.priority == 0
+    finally:
+        engine.dispose()
+
+
 def test_expired_effect_without_run_storage_survives_queue_restart(tmp_path):
     url = f"sqlite:///{tmp_path / 'standalone-queue.sqlite'}"
     engine = create_engine(url)

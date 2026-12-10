@@ -102,6 +102,17 @@ describe('AgentStepChain', () => {
     expect(wrapper.find('.asc-step-row.is-static').exists()).toBe(true)
   })
 
+  it('keeps 18 failed tool steps collapsed until expanded by the user', async () => {
+    const wrapper = mount(AgentStepChain, { props: { steps: Array.from({ length: 18 }, (_, i) => step({
+      id: String(i), state: 'failed', error: 'boom',
+    })) } })
+    const trigger = wrapper.get('button.asc-summary')
+    expect(trigger.text()).toContain('18 步')
+    expect(trigger.attributes('aria-expanded')).toBe('false')
+    await trigger.trigger('click')
+    expect(wrapper.findAll('.asc-step')).toHaveLength(18)
+  })
+
   it('失败链路默认展开并显示失败状态', () => {
     const wrapper = mount(AgentStepChain, { props: { steps: [step({ state: 'failed', error: 'boom' })] } })
     expect(wrapper.text()).toContain('失败')

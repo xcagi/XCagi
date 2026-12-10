@@ -241,8 +241,9 @@ def test_restaurant_kitchen_orders_gate_table_turnover(mount_service):
     assert client.get(kitchen).status_code == 403
 
 
-def test_hotel_checkout_correction(mount_service):
-    client, api, scope = mount_service("hotel-accommodation-industry")
+@pytest.mark.parametrize("mod_id", ["hotel-accommodation-industry", "tourism-sports-venue-industry"])
+def test_hotel_checkout_correction(mount_service, mod_id):
+    client, api, scope = mount_service(mod_id)
     rooms, bookings, deliveries = (api + "/" + name for name in ("resources", "bookings", "deliveries"))
     assert client.post(rooms, json=record("R1", location="A-101", specialty="标准间")).status_code == 201
     assert client.post(bookings, json=booking("B1")).status_code == 201
@@ -277,7 +278,7 @@ def test_hotel_checkout_correction(mount_service):
     assert transition(bookings, "B1", 2).json()["stage"] == 2
     assert client.post(deliveries, json={**corrected, "code": "LATE"}).status_code == 409
 
-    reopened, _, _ = mount_service("hotel-accommodation-industry")
+    reopened, _, _ = mount_service(mod_id)
     rows = reopened.get(deliveries).json()["records"]
     assert {row["code"]: row["stage"] for row in rows} == {winner: -1, "FINAL": 1}
     assert next(row for row in rows if row["code"] == winner)["data"] == proof["data"]
@@ -285,3 +286,21 @@ def test_hotel_checkout_correction(mount_service):
     assert reopened.get(deliveries).json()["records"] == []
     scope.authorized = False
     assert reopened.get(api).status_code == 403
+
+def test_venue_pending_handover_correction_releases_cancelled_booking(mount_service):
+    client, api, _ = mount_service("tourism-sports-venue-industry")
+    resources, bookings, deliveries = (
+        api + "/" + name for name in ("resources", "bookings", "deliveries")
+    )
+    assert client.post(resources, json=record("R1", location="球馆A", specialty="包场")).status_code == 201
+    assert client.post(bookings, json=booking("B1")).status_code == 201
+    proof = record("P1", booking="B1", accepted_by="OP1", outcome="误录交还")
+    assert client.post(deliveries, json=proof).status_code == 201
+    assert client.patch(deliveries + "/P1/advance", json={"revision": 1}).status_code == 409
+    assert client.patch(bookings + "/B1/cancel", json={"revision": 1}).status_code == 409
+    cancelled = client.patch(deliveries + "/P1/cancel", json={"revision": 1})
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert client.patch(bookings + "/B1/cancel", json={"revision": 1}).json()["stage"] == -1
+    assert client.post(deliveries, json={**proof, "code": "LATE"}).status_code == 409
+    assert client.post(bookings, json=booking("B2")).status_code == 201
+    assert client.get(deliveries).json()["records"][0]["stage"] == -1
