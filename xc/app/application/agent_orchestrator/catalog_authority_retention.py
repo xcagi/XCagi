@@ -235,14 +235,21 @@ def catalog_retention(db) -> CatalogRetention:
         or any(row.run_id not in runs for row in ledger)
     ):
         raise ValueError("orphaned catalog run or ledger authority")
+    _validate_head_claims(heads, claims)
+    return CatalogRetention(frozenset(runs), frozenset(task_keys))
+
+
+def _validate_head_claims(heads, claims):
+    """Validate already signed operation/head associations in linear time."""
+    head_ids = {row.plan_id for row in heads}
+    claim_head_ids = {claim["head"] for claim in claims.values()}
     for row in heads:
         if row.status == "idle" and not row.runtime_context:
-            if not any(claim["head"] == row.plan_id for claim in claims.values()):
+            if row.plan_id not in claim_head_ids:
                 raise ValueError("orphaned catalog head")
             continue
         claim = claims.get(row.runtime_context)
         if row.status != "active" or claim is None or claim["head"] != row.plan_id:
             raise ValueError("catalog active head differs from original operation")
-    if any(claim["head"] not in {row.plan_id for row in heads} for claim in claims.values()):
+    if not claim_head_ids <= head_ids:
         raise ValueError("catalog operation head missing")
-    return CatalogRetention(frozenset(runs), frozenset(task_keys))
