@@ -270,6 +270,14 @@
               "reported"
             ]
           }
+        ],
+        "reviewed": [
+          {
+            "reference": "placement_id",
+            "states": [
+              "reported"
+            ]
+          }
         ]
       },
       "metrics": {
@@ -301,7 +309,14 @@
             "clicks"
           ]
         }
-      ]
+      ],
+      "commitment_limit": {
+        "transition": "reviewed",
+        "reference": "placement_id",
+        "amount": "spend",
+        "maximum": "planned_spend"
+      },
+      "record_verification_at": "reviewed"
     }
   ],
   "delivery_status": "workspace_candidate",
