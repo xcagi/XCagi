@@ -32,7 +32,7 @@ def test_root_runtime_checks_run_the_host_archive_and_postgres_suites():
     postgres = steps["Verify PostgreSQL history and transactional recovery"]
     assert not postgres.get("if") and not postgres.get("continue-on-error")
     assert postgres["env"]["PGHOST"] == "127.0.0.1"
-    assert postgres["env"]["PGPORT"] == "${{ job.services.postgres.ports[5432] }}"
+    assert postgres["env"]["PGPORT"] == "${{ job.services.postgres.ports['5432'] }}"
     assert postgres["env"]["XCMAX_MIGRATION_TEST_ONLY"] == "1"
     commands = postgres["run"]
     assert commands.index("verify_pg_history_upgrade.py") < commands.index(

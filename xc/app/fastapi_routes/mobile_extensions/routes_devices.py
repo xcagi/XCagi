@@ -229,8 +229,10 @@ class DeviceRoutes:
             import json as _json
 
             from app.db.models.mobile_notification import MobileNotificationOutbox
+            from app.domain.shared_services.mobile_push import encode_notification_payload
 
             items: list[dict] = []
+            skipped_invalid_count = 0
             with ports.database() as db:
                 rows = (
                     db.query(MobileNotificationOutbox)
@@ -242,14 +244,15 @@ class DeviceRoutes:
                     .order_by(
                         MobileNotificationOutbox.created_at.asc(), MobileNotificationOutbox.id.asc()
                     )
-                    .limit(limit)
-                    .all()
+                    .yield_per(limit)
                 )
                 for r in rows:
                     try:
-                        data = _json.loads(r.data_json or "{}")
-                    except (ValueError, TypeError):
-                        data = {}
+                        data = _json.loads(r.data_json)
+                        encode_notification_payload(data)
+                    except (ValueError, TypeError, RecursionError):
+                        skipped_invalid_count += 1
+                        continue
                     items.append(
                         {
                             "id": r.id,
@@ -260,6 +263,13 @@ class DeviceRoutes:
                             "data": data,
                         }
                     )
+                    if len(items) == limit:
+                        break
+            if skipped_invalid_count:
+                ports.warning(
+                    "mobile notification pending: %s",
+                    ValueError(f"{skipped_invalid_count} invalid payload(s) retained"),
+                )
             return format_mobile_response(data={"notifications": items})
 
         self.mobile_notifications_pending = mobile_notifications_pending

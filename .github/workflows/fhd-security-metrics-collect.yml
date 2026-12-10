@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   collect:
+    if: github.ref == 'refs/heads/main'
+    environment: security-evidence-main
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -22,10 +24,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Prepare pinned scanners and fresh report directories
         id: install
         run: |
           set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           base="$(mktemp -d "$RUNNER_TEMP/security-daily.XXXXXX")"
           mkdir -m 700 "$base/private" "$base/public"
           printf 'SCAN_DIR=%s\nSCAN_DATE=%s\n' "$base" "$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
@@ -34,12 +42,17 @@ jobs:
             https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz -o gitleaks.tar.gz
           curl --fail --silent --show-error --location --retry 2 \
             https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz -o trivy.tar.gz
+          curl --fail --silent --show-error --location --retry 2 \
+            https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 -o restic.bz2
           sha256sum --check <<'HASHES'
           ba6dbb656933921c775ee5a2d1c13a91046e7952e9d919f9bac4cec61d628e7d  gitleaks.tar.gz
           c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0  trivy.tar.gz
+          0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7  restic.bz2
           HASHES
           tar -xzf gitleaks.tar.gz gitleaks
           tar -xzf trivy.tar.gz trivy
+          bzip2 -dc restic.bz2 > restic
+          chmod 700 restic
 
       - name: Collect Gitleaks counts
         id: gitleaks
@@ -63,6 +76,18 @@ jobs:
             >"$SCAN_DIR/private/trivy.log" 2>&1 || status=$?
           python3 xc/scripts/security/daily_scan_counts.py trivy "$status"
 
+      - name: Archive native scanner bytes privately
+        id: archive
+        if: always() && steps.install.outcome == 'success'
+        env:
+          XCAGI_EVIDENCE_SSH_KEY: ${{ secrets.XCAGI_EVIDENCE_SSH_KEY }}
+          XCAGI_EVIDENCE_KNOWN_HOSTS: ${{ secrets.XCAGI_EVIDENCE_KNOWN_HOSTS }}
+          XCAGI_EVIDENCE_REST_PASSWORD: ${{ secrets.XCAGI_EVIDENCE_REST_PASSWORD }}
+          XCAGI_EVIDENCE_REPOSITORY_PASSWORD: ${{ secrets.XCAGI_EVIDENCE_REPOSITORY_PASSWORD }}
+        run: >-
+          python3 xc/scripts/security/private_scan_archive.py
+          --reports-dir "$SCAN_DIR/private" --restic "$SCAN_DIR/restic"
+
       - name: Upload public counts
         if: always() && steps.install.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -75,7 +100,7 @@ jobs:
           if-no-files-found: error
 
       - name: Enforce scanner outcomes after preserving valid counts
-        if: always() && (steps.gitleaks.outcome != 'success' || steps.trivy.outcome != 'success')
+        if: always() && (steps.gitleaks.outcome != 'success' || steps.trivy.outcome != 'success' || steps.archive.outcome != 'success')
         run: exit 1
 
       - name: Remove local scanner output
