@@ -623,6 +623,107 @@ def test_write_reports_committed_file_and_unavailable_undo(tmp_path, monkeypatch
     assert not undo["ok"] and target.read_bytes() == b"new"
 
 
+@pytest.mark.parametrize("action", ["write", "patch", "delete"])
+@pytest.mark.parametrize("failure", ["temp", "dump", "replace"])
+def test_final_snapshot_publication_failure_retains_committed_write(
+    tmp_path, monkeypatch, action, failure
+):
+    target = tmp_path / "note"
+    target.write_bytes(b"old\n")
+    ctx = {"workspace_root": str(tmp_path), "user_id": "owner", "tenant_id": "isolated"}
+    root = preview.snapshot_root(target, ctx)
+    named_temp, dump, replace = preview.tempfile.NamedTemporaryFile, json.dump, os.replace
+
+    def fail_temp(*args, **kwargs):
+        if Path(kwargs["dir"]) == root and failure == "temp":
+            raise OSError("snapshot temp failure")
+        return named_temp(*args, **kwargs)
+
+    def fail_dump(*args, **kwargs):
+        if failure == "dump":
+            raise OSError("snapshot dump failure")
+        return dump(*args, **kwargs)
+
+    def fail_replace(source, destination):
+        if destination.parent == root and failure == "replace":
+            raise OSError("snapshot replace failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(preview.tempfile, "NamedTemporaryFile", fail_temp)
+    monkeypatch.setattr(preview.json, "dump", fail_dump)
+    monkeypatch.setattr(preview.os, "replace", fail_replace)
+
+    async def git_run(args, *, cwd, timeout, env=None):
+        result = subprocess.run(
+            args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            env={**os.environ, **(env or {})},
+        )
+        return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
+
+    params = {"path": target.name, "confirm": True}
+    if action == "write":
+        receipt = run(write_file(None, {**params, "content": "new\n"}, ctx))
+    else:
+        patch = (
+            "--- a/note\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+            if action == "delete"
+            else "--- a/note\n+++ b/note\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+        receipt = run(
+            patch_file(WorkspacePorts(root=tmp_path, run=git_run), {**params, "patch": patch}, ctx)
+        )
+    assert receipt["ok"] and receipt["snapshot_status"] == "blocked"
+    assert receipt["snapshot_reason"] == "snapshot_publication_failed"
+    assert receipt["retryable"] is False and receipt["reconciliation_required"] is True
+    snap = receipt["snapshot_id"]
+    assert json.loads((root / f"{snap}.json").read_bytes())["pending"] is True
+    assert (root / f"{snap}.bak").read_bytes() == b"old\n"
+    assert not run(write_file(None, {**params, "undo_snapshot_id": snap}, ctx))["ok"]
+    if action == "delete":
+        assert not target.exists()
+    else:
+        assert target.read_bytes() == b"new\n"
+
+
+@pytest.mark.parametrize("mutation", ["changed", "removed", "replaced", "unreadable"])
+def test_publication_failure_without_target_evidence_is_unknown(tmp_path, monkeypatch, mutation):
+    target = tmp_path / "note"
+    target.write_bytes(b"old")
+    ctx = {"workspace_root": str(tmp_path)}
+    root = preview.snapshot_root(target, ctx)
+    replace = os.replace
+    original_open = Path.open
+
+    def fail_replace(source, destination):
+        if destination.parent != root:
+            return replace(source, destination)
+        if mutation == "changed":
+            target.write_bytes(b"other")
+        elif mutation == "removed":
+            target.unlink()
+        elif mutation == "replaced":
+            replacement = tmp_path / "replacement"
+            replacement.write_bytes(b"new")
+            replace(replacement, target)
+        else:
+            def fail_read(path, *args, **kwargs):
+                if path == target:
+                    raise OSError("target read failure")
+                return original_open(path, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "open", fail_read)
+        raise OSError("snapshot publication failed")
+
+    monkeypatch.setattr(preview.os, "replace", fail_replace)
+    receipt = run(write_file(None, {"path": "note", "content": "new", "confirm": True}, ctx))
+    assert not receipt["ok"] and receipt["outcome_unknown"] is True
+    assert receipt["retryable"] is False and receipt["reconciliation_required"] is True
+    assert receipt["execution"] == {"outcome": "unknown", "committed": None}
+    snap = receipt["snapshot_id"]
+    assert json.loads((root / f"{snap}.json").read_bytes())["pending"] is True
+    assert (root / f"{snap}.bak").read_bytes() == b"old"
+
+
 @pytest.mark.parametrize("action", ["write", "patch", "undo", "undo_new"])
 def test_multi_link_target_is_not_modified_or_detached(tmp_path, action):
     target, alias = tmp_path / "notes.txt", tmp_path / "alias.txt"

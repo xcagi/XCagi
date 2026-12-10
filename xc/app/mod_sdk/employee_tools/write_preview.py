@@ -223,6 +223,22 @@ class SnapshotTargetBlocked(OSError):
         self.receipt = {"snapshot_status": "blocked", "snapshot_reason": reason}
 
 
+class SnapshotPublicationUnknown(OSError):
+    """The target may have changed, but final snapshot publication failed."""
+
+    def __init__(self, snapshot_id: str):
+        super().__init__("文件写入后快照发布失败，目标状态待核对")
+        self.receipt = {
+            "snapshot_id": snapshot_id,
+            "snapshot_status": "blocked",
+            "snapshot_reason": "snapshot_publication_failed",
+            "retryable": False,
+            "outcome_unknown": True,
+            "reconciliation_required": True,
+            "execution": {"outcome": "unknown", "committed": None},
+        }
+
+
 def single_link_stat(target: Path) -> os.stat_result | None:
     if target.resolve() != target.absolute():
         raise SnapshotTargetBlocked("unsupported_link_target")
@@ -462,6 +478,22 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
     }
 
 
+def _published_target_matches(target: Path, after: bytes | None, meta: dict[str, Any]) -> bool:
+    info = single_link_stat(target)
+    if _target_identity(info) != meta["after_identity"]:
+        return False
+    if info is None or after is None:
+        return info is None and after is None
+    if meta.get("mode_policy") == "posix_rwx" and stat.S_IMODE(info.st_mode) != meta["after_mode"]:
+        return False
+    with target.open("rb") as stream:
+        require_same_target(info, os.fstat(stream.fileno()))
+        matches = stream.read(len(after) + 1) == after
+        require_same_target(info, os.fstat(stream.fileno()))
+        require_same_target(info, single_link_stat(target))
+    return matches
+
+
 def snapshot_payload(
     rel_path: str,
     before: bytes | None,
@@ -492,15 +524,34 @@ def snapshot_payload(
     # On an interrupted final write, keep the readable pending record for reconciliation.
     temporary_path = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent, mode="w", encoding="utf-8", delete=False
-        ) as temp:
-            temporary_path = Path(temp.name)
-            json.dump(meta, temp, ensure_ascii=False)
-        os.replace(temporary_path, path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=path.parent, mode="w", encoding="utf-8", delete=False
+            ) as temp:
+                temporary_path = Path(temp.name)
+                json.dump(meta, temp, ensure_ascii=False)
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+    except OSError as exc:
+        logger.warning("Write snapshot publication failed", exc_info=True)
+        try:
+            matches = _published_target_matches(target, after, meta)
+        except (OSError, RuntimeError):
+            matches = False
+        if not matches:
+            raise SnapshotPublicationUnknown(meta["snapshot_id"]) from exc
+        return {
+            "diff": diff,
+            "diff_truncated": truncated,
+            "snapshot_id": meta["snapshot_id"],
+            "snapshot_status": "blocked",
+            "snapshot_reason": "snapshot_publication_failed",
+            "retryable": False,
+            "reconciliation_required": True,
+            **({"prior_snapshot_usage": usage} if usage else {}),
+        }
     # The workspace change has committed. Report its undo evidence separately.
     saved = read_snapshot(meta["snapshot_id"], target=target, context=context)
     if saved is None or any(saved.get(key) != value for key, value in meta.items()):
