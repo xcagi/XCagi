@@ -99,6 +99,14 @@ def _schema(conn) -> None:
 def _verify_rows(conn, receipt: dict) -> None:
     target = receipt["target_binding"]
     owner = target["owner_key"]
+    proofs = receipt.get("row_receipts")
+    if (
+        not isinstance(proofs, list)
+        or not proofs
+        or type(receipt.get("executed")) is not int
+        or receipt["executed"] != len(proofs)
+    ):
+        raise _conflict()
     binding = conn.execute(
         "SELECT owner_key FROM attendance_account_bindings WHERE tenant_id=? AND account_id=?",
         (target["tenant_id"], target["owner_user_id"]),
@@ -110,8 +118,17 @@ def _verify_rows(conn, receipt: dict) -> None:
         != receipt["batch_sha256"]
     ):
         raise _conflict()
-    for row in receipt["row_receipts"]:
-        for item in row["entities"]:
+    for proof in proofs:
+        if not isinstance(proof, dict) or not isinstance(proof.get("entities"), list):
+            raise _conflict()
+        entities = proof["entities"]
+        if any(not isinstance(item, dict) for item in entities):
+            raise _conflict()
+        employees = sum(item.get("table") == "attendance_employees" for item in entities)
+        if employees != 1:
+            # Every approved attendance row needs exactly one employee proof.
+            raise _conflict()
+        for item in entities:
             image = _image(conn, item["table"], item["id"])
             if image.get("owner_user_id") != owner or _digest(image) != item["sha256"]:
                 raise _conflict()
@@ -546,36 +563,39 @@ def finish_output(receipt: dict, rows: list[dict], context: dict) -> dict:
 
     target = receipt["target_binding"]
     path = Path(target["db_path"])
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.execute("BEGIN")
-        original = _existing(conn, context, target, _digest(rows))
-        if original != receipt:
-            raise _conflict()
-        materialized = []
-        for row, proof in zip(rows, receipt["row_receipts"], strict=True):
-            employee = next(
-                item for item in proof["entities"] if item["table"] == "attendance_employees"
-            )
-            image = _image(conn, "attendance_employees", employee["id"])
-            materialized.append(
-                {
-                    **row,
-                    **{
-                        key: image[key]
-                        for key in (
-                            "employee_name",
-                            "employee_no",
-                            "department",
-                            "main_department",
-                            "attendance_group",
-                            "position",
-                            "user_id",
-                        )
-                    },
-                    "business_id": scoped_business_id(target, str(row["business_id"])),
-                }
-            )
-        output_rows = _committed_rows(path, materialized, connection=conn)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            original = _existing(conn, context, target, _digest(rows))
+            if original != receipt:
+                raise _conflict()
+            materialized = []
+            for row, proof in zip(rows, receipt["row_receipts"], strict=True):
+                employee = next(
+                    item for item in proof["entities"] if item["table"] == "attendance_employees"
+                )
+                image = _image(conn, "attendance_employees", employee["id"])
+                materialized.append(
+                    {
+                        **row,
+                        **{
+                            key: image[key]
+                            for key in (
+                                "employee_name",
+                                "employee_no",
+                                "department",
+                                "main_department",
+                                "attendance_group",
+                                "position",
+                                "user_id",
+                            )
+                        },
+                        "business_id": scoped_business_id(target, str(row["business_id"])),
+                    }
+                )
+            output_rows = _committed_rows(path, materialized, connection=conn)
+    except (sqlite3.Error, OSError) as exc:
+        raise _receipt_unavailable() from exc
     output = _write_output(context["run_id"], output_rows, unique=True)
     return {
         **receipt,
