@@ -47,13 +47,13 @@ def _window_seconds() -> int:
         return 60
 
 
-def _is_auth_path(path: str) -> bool:
+def _auth_path_prefix(path: str) -> str | None:
     if not path.startswith("/api/"):
-        return False
+        return None
     for prefix in _AUTH_PREFIXES:
         if path == prefix or path.startswith(prefix + "/"):
-            return True
-    return False
+            return prefix
+    return None
 
 
 class AuthRateLimitMiddleware(BaseHTTPMiddleware):
@@ -64,14 +64,15 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         path = request.url.path or ""
-        if not _is_auth_path(path):
+        prefix = _auth_path_prefix(path)
+        if prefix is None:
             return await call_next(request)
 
         client = (
             get_client_ip(request.scope, os.environ.get("LAN_TRUSTED_PROXIES", "").split(","))
             or "unknown"
         )
-        endpoint = f"auth:{path.rstrip('/')}"
+        endpoint = f"auth:{prefix}"
         key = f"{client}:{endpoint}"
 
         result = await check_http_rate_limit(

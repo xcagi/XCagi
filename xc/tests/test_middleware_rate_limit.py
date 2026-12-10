@@ -220,3 +220,58 @@ async def test_cancelled_running_check_keeps_slot_until_physical_exit(monkeypatc
     assert await asyncio.to_thread(gate.acquire, True, 2)
     gate.release()
     assert (await call())["allowed"] is True
+
+
+def test_unknown_global_groups_share_bounded_bucket(monkeypatch, rate_limit_app):
+    monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
+    monkeypatch.setenv("XCAGI_AUTH_RATE_LIMIT", "0")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT", "1")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT_MAX", "2")
+    with TestClient(rate_limit_app) as client:
+        assert client.get("/api/missing-a/path").status_code == 404
+        assert client.get("/api/missing-b/path").status_code == 404
+        for index in range(20):
+            reply = client.get(f"/api/missing-{index}/path")
+            assert reply.status_code == 429
+            assert int(reply.headers["Retry-After"]) >= 1
+        assert set(rate_limiter_mod._rate_limiters) == {"global-unregistered"}
+        assert client.get("/api/other/ping").status_code == 200
+        assert client.get("/api/other/ping").status_code == 200
+        assert client.get("/api/other/ping").status_code == 429
+        assert set(rate_limiter_mod._rate_limiters) == {"global-unregistered", "global:other"}
+
+
+def test_global_bucket_refreshes_for_deferred_routes(monkeypatch, rate_limit_app):
+    monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
+    monkeypatch.setenv("XCAGI_AUTH_RATE_LIMIT", "0")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT", "1")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT_MAX", "1")
+    with TestClient(rate_limit_app) as client:
+        assert client.get("/api/other/ping").status_code == 200
+        assert client.get("/api/other/ping").status_code == 429
+        rate_limit_app.add_api_route("/api/deferred/ping", lambda: {"ready": True})
+        assert client.get("/api/deferred/ping").status_code == 200
+        assert client.get("/api/deferred/ping").status_code == 429
+        assert client.get("/api/other/ping").status_code == 429
+        assert set(rate_limiter_mod._rate_limiters) == {"global:other", "global:deferred"}
+
+
+def test_auth_subpaths_share_original_policy_bucket(monkeypatch, rate_limit_app):
+    monkeypatch.setenv("XCAGI_AUTH_RATE_LIMIT", "1")
+    monkeypatch.setenv("XCAGI_AUTH_RATE_LIMIT_MAX", "2")
+    monkeypatch.setenv("XCAGI_GLOBAL_RATE_LIMIT", "0")
+    with TestClient(rate_limit_app) as client:
+        assert client.post("/api/auth/login/missing-a").status_code == 404
+        assert client.post("/api/auth/login").status_code == 200
+        for index in range(20):
+            reply = client.post(f"/api/auth/login/missing-{index}")
+            assert reply.status_code == 429
+            assert int(reply.headers["Retry-After"]) >= 1
+        assert set(rate_limiter_mod._rate_limiters) == {"auth:/api/auth/login"}
+        assert client.post("/api/auth/offline-login").status_code == 200
+        assert client.post("/api/auth/offline-login").status_code == 200
+        assert client.post("/api/auth/offline-login").status_code == 429
+        assert set(rate_limiter_mod._rate_limiters) == {
+            "auth:/api/auth/login",
+            "auth:/api/auth/offline-login",
+        }

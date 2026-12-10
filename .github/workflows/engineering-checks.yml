@@ -791,6 +791,7 @@ jobs:
           tests/test_services/test_conversation_api.py
           tests/test_services/test_conversation_intent.py
           tests/test_persona/test_persona_repository_impl.py
+          tests/test_middleware_rate_limit.py
           tests/test_application/test_planner_compat_offline_boundary.py
           tests/test_application/test_knowledge_query_gaps.py
           tests/test_application/test_conversation_recovery_frozen_scope.py
