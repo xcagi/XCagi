@@ -123,7 +123,13 @@ def discover(
         run(root, "git", "ls-tree", "-r", "--name-only", source_sha, "--", *ROOTS).splitlines()
     )
     parent = base_sha or run(root, "git", "rev-parse", f"{source_sha}^1")
-    paths = run(root, "git", "diff", "--name-only", parent, source_sha).splitlines()
+    # Git quotes paths containing non-ASCII or control characters by default.
+    # NUL delimiters preserve the actual path and therefore the package version guard.
+    paths = [
+        path
+        for path in run(root, "git", "diff", "--name-only", "-z", parent, source_sha).split("\0")
+        if path
+    ]
     sources = {candidate for path in paths if (candidate := source_root(path))}
     if mod_id:
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", mod_id):

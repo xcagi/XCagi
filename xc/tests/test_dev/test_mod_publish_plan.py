@@ -102,6 +102,26 @@ def test_exact_main_ancestor_and_all_source_roots(repository):
         plan.discover(repository, "a" * 40)
 
 
+@pytest.mark.parametrize("filename", ["中文.txt", "line\nbreak.txt", "tab\tname.txt"])
+def test_changed_quoted_paths_require_version_bump(repository, filename):
+    source = "xc/mods/host-one"
+    path = repository / source / "backend" / filename
+    path.write_text("original\n")
+    git(repository, "config", "core.quotePath", "true")
+    before = commit_main(repository, "tracked unusual filename")
+    path.write_text("changed\n")
+    sha = commit_main(repository, "change unusual filename without version")
+    with pytest.raises(ValueError, match="strictly higher manifest.version"):
+        plan.discover(repository, sha, base_sha=before)
+    with pytest.raises(ValueError, match="strictly higher manifest.version"):
+        plan.discover(repository, sha, "host-one")
+    write_mod(repository, source, "1.0.1")
+    sha = commit_main(repository, "versioned unusual filename update")
+    assert plan.discover(repository, sha, base_sha=before) == [
+        {"id": "host-one", "source": source, "version": "1.0.1"}
+    ]
+
+
 def test_branch_only_source_rejected(repository):
     git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(repository, "commit", "--allow-empty", "-qm", "unmerged private branch")
