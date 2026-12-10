@@ -347,9 +347,12 @@ async def chat_dispatch_via_platform_only(
     fallback_kwargs: dict[str, Any] = {}
     # The gateway owns its internal routing; do not secretly fall back to a
     # separately configured provider after a gateway request.
-    fallback_enabled = provider != "litellm" and allow_fallback and os.environ.get(
-        "MODSTORE_EMPLOYEE_PLATFORM_FALLBACK_ENABLED", "1"
-    ).strip().lower() not in {"0", "false", "no", "off"}
+    fallback_enabled = (
+        provider != "litellm"
+        and allow_fallback
+        and os.environ.get("MODSTORE_EMPLOYEE_PLATFORM_FALLBACK_ENABLED", "1").strip().lower()
+        not in {"0", "false", "no", "off"}
+    )
     fallback_provider = (
         os.environ.get("MODSTORE_EMPLOYEE_PLATFORM_FALLBACK_PROVIDER", "minimax").strip()
         or "minimax"
