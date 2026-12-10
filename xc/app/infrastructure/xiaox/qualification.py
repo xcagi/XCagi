@@ -12,8 +12,9 @@ import hashlib
 import json
 import secrets
 import sqlite3
+import time
 import uuid
-from contextlib import asynccontextmanager, closing
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from httpx_sse import EventSource
 
 from app.build_identity import build_identity
@@ -40,6 +41,7 @@ from app.infrastructure.xiaox.policy import (
     qualification_host_identity,
     vision_observation_verified,
 )
+from app.infrastructure.xiaox.qualification_server import probe_app as _probe_app
 from app.infrastructure.xiaox.transport import (
     XiaoxTransport,
     XiaoxTransportConfig,
@@ -101,6 +103,7 @@ class _Probe:
     network: dict[str, Any] = field(default_factory=dict)
     recovery: dict[str, Any] = field(default_factory=dict)
     error_code: str = ""
+    model_deadline: float | None = None
 
     @property
     def database(self) -> Path:
@@ -305,13 +308,19 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
     }
     request.state.model_observation = observation
     probe.models.append(observation)
+    timeout = 60.0 if probe.model_deadline is None else probe.model_deadline - time.monotonic()
+    if timeout <= 0:
+        raise _QualificationError("runtime_qualification_limit")
     transport = IndependentModelTransport(route)
-    async with httpx.AsyncClient(
-        transport=transport,
-        trust_env=False,
-        follow_redirects=False,
-        timeout=httpx.Timeout(60, connect=15),
-    ) as client:
+    async with (
+        asyncio.timeout(timeout),
+        httpx.AsyncClient(
+            transport=transport,
+            trust_env=False,
+            follow_redirects=False,
+            timeout=httpx.Timeout(timeout, connect=min(15, timeout)),
+        ) as client,
+    ):
         if not probe.network:
             # Exercise the exact outbound transport before spending model tokens.
             # No authentication or user data accompanies this negative control.
@@ -322,6 +331,7 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
                     probe.network = {"scope": "host_model_egress", "denied_before_connect": True}
             if not probe.network:
                 raise _QualificationError("runtime_network_denial_unverified")
+        observation["request_dispatched"] = True
         async with client.stream(
             "POST",
             route.base_url + "/responses",
@@ -422,47 +432,6 @@ async def _forward_model(request: Request, route: ModelRoute, probe: _Probe) -> 
     return Response("".join(output), media_type="text/event-stream")
 
 
-def _probe_app(route: ModelRoute, probe: _Probe, model_token: str, mcp_token: str) -> FastAPI:
-    from app.infrastructure.xiaox.mcp_server import McpSessionResponse, mcp_session_lifespan
-
-    @asynccontextmanager
-    async def lifespan(app: FastAPI):
-        async with mcp_session_lifespan(_probe_mcp_server(probe)) as manager:
-            app.state.xiaox_mcp_manager = manager
-            yield
-
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
-
-    def authenticated(request: Request, token: str) -> bool:
-        return secrets.compare_digest(request.headers.get("authorization", ""), "Bearer " + token)
-
-    @app.api_route("/mcp", methods=["GET", "POST", "DELETE"])
-    async def mcp(request: Request):
-        if not authenticated(request, mcp_token):
-            return Response(status_code=401)
-        return McpSessionResponse(request.app.state.xiaox_mcp_manager)
-
-    @app.post("/v1/responses")
-    async def model(request: Request):
-        if not authenticated(request, model_token):
-            return Response(status_code=401)
-        try:
-            return await _forward_model(request, route, probe)
-        except BOUNDARY_ERRORS as exc:
-            probe.error_code = (
-                exc.code if isinstance(exc, _QualificationError) else "runtime_model_probe_failed"
-            )
-            observation = getattr(request.state, "model_observation", None)
-            if observation is not None:
-                observation["error_type"] = type(exc).__name__
-                observation["error_code"] = probe.error_code
-            return JSONResponse(
-                {"error": {"message": "Qualification model request failed"}}, status_code=502
-            )
-
-    return app
-
-
 async def _probe_vision(app: FastAPI, token: str, route: ModelRoute, probe: _Probe) -> None:
     encoded = encode_vision_challenge()
     before, phase = len(probe.models), probe.phase
@@ -543,6 +512,7 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
             "available. Never request other tools. Follow the supplied probe steps exactly."
         )
         async with XiaoxTransport(config) as runtime:
+            probe.model_deadline = time.monotonic() + settings.turn_timeout_seconds
             thread_id = await runtime.start_thread(developer_instructions=instructions)
             first_pid = runtime.process_id
             await _completed_turn(
@@ -563,10 +533,12 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
             ):
                 raise _QualificationError("runtime_probe_receipt_missing")
             probe.phase = "compact"
+            probe.model_deadline = time.monotonic() + settings.turn_timeout_seconds
             compact = await runtime.compact_thread()
         # A new SDK-owned process must resume the persisted thread, not replay
         # the original user instruction into a new conversation.
         probe.phase = "resumed"
+        probe.model_deadline = time.monotonic() + settings.turn_timeout_seconds
         async with XiaoxTransport(config) as resumed:
             resumed_id = await resumed.resume_thread(
                 thread_id,
