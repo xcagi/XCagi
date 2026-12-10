@@ -9,6 +9,7 @@ from fastapi import APIRouter
 from modstore_server.employee_cron_registration_ledger import (
     DEFERRED_STATUS,
     REGISTRATION_PREFIX,
+    RETIRED_STATUS,
 )
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
 from modstore_server.scheduler_runtime import get_runtime_status
@@ -61,6 +62,49 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         previous = observed.get(assignment)
         if previous is None or item["last_run_id"] > previous["last_run_id"]:
             observed[assignment] = item
+    from modstore_server.duty_roster import is_retired_duty_employee_id
+
+    retired = set()
+    conflicts = set()
+    for assignment, registration in registrations.items():
+        owner = assignment.split(".", 1)[0].split(":", 1)[0]
+        declared_retired = is_retired_duty_employee_id(owner)
+        if registration.get("last_status") == RETIRED_STATUS:
+            execution = observed.get(assignment)
+            retired_id = registration.get("last_run_id")
+            observed_id = execution.get("last_run_id") if execution else None
+            if declared_retired and (
+                execution is None
+                or (
+                    type(retired_id) is int
+                    and type(observed_id) is int
+                    and observed_id < retired_id
+                )
+            ):
+                retired.add(assignment)
+            else:
+                conflicts.add(assignment)
+        elif declared_retired and assignment in registered_ids | approval_required:
+            conflicts.add(assignment)
+    # A new execution invalidates an older retirement receipt. Keep original
+    # ledger status/state available while making the registration conflict actionable.
+    jobs = [
+        (
+            {
+                **item,
+                "observed_state": item.get("state"),
+                "state": "failing",
+                "diagnostic_error_code": "employee_cron_retired:unexpected_activity",
+                "diagnostic_reason": "退役岗位仍有活跃注册或注销后的执行回执",
+            }
+            if str(item.get("job_id") or "").removeprefix(REGISTRATION_PREFIX) in conflicts
+            and str(item.get("job_id") or "").startswith(REGISTRATION_PREFIX)
+            else item
+        )
+        for item in jobs
+    ]
+    registration_failing.update(conflicts)
+
     observed_registered = registered_ids.intersection(observed)
     failing = {
         employee_id
@@ -87,16 +131,28 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         code = str(observed[employee_id].get("last_error_code") or "").strip()
         if code:
             failure_code_counts[code] = failure_code_counts.get(code, 0) + 1
-    deferred_observed = approval_required.intersection(observed)
+    deferred_observed = (approval_required - conflicts).intersection(observed)
     # Raw rows remain available, including older failures. Current action is
     # based on the latest receipt for each assignment and its approval policy.
     actionable_jobs = [
-        item for item in jobs if not str(item.get("job_id") or "").startswith(_EXECUTION_PREFIX)
-    ] + [item for assignment, item in observed.items() if assignment not in approval_required]
+        item
+        for item in jobs
+        if not str(item.get("job_id") or "").startswith(_EXECUTION_PREFIX)
+        and not (
+            str(item.get("job_id") or "").startswith(REGISTRATION_PREFIX)
+            and str(item["job_id"]).removeprefix(REGISTRATION_PREFIX) in retired
+        )
+    ] + [
+        item
+        for assignment, item in observed.items()
+        if assignment not in approval_required - conflicts and assignment not in retired
+    ]
     # Publish the same selection used for the counters. Consumers can still
     # inspect every original receipt without rebuilding the assignment join.
     scopes = {item["job_id"]: "current" for item in actionable_jobs}
     scopes.update({observed[key]["job_id"]: "policy_held" for key in deferred_observed})
+    scopes.update({f"{REGISTRATION_PREFIX}{key}": "retired" for key in retired})
+    scopes.update({observed[key]["job_id"]: "retired" for key in retired.intersection(observed)})
     runtime["jobs"] = [
         {**item, "diagnostic_scope": scopes.get(item["job_id"], "historical")} for item in jobs
     ]
@@ -120,6 +176,8 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         "registration_observable": bool(registrations),
         "registered_cron_count": len(registered_ids),
         "registration_failing_count": len(registration_failing),
+        "retired_registration_count": len(retired),
+        "retirement_conflict_count": len(conflicts),
         "approval_required_count": len(approval_required),
         "observed_cron_count": len(observed_registered),
         "last_success_count": len(successful),
@@ -130,10 +188,14 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         "approval_required_observed_execution_count": len(deferred_observed),
         "policy_held_observed_failure_count": held_failures,
         "policy_held_observed_stale_count": held_stale,
-        "unregistered_observed_count": len(set(observed) - registered_ids - approval_required),
+        "unregistered_observed_count": len(
+            set(observed) - registered_ids - approval_required - retired
+        ),
     }
     runtime["employee_duty_details"] = {
         "registered_employee_ids": sorted(registered_ids),
+        "retired_employee_ids": sorted(retired),
+        "retirement_conflict_employee_ids": sorted(conflicts),
         "registration_failing_employee_ids": sorted(registration_failing),
         "approval_required_employee_ids": sorted(approval_required),
         "observed_employee_ids": sorted(observed_registered),
@@ -143,7 +205,7 @@ def scheduler_runtime(stale_after_seconds: int | None = None) -> dict:
         "stale_employee_ids": sorted(stale),
         "never_run_employee_ids": sorted(registered_ids - observed_registered),
         "unregistered_observed_employee_ids": sorted(
-            set(observed) - registered_ids - approval_required
+            set(observed) - registered_ids - approval_required - retired
         ),
     }
     try:
