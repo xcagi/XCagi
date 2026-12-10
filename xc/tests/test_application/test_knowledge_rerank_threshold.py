@@ -332,6 +332,41 @@ def test_untyped_threshold_is_rejected_without_calling_model(service, model, bad
     assert not model._model.batches
 
 
+def test_strict_pool_applies_default_mmr_only_after_global_filter(service, monkeypatch):
+    from app.application.dataset_rag import retrieval, retrieval_policy
+
+    seen = []
+    original = retrieval_policy.mmr_rerank
+
+    def track(query, chunks, **kwargs):
+        seen.append([chunk.score for chunk in chunks])
+        return original(query, chunks, **kwargs)
+
+    monkeypatch.setenv("XCAGI_KB_MMR_LAMBDA", "0.6")
+    monkeypatch.setattr(retrieval, "mmr_rerank", track)
+    monkeypatch.setattr(retrieval_policy, "mmr_rerank", track)
+    result = service.multi_query(**options(True))
+    assert_filtered(result)
+    assert seen == [[0.95, 0.70]]
+
+
+@pytest.mark.parametrize("multi", [False, True])
+def test_auto_model_initialization_failure_is_not_an_empty_hit(service, monkeypatch, multi):
+    from app.infrastructure.llm import embedding_service
+
+    def unavailable(**kwargs):
+        raise RuntimeError("model startup failed")
+
+    monkeypatch.setenv("FHD_RERANK_AUTO", "1")
+    monkeypatch.setattr(embedding_service, "get_default_embedding_service", lambda: None)
+    monkeypatch.setattr(reranker, "get_default_reranker", unavailable)
+    run = service.multi_query if multi else service.query
+    result = run(**options(multi))
+    assert result["success"] is False
+    assert result["error_code"] == "rerank_unavailable"
+    assert result["chunks"] == [] and not result.get("rerank_filter")
+
+
 @pytest.mark.parametrize("threshold", [None, 0.70])
 @pytest.mark.parametrize("requested,expected", [("售后", ["EQUAL"]), ("财务", [])])
 def test_stream_matches_authoritative_tag_scope(

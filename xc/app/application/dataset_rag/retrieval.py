@@ -509,9 +509,16 @@ class DatasetRetrieval:
                 "index": public_index,
             }
         final_k = max(1, min(int(top_k), 50))
-        auto_rerank = False if rerank or _pool_candidates else _auto_rerank_available()
+        try:
+            auto_rerank = False if rerank or _pool_candidates else _auto_rerank_available()
+        except (RuntimeError, TypeError, OverflowError):
+            if floor is None:
+                raise
+            return rerank_failure(dataset_id=dataset_key)
         effective_rerank = rerank or auto_rerank or floor is not None
-        lambda_value = resolve_mmr_lambda(mmr_lambda)
+        # Strict multi-dataset queries diversify once, after global score filtering.
+        # Passing zero alone would still enable the deployment's MMR default.
+        lambda_value = 0.0 if _pool_candidates else resolve_mmr_lambda(mmr_lambda)
         # 精排与 MMR 都需要更大的候选池，否则没有可选空间
         retrieve_k = max(final_k * 4, 20) if effective_rerank else final_k
         if lambda_value > 0:

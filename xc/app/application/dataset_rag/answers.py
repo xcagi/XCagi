@@ -344,7 +344,12 @@ class DatasetAnswers:
             resolve_mmr_lambda,
         )
 
-        auto = False if rerank else _auto_rerank_available()
+        try:
+            auto = False if rerank else _auto_rerank_available()
+        except (RuntimeError, TypeError, OverflowError):
+            if floor is None:
+                raise
+            return None
         lambda_value = resolve_mmr_lambda(mmr_lambda)
         # MMR 需要完整候选池才能在长尾里挑出「不同文档」；池子本身已按
         # 每个库的候选上限收敛，不会无限膨胀。
