@@ -431,7 +431,7 @@ class XiaoxToolBridge:
         candidate_limit: int | None = None,
         inline_only: bool = False,
     ) -> Iterator[ToolActionSpecV2]:
-        from app.application.capability_catalog import authorized_tool_specs
+        from app.application.capability_catalog import authorized_tool_specs, capability_history_rates
 
         allowed_actions = binding.metadata.get("allowed_actions")
         candidates = None
@@ -466,12 +466,14 @@ class XiaoxToolBridge:
                 return
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
+        history = capability_history_rates(
+            binding.context, {identity for identity, score in scores.items() if score > 0}
+        ) if words else {}
+
         def rank(item):
             key, spec = item
-            return (
-                -scores.get(f"{key[0]}.{key[1]}", 0),
-                key,
-            )
+            identity = f"{key[0]}.{key[1]}"
+            return (-scores.get(identity, 0), -history.get(identity, 0.5), key)
 
         # Limit the number of authorized candidates, not the number of
         # untrusted matches examined. Denied or oversized actions must not
