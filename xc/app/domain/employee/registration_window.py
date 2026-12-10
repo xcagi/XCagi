@@ -54,5 +54,13 @@ def weekdays_match(value: Any, expected: tuple[int, ...]) -> bool:
     )
 
 
-def registered_weekdays_match(record: dict[str, Any], expected: tuple[int, ...]) -> bool:
-    return weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), expected)
+def registered_schedule_matches(record: dict[str, Any], job: Any) -> bool:
+    """A missing calendar is a legacy daily plan, never a monthly enrollment."""
+    if not weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays):
+        return False
+    if not job.monthdays:
+        return "monthdays" not in record and "monthly_rule" not in record
+    return (
+        weekdays_match(record.get("monthdays"), job.monthdays)
+        and record.get("monthly_rule") == job.monthly_rule
+    )
