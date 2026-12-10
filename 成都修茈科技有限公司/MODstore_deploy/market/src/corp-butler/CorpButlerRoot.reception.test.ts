@@ -95,17 +95,18 @@ describe('public reception', () => {
       recognize?.({ text: '库存', isFinal: false })
       await nextTick()
       expect(wrapper.get('.career-advisor-voice-preview').text()).toBe('库存')
-      expect(input.element.value).toBe('现有需求')
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('现有需求')
       recognize?.({ text: '库存核对', isFinal: true })
       await nextTick()
-      expect(input.element.value).toBe('现有需求 库存核对')
+      // Teleport/重渲染可能替换 textarea，不能继续持有旧 DOM 节点。
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('现有需求 库存核对')
       expect(store.messages.filter(message => message.role === 'user')).toHaveLength(0)
       await wrapper.get('.career-advisor-voice').trigger('click')
       const stale = recognize
       await wrapper.get('.career-role-switch').trigger('click')
       stale?.({ text: '不可进入其他角色', isFinal: true })
       await nextTick()
-      expect(input.element.value).toBe('')
+      expect(wrapper.get<HTMLTextAreaElement>('#career-advisor-input').element.value).toBe('')
       expect(voice.abort).toHaveBeenCalled()
     } finally {
       wrapper.unmount()
