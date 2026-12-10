@@ -16,7 +16,7 @@ from app.application.private_mod_delivery_state import (
     _ensure_project,
     _migrate_tracks,
     _now_iso,
-    _read_state,
+    _read_state_required,
     _rollup_track_status,
     _write_state,
     allowed_next_stages,
@@ -55,7 +55,7 @@ def set_track_status(
             version=version,
         )
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         accounts = state.setdefault("accounts", {})
         scope = accounts.setdefault(scope_key, {})
         project = _ensure_project(scope, mod_id, name=name, version=version)
@@ -106,7 +106,7 @@ def set_node_status(
     if status not in STAGES:
         raise ValueError(f"未知交付阶段: {status}")
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         accounts = state.setdefault("accounts", {})
         scope = accounts.setdefault(scope_key, {})
         project = _ensure_project(scope, mod_id, name=name, version=version)

@@ -100,7 +100,12 @@ def _enterprise_delivery_scope(context: dict[str, Any], mod_ids: set[str] | None
             detail="企业端定制线缺少市场账号身份（sessions.market_user_id），请重新登录企业账号",
         )
     scope = account_scope(uid, _safe_text(context.get("username")))
-    merge_orphan_local_delivery_into_market(scope, mod_ids or context.get("mod_ids") or set())
+    try:
+        merge_orphan_local_delivery_into_market(scope, mod_ids or context.get("mod_ids") or set())
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503, detail="私有 Mod 交付状态暂不可用，请核对后重试"
+        ) from exc
     return scope
 
 

@@ -226,6 +226,62 @@ class TestStaffingAreasFromDoc:
 
 
 class TestReadLocalEmployeeManifest:
+    @pytest.mark.parametrize(
+        ("manifest", "deployed", "installed"),
+        [
+            ({"artifact": "mod", "id": "emp-1"}, False, False),
+            ({"kind": "bundle", "id": "emp-1"}, False, False),
+            ({"artifact": "employee_pack", "id": "emp-2"}, False, False),
+            ({"id": "emp-2"}, False, False),
+            ({"artifact": "employee_pack", "id": "emp-1"}, True, True),
+            ({"kind": "employee_pack"}, True, True),
+            ({"name": "legacy"}, True, False),
+            ({"artifact": "unknown"}, False, False),
+            ([], False, False),
+        ],
+    )
+    def test_manifest_identity_matches_install_contract(
+        self, tmp_path, manifest, deployed, installed
+    ):
+        from app.infrastructure.mods.employee_pack_runtime import is_installed_employee_pack
+
+        emp_dir = tmp_path / "_employees" / "emp-1"
+        emp_dir.mkdir(parents=True)
+        path = emp_dir / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        before = path.read_bytes()
+        mgr = MagicMock()
+        mgr.mods_root = str(tmp_path)
+        mgr.all_mods_roots.return_value = [str(tmp_path)]
+        with (
+            patch("app.infrastructure.mods.mod_manager.get_mod_manager", return_value=mgr),
+            patch(
+                "app.application.employee_runtime.metrics.get_employee_runtime_metrics",
+                return_value={},
+            ),
+        ):
+            result = read_local_employee_manifest("emp-1")
+            status = build_local_employee_status("emp-1")
+        assert (result is not None) is deployed
+        assert status["deployed"] is deployed
+        assert is_installed_employee_pack(mgr, "emp-1") is installed
+        assert path.read_bytes() == before
+
+    def test_mismatched_primary_manifest_does_not_fall_back(self, tmp_path):
+        first = tmp_path / "first"
+        second = tmp_path / "second"
+        for root, artifact in [(first, "mod"), (second, "employee_pack")]:
+            emp_dir = root / "_employees" / "emp-1"
+            emp_dir.mkdir(parents=True)
+            (emp_dir / "manifest.json").write_text(
+                json.dumps({"artifact": artifact, "id": "emp-1"}), encoding="utf-8"
+            )
+        mgr = MagicMock()
+        mgr.mods_root = str(first)
+        mgr.all_mods_roots.return_value = [str(first), str(second)]
+        with patch("app.infrastructure.mods.mod_manager.get_mod_manager", return_value=mgr):
+            assert read_local_employee_manifest("emp-1") is None
+
     def test_empty_employee_id_returns_none(self):
         assert read_local_employee_manifest("") is None
 

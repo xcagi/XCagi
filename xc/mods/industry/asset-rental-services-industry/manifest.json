@@ -1,7 +1,7 @@
 {
   "id": "asset-rental-services-industry",
   "name": "租赁与资产服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "租赁资产、资产租期、交付单、归还验收单。",
   "primary": false,
@@ -167,7 +167,13 @@
             "label": "交付日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "reservation",
+          "evidence_ref"
+        ],
+        "allow_cancel_booking": true,
+        "verify_parent_started": "reservation"
       },
       {
         "id": "returns",
@@ -199,7 +205,13 @@
             "label": "归还日期",
             "type": "date"
           }
-        ]
+        ],
+        "unique_fields": [
+          "reservation",
+          "return_ref"
+        ],
+        "allow_cancel_booking": true,
+        "verify_parent_started": "reservation"
       }
     ]
   }

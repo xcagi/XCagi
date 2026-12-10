@@ -125,6 +125,14 @@ def _read_state(*, strict: bool = False) -> dict[str, Any]:
     return raw
 
 
+def _read_state_required() -> dict[str, Any]:
+    """读改写及导出必须保留原账本，不得将读取失败解释为空库。"""
+    try:
+        return _read_state(strict=True)
+    except ValueError as exc:
+        raise OSError("Invalid private Mod delivery state") from exc
+
+
 def _write_state(state: dict[str, Any]) -> None:
     path = _state_path()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,7 +164,7 @@ def merge_orphan_local_delivery_into_market(
         return
     wanted = {str(x).strip() for x in (mod_ids or []) if str(x).strip()}
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         accounts = state.setdefault("accounts", {})
         orphan = accounts.get("local:default")
         if not isinstance(orphan, dict):
@@ -331,7 +339,7 @@ def project_state(
     version: str = "",
 ) -> dict[str, Any]:
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         accounts = state.setdefault("accounts", {})
         scope = accounts.setdefault(scope_key, {})
         project = _ensure_project(scope, mod_id, name=name, version=version)
@@ -378,7 +386,7 @@ def account_projects(
 def export_account_state(scope_key: str) -> dict[str, Any]:
     """导出账号完整交付快照，供 XCmax 同步链路传给管理端。"""
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         scope = state.get("accounts", {}).get(scope_key, {})
         projects = scope.get("projects", {}) if isinstance(scope, dict) else {}
         return {
@@ -397,7 +405,7 @@ def apply_account_state(scope_key: str, snapshot: dict[str, Any]) -> None:
     if not isinstance(raw_projects, dict):
         return
     with _STATE_LOCK:
-        state = _read_state()
+        state = _read_state_required()
         accounts = state.setdefault("accounts", {})
         scope = accounts.setdefault(scope_key, {})
         projects = scope.setdefault("projects", {})

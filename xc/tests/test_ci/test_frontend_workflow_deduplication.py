@@ -121,6 +121,7 @@ WEB_COMMANDS = [
         "src/api/kellaiBinding.test.ts",
         "src/stores/agentTaskCenter.test.ts",
         "src/composables/chatWorkflowPanel/usePhoneAgentPolling.test.ts",
+        "src/components/task-center/NotificationInbox.test.ts",
         "--maxWorkers=2",
     ],
     [

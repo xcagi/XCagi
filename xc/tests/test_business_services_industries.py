@@ -222,3 +222,59 @@ def test_hr_application_and_outcome_correction(open_workspace):
     assert reopened.get(app_url).json()["records"] == []
     user.is_owner = False
     assert reopened.get(base).status_code == 403
+
+
+def test_financial_insurance_evidence_correction(open_workspace):
+    client, base, user = open_workspace("金融")
+    case, material, receipt = client.get(base).json()["sections"]
+    case_url = f"{base}/{case['id']}"
+    assert client.post(case_url, json=payload(case)).status_code == 201
+    assert client.post(case_url, json={**payload(case), "code": "OTHER"}).status_code == 201
+    assert client.patch(f"{case_url}/cases/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(f"{case_url}/cases/advance", json={"revision": 2}).status_code == 409
+
+    for section, scope_key in ((material, "category"), (receipt, "institution")):
+        url = f"{base}/{section['id']}"
+        doc = payload(section)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(
+                lambda code: client.post(url, json={**doc, "code": code}), ["A", "B"]
+            ))
+        assert sorted(r.status_code for r in responses) == [201, 409]
+        winner = next(r.json()["code"] for r in responses if r.status_code == 201)
+        assert client.post(url, json={**doc, "code": winner}).status_code == 201
+        other = {**doc, "code": "OTHER-CASE", "data": {**doc["data"], "case": "OTHER"}}
+        assert client.post(url, json=other).status_code == 201
+        scoped = {**doc, "code": "OTHER-SCOPE",
+                  "data": {**doc["data"], scope_key: "DISTINCT"}}
+        assert client.post(url, json=scoped).status_code == 201
+        assert client.patch(f"{url}/OTHER-SCOPE/cancel", json={"revision": 1}).status_code == 200
+
+        cancel = f"{url}/{winner}/cancel"
+        assert client.patch(cancel, json={"revision": 2}).status_code == 409
+        for _ in range(2):
+            response = client.patch(cancel, json={"revision": 1})
+            assert response.status_code == 200
+            assert response.json()["stage"] == -1
+        assert client.patch(f"{url}/{winner}/advance", json={"revision": 2}).status_code == 409
+        assert client.patch(f"{case_url}/cases/advance", json={"revision": 2}).status_code == 409
+        assert client.post(url, json={**doc, "code": "FINAL"}).status_code == 201
+        assert client.patch(f"{url}/FINAL/advance", json={"revision": 1}).status_code == 200
+        assert client.patch(f"{url}/FINAL/cancel", json={"revision": 2}).status_code == 409
+
+    assert client.patch(f"{case_url}/cases/advance", json={"revision": 2}).status_code == 200
+    reopened, _, _ = open_workspace("金融")
+    for section in (material, receipt):
+        url = f"{base}/{section['id']}"
+        rows = reopened.get(url).json()["records"]
+        stages = {row["code"]: row["stage"] for row in rows}
+        assert stages["FINAL"] == 1 and stages["OTHER-SCOPE"] == -1
+        assert stages["OTHER-CASE"] == 0
+        assert sum(row["stage"] == -1 for row in rows) == 2
+        assert reopened.post(url, json={**payload(section), "code": "LATE"}).status_code == 409
+        assert reopened.post(url, json={**payload(section), "code": "FINAL"}).status_code == 201
+    user.tenant_id = 2
+    assert reopened.get(case_url).json()["records"] == []
+    assert reopened.get(f"{base}/{receipt['id']}").json()["records"] == []
+    user.is_owner = False
+    assert reopened.get(base).status_code == 403

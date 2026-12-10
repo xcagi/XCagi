@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future
+from contextlib import contextmanager
+from contextvars import ContextVar
+from math import isfinite
+from threading import Lock
 from typing import Any
 
 from app.application.dataset_rag.models import _DatasetState, _utc_now_iso, enabled_chunks
@@ -15,6 +20,63 @@ from app.infrastructure.rag.dataset_vector_index import (
     _embedding_from_metadata,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+class QueryEmbeddingMemo:
+    """Single-turn reuse of successful query vectors; never reuse search results."""
+
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._entries: dict[
+            tuple[int, str, str, tuple[str, str]], Future[tuple[float, ...] | None]
+        ] = {}
+
+    @contextmanager
+    def activate(self) -> Iterator[None]:
+        token = _QUERY_EMBEDDING_MEMO.set(self)
+        try:
+            yield
+        finally:
+            _QUERY_EMBEDDING_MEMO.reset(token)
+
+    def embed(
+        self, embedder: Callable[[str], list[float]], *, query: str, tenant_id: str
+    ) -> list[float]:
+        identity_for = getattr(embedder, "query_reuse_identity", None)
+        identity = identity_for() if callable(identity_for) else None
+        if not identity:
+            return embedder(query)
+        key = (id(embedder), tenant_id, query, identity)
+        with self._lock:
+            pending = self._entries.get(key)
+            leader = pending is None
+            if pending is None:
+                pending = Future()
+                self._entries[key] = pending
+        if not leader:
+            vector = pending.result()
+            if vector is not None and identity_for() == identity:
+                return list(vector)
+            return embedder(query)
+        try:
+            result = embedder(query)
+            vector = tuple(float(value) for value in result) if isinstance(result, list) else ()
+            if vector and all(isfinite(value) for value in vector) and identity_for() == identity:
+                pending.set_result(vector)
+            else:
+                with self._lock:
+                    self._entries.pop(key, None)
+                pending.set_result(None)
+            return result
+        except BaseException as exc:
+            with self._lock:
+                self._entries.pop(key, None)
+            pending.set_exception(exc)
+            raise
+
+
+_QUERY_EMBEDDING_MEMO: ContextVar[QueryEmbeddingMemo | None] = ContextVar(
+    "dataset_query_embedding_memo", default=None
+)
 
 
 def _embedding_metadata(embedder: Callable[[str], list[float]] | None, text: str) -> dict[str, Any]:
@@ -151,7 +213,12 @@ class VectorIndexService:
                 return []
             metadata_filter = {**metadata_filter, key: fingerprint}
         try:
-            query_vector = self.embedder(query)
+            memo = _QUERY_EMBEDDING_MEMO.get()
+            query_vector = (
+                memo.embed(self.embedder, query=query, tenant_id=tenant_id)
+                if memo is not None
+                else self.embedder(query)
+            )
             if not isinstance(query_vector, list) or not query_vector:
                 return None
             hits = self.backend.query(

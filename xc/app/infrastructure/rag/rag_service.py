@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from app.utils.deployment import env_float as _env_float
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -139,6 +140,24 @@ def get_default_embedder() -> Callable[[str], list[float]] | None:
         def embed_query(text: str) -> list[float]:
             return [float(value) for value in svc.embed_query(text)]
 
+        def query_reuse_identity() -> tuple[str, str] | None:
+            # Only for single-turn query reuse, not the persisted-vector fingerprint.
+            fingerprint = getattr(svc, "embedding_fingerprint", "")
+            mode = getattr(svc, "mode", "")
+            if not isinstance(fingerprint, str) or not fingerprint:
+                return None
+            if mode not in {"local", "remote", "fastembed", "hash"}:
+                return None
+            credential = (
+                hashlib.sha256(
+                    (os.environ.get("FHD_EMBEDDING_REMOTE_API_KEY") or "").strip().encode()
+                ).hexdigest()
+                if mode == "remote"
+                else ""
+            )
+            return fingerprint, credential
+
+        cast(Any, embed_query).query_reuse_identity = query_reuse_identity
         return embed_query
     except RECOVERABLE_ERRORS as e:
         logger.debug("默认 embedder 不可用: %s", e)
