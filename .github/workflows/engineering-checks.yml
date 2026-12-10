@@ -199,6 +199,7 @@ jobs:
           tests/test_industrial_park_inspection_cancel.py
           tests/test_public_facility_repair_closeout.py
           tests/test_deep_mods/test_technology_workspace.py
+          tests/test_deep_mods/test_advertising_performance_review.py
           tests/test_deep_mods/test_research_history_correction.py
           tests/test_industry_seed_business_lifecycle.py
           --junitxml="${{ runner.temp }}/industry-business.xml"
@@ -785,6 +786,7 @@ jobs:
           tests/test_duty_graph_health_offload.py
           tests/application/test_local_duty_graph_health.py
           tests/test_application/test_write_preview.py
+          tests/test_application/test_write_preview_publication.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_api.py
           tests/test_services/test_conversation_intent.py
