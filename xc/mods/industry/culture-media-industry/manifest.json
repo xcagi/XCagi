@@ -1,7 +1,7 @@
 {
   "id": "culture-media-industry",
   "name": "文化传媒与内容行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "内容、版权、制作、发行的业务登记与状态核验。",
   "primary": false,

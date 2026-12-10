@@ -1521,6 +1521,27 @@ def test_manifest_rejects_invalid_weekdays(weekdays):
         scheduler._job_from_manifest("weekday-test", manifest, ZoneInfo("UTC"))
 
 
+@pytest.mark.parametrize("monthdays", [[1, 15], [31], [], None, [True], [1, 1], [32], "1", 1])
+def test_manifest_does_not_silently_downgrade_monthdays(monthdays):
+    from zoneinfo import ZoneInfo
+
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "monthdays": monthdays,
+    }}}}
+    with pytest.raises(ValueError, match="monthdays"):
+        scheduler._job_from_manifest("monthday-test", manifest, ZoneInfo("UTC"))
+
+
+def test_manifest_rejects_monthdays_with_weekdays():
+    from zoneinfo import ZoneInfo
+
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "monthdays": [1, 15], "weekdays": [1, 3],
+    }}}}
+    with pytest.raises(ValueError, match="monthdays"):
+        scheduler._job_from_manifest("monthday-test", manifest, ZoneInfo("UTC"))
+
+
 def test_weekday_manifest_and_slot_calculation():
     from datetime import datetime
     from zoneinfo import ZoneInfo

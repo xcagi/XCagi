@@ -851,9 +851,6 @@ def apply_record_call(
         if call["child_run_id"] not in ("", child_run_id):
             raise XiaoxBindingError("call_conflict", "调用已绑定另一业务任务")
         call["child_run_id"] = child_run_id
-        # A delayed admission acknowledgement is not a new business result.
-        # Preserve the state of any receipt already bound to this same child;
-        # only a newly bound child without its own receipt becomes submitted.
         if previous_receipt.get("run_id") != child_run_id:
             call["state"] = "submitted"
     if receipt is not None:

@@ -65,7 +65,9 @@ def test_legacy_employee_routes_cannot_override_gateway(database, monkeypatch, r
         llm_runtime_route.commit_runtime_route(
             "openai", "explicit-runtime", actor="test", reason="operator route"
         )
-    catalog = AsyncMock(return_value={"models": ["xcmax-kimi-code"], "runtime_models": ["xcmax-kimi-code"]})
+    catalog = AsyncMock(
+        return_value={"models": ["xcmax-kimi-code"], "runtime_models": ["xcmax-kimi-code"]}
+    )
     monkeypatch.setattr(llm_catalog, "get_models_for_credentials", catalog)
 
     assert llm.resolve_platform_bench_llm() == ("litellm", "xcmax-kimi-code")
@@ -82,14 +84,17 @@ def test_gateway_employee_preference_must_be_in_runtime_pool(database, monkeypat
     monkeypatch.setattr(
         llm_catalog,
         "get_models_for_credentials",
-        AsyncMock(return_value={
-            "models": ["xcmax-kimi-code", "xcmax-selected"],
-            "runtime_models": runtime_models,
-        }),
+        AsyncMock(
+            return_value={
+                "models": ["xcmax-kimi-code", "xcmax-selected"],
+                "runtime_models": runtime_models,
+            }
+        ),
     )
 
     assert llm.resolve_platform_bench_llm() == (
-        "litellm", "xcmax-selected" if available else "xcmax-kimi-code"
+        "litellm",
+        "xcmax-selected" if available else "xcmax-kimi-code",
     )
 
 
@@ -97,10 +102,12 @@ def test_gateway_employee_preference_must_be_in_runtime_pool(database, monkeypat
 async def test_admin_catalog_and_forced_switch_use_desktop_gateway_pool(database, monkeypatch):
     save("openai", model="legacy-pinned")
     monkeypatch.setenv("LITELLM_MASTER_KEY", "gateway-test-key")
-    remote = AsyncMock(return_value={
-        "models": ["xcmax-kimi-code", "text-embedding-3-small"],
-        "runtime_models": ["xcmax-kimi-code"],
-    })
+    remote = AsyncMock(
+        return_value={
+            "models": ["xcmax-kimi-code", "text-embedding-3-small"],
+            "runtime_models": ["xcmax-kimi-code"],
+        }
+    )
     monkeypatch.setattr(llm_catalog, "get_models_for_credentials", remote)
     probe = AsyncMock(return_value={"ok": True, "status": 200})
     monkeypatch.setattr(llm_runtime_route, "_probe_route", probe)

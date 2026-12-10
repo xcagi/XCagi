@@ -3,32 +3,128 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
+import os
 import stat
+import struct
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 from app.utils.logging.audit_events import audit_log_path
+
+_INDEX_RECORD = struct.Struct("=QQ32s")
+_INDEX_RECORD_SIZE = _INDEX_RECORD.size
 
 
 class AuditSourceUnavailable(RuntimeError):
     """The selected audit source cannot provide a complete export."""
 
 
-def _scan_records(visit: Callable[[dict[str, Any]], None]) -> str:
+class _AuditSourceChanged(OSError):
+    """The open source no longer contains the bytes validated by the scan."""
+
+
+def _same_file(left: os.stat_result, right: os.stat_result) -> bool:
+    return (left.st_dev, left.st_ino) == (right.st_dev, right.st_ino)
+
+
+def _file_version(info: os.stat_result) -> tuple[int, int, int]:
+    return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _verify_path_identity(target: Path, fh: BinaryIO) -> None:
+    opened_info = os.fstat(fh.fileno())
+    try:
+        path_info = target.stat()
+    except FileNotFoundError:
+        raise _AuditSourceChanged("audit source path disappeared during readback")
+    if not stat.S_ISREG(path_info.st_mode) or not _same_file(path_info, opened_info):
+        raise _AuditSourceChanged("audit source path changed during readback")
+
+
+def _verify_readback_snapshot(
+    target: Path, fh: BinaryIO, expected_version: tuple[int, int, int]
+) -> None:
+    _verify_path_identity(target, fh)
+    if _file_version(os.fstat(fh.fileno())) != expected_version:
+        raise _AuditSourceChanged("audit source changed during readback")
+
+
+def _read_indexed_page(
+    fh: BinaryIO,
+    index: BinaryIO,
+    target: Path,
+    *,
+    total: int,
+    offset: int,
+    limit: int,
+    source_version: tuple[int, int, int],
+) -> list[dict[str, Any]]:
+    page_end = min(offset + limit, total)
+    if offset >= total or page_end <= offset:
+        _verify_readback_snapshot(target, fh, source_version)
+        return []
+
+    first_record = total - page_end
+    page_count = page_end - offset
+    index.flush()
+    index.seek(first_record * _INDEX_RECORD_SIZE)
+    packed = index.read(page_count * _INDEX_RECORD_SIZE)
+    if len(packed) != page_count * _INDEX_RECORD_SIZE:
+        raise _AuditSourceChanged("audit offset index is incomplete")
+
+    _verify_readback_snapshot(target, fh, source_version)
+
+    records = []
+    for start, length, digest in _INDEX_RECORD.iter_unpack(packed):
+        fh.seek(start)
+        line = fh.read(length)
+        if len(line) != length or hashlib.sha256(line).digest() != digest:
+            raise _AuditSourceChanged("audit source changed during readback")
+        try:
+            obj = json.loads(line)
+        except (ValueError, UnicodeError, RecursionError):
+            raise _AuditSourceChanged("audit source changed during readback")
+        if not isinstance(obj, dict):
+            raise _AuditSourceChanged("audit source changed during readback")
+        records.append(obj)
+    records.reverse()
+    _verify_readback_snapshot(target, fh, source_version)
+    return records
+
+
+def _scan_source(
+    visit: Callable[[dict[str, Any]], None] | None = None,
+    *,
+    index: BinaryIO | None = None,
+    offset: int = 0,
+    limit: int | None = None,
+) -> tuple[str, list[dict[str, Any]], int]:
     path = audit_log_path()
     if not path:
-        return "not_configured"
+        return "not_configured", [], 0
     incomplete = False
     try:
         target = Path(path)
-        if not stat.S_ISREG(target.stat().st_mode):
-            return "unavailable"
+        path_info = target.stat()
+        if not stat.S_ISREG(path_info.st_mode):
+            return "unavailable", [], 0
         with target.open("rb") as fh:
+            opened_info = os.fstat(fh.fileno())
+            if not stat.S_ISREG(opened_info.st_mode) or not _same_file(path_info, opened_info):
+                return "unavailable", [], 0
+            scan_version = _file_version(opened_info)
+
+            total = 0
+            scanned_size = 0
             for line in fh:
+                start = scanned_size
+                scanned_size += len(line)
                 if not line.endswith(b"\n"):
                     incomplete = True
                     continue
@@ -39,32 +135,63 @@ def _scan_records(visit: Callable[[dict[str, Any]], None]) -> str:
                     if not isinstance(obj, dict):
                         incomplete = True
                         continue
-                    visit(obj)
+                    if index is not None:
+                        digest = hashlib.sha256(line).digest()
+                        index.write(_INDEX_RECORD.pack(start, len(line), digest))
+                    if visit is not None:
+                        visit(obj)
+                    total += 1
                 except (ValueError, UnicodeError, RecursionError):
                     incomplete = True
+
+            if _file_version(os.fstat(fh.fileno())) != scan_version:
+                raise _AuditSourceChanged("audit source changed during full scan")
+            status = "partial" if incomplete else "ready"
+            if limit is None:
+                return status, [], total
+            if index is None:
+                raise RuntimeError("paginated audit reads require an offset index")
+            records = _read_indexed_page(
+                fh,
+                index,
+                target,
+                total=total,
+                offset=offset,
+                limit=limit,
+                source_version=scan_version,
+            )
+            return status, records, total
     except FileNotFoundError:
-        return "not_found"
+        return "not_found", [], 0
     except OSError:
-        return "unavailable"
-    return "partial" if incomplete else "ready"
+        return "unavailable", [], 0
 
 
-def _load_records() -> tuple[list[dict[str, Any]], str]:
-    records: list[dict[str, Any]] = []
-    status = _scan_records(records.append)
-    if status not in {"ready", "partial"}:
-        return [], status
-    records.reverse()
-    return records, status
+def _scan_records(visit: Callable[[dict[str, Any]], None]) -> str:
+    source_status, _, _ = _scan_source(visit)
+    return source_status
+
+
+def _load_indexed_records(*, limit: int, offset: int) -> tuple[list[dict[str, Any]], int, str]:
+    if not audit_log_path():
+        return [], 0, "not_configured"
+    try:
+        with tempfile.TemporaryFile(mode="w+b") as index:
+            source_status, records, total = _scan_source(index=index, offset=offset, limit=limit)
+    except OSError:
+        return [], 0, "unavailable"
+    if source_status not in {"ready", "partial"}:
+        return [], 0, source_status
+    return records, total, source_status
 
 
 def list_audit_log_entries(*, limit: int = 50, offset: int = 0) -> dict[str, Any]:
-    records, source_status = _load_records()
     limit = max(1, min(int(limit), 200))
     offset = max(0, int(offset))
+    records, total, source_status = _load_indexed_records(limit=limit, offset=offset)
     return {
-        "items": records[offset : offset + limit],
-        "total": len(records),
+        "items": records,
+        "total": total,
         "path_configured": source_status != "not_configured",
         "source_status": source_status,
     }
@@ -93,10 +220,10 @@ def read_audit_receipt(audit_id: int) -> dict[str, Any] | None:
 
 def export_audit_log_csv(*, limit: int = 500) -> str:
     """Export only from a readable, complete source."""
-    records, source_status = _load_records()
+    export_limit = max(1, min(int(limit), 2000))
+    records, _, source_status = _load_indexed_records(offset=0, limit=export_limit)
     if source_status != "ready":
         raise AuditSourceUnavailable(source_status)
-    records = records[: max(1, min(int(limit), 2000))]
     if not records:
         return "action,timestamp,success,user_id,ip\n"
 

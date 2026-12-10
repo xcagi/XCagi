@@ -12,7 +12,7 @@ class PersonaProfileRepository(ABC):
 
     @abstractmethod
     async def find_by_user_id(self, user_id: str) -> PersonaProfile | None:
-        """根据用户 ID 查找画像。"""
+        """根据用户 ID 查找画像；确认不存在才返回 None，读取失败传播异常。"""
         raise NotImplementedError
 
     @abstractmethod

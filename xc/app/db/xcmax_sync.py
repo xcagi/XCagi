@@ -586,9 +586,11 @@ class SyncDb:
             d = dict(row)
             d["delivery_id"] = str(uuid.uuid5(namespace, str(d["id"])))
             try:
-                d["payload"] = json.loads(d.pop("payload_json") or "{}")
-            except RECOVERABLE_ERRORS:
-                d["payload"] = {}
+                payload = json.loads(d.pop("payload_json"))
+            except (ValueError, TypeError, RecursionError):
+                payload = None
+            # Invalid persisted data is not equivalent to a legitimate empty object.
+            d["payload"] = payload if isinstance(payload, dict) else None
             result.append(d)
         return result
 
