@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import httpx
@@ -1336,3 +1337,82 @@ def test_timeout_overflow_isolates_invalid_service(tmp_path, monkeypatch, sign, 
     merged = mcp_registry.merge_mcp_tools({"native": {"actions": {}}})
     assert set(merged) == {"native", "mcp__healthy"}
     assert discovered == ["healthy"]
+
+
+@pytest.mark.parametrize(
+    "value", [True, False, "5", [], {}, 0, 0.9, 121, float("nan"),
+              float("inf"), -float("inf"), 10**400],
+)
+def test_invalid_discovery_timeout_isolates_service(tmp_path, monkeypatch, value):
+    _config_file(tmp_path, monkeypatch, {"servers": {
+        "bad": {"command": "unused", "discovery_timeout_seconds": value},
+        "healthy": {"command": "unused"},
+    }})
+    assert [item.name for item in mcp_config.load_server_configs()] == ["healthy"]
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ({}, 20),
+        ({"timeout_seconds": 7}, 7),
+        ({"timeout_seconds": 60, "discovery_timeout_seconds": 5}, 5),
+        ({"timeout_seconds": 5, "discovery_timeout_seconds": 60}, 60),
+        ({"discovery_timeout_seconds": 1}, 1),
+        ({"discovery_timeout_seconds": 120}, 120),
+        ({"discovery_timeout_seconds": 1.5}, 1.5),
+    ],
+)
+@pytest.mark.parametrize("fail", [False, True])
+def test_discovery_timeout_is_independent(tmp_path, monkeypatch, raw, expected, fail):
+    import asyncio
+    from types import SimpleNamespace
+
+    from app.infrastructure.mcp import client
+
+    _config_file(tmp_path, monkeypatch, {"servers": {"demo": {"command": "unused", **raw}}})
+    config = mcp_config.load_server_configs()[0]
+    seen = []
+
+    async def session(c, action):
+        assert action is client._list_discovered_tools
+        seen.append(c.timeout_seconds)
+        if fail:
+            raise client.McpClientError("timeout")
+        return [SimpleNamespace(name="read")], ("mcp_list_resources",)
+
+    def sync(factory, timeout):
+        seen.append(timeout)
+        return asyncio.run(factory())
+
+    monkeypatch.setattr(client, "_with_session", session)
+    monkeypatch.setattr(client, "_sync", sync)
+    result = client.list_tools(config)
+    assert seen == [expected, expected]
+    assert config.timeout_seconds == raw.get("timeout_seconds", 20)
+    spec = mcp_registry._action_spec(
+        McpToolInfo(name="read", description="", input_schema={}, read_only=True), config,
+    )
+    assert spec["timeout_seconds"] == config.timeout_seconds
+    if fail:
+        assert result == []
+    else:
+        assert result[0].name == "read"
+        assert result.resource_actions == ("mcp_list_resources",)
+
+
+@pytest.mark.parametrize("discovery_timeout", [None, 1, 1.5, 5, 120])
+def test_discovery_timeout_config_round_trip(tmp_path, monkeypatch, discovery_timeout):
+    config = mcp_config.McpServerConfig(
+        name="browser",
+        command="node",
+        timeout_seconds=30,
+        browser=True,
+        session_mode="persistent",
+        allowed_tools=("browser_navigate", "browser_snapshot"),
+        session_start_tools=("browser_navigate",),
+        read_only_tools=("browser_snapshot",),
+        discovery_timeout_seconds=discovery_timeout,
+    )
+    _config_file(tmp_path, monkeypatch, {"servers": {config.name: asdict(config)}})
+    assert mcp_config.load_server_configs() == [config]
