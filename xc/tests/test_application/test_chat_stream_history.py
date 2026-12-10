@@ -77,3 +77,47 @@ def test_unmarked_history_needs_native_totals_even_after_a_new_write(redis_clien
     finally:
         replay.release_runner(turn, **scope)
         redis_client.delete(*keys)
+
+
+@pytest.mark.parametrize("position", [2, 3])
+@pytest.mark.parametrize("payload", [None, "", "{", "[]", "null", "42"])
+def test_corrupt_payload_cannot_be_hidden_by_terminal(redis_client, monkeypatch, position, payload):
+    prefix, turn = "replay-payload-test:", uuid.uuid4().hex
+    monkeypatch.setattr(replay, "_backend", lambda: (redis_client, prefix, True))
+    scope = {"owner": "7", "tenant": "2"}
+    keys = replay._redis_keys(replay.scope_key(turn, "7", "2"), prefix)
+    try:
+        ids = []
+        for number, body in enumerate(
+            ['{"type":"stream_scope"}', '{"type":"token"}', '{"type":"done"}'], 1
+        ):
+            fields = {"replay_n": str(number)}
+            value = payload if number == position else body
+            if value is not None:
+                fields["payload"] = value
+            ids.append(redis_client.xadd(keys[0], fields))
+        ids = [value.decode() if isinstance(value, bytes) else value for value in ids]
+        original = redis_client.xrange(keys[0])
+        assert replay.events_after(turn, limit=1, **scope)[0]["seq"] == ids[0]
+        with pytest.raises(replay.ReplayBackendUnavailable, match="回放事件内容损坏"):
+            replay.events_after(turn, ids[0], **scope)
+        with pytest.raises(replay.ReplayBackendUnavailable, match="回放事件内容损坏"):
+            replay.events_after(turn, ids[position - 1], **scope)
+        assert redis_client.xrange(keys[0]) == original
+    finally:
+        redis_client.delete(*keys)
+
+
+def test_valid_empty_object_is_not_a_missing_payload(redis_client, monkeypatch):
+    prefix, turn = "replay-payload-test:", uuid.uuid4().hex
+    monkeypatch.setattr(replay, "_backend", lambda: (redis_client, prefix, True))
+    scope = {"owner": "7", "tenant": "2"}
+    keys = replay._redis_keys(replay.scope_key(turn, "7", "2"), prefix)
+    try:
+        redis_client.xadd(keys[0], {"replay_n": "1", "payload": "{}"})
+        redis_client.xadd(keys[0], {"replay_n": "2", "payload": '{"type":"done"}'})
+        rows = replay.events_after(turn, **scope)
+        assert [row["payload"] for row in rows] == [{}, {"type": "done"}]
+        assert replay.events_after(turn, rows[-1]["seq"], **scope) == []
+    finally:
+        redis_client.delete(*keys)
