@@ -44,7 +44,7 @@ function beepFallback(kind: 'in' | 'out'): void {
 
 function playFile(kind: 'in' | 'out'): void {
   if (mode.value === 'mute') return
-  const src = kind === 'in' ? '/sounds/im-in.wav' : '/sounds/im-send.wav'
+  const src = kind === 'in' ? '/sounds/im-in.m4a' : '/sounds/im-send.m4a'
   const cache = kind === 'in' ? inAudio : sendAudio
   const audio = cache ?? getAudio(src)
   if (kind === 'in') inAudio = audio

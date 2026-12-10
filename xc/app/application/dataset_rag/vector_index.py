@@ -332,10 +332,9 @@ class VectorIndexService:
 
     def _refresh_index_metadata(self, state: _DatasetState) -> None:
         embedding_count = sum(
-            1
+            document_embedding_count([chunk.metadata], 1) == 1
             for chunk in state.chunks
             if isinstance(chunk.metadata, dict)
-            and isinstance(chunk.metadata.get("_embedding"), list)
         )
         vector_status = self._vector_index_status(state.dataset_id)
         if self.backend is None:
