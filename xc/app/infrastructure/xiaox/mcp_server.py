@@ -91,6 +91,9 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                result = await anyio.to_thread.run_sync(
+                    bridge.reject_invalid_schema, token(), params.name, result
+                )
             else:
                 result = await anyio.to_thread.run_sync(
                     bridge.invoke, token(), params.name, arguments
