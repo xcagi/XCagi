@@ -760,6 +760,60 @@ def test_receipt_identity_mismatch_cannot_release_original_reservation(
     )
 
 
+@pytest.mark.parametrize(
+    ("action", "params", "state"),
+    [
+        ("query", {"keyword": "direct"}, "completed"),
+        ("create", {"unit_name": "fixture"}, "waiting_user"),
+    ],
+)
+def test_late_child_ack_preserves_business_receipt_and_avoids_empty_artifact_sync(
+    bridge_setup, monkeypatch, action, params, state
+):
+    from app.domain.task_lifecycle.agent_runtime_results import receipt_state
+    from app.infrastructure.xiaox import receipts
+
+    setup = bridge_setup
+    syncs = []
+    original_sync = receipts.sync_child_artifacts
+
+    def observe_sync(*args):
+        syncs.append(args[1:])
+        return original_sync(*args)
+
+    monkeypatch.setattr(receipts, "sync_child_artifacts", observe_sync)
+    args = {
+        "call_id": "original",
+        "tool_id": "customers",
+        "action": action,
+        "params": params,
+    }
+    result = _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+    assert result["status"] == state, result
+    assert not result.get("artifacts")
+    if action == "create":
+        alias = _invoke(
+            setup.bridge, setup.grant.mcp_token, "execute_action",
+            {**args, "call_id": "alias"},
+        )
+        assert alias["run_id"] == result["run_id"]
+    before = setup.store.get(setup.run.run_id)
+    for _ in range(2):
+        setup.store.record_call(
+            setup.run.run_id, "original", child_run_id=result["run_id"]
+        )
+    after = setup.store.get(setup.run.run_id)
+    assert after.metadata["calls"] == before.metadata["calls"]
+    assert all(receipt_state(row) == state for row in after.metadata["calls"].values())
+    assert after.run.metadata.get("reserved_cost_units") == before.run.metadata.get(
+        "reserved_cost_units"
+    )
+    assert after.run.metadata.get("ai_cost_units_total") == before.run.metadata.get(
+        "ai_cost_units_total"
+    )
+    assert syncs == []
+
+
 def test_lost_child_binding_ack_recovers_only_original_sql_admission(bridge_setup):
     setup = bridge_setup
     original = _invoke(
