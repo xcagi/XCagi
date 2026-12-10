@@ -227,6 +227,31 @@ class GroupedAlerts:
         self._groups: dict[str, AlertWindow] = {}
         self._silenced_until: float = 0.0
         self._stats: dict[str, dict[str, int]] = {}
+        self._window_clock = float("-inf")
+        self._next_cleanup: float | None = None
+
+    def _window_now(self, wall_now: float) -> float:
+        # Expired windows cannot resurrect after a wall-clock rollback.
+        self._window_clock = max(self._window_clock, wall_now)
+        return self._window_clock
+
+    def _cleanup_windows(self, now: float) -> int:
+        before = len(self._groups)
+        self._groups = {
+            key: group
+            for key, group in self._groups.items()
+            if not (
+                now - group["first_event_ts"] > self._suppress_window
+                and now - group["last_alert_ts"] >= self._suppress_window
+            )
+        }
+        self._next_cleanup = now + max(self._suppress_window, 1.0)
+        return before - len(self._groups)
+
+    def cleanup_expired(self) -> int:
+        """Reclaim expired windows, retaining cumulative alert statistics."""
+        with self._lock:
+            return self._cleanup_windows(self._window_now(self._runtime.now_seconds()))
 
     @staticmethod
     def make_key(reason: DeadLetterReason, event_type: str) -> str:
@@ -241,8 +266,13 @@ class GroupedAlerts:
             (should_alert, count_in_window) - 是否告警, 窗口内同类事件数
         """
         key = self.make_key(reason, event_type)
-        now = self._runtime.now_seconds()
         with self._lock:
+            wall_now = self._runtime.now_seconds()
+            now = self._window_now(wall_now)
+            if self._next_cleanup is None:
+                self._next_cleanup = now + max(self._suppress_window, 1.0)
+            elif now >= self._next_cleanup:
+                self._cleanup_windows(now)
             self._stats.setdefault(key, {"suppressed": 0, "fired": 0, "total": 0})
             self._stats[key]["total"] += 1
             group = self._groups.get(key)
@@ -254,7 +284,7 @@ class GroupedAlerts:
                 group["first_event_ts"] = now
             group["event_count"] += 1
             count = group["event_count"]
-            if now < self._silenced_until:
+            if wall_now < self._silenced_until:
                 self._stats[key]["suppressed"] += 1
                 return (False, count)
             should_alert = False
