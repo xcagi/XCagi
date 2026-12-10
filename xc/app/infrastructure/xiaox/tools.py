@@ -638,8 +638,9 @@ class XiaoxToolBridge:
             binding = self.store.admit_tool_invocation(
                 binding.run_id, name, arguments, generation=binding.metadata["generation"]
             )
-            # Both envelopes submit the same canonical business action.
-            if name == "execute_read":
+            # Preserve the original envelope before normalizing its action name.
+            host_read = name == "execute_read"
+            if host_read:
                 name = "execute_action"
                 try:
                     arguments = self._prepare_host_read(binding, arguments)
@@ -691,7 +692,7 @@ class XiaoxToolBridge:
 
             observed = observe_complexity(self, binding, name, result)
             # Durable business results already carry their call identity from
-            # _evidence. Keep the legacy read envelope on pre-dispatch refusals.
+            # _evidence. Preserve the projected read identity on validation refusals.
             if host_read and "call_id" not in observed:
                 return {**observed, "call_id": arguments["call_id"]}
             return observed

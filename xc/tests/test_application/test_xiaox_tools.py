@@ -1127,6 +1127,27 @@ def test_projected_customer_read_returns_original_business_receipt(trusted_actor
 
 
 
+def test_projected_read_validation_refusal_retains_identity_without_dispatch(
+    trusted_actor, monkeypatch, tmp_path
+):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
+    assert "execute_read" in tools
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token,
+        "execute_read",
+        {"tool_id": "customers", "action": "query", "params": {"keyword": ["invalid"]}},
+    )
+    assert result["status"] == "not_started"
+    assert result["error_code"] == "schema_validation_failed"
+    assert result["call_id"].startswith("read_")
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+
 def test_tool_schema_diagnostics_run_only_after_rejection(bridge_setup, monkeypatch):
     from app.infrastructure.xiaox import tools as xiaox_tools
 
