@@ -84,6 +84,43 @@ def test_same_verified_mod_and_employee_are_reused_without_writing(bundle_librar
     assert _files(root) == before
 
 
+def test_signed_employee_receipt_renewal_requires_original_payload(bundle_library):
+    from app.application.employee_runtime.loader import verify_direct_python_pack_trust
+    from app.infrastructure.mods.package_hashing import compute_directory_hash
+
+    root, _, archive, bundle = bundle_library
+    pack = archive(
+        "worker",
+        artifact="employee_pack",
+        employee={"id": "worker"},
+        payload={"a/logic.py": b"a", "b/logic.py": b"b"},
+    )
+    registry = get_employee_registry(str(root))
+    assert registry.install_from_package(str(pack))[0]
+    target = root / "_employees" / "worker"
+    receipt_path = target / ".xcagi-install-receipt.json"
+    receipt = json.loads(receipt_path.read_text("utf-8"))
+    assert receipt["schema_version"] == 2
+    assert verify_direct_python_pack_trust(target, allow_bundled=False)[0]
+    # Reading alone must not renew a mismatched old receipt.
+    legacy = dict(receipt, schema_version=1, content_sha256="0" * 64)
+    receipt_path.write_text(json.dumps(legacy), encoding="utf-8")
+    assert not verify_direct_python_pack_trust(target, allow_bundled=False)[0]
+    assert json.loads(receipt_path.read_text("utf-8")) == legacy
+    original_payload = (target / "a" / "logic.py").read_bytes()
+    assert registry.install_from_package(str(pack), reuse_identical=True)[0]
+    renewed = json.loads(receipt_path.read_text("utf-8"))
+    assert renewed["schema_version"] == 2
+    assert renewed["installed_at"] == legacy["installed_at"]
+    assert renewed["content_sha256"] == compute_directory_hash(str(target), schema_version=2)
+    assert (target / "a" / "logic.py").read_bytes() == original_payload
+    assert verify_direct_python_pack_trust(target, allow_bundled=False)[0]
+    assert bundle(pack)[0]
+    (target / "a" / "logic.py").write_bytes(b"tampered")
+    assert not verify_direct_python_pack_trust(target, allow_bundled=False)[0]
+    assert not bundle(pack)[0]
+
+
 @pytest.mark.parametrize("employee", [True, False])
 def test_conflicting_existing_member_rejects_before_first_install(bundle_library, employee):
     root, resolver, archive, bundle = bundle_library
