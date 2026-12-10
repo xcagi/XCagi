@@ -683,7 +683,6 @@ def reconcile_stale_running_runs(
             payload = _load_payload(record.payload_json)
             metadata = payload.get("metadata") or {}
             if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
-                # Incomplete evidence must not fall through to generic replay or settlement.
                 logger.warning("startup skipped malformed goal checkpoint (run_id=%s)", record.run_id)
                 continue
             if execution is None and _awaiting_employee_receipt(payload, current_time):

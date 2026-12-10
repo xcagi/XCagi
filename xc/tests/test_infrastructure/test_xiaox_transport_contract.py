@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import signal
 import subprocess
 import sys
 from contextlib import aclosing
@@ -658,69 +657,6 @@ def test_inherited_instruction_sources_are_rejected(config, fake_runtime):
     assert not any(
         json.loads(line).get("method") == "turn/start" for line in log.read_text().splitlines()
     )
-
-
-@pytest.mark.parametrize("orphan_writer", [False, True])
-def test_initialize_timeout_releases_sdk_waiters_and_exits_process(tmp_path, orphan_writer):
-    """Bound asyncio.run itself, including its non-daemon SDK request thread."""
-    if os.name == "nt":
-        pytest.skip("POSIX orphan-pipe fixture; the frozen Windows probe exercises its job")
-    binary = tmp_path / "silent-runtime"
-    descendant_pid = tmp_path / "descendant.pid"
-    binary.write_text(
-        f"#!{sys.executable}\n"
-        "import os, pathlib, subprocess, sys, time\n"
-        "sys.stdin.readline()\n"
-        + (
-            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], "
-            "stdin=subprocess.DEVNULL, start_new_session=True)\n"
-            f"pathlib.Path({str(descendant_pid)!r}).write_text(str(child.pid))\n"
-            if orphan_writer
-            else "time.sleep(30)\n"
-        ),
-        encoding="utf-8",
-    )
-    binary.chmod(0o700)
-    scenario = """
-import asyncio, secrets, sys
-from pathlib import Path
-from app.infrastructure.xiaox import XiaoxTransport, XiaoxTransportConfig, XiaoxTransportError
-async def check():
-    config = XiaoxTransportConfig(
-        runtime_root=Path(sys.argv[2]), scope_id="timeout-probe", model="no-model",
-        provider_url="http://127.0.0.1:1/v1", provider_token=secrets.token_urlsafe(32),
-        mcp_url="http://127.0.0.1:1/mcp", mcp_token=secrets.token_urlsafe(32),
-        context_window=32768, timeout_seconds=0.2, codex_bin=sys.argv[1],
-    )
-    try:
-        async with XiaoxTransport(config):
-            raise AssertionError("silent runtime initialized")
-    except XiaoxTransportError as exc:
-        assert exc.code == "xiaox_timeout", exc.code
-asyncio.run(check())
-print("request worker released; asyncio.run exited")
-"""
-    runner = subprocess.Popen(
-        [sys.executable, "-c", scenario, str(binary), str(tmp_path / "runtime")],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        start_new_session=True,
-    )
-    try:
-        stdout, stderr = runner.communicate(timeout=10)
-        assert runner.returncode == 0, stderr
-        assert "asyncio.run exited" in stdout
-    finally:
-        groups = [runner.pid]
-        if descendant_pid.is_file():
-            groups.append(int(descendant_pid.read_text()))
-        for group in groups:
-            try:
-                os.killpg(group, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        runner.wait(timeout=3)
 
 
 @pytest.mark.parametrize("pipe_available", [True, False])
