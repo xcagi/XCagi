@@ -512,6 +512,81 @@ def _limited_completion_reports(run: Any) -> bool:
     )
 
 
+def capability_history_rates(
+    context: dict[str, Any], identities: set[str]
+) -> dict[str, float]:
+    """Observe original SQL receipts within the same owner, tenant and Mod."""
+    from app.application.agent_orchestrator.result_verification import (
+        _accepted_report_valid,
+        latest_step_call,
+        pending_execution_receipt,
+    )
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
+    from app.domain.task_lifecycle.results import (
+        execution_result_outcome_unknown,
+        verification_supports_business_completion,
+    )
+
+    scope = (
+        str(context.get("user_id") or ""),
+        str(context.get("tenant_id") or ""),
+        str((context.get("_mod_authorization") or {}).get("mod_id") or ""),
+    )
+    if not identities or not all(scope[:2]) or any(
+        context.get(key) not in (None, "") and str(context[key]) != scope[2]
+        for key in ("mod_id", "active_mod_id")
+    ):
+        return {}
+    counts: dict[str, dict[str, Any]] = {}
+    seen: set[tuple[str, str]] = set()
+    try:
+        repository = get_agent_run_repository()
+        if not isinstance(repository, SQLAlchemyAgentRunRepository):
+            return {}
+        runs = repository.list_recent(
+            user_id=scope[0], tenant_id=scope[1], mod_id=scope[2],
+            limit=_EMPLOYEE_OBSERVATION_LIMIT,
+        )
+        for run in runs:
+            if (run.user_id, tenant_id_of_run(run), mod_id_of_run(run)) != scope:
+                continue
+            for step in run.steps:
+                identity = f"{step.tool_id}.{step.action}"
+                if identity not in identities:
+                    continue
+                key = (run.run_id, step.step_id)
+                if key in seen:
+                    continue
+                seen.add(key)
+                call = latest_step_call(run, step)
+                if (
+                    call is None or (call.tool_id, call.action) != (step.tool_id, step.action)
+                    or execution_result_outcome_unknown(call.output, include_execution=True)
+                    or pending_execution_receipt(call.output, include_blocked=True)
+                ):
+                    continue
+                bucket = counts.setdefault(
+                    identity, {"status": "observed", "verified_completed": 0, "failed": 0}
+                )
+                report = call.metadata.get("verification") or {}
+                contract = call.metadata.get("verification_contract") or {}
+                if (
+                    step.status == "completed" and call.status == "completed"
+                    and call.output.get("success") is True
+                    and _accepted_report_valid(run, step, call)
+                    and verification_supports_business_completion(report)
+                    and (report.get("status") == "verified" or contract.get("read_only") is True)
+                ):
+                    bucket["verified_completed"] += 1
+                elif step.status == "failed" and call.status == "failed":
+                    bucket["failed"] += 1
+    except RECOVERABLE_ERRORS + (RuntimeError, KeyError, TypeError):
+        return {}
+    return {identity: historical_success_rate(history) for identity, history in counts.items()}
+
+
 def capability_entries(runtime_context: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """AIOPEN and planner views retain the same capability identity and schemas."""
     entries: list[dict[str, Any]] = []
@@ -588,8 +663,13 @@ def discover_capabilities(
                 ),
             )
             scored = [(scores[entry["capability_id"]], entry) for entry in entries]
+            history = capability_history_rates(
+                context, {identity for identity, score in scores.items() if score > 0}
+            ) if include_execution_facts else {}
             entries = [entry for score, entry in sorted(
-                scored, key=lambda item: (-item[0], item[1]["capability_id"])
+                scored, key=lambda item: (
+                    -item[0], -history.get(item[1]["capability_id"], 0.5), item[1]["capability_id"]
+                )
             ) if score > 0]
             employees = rank_available_employees(term, employees)
         size = min(500, max(1, int(limit)))
