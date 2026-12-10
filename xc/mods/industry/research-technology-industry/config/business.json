@@ -94,7 +94,8 @@
           }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "verified"
     },
     {
       "id": "results",
@@ -135,9 +136,18 @@
               "verified"
             ]
           }
+        ],
+        "reviewed": [
+          {
+            "reference": "experiment_id",
+            "states": [
+              "verified"
+            ]
+          }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "accepted"
     },
     {
       "id": "knowledge_assets",
@@ -178,9 +188,18 @@
               "accepted"
             ]
           }
+        ],
+        "reviewed": [
+          {
+            "reference": "result_id",
+            "states": [
+              "accepted"
+            ]
+          }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "archived"
     }
   ],
   "delivery_status": "workspace_candidate",
