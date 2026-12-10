@@ -346,6 +346,8 @@ def _format_kitten_runtime_for_llm(runtime_context: Mapping[str, Any] | None) ->
     if runtime_context.get("kitten_web_search"):
         meta = runtime_context.get("web_search_meta")
         if isinstance(meta, dict):
+            if meta.get("scope"):
+                parts.append("- 本轮限定网页来源。只引用本次返回的链接，无匹配时说明未查到。")
             prov = str(meta.get("provider") or "").strip()
             q = str(meta.get("query") or "").strip()
             if prov or q:
