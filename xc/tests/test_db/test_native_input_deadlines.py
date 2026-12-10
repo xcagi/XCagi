@@ -168,7 +168,10 @@ def test_original_read_question_settles_once(
         assert queue.get(run.run_id).state in {"unknown", "blocked"}
 
 
-@pytest.mark.parametrize("bad_clarification", ["bad", ["bad"], 1, True])
+@pytest.mark.parametrize(
+    "bad_clarification",
+    ["bad", ["bad"], 1, True, "nonfinite-target-param", "surrogate-target-param"],
+)
 def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
     isolated_business_engine, monkeypatch, trusted_actor, bad_clarification
 ):
@@ -219,8 +222,17 @@ def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
         event = next(
             event for event in payload["events"] if event["event_type"] == "step.clarification_required"
         )
-        event["data"]["clarification"] = bad_clarification
-        record.payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        if bad_clarification == "nonfinite-target-param":
+            payload["steps"][1]["params"]["text"] = "__overflow_probe__"
+            record.payload_json = json.dumps(payload, sort_keys=True).replace(
+                '"__overflow_probe__"', "1e309"
+            )
+        elif bad_clarification == "surrogate-target-param":
+            payload["steps"][1]["params"]["text"] = "\ud800"
+            record.payload_json = json.dumps(payload, ensure_ascii=True, sort_keys=True)
+        else:
+            event["data"]["clarification"] = bad_clarification
+            record.payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         bad_payload = record.payload_json
 
     durable = SQLAlchemyAgentRunRepository(session_factory=factory)
