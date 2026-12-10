@@ -234,6 +234,28 @@
             "states": [
               "completed"
             ]
+          },
+          {
+            "reference_decimal_equals": [
+              "job_id",
+              "measured_units",
+              "usage"
+            ]
+          }
+        ],
+        "reviewed": [
+          {
+            "reference": "job_id",
+            "states": [
+              "completed"
+            ]
+          },
+          {
+            "reference_decimal_equals": [
+              "job_id",
+              "measured_units",
+              "usage"
+            ]
           }
         ]
       },
@@ -245,7 +267,8 @@
             "unit_rate"
           ]
         }
-      }
+      },
+      "record_verification_at": "reviewed"
     }
   ],
   "delivery_status": "workspace_candidate",

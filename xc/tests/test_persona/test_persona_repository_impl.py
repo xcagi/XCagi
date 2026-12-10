@@ -19,6 +19,7 @@ from sqlalchemy.pool import StaticPool
 from app.db.db_base import Base
 from app.domain.persona.entities import PersonaProfile
 from app.domain.persona.value_objects import PersonaAxes, RapportScore
+from app.domain.shared_services.persona.persona_service import PersonaService
 from app.infrastructure.persona.models import PersonaEventLogModel, PersonaProfileModel
 from app.infrastructure.persona.persona_repository_impl import PersonaRepositoryImpl
 
@@ -94,7 +95,7 @@ class TestPersonaRepositoryRoundtrip:
 
     @pytest.mark.asyncio
     async def test_db_failure_degrades_gracefully(self):
-        """DB 不可用（session 工厂抛错）时，save/find 不抛异常，返回空画像。"""
+        """DB 不可用时保存仍可降级；读取失败不得冒充不存在。"""
 
         def broken_factory():
             raise OperationalError(None, None, sqlite3.OperationalError("DB down"))
@@ -102,5 +103,54 @@ class TestPersonaRepositoryRoundtrip:
         broken_repo = PersonaRepositoryImpl(redis=None, session_factory=broken_factory)
         # save 吞掉 DB 错误（缓存层为 None 时直接静默降级）
         await broken_repo.save(PersonaProfile.create("user-5", "零售业"))
-        # find 同样降级为 None，不抛
-        assert await broken_repo.find_by_user_id("user-5") is None
+        with pytest.raises(OperationalError):
+            await broken_repo.find_by_user_id("user-5")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("operation", ["get", "update"])
+    @pytest.mark.parametrize("user_id", ["existing", "new"])
+    async def test_read_failure_does_not_cold_start(self, repo, session_factory, operation, user_id):
+        original = PersonaProfile.create("existing", "零售业").update_rapport(
+            RapportScore(score=0.55, interaction_count=42)
+        )
+        await repo.save(original)
+        await repo.save(
+            PersonaProfile.create("other", "物流业").update_rapport(
+                RapportScore(score=0.7, interaction_count=77)
+            )
+        )
+        calls = 0
+
+        def flaky_factory():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise OperationalError(None, None, sqlite3.OperationalError("DB down"))
+            return session_factory()
+
+        service = PersonaService.__new__(PersonaService)
+        service._repo = PersonaRepositoryImpl(redis=None, session_factory=flaky_factory)
+        with pytest.raises(OperationalError):
+            if operation == "get":
+                await service.get_persona(user_id, "通用")
+            else:
+                await service.update_on_message(user_id, "你好", [], "通用")
+
+        # 失败读取后没有再次连接数据库尝试写入，也没有覆盖其他账号。
+        assert calls == 1
+        existing = await repo.find_by_user_id("existing")
+        assert existing is not None
+        assert existing.identity == original.identity
+        assert existing.axes == original.axes
+        assert existing.rapport == original.rapport
+        assert existing.business_domain_counts == original.business_domain_counts
+        other = await repo.find_by_user_id("other")
+        assert other is not None
+        assert other.rapport.interaction_count == 77
+        assert await repo.find_by_user_id("new") is None
+
+        # 连接恢复后仍可读取既有画像或真实首次创建，不需手工重建仓储。
+        recovered = await service.get_persona(user_id, "通用")
+        assert recovered.rapport.interaction_count == (42 if user_id == "existing" else 0)
+        if user_id == "new":
+            assert await repo.find_by_user_id("new") is not None
