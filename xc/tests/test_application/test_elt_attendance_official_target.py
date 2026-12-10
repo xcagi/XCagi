@@ -450,13 +450,9 @@ def test_http_get_run_keeps_unknown_for_incomplete_row_proofs(
     assert store.attendance_db.read_bytes() == before
 
 
-@pytest.mark.parametrize("rolling_back", [False, True], ids=["execute", "rollback"])
-def test_http_get_run_maps_preflight_lock_and_deep_json_without_replay(
-    attendance_store, monkeypatch, rolling_back
-):
+def _interrupt_receipt_recovery(store, monkeypatch, rolling_back):
     from app.application.elt import attendance_target_store
 
-    store = attendance_store
     if rolling_back:
         assert _execute(store)["status"] == "completed"
         original = attendance_target_store.rollback_rows
@@ -472,6 +468,69 @@ def test_http_get_run_maps_preflight_lock_and_deep_json_without_replay(
     else:
         _interrupt_after_target_commit(store, monkeypatch)
 
+
+@pytest.mark.parametrize(
+    ("rolling_back", "field", "value"),
+    [
+        (True, "batch_id", 2**63),
+        (True, "batch_id", -(2**63) - 1),
+        (True, "batch_id", True),
+        (False, "source_name", "\ud800"),
+        (False, "source_name", float("inf")),
+        (False, "source_name", [[[[[["deep"]]]]]]),
+    ],
+)
+def test_unknown_attendance_run_recovers_only_after_valid_receipt_is_restored(
+    attendance_store, monkeypatch, rolling_back, field, value
+):
+    store = attendance_store
+    _interrupt_receipt_recovery(store, monkeypatch, rolling_back)
+    with sqlite3.connect(store.attendance_db) as conn:
+        raw = conn.execute(
+            "SELECT receipt_json FROM attendance_elt_receipts WHERE run_id=?", (store.run_id,)
+        ).fetchone()[0]
+        damaged = json.loads(raw)
+        damaged[field] = value
+        conn.execute(
+            "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?",
+            (json.dumps(damaged), store.run_id),
+        )
+    with store.factory() as db:
+        token = db.get(EltRun, store.run_id).operation_token
+    damaged_bytes = store.attendance_db.read_bytes()
+    client = _elt_run_client(store, monkeypatch)
+    try:
+        response = client.get(f"/api/elt/runs/{store.run_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "outcome_unknown"
+        with store.factory() as db:
+            assert db.get(EltRun, store.run_id).operation_token == token
+        assert store.attendance_db.read_bytes() == damaged_bytes
+        with sqlite3.connect(store.attendance_db) as conn:
+            conn.execute(
+                "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?",
+                (raw, store.run_id),
+            )
+        restored = store.attendance_db.read_bytes()
+        recovered = client.get(f"/api/elt/runs/{store.run_id}")
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["data"]["status"] == "completed"
+        assert recovered.json()["data"]["rollback_status"] == (
+            "completed" if rolling_back else None
+        )
+        assert store.attendance_db.read_bytes() == restored
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("rolling_back", [False, True], ids=["execute", "rollback"])
+def test_http_get_run_maps_preflight_lock_and_deep_json_without_replay(
+    attendance_store, monkeypatch, rolling_back
+):
+    from app.application.elt import attendance_target_store
+
+    store = attendance_store
+    _interrupt_receipt_recovery(store, monkeypatch, rolling_back)
     before = store.attendance_db.read_bytes()
     real_connect = sqlite3.connect
     target_uri = store.attendance_db.resolve().as_uri() + "?mode=ro"
