@@ -44,9 +44,9 @@
     ],
     "legacy_records": "History without deliveries is evolution provenance, not proof of publication; reconcile original manifests, never infer missing identities."
   },
-  "version_lock": "1.0.1.1",
-  "marketing_version": "1.0.1.1",
-  "download_version": "1.0.1.1",
+  "version_lock": "1.0.1.2",
+  "marketing_version": "1.0.1.2",
+  "download_version": "1.0.1.2",
   "android_version": "1.0.0.0",
   "android_git_sha": "a6af956c70e5c4ced49859240455fc9ba8e42e5c",
   "release_ready": false,
@@ -67,9 +67,9 @@
   },
   "artifacts": {
     "enterprise": {
-      "win": "XCAGI-Enterprise-Setup-1.0.1.1-x64.exe",
-      "mac_arm64": "XCAGI-Enterprise-1.0.1.1-mac-arm64.dmg",
-      "mac_x64": "XCAGI-Enterprise-1.0.1.1-mac-x64.dmg",
+      "win": "XCAGI-Enterprise-Setup-1.0.1.2-x64.exe",
+      "mac_arm64": "XCAGI-Enterprise-1.0.1.2-mac-arm64.dmg",
+      "mac_x64": "XCAGI-Enterprise-1.0.1.2-mac-x64.dmg",
       "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
     }
   },
@@ -116,6 +116,53 @@
     ]
   },
   "release_history": [
+    {
+      "kind": "release",
+      "publication_state": "candidate",
+      "publication_scope": "para-nightly",
+      "version": "1.0.1.2",
+      "date": "2026-12-10",
+      "title": "每日候选 1.0.1.2",
+      "channel": "候选构建",
+      "notes": [
+        "新增：按需安装财务管理系统，统一查看应收、应付、收款及凭证。",
+        "新增：生产执行系统支持工单、领料、工序报工与完工入库。",
+        "新增：商业智能分析支持销售趋势、按币种汇总、原单下钻及导出。",
+        "新增：办公自动化支持请假、出差、报销与用印审批。",
+        "新增：质量管理支持抽检、不合格整改、复验及批次处置。",
+        "新增：运输管理支持委托、派车、在途异常与签收。",
+        "新增：项目管理支持里程碑、任务分派及验收结项。",
+        "新增：人力资源管理支持入职、调岗、离职及人事履历。",
+        "新增：供应链管理支持补货需求核对及采购申请。",
+        "新增：仓储管理支持波次拣货、上架交接及库位盘点。",
+        "新增：企业咨询、需求确认、模块配置与原方案交付回执候选流程。",
+        "新增：员工定时任务失败通知与原任务补答期限。",
+        "优化：农业、制造、物流、能源、医药及其他行业的专属实物点收和交接核对。",
+        "优化：官网咨询实时显示回复及方案摘要，改善接待和需求填写体验。",
+        "优化：知识检索优先核对授权与来源，支持精确标识补充召回。",
+        "优化：管理端设备历史分页、编制刷新和任务详情读取。",
+        "修复：取消订单开票、库存精度及支付对账的一致性问题。",
+        "修复：扫码登录、管理端导航、智能等级和任务恢复问题。",
+        "修复：原任务回执、移动端长文本补答、跨端同步及消息未读状态。",
+        "修复：浏览器局部观察回读、额外下载附件和文件工作成果保护。",
+        "修复：官网购买入口、需求预算核对及市场目录异常提示。",
+        "安全：加强企业工作区归属、知识撤权、模块安装权益和原业务审批。",
+        "架构：统一业务模块源码位置，保持原安装身份、权益和业务数据。",
+        "交付：优化候选构建、安装包渠道、失败恢复及独立发布回执。",
+        "待全端候选构建、签名回执和渠道读回。"
+      ],
+      "platforms": [
+        "Windows x64",
+        "macOS arm64/x64",
+        "Android",
+        "iOS",
+        "HarmonyOS"
+      ],
+      "provenance": {
+        "repository": "xcagi/XCagi",
+        "integrated_main": "f85b80a1038cbf60041b7a77c29bc062dd1afdc9"
+      }
+    },
     {
       "kind": "release",
       "publication_state": "candidate",
