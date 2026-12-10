@@ -201,7 +201,7 @@ async function main() {
     return Boolean(window.__xcagiRouter);
   })()`)
 
-  const api = (pth, method = 'GET', body = null) =>
+  const api = (pth, method = 'GET', body = null, timeoutMs = undefined) =>
     cdp.evaluate(
       `(async () => {
       try {
@@ -217,6 +217,7 @@ async function main() {
       }
     })()`,
       true,
+      timeoutMs,
     )
 
   const navRoute = (p) =>
@@ -262,40 +263,14 @@ async function main() {
     const inv = await inventory()
     const auth = await api('/api/auth/me')
     const convList = await api('/api/conversations')
-    // discover conversation send endpoints
-    const probes = await cdp.evaluate(
-      `(async () => {
-      const candidates = [
-        '/api/chat/send',
-        '/api/conversations/send',
-        '/api/assistant/chat',
-        '/api/planner/chat',
-      ];
-      const out = [];
-      for (const p of candidates) {
-        try {
-          const r = await fetch(p, {
-            method: 'POST', credentials: 'include',
-            headers: {'Content-Type':'application/json'},
-            body: JSON.stringify({
-              message: '闭环探测：查询今日业务概况',
-              content: '闭环探测：查询今日业务概况',
-              text: '闭环探测：查询今日业务概况',
-              query: '闭环探测：查询今日业务概况',
-            }),
-          });
-          const t = await r.text();
-          let data=null; try{data=JSON.parse(t)}catch{data=t.slice(0,200)}
-          out.push({ path:p, status:r.status, ok:r.ok, data });
-        } catch(e) {
-          out.push({ path:p, status:0, ok:false, error:String(e) });
-        }
-      }
-      return out;
-    })()`,
-      true,
-      180000,
-    )
+    // Submit once to the canonical host route; never replay the goal through aliases.
+    const chatPath = '/api/ai/chat'
+    const probes = [
+      {
+        path: chatPath,
+        ...(await api(chatPath, 'POST', { message: '闭环探测：查询今日业务概况' }, 180000)),
+      },
+    ]
 
     const uiSend = await cdp.evaluate(
       `(async () => {
@@ -338,7 +313,7 @@ async function main() {
     )
 
     await cdp.shot('01-chat')
-    const apiOk = Boolean(auth?.ok) || probes.some((p) => p.ok) || Boolean(convList?.ok)
+    const apiOk = probes.some((p) => p.ok && p.data?.success === true)
     const uiOk = Boolean(uiSend?.ok) || (tabs || []).some((t) => t.ok)
     results.push({
       id: '01-chat',

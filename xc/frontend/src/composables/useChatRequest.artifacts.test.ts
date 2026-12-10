@@ -4,7 +4,7 @@ import { useChatRequest, type ChatRequestScope } from './useChatRequest'
 import { addChatArtifacts, clearChatArtifactIds, listChatArtifactIds } from '@/utils/chatArtifactContext'
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }))
-vi.mock('@/api/chat', () => ({ default: { sendUnifiedChat: send, sendUnifiedChatBatch: send } }))
+vi.mock('@/api/chat', () => ({ default: { sendChat: send, sendChatBatch: send } }))
 vi.mock('./useApprovalMode', () => ({ useApprovalMode: () => ({ state: { enabled: false } }) }))
 const scope = (turnId: string): ChatRequestScope => ({ sessionId: 'conversation', messages: [], turnId })
 function setup(injectExcelContextPayload = (_context: Record<string, unknown>) => false) {

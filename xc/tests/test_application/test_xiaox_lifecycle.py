@@ -605,3 +605,225 @@ def test_runtime_feedback_returns_the_original_committed_event_after_reopen(life
     assert committed.data["sequence"] == 1
     assert _record(state, _notice("turn/started", "inProgress"), store=reopened) is None
     assert len(_events(reopened.get(state.run.run_id).run)) == 1
+
+
+def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(lifecycle, monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+
+    def claim(index, *, parallel=True, read_only=True, cost=0, keyword=None):
+        return _reopen(state).claim_call(
+            state.run.run_id,
+            f"read-{index}",
+            tool_id="customers",
+            action="query" if read_only else "create",
+            params={"keyword": keyword or f"item-{index}"},
+            read_only=read_only,
+            parallel_read=parallel,
+            cost_units=cost,
+            generation=state.generation,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(claim, 1)
+        second = pool.submit(claim, 2)
+        rows = [first.result(timeout=15), second.result(timeout=15)]
+    assert all(created and call["parallel_read"] for call, created in rows)
+    assert len({call["child_task_id"] for call, _ in rows}) == 2
+    assert all(call["budget_units"] == call["reservation_units"] == 0 for call, _ in rows)
+
+    for arguments in (
+        {"keyword": "item-1"},
+        {"parallel": False, "read_only": False},
+        {"parallel": False, "cost": 1},
+    ):
+        with pytest.raises(XiaoxBindingError) as denied:
+            claim(9, **arguments)
+        assert denied.value.code == "call_in_progress"
+
+    assert claim(3)[1] and claim(4)[1]
+    with pytest.raises(XiaoxBindingError) as full:
+        claim(5)
+    assert full.value.code == "call_in_progress"
+    persisted = _reopen(state).get(state.run.run_id)
+    assert len(persisted.metadata["calls"]) == 4
+    assert persisted.run.metadata["reserved_cost_units"] == 0
+
+
+def test_parallel_read_claim_rejects_writes_and_unbounded_cost(lifecycle):
+    state = lifecycle
+    state.store.update(
+        state.run.run_id,
+        lambda run, metadata: run.metadata.update(ai_cost_budget_units=None),
+    )
+    for read_only, cost, code in (
+        (False, 0, "invalid_arguments"),
+        (True, 1, "budget_required"),
+    ):
+        with pytest.raises(XiaoxBindingError) as denied:
+            state.store.claim_call(
+                state.run.run_id,
+                "invalid-parallel",
+                tool_id="customers",
+                action="query",
+                params={},
+                read_only=read_only,
+                parallel_read=True,
+                cost_units=cost,
+                generation=state.generation,
+            )
+        assert denied.value.code == code
+    assert state.store.get(state.run.run_id).metadata["calls"] == {}
+
+
+def test_paid_independent_reads_reserve_original_budget_atomically(lifecycle, monkeypatch):
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+    state.store.update(
+        state.run.run_id,
+        lambda run, metadata: run.metadata.update(ai_cost_budget_units=10),
+    )
+
+    def claim(index, cost):
+        return _reopen(state).claim_call(
+            state.run.run_id,
+            f"paid-{index}",
+            tool_id="customers",
+            action="query",
+            params={"keyword": str(index)},
+            read_only=True,
+            parallel_read=True,
+            cost_units=cost,
+            generation=state.generation,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(claim, index, 4) for index in (1, 2)]
+        rows = [job.result(timeout=15) for job in jobs]
+    assert all(created for _, created in rows)
+    assert all(call["budget_units"] == call["reservation_units"] == 4 for call, _ in rows)
+    assert state.store.get(state.run.run_id).run.metadata["reserved_cost_units"] == 8
+    assert not claim(1, 4)[1]  # Receipt replay does not reserve again.
+    with pytest.raises(XiaoxBindingError) as denied:
+        claim(3, 3)
+    assert denied.value.code == "budget_exceeded"
+    assert claim(4, 0)[1]  # Free independent reads still fit.
+    persisted = _reopen(state).get(state.run.run_id)
+    assert len(persisted.metadata["calls"]) == 3
+    assert persisted.run.metadata["reserved_cost_units"] == 8
+
+
+def test_parallel_read_capacity_reports_actual_fence(lifecycle, monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
+    limit = 6
+
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+    metadata = state.store.get(state.run.run_id).metadata
+    assert (
+        parallel_read_capacity(metadata)["available_parallel_read_slots"]
+        == limit
+    )
+    for index in range(limit):
+        _, created = state.store.claim_call(
+            state.run.run_id,
+            f"capacity-{index}",
+            tool_id="customers",
+            action="query",
+            params={"keyword": str(index)},
+            read_only=True,
+            parallel_read=True,
+            generation=state.generation,
+        )
+        assert created
+        metadata = state.store.get(state.run.run_id).metadata
+        capacity = parallel_read_capacity(metadata)
+        assert capacity["active_children"] == index + 1
+        assert capacity["available_parallel_read_slots"] == limit - index - 1
+    assert parallel_read_capacity(metadata)["max_active_write_children"] == 1
+
+
+def test_parallel_capacity_keeps_unknown_and_approval_fences():
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    base = {"child_task_id": "task-a", "read_only": True, "parallel_read": True}
+    for row in (
+        {**base, "state": "unknown"},
+        {**base, "state": "submitted", "receipt": {"pending_approval": True}},
+        {**base, "state": "claimed", "parallel_read": False},
+    ):
+        assert parallel_read_capacity({"calls": {"a": row}})["available_parallel_read_slots"] == 0
+    done = {**base, "state": "failed"}
+    assert parallel_read_capacity({"calls": {"a": done}})["available_parallel_read_slots"] > 0
+
+def test_parallel_read_limit_is_host_controlled(monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import host_parallel_read_limit, parallel_read_capacity
+
+    monkeypatch.delenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", raising=False)
+    monkeypatch.setattr("app.infrastructure.xiaox.lifecycle.os.sched_getaffinity", lambda _: set(range(6)), raising=False)
+    assert host_parallel_read_limit() == 6
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "999")
+    assert host_parallel_read_limit() == 32
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "invalid")
+    assert host_parallel_read_limit() == 1
+
+    active = {
+        str(i): {"child_task_id": str(i), "state": "claimed", "read_only": True, "parallel_read": True}
+        for i in range(5)
+    }
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "6")
+    assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 1
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "2")
+    assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 0
+
+
+@pytest.mark.parametrize("restrictive_first", [False, True])
+@pytest.mark.parametrize(
+    "restrictive",
+    [
+        {"state": "unknown"},
+        {"state": "submitted", "receipt": {"pending_approval": True}},
+        {"state": "claimed", "parallel_read": False},
+        {"state": "completed", "receipt": {"status": "completed"}},
+        {"fingerprint": "different"},
+    ],
+)
+def test_parallel_slots_preserve_strictest_original_child_observation(
+    monkeypatch, restrictive_first, restrictive
+):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    original = {
+        "child_task_id": "same-child",
+        "state": "claimed",
+        "parallel_read": True,
+        "read_only": True,
+        "fingerprint": "original",
+    }
+    rows = [("original", original), ("alias", {**original, **restrictive})]
+    if restrictive_first:
+        rows.reverse()
+    projection = parallel_read_capacity({"calls": dict(rows)})
+    assert projection["active_children"] == 1
+    assert projection["available_parallel_read_slots"] == 0
+
+
+def test_parallel_slots_count_consistent_receipt_aliases_once(monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    call = {
+        "child_task_id": "same-child",
+        "state": "claimed",
+        "parallel_read": True,
+        "read_only": True,
+        "fingerprint": "original",
+    }
+    result = parallel_read_capacity({"calls": {"first": call, "alias": dict(call)}})
+    assert result["active_children"] == 1
+    assert result["available_parallel_read_slots"] == 3

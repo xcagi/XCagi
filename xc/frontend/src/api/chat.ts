@@ -13,8 +13,6 @@ import {
   resolvePlannerChatBatchPath,
   resolvePlannerChatPath,
   resolvePlannerIntentTestPath,
-  resolvePlannerUnifiedChatBatchPath,
-  resolvePlannerUnifiedChatPath,
 } from '@/utils/plannerChatPaths'
 
 export type { PlannerSseEvent }
@@ -26,10 +24,7 @@ interface ChatContextParams {
   [key: string]: string | undefined
 }
 
-export type ChatStreamRequestInit = RequestInit & {
-  /** 覆盖默认路径（否则用 ``VITE_CHAT_STREAM_PATH`` 或 ``/api/ai/chat/stream``） */
-  streamPath?: string
-}
+export type ChatStreamRequestInit = RequestInit
 
 function readMarketBearerHeader(): Record<string, string> {
   const token = readCurrentMarketAccessToken()
@@ -99,8 +94,8 @@ export const chatApi = {
    * 与 ``api.post`` 不同，不能用 JSON/blob 封装。
    */
   sendChatStream(payload: ChatRequest & Record<string, unknown>, init: ChatStreamRequestInit = {}): Promise<Response> {
-    const { streamPath, headers: hdr, ...rest } = init
-    const url = buildFullApiUrl((streamPath || '').trim() || resolveChatStreamPath())
+    const { headers: hdr, ...rest } = init
+    const url = buildFullApiUrl(resolveChatStreamPath())
     const body = JSON.stringify(payload)
     const headers = withChatCsrfHeader({
       'Content-Type': 'application/json',
@@ -161,24 +156,12 @@ export const chatApi = {
     return api.post<ApiResponse<unknown>>(resolvePlannerIntentTestPath(), data)
   },
 
-  sendUnifiedChat(payload: ChatRequest, options: RequestOptions = {}): Promise<ApiResponse<ChatResponse>> {
-    return api.post<ApiResponse<ChatResponse>>(resolvePlannerUnifiedChatPath(), payload, withMarketAuthorization(options))
-  },
-
-  /** 专业链路：多条消息一次 HTTP，按顺序 process_chat */
+  /** 批量对话：多条消息一次 HTTP，按宿主契约执行。 */
   sendChatBatch(
     payload: ChatRequest & { messages: string[] },
     options: RequestOptions = {},
   ): Promise<ApiResponse<{ success: boolean; results: ChatResponse[]; count: number; batch?: boolean }>> {
     return api.post(resolvePlannerChatBatchPath(), payload, withMarketAuthorization(options))
-  },
-
-  /** 普通 unified：多条消息一次 HTTP */
-  sendUnifiedChatBatch(
-    payload: ChatRequest & { messages: string[] },
-    options: RequestOptions = {},
-  ): Promise<ApiResponse<{ success: boolean; results: ChatResponse[]; count: number; batch?: boolean }>> {
-    return api.post(resolvePlannerUnifiedChatBatchPath(), payload, withMarketAuthorization(options))
   },
 
   getActiveConversation(): Promise<ApiResponse<{ conversation_id: string }>> {

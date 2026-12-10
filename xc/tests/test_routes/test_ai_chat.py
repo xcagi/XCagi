@@ -259,3 +259,46 @@ def test_ai_test_response_is_json(client: TestClient) -> None:
     body = r.json()
     assert isinstance(body, dict)
     assert "success" in body
+
+
+def test_chat_unified_batch_preserves_child_identity_and_failure_status(client, monkeypatch):
+    captured = []
+
+    def execute(message, user_id, remote_addr, source, mode, context, *, request):
+        captured.append((message, context["turn_id"], context["task_id"]))
+        if message == "second":
+            return {
+                "success": False,
+                "_http_status": 503,
+                "execution": {"committed": False, "outcome": "not_executed", "effect": "none"},
+            }
+        return {"success": True, "response": "first", "run_id": "first-run"}
+
+    monkeypatch.setattr(
+        "app.domain.app_pure.ai_chat_helpers.unified_chat_single_payload", execute
+    )
+    monkeypatch.setattr(ai_intent, "_attach_unified_chat_run", lambda payload, **kwargs: payload)
+    response = client.post(
+        "/api/ai/chat-unified/batch",
+        json={
+            "messages": ["first", "second"],
+            "context": {"turn_id": "original-turn", "task_id": "original-task"},
+        },
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["success"] is False and body["count"] == 2
+    assert body["results"][0]["run_id"] == "first-run"
+    assert body["results"][1]["_http_status"] == 503
+    assert body["results"][1]["execution_state"] == "not_executed"
+    assert captured == [
+        ("first", "original-turn:1", "original-task:1"),
+        ("second", "original-turn:2", "original-task:2"),
+    ]
+
+
+def test_historical_chat_routes_are_marked_deprecated(app_with_routers):
+    paths = app_with_routers.openapi()["paths"]
+    for path in ("/api/ai/chat-unified", "/api/ai/chat-unified/batch"):
+        assert paths[path]["post"]["deprecated"] is True
+

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import runpy
 from pathlib import Path
 
 import pytest
@@ -30,6 +31,24 @@ def test_planner_blueprints_exposes_chat_routes():
     assert "/tools/registry" in text
     assert "/tools/execute" in text
     assert "app.mod_sdk.planner_compat" in text
+
+
+def test_planner_chat_aliases_share_the_same_http_handlers():
+    from fastapi import FastAPI
+
+    from tests.mod_presence import skip_if_bridge_mod_absent
+
+    skip_if_bridge_mod_absent("xcagi-planner-bridge")
+    app = FastAPI()
+    register = runpy.run_path(str(MOD_DIR / "backend" / "blueprints.py"))[
+        "register_fastapi_routes"
+    ]
+    register(app, "xcagi-planner-bridge")
+    prefix = "/api/mod/xcagi-planner-bridge"
+    routes = {route.path: route for route in app.routes if "POST" in (route.methods or set())}
+    for canonical, alias in (("/chat", "/unified_chat"), ("/chat/batch", "/unified_chat/batch")):
+        assert routes[prefix + alias].endpoint is routes[prefix + canonical].endpoint
+        assert routes[prefix + alias].deprecated is True
 
 
 def test_mod_sdk_planner_compat_exports():

@@ -118,10 +118,10 @@ def test_live_expiry_checked_before_every_action(brain_client, brain_server):
 
 
 def test_origin_redirect_does_not_forward_credentials(brain_client, brain_server):
-    brain_server.redirect = brain_server.origin + "/api/ai/unified_chat"
+    brain_server.redirect = brain_server.origin + "/api/ai/chat"
     with pytest.raises(BrainError, match="重定向"):
         brain_client.login("alice", "fixture-password", "enterprise")
-    assert not any(path == "/api/ai/unified_chat" for _, path, _ in brain_server.calls)
+    assert not any(path == "/api/ai/chat" for _, path, _ in brain_server.calls)
 
 
 def test_existing_open_directory_is_rejected_without_chmod(tmp_path):

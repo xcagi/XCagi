@@ -55,6 +55,36 @@ def test_repeated_discovery_stops_without_claiming_business_success(
     assert error.value.code == "tool_loop_detected"
 
 
+def test_repeated_pre_dispatch_rejections_stop_without_creating_children(bridge_setup, monkeypatch):
+    state = bridge_setup
+    monkeypatch.setattr(
+        "app.application.capability_catalog.authorized_tool_specs", lambda *a, **kw: {}
+    )
+    for index in range(12):
+        with pytest.raises(XiaoxBindingError) as caught:
+            state.bridge.invoke(
+                state.grant.mcp_token,
+                "execute_action",
+                {
+                    "tool_id": "customers",
+                    "action": "query",
+                    "params": {},
+                    "call_id": f"denied-{index}",
+                    "schema_digest": "a" * 64,
+                },
+            )
+        if caught.value.code == "tool_loop_detected":
+            break
+        assert caught.value.code == "permission_denied"
+        assert caught.value.before_dispatch is True
+    else:
+        pytest.fail("repeated execution denial did not stop")
+    saved = state.store.get(state.run.run_id)
+    assert saved.metadata["tool_call_limit"]["reason"] == "tool_loop_detected"
+    assert saved.metadata["calls"] == {}
+    assert len(state.store.repository.list_recent()) == 1
+
+
 def test_tool_count_is_atomic_and_survives_restart_and_new_grant(trusted_actor, monkeypatch):
     actor = trusted_actor()
     store, run, grant = make_binding(actor)
@@ -127,7 +157,7 @@ def test_fresh_read_call_ids_cannot_disguise_repeated_unchanged_results(trusted_
     assert not reopened.get(run.run_id).run.metadata.get("non_retryable")
 
 
-def test_native_and_generic_read_share_original_sql_progress_budget(workbook_runtime):
+def test_generic_read_preserves_original_sql_progress_budget(workbook_runtime):
     state = workbook_runtime
     description = state.bridge.invoke(
         state.grant.mcp_token,
@@ -145,15 +175,10 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
                 state.bridge.orchestrator,
             )
         common = {"call_id": f"alias-read-{index}", "schema_digest": description["schema_digest"]}
-        name, arguments = (
-            ("execute_excel_read", {**common, **params})
-            if index % 2 == 0
-            else (
-                "execute_action",
-                {**common, "tool_id": "excel_analysis", "action": "read", "params": params},
-            )
-        )
-        result = bridge.invoke(state.grant.mcp_token, name, arguments)
+        arguments = {
+            **common, "tool_id": "excel_analysis", "action": "read", "params": params,
+        }
+        result = bridge.invoke(state.grant.mcp_token, "execute_action", arguments)
         assert result["success"] is True and result["verified"] is True, result
         assert result["status"] == "completed"
         child = state.repository.get(result["run_id"])
@@ -168,8 +193,8 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
     with pytest.raises(XiaoxBindingError) as error:
         bridge.invoke(
             state.grant.mcp_token,
-            "execute_excel_read",
-            {**common, **params, "call_id": "extra-read"},
+            "execute_action",
+            {**arguments, "call_id": "extra-read"},
         )
     assert error.value.code == "tool_loop_detected"
     assert bridge.store.get(state.parent.run_id).metadata["calls"] == calls
@@ -177,19 +202,35 @@ def test_native_and_generic_read_share_original_sql_progress_budget(workbook_run
 
 
 @pytest.mark.parametrize(
-    "name", ["execute_excel_read", "execute_excel_structure", "execute_employee"]
+    "name", [
+        "execute_excel_read", "execute_excel_structure", "execute_employee",
+        "execute_market_overview", "execute_delivery_overview",
+    ],
 )
-def test_native_action_cannot_drop_caller_supplied_authority(bridge_setup, name):
+def test_retired_business_aliases_never_dispatch(bridge_setup, name):
     state = bridge_setup
     with pytest.raises(XiaoxBindingError) as error:
-        state.bridge.invoke(
-            state.grant.mcp_token, name, {"call_id": "identity-override", "tenant_id": 999}
-        )
-    assert error.value.code == "identity_override"
+        state.bridge.invoke(state.grant.mcp_token, name, {"call_id": "old-call"})
+    assert error.value.code == "unknown_tool"
+    assert error.value.before_dispatch is True
     saved = state.store.get(state.run.run_id)
-    assert saved.metadata["tool_invocation_count"] == 1
+    assert saved.metadata.get("tool_invocation_count", 0) == 0
     assert saved.metadata["calls"] == {}
     assert len(state.store.repository.list_recent()) == 1
+
+
+@pytest.mark.parametrize("tool_id, action", [
+    ("excel_analysis", "read"), ("excel_analysis", "structure"), ("employee", "execute"),
+])
+def test_generic_action_cannot_accept_caller_supplied_authority(bridge_setup, tool_id, action):
+    state = bridge_setup
+    with pytest.raises(XiaoxBindingError) as error:
+        state.bridge.invoke(state.grant.mcp_token, "execute_action", {
+            "tool_id": tool_id, "action": action,
+            "call_id": "identity-override", "params": {"tenant_id": 999},
+        })
+    assert error.value.code == "identity_override"
+    assert state.store.get(state.run.run_id).metadata["calls"] == {}
 
 
 def test_changing_business_results_do_not_trigger_loop_detection(trusted_actor):
@@ -219,6 +260,42 @@ def test_async_business_progress_breaks_repeated_descriptions_but_polling_is_bou
     saved = store.get(run.run_id)
     assert "tool_call_limit" not in saved.metadata
     assert saved.metadata["tool_invocation_count"] == 120
+
+
+def test_unchanged_receipt_poll_keeps_budget_but_skips_full_snapshot_save(
+    trusted_actor, monkeypatch
+):
+    from unittest.mock import Mock
+
+    store, run, grant = make_binding(trusted_actor())
+    generation = grant.binding.metadata["generation"]
+    arguments = {"call_id": "original"}
+    result = {
+        "task_id": "original-task",
+        "run_id": "original-child",
+        "status": "running",
+        "success": False,
+        "verified": False,
+    }
+    store.admit_tool_invocation(
+        run.run_id, "task_evidence", arguments, generation=generation
+    )
+    store.observe_tool_result(
+        run.run_id, "task_evidence", arguments, result, generation=generation
+    )
+    store.admit_tool_invocation(
+        run.run_id, "task_evidence", arguments, generation=generation
+    )
+    before = store.get(run.run_id)
+    save = Mock(wraps=store.repository.save_in_session)
+    monkeypatch.setattr(store.repository, "save_in_session", save)
+    store.observe_tool_result(
+        run.run_id, "task_evidence", arguments, result, generation=generation
+    )
+    after = store.get(run.run_id)
+    assert after.metadata["tool_invocation_count"] == 2
+    assert after.metadata == before.metadata
+    save.assert_not_called()
 
 
 def test_polling_unchanged_receipt_cannot_reset_a_discovery_loop(trusted_actor):

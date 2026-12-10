@@ -1,7 +1,6 @@
-"""里程碑 B：Planner 工具经 ``xcagi-planner-bridge`` 门面执行与注册。
+"""Planner Mod 兼容清单与 SDK 门面；执行器始终归宿主 workflow。
 
-安装 Planner Mod 且 ``planner_tools_execution`` 为真时，对话链与 ``/tools/execute`` 走本模块，
-再委托宿主 ``execute_workflow_tool``（实现仍在宿主，边界在 Mod API）。
+旧安装和 manifest 开关仅保留门面状态兼容，不再选择业务执行路径。
 """
 
 from __future__ import annotations
@@ -114,7 +113,7 @@ def _manifest_tools_execution_enabled() -> bool:
 
 
 def is_planner_tools_via_mod_enabled() -> bool:
-    """对话与工具执行是否经 Mod 门面（默认：已安装且 manifest 声明）。"""
+    """Legacy facade availability only; never selects the execution engine."""
     if _truthy_env("XCAGI_DISABLE_PLANNER_MOD_TOOLS"):
         return False
     if _truthy_env("XCAGI_PLANNER_TOOLS_VIA_MOD"):
@@ -173,8 +172,7 @@ def get_planner_chat_tool_registry(
 
 
 def resolve_planner_tool_executor() -> ExecuteToolFn:
-    if is_planner_tools_via_mod_enabled():
-        return execute_planner_workflow_tool
+    """Compatibility resolver: always return the authoritative host executor."""
     from app.application.tools.workflow import execute_workflow_tool
 
     return execute_workflow_tool
@@ -191,20 +189,13 @@ def execute_planner_workflow_tool(
     """Use the host's single extension dispatch chain, preserving authorization."""
     from app.application.tools.workflow import execute_workflow_tool
 
-    raw = execute_workflow_tool(
+    return execute_workflow_tool(
         name,
         args,
         workspace_root,
         db_write_token=db_write_token,
         runtime_context=runtime_context,
     )
-    if is_planner_tools_via_mod_enabled():
-        logger.debug(
-            "planner tool via mod facade: mod=%s tool=%s delegate=host.workflow",
-            PLANNER_FACADE_MOD_ID,
-            name,
-        )
-    return raw
 
 
 def list_planner_tools_registry_detail(
@@ -261,30 +252,19 @@ def list_planner_tools_registry_detail(
         "registered_capability_ids": product_capabilities.get("capability_ids") or [],
         "execution_via_mod_facade": via_mod,
         "native_planner_tools": native_summary,
-        "execution_path": (
-            "mod_facade+native"
-            if via_mod and native_summary.get("enabled")
-            else (
-                "mod_native"
-                if native_summary.get("enabled")
-                else ("mod_facade" if via_mod else "host.workflow")
-            )
-        ),
+        # Legacy facade/native inventory describes adapters, not a second executor.
+        "execution_path": "host.workflow",
         "mod_id": PLANNER_FACADE_MOD_ID if via_mod else None,
         "tools_execute_endpoint": (
             f"/api/mod/{PLANNER_FACADE_MOD_ID}/tools/execute" if via_mod else None
         ),
-        "source": "mod_sdk.planner_tools" if via_mod else "host.workflow_tool_registry",
+        "source": "host.workflow_tool_registry",
         "delegate": "host.workflow",
         "planner_tools_config": tools_cfg.get("execution") if tools_cfg else {},
         "note": (
-            "里程碑 F3：Planner Excel/文档工具可由 xcagi-planner-excel-tools 原生执行（见 manifest native_planner_tools）。"
-            if native_summary.get("tool_names")
-            else (
-                "里程碑 B：注册表与执行入口经 Mod 门面；handler 仍委托宿主 workflow。"
-                if via_mod
-                else "未启用 Mod 工具门面；安装 xcagi-planner-bridge 且 planner_tools_execution=true。"
-            )
+            "所有工具由宿主 workflow 统一执行；"
+            + ("旧 Mod 门面可用，仅作兼容转发。" if via_mod else "未启用旧 Mod 门面。")
+            + ("原生专业工具由宿主调度。" if native_summary.get("tool_names") else "")
         ),
     }
 

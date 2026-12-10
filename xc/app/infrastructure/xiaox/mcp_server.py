@@ -91,6 +91,9 @@ def _production_server(app: Any):
                     "message": "工具参数不满足已发布的能力契约",
                     "schema_violation": schema_violation(error),
                 }
+                result = await anyio.to_thread.run_sync(
+                    bridge.reject_invalid_schema, token(), params.name, result
+                )
             else:
                 result = await anyio.to_thread.run_sync(
                     bridge.invoke, token(), params.name, arguments
@@ -105,8 +108,22 @@ def _production_server(app: Any):
             if params.name in {"capability_search", "capability_describe"}:
                 result["status"] = "not_started"
                 result["retryable"] = exc.code == "capability_catalog_unavailable"
-                if params.name == "capability_describe" and exc.code in {"permission_denied", "capability_not_found"}:
-                    result["next_call"] = {"name": "capability_search", "arguments": {}}
+                # A permanent denial is not a discovery retry. Do not instruct
+                # the model to repeat a search after a known authorization failure.
+                if params.name == "capability_describe" and exc.code == "capability_not_found":
+                    result["message"] = "能力未注册，本次未执行；如有其他业务能力，可按目标重新检索一次。"
+            elif exc.before_dispatch:
+                # The current request was rejected before claiming a business
+                # child. This does not establish an earlier call_id's outcome.
+                # Do not invite a replay of an original operation.
+                result.update(status="not_started", retryable=False)
+            elif exc.code in {"capability_not_found", "capability_not_projected", "permission_denied", "schema_changed", "capability_catalog_unavailable"}:
+                # Unlike discovery, an execution error can arise after dispatch.
+                # Do not assert not_started without its durable receipt.
+                result["retryable"] = False
+                result["recovery"] = "reconcile_original_receipt_if_claimed"
+            elif exc.code == "reconciliation_required":
+                result.update(status="unknown", reconciliation_required=True, retryable=False)
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
             structured_content=result,

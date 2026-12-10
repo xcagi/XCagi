@@ -69,9 +69,7 @@ describe('chatApi thin wrappers', () => {
     await chatApi.clearContext({ user_id: 'u' })
     await chatApi.getConfig()
     await chatApi.testIntent({ text: 't' })
-    await chatApi.sendUnifiedChat({ message: 'hi' } as never)
     await chatApi.sendChatBatch({ messages: ['a', 'b'] } as never)
-    await chatApi.sendUnifiedChatBatch({ messages: ['a'] } as never)
     await chatApi.getConversations({ page: 1 })
     await chatApi.clearConversations()
     await chatApi.getConversation('sid')
@@ -157,6 +155,12 @@ describe('chatApi stream methods', () => {
     invalidateTenantStorageScopeCache()
     await chatApi.resumeChatStream('other-turn')
     expect(new Headers(vi.mocked(fetch).mock.calls[1][1]?.headers).has('X-XCAGI-Active-Mod-Id')).toBe(false)
+  })
+
+  it('does not allow a retired per-request path to replace the host SSE endpoint', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true } as Response)
+    await chatApi.sendChatStream({ message: 'hi' } as never, { streamPath: '/retired/stream' } as RequestInit)
+    expect(vi.mocked(fetch).mock.calls[0][0]).toBe('http://x/api/ai/chat/stream')
   })
 
   it('sendChatStream issues POST fetch', async () => {
