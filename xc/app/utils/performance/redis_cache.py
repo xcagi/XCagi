@@ -199,6 +199,11 @@ class RedisCache:
         except RECOVERABLE_ERRORS as e:
             logger.error("Redis DELETE 失败: %s", e)
             self._stats["errors"] += 1
+            if len(keys) > 1:
+                deleted_any = False
+                for key in keys:
+                    deleted_any = self.delete(key) or deleted_any
+                return deleted_any
             return False
 
     def exists(self, *keys: str) -> bool:
