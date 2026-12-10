@@ -260,10 +260,13 @@ class RelayTaskDelivery:
             and desktop.get("relay_id") == binding.relay_id
         ):
             return
+        # Decode the updated snapshot outside the worker lock. Only membership
+        # must be live here. The row CAS below rejects a superseded receipt.
+        valid_receipts = self._valid_receipts(receipts)
         with self.ports.inflight_lock():
             pending = [
                 (key, row)
-                for key, row in self._valid_receipts(receipts).items()
+                for key, row in valid_receipts.items()
                 if row.get("state") == "pending" and key not in self.ports.inflight()
             ]
         # Limit recovery to one network timeout per heartbeat. Rotate past an
