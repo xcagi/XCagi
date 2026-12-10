@@ -163,6 +163,37 @@ def test_discover_ignores_untracked_manifest_even_when_gitignored(repository):
     ]
 
 
+@pytest.mark.parametrize(
+    "relative,blocked",
+    [
+        ("backend/injected.local.py", True),
+        ("backend/中文 空格.local.py", True),
+        ("__pycache__/worker.pyc", False),
+        (".env.local", False),
+        ("META-INF/signature.json", False),
+    ],
+)
+def test_discover_rejects_ignored_files_that_would_enter_package(repository, relative, blocked):
+    source = "xc/mods/host-one"
+    git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+    sha = git(repository, "rev-parse", "HEAD")
+    git(repository, "update-ref", "refs/remotes/origin/main", sha)
+    (repository / ".git/info/exclude").write_text(
+        "*.local.py\n__pycache__/\n.env*\nMETA-INF/\n"
+    )
+    target = repository / source / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("ignored payload\n")
+    assert not git(repository, "status", "--porcelain=v1", "--", source)
+    if blocked:
+        with pytest.raises(ValueError, match="ignored file would enter publication package"):
+            plan.discover(repository, sha, "host-one")
+    else:
+        assert plan.discover(repository, sha, "host-one") == [
+            {"id": "host-one", "source": source, "version": "1.0.0"}
+        ]
+
+
 @pytest.mark.parametrize("kind", ["dirty", "staged", "untracked"])
 def test_public_source_filter_requires_exact_tracked_roster(repository, kind):
     roster = repository / "xc/config/duty_roster.json"

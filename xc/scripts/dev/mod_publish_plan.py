@@ -82,6 +82,20 @@ def source_rank(source: str) -> int:
     return 999
 
 
+def verify_ignored_package_files(root: Path, source: str) -> None:
+    """Reject ignored files that the existing package builder would actually archive."""
+    from scripts.build_mod import _exclude_path
+
+    ignored = run(
+        root, "git", "ls-files", "-z", "--others", "--ignored",
+        "--exclude-standard", "--", source,
+    ).split("\0")
+    for path in filter(None, ignored):
+        rel = Path(path).relative_to(source).as_posix()
+        if not _exclude_path(rel) and not rel.startswith("META-INF/"):
+            raise ValueError(f"ignored file would enter publication package: {path}")
+
+
 def discover(
     root: Path,
     source_sha: str,
@@ -194,6 +208,8 @@ def discover(
                 "version": manifest["version"],
                 "rank": str(rank),
             }
+    for row in result.values():
+        verify_ignored_package_files(root, row["source"])
     return [
         {key: value for key, value in row.items() if key != "rank"}
         for _, row in sorted(result.items())
