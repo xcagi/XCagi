@@ -618,11 +618,7 @@ def capability_entries(runtime_context: dict[str, Any] | None = None) -> list[di
 
 
 def rank_available_employees(query: str, employees: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rank authorized employees by relevance, then independently verified history.
-
-    The existing owner/tenant/Mod-scoped observation is advisory only. Unknown,
-    unverified or missing observations cannot establish a successful execution.
-    """
+    """Rank authorized employees by relevance, then scoped verified history; missing evidence is neutral."""
     if not query:
         return sorted(employees, key=lambda row: str(row["employee_id"]))
     scores = capability_search_scores(
@@ -695,7 +691,6 @@ def discover_capabilities(
         }
 
 
-# Shared capability search ranking and contract projection (never an authority check).
 _WORDS = re.compile(r"[a-z0-9_]+|[\u3400-\u9fff]+")
 _ALIASES = (
     ("商品数量", "商品总数"),
@@ -716,8 +711,7 @@ _ALIASES = (
     ("售后工单", "售后服务"),
 )
 _GENERIC = frozenset({"查询", "统计", "查看", "请问", "一下", "多少", "帮我", "数量", "总数"})
-# Strip conversational wrappers before splitting into Chinese bigrams; otherwise
-# boundary grams such as “查市” and “问客” overwhelm the actual domain words.
+# Strip conversational wrappers before Chinese bigram matching.
 _QUERY_WRAPPERS = re.compile(r"请问|麻烦|帮我|给我|查一下|看一下|查询一下|查看一下|有多少|有几个|有几家|是多少")
 
 
@@ -913,20 +907,13 @@ def capability_search_scores(
     return lexical
 
 
-def capability_contract(spec) -> dict:
-    """Serialize the already-authorized action, identically for search and describe."""
+def capability_contract(spec: ToolActionSpecV2) -> dict[str, Any]:
+    """Project only the published fields of an already-authorized contract."""
     return {
-        "tool_id": spec.tool_id,
-        "action": spec.action,
-        "description": spec.description,
-        "input_schema": spec.input_schema,
-        "output_schema": spec.output_schema,
-        "schema_digest": spec.schema_digest,
-        "read_only": spec.read_only,
-        "read_only_if_unset": spec.read_only_if_unset,
-        "risk": spec.risk,
-        "idempotent": spec.idempotent,
-        "required_params": spec.required_params,
-        "timeout_seconds": spec.timeout_seconds,
-        "approval_required": spec.approval_required,
+        key: getattr(spec, key)
+        for key in (
+            "tool_id", "action", "description", "input_schema", "output_schema",
+            "schema_digest", "read_only", "read_only_if_unset", "risk", "idempotent",
+            "required_params", "timeout_seconds", "approval_required",
+        )
     }
