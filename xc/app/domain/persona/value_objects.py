@@ -36,7 +36,7 @@ class PersonaAxes:
                 raise ValueError(f"{name} 不能为 None")
             if not isinstance(value, (int, float)):
                 raise ValueError(f"{name} 必须是数值，实际: {type(value)}")
-            if value < 0.0 or value > 1.0:
+            if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} 必须在 [0, 1] 区间，实际: {value}")
 
     def to_dict(self) -> dict[str, float]:
@@ -113,9 +113,9 @@ class RapportScore:
     emotion_signal_count: int = 0
 
     def __post_init__(self):
-        if self.score < 0.0 or self.score > 1.0:
+        if not 0.0 <= self.score <= 1.0:
             raise ValueError(f"score 必须在 [0, 1] 区间，实际: {self.score}")
-        if self.business_depth < 0.0 or self.business_depth > 1.0:
+        if not 0.0 <= self.business_depth <= 1.0:
             raise ValueError(f"business_depth 必须在 [0, 1] 区间，实际: {self.business_depth}")
         if self.interaction_count < 0:
             raise ValueError(f"interaction_count 不能为负，实际: {self.interaction_count}")

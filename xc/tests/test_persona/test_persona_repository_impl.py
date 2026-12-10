@@ -156,7 +156,6 @@ class TestPersonaRepositoryRoundtrip:
         if user_id == "new":
             assert await repo.find_by_user_id("new") is not None
 
-
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("section", "key", "bad"),
@@ -168,6 +167,12 @@ class TestPersonaRepositoryRoundtrip:
             ("rapport", "interaction_count", float("inf")),
             ("rapport", "emotion_signal_count", float("inf")),
             ("rapport", "score", 10**400),
+            ("axes", "warmth", float("nan")),
+            ("axes", "detail", float("nan")),
+            ("axes", "proactivity", float("nan")),
+            ("axes", "structure", float("nan")),
+            ("rapport", "score", float("nan")),
+            ("rapport", "business_depth", float("nan")),
         ],
     )
     async def test_same_account_corrupt_cache_recovers(self, repo, session_factory, section, key, bad):
@@ -188,6 +193,7 @@ class TestPersonaRepositoryRoundtrip:
 
         assert loaded is not None
         assert loaded.identity == original.identity
+        assert loaded.axes == original.axes
         assert loaded.rapport == original.rapport
         redis.set.assert_called_once()
         assert redis.set.call_args.args[1]["rapport"]["interaction_count"] == 42
