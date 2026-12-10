@@ -863,8 +863,19 @@ class XiaoxBindingStore:
         if binding is not None and (receipt is not None or child_run_id):
             from app.infrastructure.xiaox.receipts import sync_child_artifacts
 
-            observed = (binding.metadata.get("calls") or {}).get(call_id) or {}
-            sync_child_artifacts(self, run_id, observed.get("child_run_id") or child_run_id)
+            calls = binding.metadata.get("calls") or {}
+            observed = calls.get(call_id) or {}
+            original_child = observed.get("child_run_id") or child_run_id
+            # A child admission or ordinary business receipt without artifacts
+            # cannot publish a file. Avoid a second parent CAS for these calls.
+            # Receipts with artifact candidates still use the original verifier
+            # and the fresh CAS, including recovery of previously missed files.
+            if original_child and any(
+                row.get("child_run_id") == original_child
+                and (row.get("receipt") or {}).get("artifacts")
+                for row in calls.values()
+            ):
+                sync_child_artifacts(self, run_id, original_child)
         return binding
 
     def receipt_snapshot(self, run_id: str) -> list[dict[str, Any]]:
