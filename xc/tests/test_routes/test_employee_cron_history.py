@@ -5,6 +5,8 @@ from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
 
+import pytest
+
 from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.employee_runtime import scheduler
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord, AgentTaskRecord
@@ -12,7 +14,15 @@ from app.fastapi_routes.domains.agent import task_routes
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from tests.application.test_employee_runtime_scheduler import _reset_scheduler as _reset_scheduler
 from tests.application.test_employee_runtime_scheduler import canonical_cron as canonical_cron
-from tests.application.test_employee_runtime_scheduler import trusted_actor as trusted_actor
+from tests.fixtures.backend_ci_isolation import trusted_actors_on_engine
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
+
+
+@pytest.fixture
+def trusted_actor(monkeypatch, admission_sessions):
+    with admission_sessions() as db:
+        engine = db.get_bind()
+    yield from trusted_actors_on_engine(engine, monkeypatch)
 
 
 def test_cron_history_reopens_frozen_slots_without_dispatch(canonical_cron):
