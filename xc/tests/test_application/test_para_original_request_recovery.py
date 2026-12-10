@@ -415,3 +415,149 @@ def test_resume_health_failure_keeps_frozen_ack(
     assert bodies[1]["task_id"] == "task-original"
     assert requests.count(("POST", "para.test", "/api/tasks")) == 2
     assert not any(host == "hook.test" for _, host, _ in requests)
+
+
+@pytest.mark.parametrize(
+    "error_type", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout]
+)
+@pytest.mark.parametrize("failed_index", [2, 3])
+def test_confirmed_prefix_not_sent_resumes_original_suffix(
+    tmp_path, monkeypatch, approved, core, error_type, failed_index
+):
+    created, attempts = {}, []
+
+    def submit(request):
+        body = json.loads(request.content)
+        attempts.append(body)
+        if len(attempts) == failed_index:
+            raise error_type("connection not established", request=request)
+        key = body["client_request_id"]
+        assert key not in created
+        result = receipt(body, len(created) + 1)
+        created[key] = (body, result)
+        return httpx.Response(200, json=result)
+
+    create, requests = _service(tmp_path, monkeypatch, submit, devices=3)
+    context = {
+        "request_id": f"not-sent-{error_type.__name__}-{failed_index}",
+        "mode": "code",
+        "para_tier": 2,
+        "max_devices": 3,
+    }
+
+    def restart(first, bound):
+        saved = first["dispatch"]
+        assert saved["status"] == "dispatch_pending"
+        assert not saved["safe_to_fallback"] and not saved["reconciliation_required"]
+        failed = attempts[-1]
+        assert saved["not_sent"] == {
+            "error_type": error_type.__name__,
+            "client_request_id": failed["client_request_id"],
+            "payload_sha256": receipt(failed, 0)["request"]["payload_sha256"],
+            "device_id": failed["device_id"],
+        }
+        assert "pending_request_id" not in saved
+        assert len(saved["devices"]) == len(created) == failed_index - 1
+        for _ in range(2):
+            observed = create().read_dispatch_receipt(
+                user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+            )["dispatch"]
+            assert observed["status"] == "dispatch_pending"
+            durable = create()._messages.read_dispatch_request(
+                core.actor.user_id, context["request_id"]
+            )["dispatch_receipt"]
+            for field in ("plan", "plan_sha256", "devices", "task_id", "not_sent"):
+                assert durable[field] == saved[field]
+            assert len(attempts) == failed_index
+        monkeypatch.setenv("MODSTORE_PARA_BASE_BRANCH", "changed-after-restart")
+        return create()._invoke_native(**bound)
+
+    final = approved(create(), context, on_native_return=restart)
+    assert final["dispatch"]["accepted"] is True
+    bodies = [body for body, _ in created.values()]
+    assert [body["device_id"] for body in bodies] == ["device-0", "device-1", "device-2"]
+    assert attempts[failed_index] == attempts[failed_index - 1]
+    assert all(body["task_id"] == "task-original" for body in bodies[1:])
+    assert len({body["branch"] for body in bodies}) == 1
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 4
+    assert not any(host == "hook.test" for _, host, _ in requests)
+
+
+def test_not_sent_evidence_write_failure_keeps_unknown_intent(tmp_path, monkeypatch):
+    posts = []
+
+    def submit(request):
+        posts.append(json.loads(request.content))
+        if len(posts) == 2:
+            raise httpx.ConnectError("not connected", request=request)
+        return _ack(request)
+
+    create, requests = _service(tmp_path, monkeypatch, submit, devices=2)
+    first = create()
+    persist = first._dispatching._outbox
+
+    def fail_evidence(request, **kwargs):
+        if request["dispatch_receipt"].get("not_sent"):
+            raise OSError("evidence storage unavailable")
+        return persist(request, **kwargs)
+
+    monkeypatch.setattr(first._dispatching, "_outbox", fail_evidence)
+    bound = {
+        "user_id": 7,
+        "message": "修复登录问题",
+        "context": {
+            "request_id": "not-sent-write-failed",
+            "mode": "code",
+            "para_tier": 2,
+        },
+    }
+    initial = first._invoke_native(**bound)["dispatch"]
+    assert initial["status"] == "dispatch_unknown"
+    assert initial["pending_request_id"] == posts[1]["client_request_id"]
+    assert "not_sent" not in initial
+    resumed = create()._invoke_native(**bound)["dispatch"]
+    assert resumed["status"] == "dispatch_unknown"
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 2
+    assert not any(host == "hook.test" for _, host, _ in requests)
+
+
+def test_resumed_not_sent_evidence_failure_keeps_latest_confirmed_prefix(tmp_path, monkeypatch):
+    posts, created = [], []
+
+    def submit(request):
+        body = json.loads(request.content)
+        posts.append(body)
+        if len(posts) in {2, 4}:
+            raise httpx.ConnectTimeout("not connected", request=request)
+        created.append(body)
+        return httpx.Response(200, json=receipt(body, len(created)))
+
+    create, requests = _service(tmp_path, monkeypatch, submit, devices=3)
+    bound = {
+        "user_id": 7,
+        "message": "修复登录问题",
+        "context": {
+            "request_id": "resumed-evidence-write-failed",
+            "mode": "code",
+            "para_tier": 2,
+            "max_devices": 3,
+        },
+    }
+    assert create()._invoke_native(**bound)["dispatch"]["status"] == "dispatch_pending"
+    resumed = create()
+    persist = resumed._dispatching._outbox
+
+    def fail_evidence(request, **kwargs):
+        if request["dispatch_receipt"].get("not_sent"):
+            raise OSError("evidence storage unavailable")
+        return persist(request, **kwargs)
+
+    monkeypatch.setattr(resumed._dispatching, "_outbox", fail_evidence)
+    result = resumed._invoke_native(**bound)["dispatch"]
+    assert result["status"] == "dispatch_unknown"
+    assert result["pending_request_id"] == posts[-1]["client_request_id"]
+    assert [row["subtask_id"] for row in result["devices"]] == ["sub-1", "sub-2"]
+    assert "not_sent" not in result
+    assert create()._invoke_native(**bound)["dispatch"]["status"] == "dispatch_unknown"
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 4
+    assert [body["device_id"] for body in created] == ["device-0", "device-1"]
