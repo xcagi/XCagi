@@ -16,6 +16,13 @@ _ALIASES = (
     ("商品有几个", "商品总数"),
     ("交付情况", "交付统计"),
     ("客户交付进度", "客户交付"),
+    ("销售单", "销售订单"),
+    ("采购单", "采购订单"),
+    ("存货", "库存"),
+    ("考勤打卡", "考勤"),
+    ("工资条", "薪资"),
+    ("对账单", "对账"),
+    ("售后工单", "售后服务"),
 )
 _GENERIC = frozenset({"查询", "统计", "查看", "请问", "一下", "多少", "帮我", "数量", "总数"})
 # Strip conversational wrappers before splitting into Chinese bigrams; otherwise
@@ -40,7 +47,9 @@ def _terms(value: str) -> set[str]:
     return terms - _GENERIC or terms
 
 
-def capability_search_score(query: str, identity: str, description: str) -> int:
+def capability_search_score(
+    query: str, identity: str, description: str, *, domain: str = ""
+) -> int:
     """Exact identity/phrase first, then normalized lexical coverage.
 
     No embedding/model call, no authorization caching, no popularity override.
@@ -48,7 +57,7 @@ def capability_search_score(query: str, identity: str, description: str) -> int:
     """
     query = _normalize(query)[:200]
     identity = _normalize(identity)
-    text = f"{identity} {_normalize(description)}"
+    text = f"{identity} {_normalize(description)} {_normalize(domain)}"
     if not query:
         return 0
     if query == identity:
