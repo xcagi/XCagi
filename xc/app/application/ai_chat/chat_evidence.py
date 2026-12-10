@@ -414,10 +414,7 @@ def prepare_chat_evidence(
             if str(item.get("statement") or "").strip()
         ][:8]
 
-        from app.application.dataset_rag.vector_index import (
-            QueryEmbeddingMemo,
-            use_query_embedding_memo,
-        )
+        from app.application.dataset_rag.vector_index import QueryEmbeddingMemo
 
         embedding_memo = QueryEmbeddingMemo()
 
@@ -428,7 +425,7 @@ def prepare_chat_evidence(
                 access, dataset_access_context_from_request(request)
             )
             revision = service.recall_revision()
-            with use_query_embedding_memo(embedding_memo):
+            with embedding_memo.activate():
                 response = service.query(
                     dataset_id=dataset,
                     query=message[:4000],
