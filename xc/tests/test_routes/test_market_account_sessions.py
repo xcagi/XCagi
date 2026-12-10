@@ -415,6 +415,47 @@ class TestCrossWorkerMarketCredentialAuthority:
         assert fresh_worker.read("shared-sid", "access") == "new-access"
         assert fresh_worker.read("shared-sid", "refresh") == "new-refresh"
 
+    @pytest.mark.parametrize("operation", ["none", "clear", "update", "unavailable"])
+    @pytest.mark.asyncio
+    async def test_probe_refresh_cannot_overwrite_concurrent_credentials(
+        self, sql_tokens, monkeypatch, operation
+    ):
+        worker_a, worker_b = sql_tokens(), sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker_a)
+        ma.invalidate_fast_token_validation("shared-sid")
+        remote = AsyncMock(
+            side_effect=[
+                {"__proxy_error__": True, "status_code": 401},
+                {"access_token": "late-access", "refresh_token": "late-refresh"},
+            ]
+        )
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        original_save = worker_a.repository.save_if_matches
+
+        def interleave_before_sql(*args, **kwargs):
+            if operation == "clear":
+                worker_b.clear("shared-sid")
+            elif operation == "update":
+                worker_b.save("shared-sid", "new-access", "new-refresh")
+            elif operation == "unavailable":
+                raise OSError("database unavailable")
+            return original_save(*args, **kwargs)
+
+        with patch.object(worker_a.repository, "save_if_matches", side_effect=interleave_before_sql):
+            result = await ma.resolve_valid_market_access_token_fast("shared-sid")
+
+        expected = {
+            "none": ("late-access", "late-refresh"),
+            "clear": ("", ""),
+            "update": ("new-access", "new-refresh"),
+            "unavailable": ("old-access", "old-refresh"),
+        }[operation]
+        fresh_worker = sql_tokens()
+        assert result == expected[0]
+        assert fresh_worker.read("shared-sid", "access") == expected[0]
+        assert fresh_worker.read("shared-sid", "refresh") == expected[1]
+        assert remote.await_count == 2
+
     def test_compare_and_clear_requires_access_refresh_and_owner(self, sql_tokens):
         worker = sql_tokens()
         assert not worker.clear_if_matches("shared-sid", "old-access", "wrong-refresh", 7)
