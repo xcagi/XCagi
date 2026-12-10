@@ -265,6 +265,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
             if prior and tuple(prior) != values:
                 raise HTTPException(409, "交接单号已用于另一笔业务")
             if not prior:
+                if mod_id == "automotive-sales-service-industry" and expected % 1000:
+                    raise HTTPException(422, "车辆应交量须为整数辆")
                 conn.execute("INSERT INTO dispatch(code,subject,source_ref,receiver,expected,unit) VALUES(?,?,?,?,?,?)",
                              values)
             return lookup(conn, body.code)
@@ -299,6 +301,11 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                 if tuple(prior) == values:
                     return current
                 raise HTTPException(409, "回执编号或凭证已经使用")
+            if mod_id == "automotive-sales-service-industry":
+                if any(units(current[k]) % 1000 for k in ("expected", "accepted", "rejected", "outstanding")):
+                    raise HTTPException(409, "历史车辆数量非整数，请先核对原单据")
+                if accepted % 1000 or rejected % 1000:
+                    raise HTTPException(422, "车辆验收量和差异量须分别为整数辆")
             if mod_id == "electronics-appliance-industry":
                 _validate_electronics_serial(conn, current, body, accepted, rejected)
             if mod_id == "automotive-components-industry":

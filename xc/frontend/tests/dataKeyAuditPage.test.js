@@ -110,7 +110,7 @@ function deferredFile(ui) {
   })
   file.dispatchEvent(new Event('change'))
   return {
-    finish(text) { resolve(Uint8Array.from(text, char => char.charCodeAt(0)).buffer) },
+    finish(text) { resolve(new TextEncoder().encode(text).buffer) },
     fail() { reject(new Error('file unreadable')) },
   }
 }
@@ -177,5 +177,46 @@ it('does not unlock a newer file read when the old one finishes', async () => {
   current.finish('id\n2')
   await vi.waitFor(() => expect(ui.csv.value).toBe('id\n2'))
   expect(ui.run.disabled).toBe(false)
+  ui.close()
+})
+
+it('preserves BOM and mixed embedded CRLF/LF from a file until manual CSV editing', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const pending = deferredFile(ui)
+  ui.keys.value = 'id\nsite'
+  const raw = '\uFEFFid,site\r\n"A\r\nB",X\r\n"A\nB",X\r\n'
+  pending.finish(raw)
+  await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.status.textContent).toBe('存在异常，待复核'))
+  expect(JSON.parse(request.mock.calls[0][1].body).csv_text).toBe(raw)
+  ui.csv.value = 'id,site\nmanual,X'
+  ui.csv.dispatchEvent(new Event('input'))
+  ui.run.click()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  expect(JSON.parse(request.mock.calls[1][1].body).csv_text).toBe('id,site\nmanual,X')
+  ui.close()
+})
+
+it('drops original file text on clear or replacement failure', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const pending = deferredFile(ui)
+  pending.finish('id,site\r\nold,X')
+  await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+  const replacement = deferredFile(ui)
+  replacement.fail()
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('无法读取 CSV'))
+  ui.keys.value = 'id\nsite'
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
+  const next = deferredFile(ui)
+  next.finish('id,site\r\nnew,X')
+  await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+  ui.clear.click()
+  ui.keys.value = 'id\nsite'
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
   ui.close()
 })
