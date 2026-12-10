@@ -502,4 +502,37 @@ describe('appendTruthLog', () => {
     const lines = fs.readFileSync(logPath, 'utf8').trim().split('\n')
     expect(lines).toHaveLength(2)
   })
+
+  it('超过容量上限自动轮转并保持总备份数有界 (#2076)', () => {
+    const baseTruth: RuntimeTruthSnapshot = {
+      ts: 1780000000000,
+      backend: { pid: 1, running: true, startedAt: 1780000000000 },
+      port_in_use: true,
+      disk_usage_percent: 50,
+      config_fingerprint_changed: false,
+      pending_rollback_marker: false,
+      last_backup_ts: null,
+      app_version: '1.0.1.0',
+      build_sha: 'cb8b028fb3c7b7c044a3e03aca304287f3cdaf05',
+      restart_count: 0,
+    }
+    for (let i = 0; i < 30; i += 1) {
+      appendTruthLog(
+        tmpDir,
+        { ...baseTruth, ts: baseTruth.ts + i * 5000 },
+        { maxBytes: 1024, maxBackups: 2 },
+      )
+    }
+    const autonomyDir = path.join(tmpDir, 'autonomy')
+    const files = fs.readdirSync(autonomyDir).sort()
+    expect(files).toEqual(['truth.jsonl', 'truth.jsonl.1', 'truth.jsonl.2'])
+    for (const file of files) {
+      expect(fs.statSync(path.join(autonomyDir, file)).size).toBeLessThanOrEqual(1024)
+    }
+    const latestLines = fs
+      .readFileSync(path.join(autonomyDir, 'truth.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+    expect(JSON.parse(latestLines[latestLines.length - 1]).ts).toBe(baseTruth.ts + 29 * 5000)
+  })
 })

@@ -218,13 +218,62 @@ export function deriveSignalsFromTruth(truth: RuntimeTruthSnapshot): Signal[] {
   return signals
 }
 
-/** 追加 truth 日志（用于事后审计与趋势分析） */
-export function appendTruthLog(userDataDir: string, truth: RuntimeTruthSnapshot): void {
+export interface TruthLogRotationOptions {
+  maxBytes?: number
+  maxBackups?: number
+}
+
+export const DEFAULT_TRUTH_LOG_MAX_BYTES = 2 * 1024 * 1024 // 2 MiB per active file
+export const DEFAULT_TRUTH_LOG_MAX_BACKUPS = 3 // up to 4 files (~8 MiB total)
+
+function rotateTruthLogIfNeeded(
+  logPath: string,
+  incomingBytes: number,
+  maxBytes: number,
+  maxBackups: number,
+): void {
+  if (maxBytes <= 0) return
+  let currentSize = 0
+  try {
+    currentSize = fs.statSync(logPath).size
+  } catch {
+    return
+  }
+  if (currentSize <= 0 || currentSize + incomingBytes <= maxBytes) return
+  const backups = Math.max(0, Math.floor(maxBackups))
+  if (backups === 0) {
+    fs.truncateSync(logPath, 0)
+    return
+  }
+  const oldest = `${logPath}.${backups}`
+  if (fs.existsSync(oldest)) {
+    fs.rmSync(oldest, { force: true })
+  }
+  for (let i = backups - 1; i >= 1; i -= 1) {
+    const src = `${logPath}.${i}`
+    const dst = `${logPath}.${i + 1}`
+    if (fs.existsSync(src)) {
+      fs.renameSync(src, dst)
+    }
+  }
+  fs.renameSync(logPath, `${logPath}.1`)
+}
+
+/** 追加 truth 日志（用于事后审计与趋势分析，按容量上限自动轮转） */
+export function appendTruthLog(
+  userDataDir: string,
+  truth: RuntimeTruthSnapshot,
+  options?: TruthLogRotationOptions,
+): void {
   try {
     const logDir = path.join(userDataDir, 'autonomy')
     fs.mkdirSync(logDir, { recursive: true })
     const logPath = path.join(logDir, 'truth.jsonl')
-    fs.appendFileSync(logPath, `${JSON.stringify(truth)}\n`, 'utf8')
+    const line = `${JSON.stringify(truth)}\n`
+    const maxBytes = options?.maxBytes ?? DEFAULT_TRUTH_LOG_MAX_BYTES
+    const maxBackups = options?.maxBackups ?? DEFAULT_TRUTH_LOG_MAX_BACKUPS
+    rotateTruthLogIfNeeded(logPath, Buffer.byteLength(line, 'utf8'), maxBytes, maxBackups)
+    fs.appendFileSync(logPath, line, 'utf8')
   } catch {
     // 日志失败不影响主流程
   }
