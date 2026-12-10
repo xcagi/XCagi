@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+import threading
 from typing import Any
 
 from app.application.dataset_rag.models import _DatasetState, _utc_now_iso, enabled_chunks
@@ -15,6 +18,67 @@ from app.infrastructure.rag.dataset_vector_index import (
     _embedding_from_metadata,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+
+class QueryEmbeddingScope:
+    """Per-request single-flight cache for query embeddings across datasets."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._values: dict[tuple[str, str], list[float]] = {}
+        self._in_flight: dict[tuple[str, str], threading.Event] = {}
+
+    def get_or_compute(
+        self,
+        fingerprint: str,
+        query: str,
+        compute: Callable[[], list[float] | None],
+    ) -> list[float] | None:
+        key = (fingerprint or "", query)
+        while True:
+            with self._lock:
+                cached = self._values.get(key)
+                if cached is not None:
+                    return list(cached)
+                event = self._in_flight.get(key)
+                if event is None:
+                    event = threading.Event()
+                    self._in_flight[key] = event
+                    is_owner = True
+                else:
+                    is_owner = False
+            if not is_owner:
+                event.wait()
+                continue
+            try:
+                vector = compute()
+                if isinstance(vector, list) and vector:
+                    floats = [float(v) for v in vector]
+                    with self._lock:
+                        self._values[key] = floats
+                    return list(floats)
+                return vector
+            finally:
+                with self._lock:
+                    self._in_flight.pop(key, None)
+                    event.set()
+
+
+_CURRENT_QUERY_EMBEDDING_SCOPE: ContextVar[QueryEmbeddingScope | None] = ContextVar(
+    "xcagi_query_embedding_scope", default=None
+)
+
+
+@contextmanager
+def query_embedding_scope(
+    scope: QueryEmbeddingScope | None = None,
+) -> Iterator[QueryEmbeddingScope]:
+    active = scope if scope is not None else QueryEmbeddingScope()
+    token = _CURRENT_QUERY_EMBEDDING_SCOPE.set(active)
+    try:
+        yield active
+    finally:
+        _CURRENT_QUERY_EMBEDDING_SCOPE.reset(token)
 
 
 def _embedding_metadata(embedder: Callable[[str], list[float]] | None, text: str) -> dict[str, Any]:
@@ -151,7 +215,13 @@ class VectorIndexService:
                 return []
             metadata_filter = {**metadata_filter, key: fingerprint}
         try:
-            query_vector = self.embedder(query)
+            scope = _CURRENT_QUERY_EMBEDDING_SCOPE.get()
+            if scope is not None:
+                query_vector = scope.get_or_compute(
+                    fingerprint, query, lambda: self.embedder(query)
+                )
+            else:
+                query_vector = self.embedder(query)
             if not isinstance(query_vector, list) or not query_vector:
                 return None
             hits = self.backend.query(

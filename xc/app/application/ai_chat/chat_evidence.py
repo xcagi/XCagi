@@ -414,6 +414,13 @@ def prepare_chat_evidence(
             if str(item.get("statement") or "").strip()
         ][:8]
 
+        from app.application.dataset_rag.vector_index import (
+            QueryEmbeddingScope,
+            query_embedding_scope,
+        )
+
+        embedding_scope = QueryEmbeddingScope()
+
         def query_dataset(
             dataset: str,
         ) -> tuple[str, dict[str, Any], tuple[int, int, int, int] | None]:
@@ -421,14 +428,15 @@ def prepare_chat_evidence(
                 access, dataset_access_context_from_request(request)
             )
             revision = service.recall_revision()
-            response = service.query(
-                dataset_id=dataset,
-                query=message[:4000],
-                top_k=4,
-                tenant_id=tenant,
-                access_context=current,
-                include_sheet_context=True,
-            )
+            with query_embedding_scope(embedding_scope):
+                response = service.query(
+                    dataset_id=dataset,
+                    query=message[:4000],
+                    top_k=4,
+                    tenant_id=tenant,
+                    access_context=current,
+                    include_sheet_context=True,
+                )
             return dataset, response, revision
 
         result["chat_knowledge_evidence"] = []
