@@ -354,7 +354,10 @@ def get_employee_cron_jobs(
         original = read_occurrence(job, runtime_context, repository)
         registration = registration_details(job, runtime_context, repository)
         registered = registration.get("registration_enabled")
-        if registered is None and job.monthdays:
+        restricted = bool(job.monthdays)
+        if original is not None:
+            restricted |= bool(original.pop("requires_explicit_registration", False))
+        if registered is None and restricted:
             registered = False
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
@@ -377,7 +380,7 @@ def get_employee_cron_jobs(
                 job.next_run_at = None
         result.append({
             **job.to_dict(), **registration,
-            "registration_required": registered is not True and (original is None or bool(job.monthdays)) and job.enabled,
+            "registration_required": registered is not True and (original is None or restricted) and job.enabled,
             "registration_enabled": registered if registered is not None else original is not None,
             **({"result": original} if original is not None else {}),
         })
