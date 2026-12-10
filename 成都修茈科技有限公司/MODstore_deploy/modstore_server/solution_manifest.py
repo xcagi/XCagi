@@ -565,10 +565,8 @@ def build_manifest(
             chosen = []
             uncovered = []
             if semantic:
-                # The model maps business requirements to the supplied capability
-                # candidates. Exact ID/name lookup here verifies that selection;
-                # it is not a second lexical planning engine. Keep every chosen
-                # package, including multiple system Mods in the same step.
+                # Verify model-selected candidates by exact ID/name; retain every
+                # chosen package, including multiple system Mods in one step.
                 for term in terms:
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
@@ -616,12 +614,10 @@ def build_manifest(
                 item["kind"] == "custom" for item in chosen
             )
             if not chosen or uncovered or semantic_gap or special_gap:
-                # Keep the existing pending_custom delivery contract. It is a
-                # proposed capability to validate/configure/extend, never a pin.
+                # pending_custom remains a proposal, never an installable pin.
                 gap = "、".join(uncovered) if uncovered else action
                 if standard and not chosen and not uncovered and not special_gap:
-                    # A v1 step requires an item. Keep standard work as a
-                    # non-installable note for existing workspace clients.
+                    # Keep standard work as a non-installable v1 client note.
                     gap = (
                         "复用标准版轻量 ERP（" + "、".join(dict.fromkeys(standard.values())) + "）"
                     )
