@@ -152,6 +152,7 @@ def test_utc_conversion_overflow_stays_a_validation_error(timestamp):
     assert outcome["success"] is False
     assert outcome["error_code"] == "memory_invalid_relation_validity"
 
+
 @pytest.mark.parametrize(
     "query,name,expected",
     [
@@ -174,12 +175,18 @@ def test_relation_literal_matching_preserves_ascii_boundaries(query, name, expec
 
 
 def test_relation_matching_does_not_compile_entity_specific_patterns(monkeypatch):
+    from types import SimpleNamespace
+
     from app.application.user_memory import relation_retrieval
 
     def reject_dynamic_search(*args, **kwargs):
         pytest.fail("entity-specific regex search should not be used")
 
-    monkeypatch.setattr(relation_retrieval.re, "search", reject_dynamic_search)
+    monkeypatch.setattr(
+        relation_retrieval,
+        "re",
+        SimpleNamespace(fullmatch=relation_retrieval.re.fullmatch, search=reject_dynamic_search),
+    )
     for owner in range(2):
         rows = [
             fact(f"{owner}-{i}", f"owner{owner}-project-{i:04}", f"product-{i:04}")
