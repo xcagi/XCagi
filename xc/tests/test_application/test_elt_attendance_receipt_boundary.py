@@ -1,0 +1,72 @@
+"""Regression tests for attendance ELT receipt read error boundaries (#2202)."""
+
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+from app.application.elt import attendance_target_store as store
+from app.application.elt.errors import EltConflict
+
+
+def _make_receipt_db(tmp_path, receipt_json: str, rolled_back: int = 0):
+    db_path = tmp_path / "attendance.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE attendance_elt_receipts ("
+        "run_id TEXT PRIMARY KEY, tenant_id INTEGER, owner_user_id INTEGER, "
+        "request_sha256 TEXT, receipt_json TEXT, rolled_back INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO attendance_elt_receipts VALUES (?, ?, ?, ?, ?, ?)",
+        ("run-2202", 1, 7, "req-sha", receipt_json, rolled_back),
+    )
+    conn.commit()
+    conn.close()
+    return {
+        "run_id": "run-2202",
+        "file_sha256": "file-sha",
+        "tenant_id": 1,
+        "owner_user_id": 7,
+        "attendance_target": {
+            "tenant_id": 1,
+            "owner_user_id": 7,
+            "owner_key": "owner-7",
+            "db_path": str(db_path),
+        },
+    }
+
+
+@pytest.mark.parametrize("raw_json", ["{", "null", "[]", '"str"'])
+def test_read_original_receipt_malformed_json_raises_elt_conflict(tmp_path, monkeypatch, raw_json):
+    ctx = _make_receipt_db(tmp_path, raw_json, rolled_back=0)
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+
+    with pytest.raises(EltConflict) as raised:
+        store.read_original_receipt(ctx)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+
+
+@pytest.mark.parametrize("raw_json", ["{", "null", "[]"])
+def test_read_rollback_receipt_malformed_json_raises_elt_conflict(tmp_path, monkeypatch, raw_json):
+    ctx = _make_receipt_db(tmp_path, raw_json, rolled_back=1)
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+
+    with pytest.raises(EltConflict) as raised:
+        store.read_rollback_receipt(ctx)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+
+
+def test_read_original_receipt_sqlite_lock_raises_elt_conflict(tmp_path, monkeypatch):
+    ctx = _make_receipt_db(tmp_path, "{}", rolled_back=0)
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+
+    def locked_connect(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store.sqlite3, "connect", locked_connect)
+
+    with pytest.raises(EltConflict) as raised:
+        store.read_original_receipt(ctx)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE"
