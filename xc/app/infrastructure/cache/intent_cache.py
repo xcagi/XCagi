@@ -140,7 +140,11 @@ class IntentCache:
         if backend is None:
             return None
         try:
-            return self._read_result(backend, self.make_key(text, mod_id))
+            key = self.make_key(text, mod_id)
+            cached = self._read_result(backend, key)
+            if cached is not None and self._scope == "product_parse":
+                return deepcopy(cached) if self._scope_is_current(text, mod_id, key) else None
+            return cached
         except RECOVERABLE_ERRORS as e:
             logger.debug("IntentCache.get failed: %s", e)
             _observe_error(self._scope, "get")
@@ -238,6 +242,10 @@ class IntentCache:
                 key = self.make_key(text, mod_id)
                 cached = self._read_result(backend, key)
                 if cached is not None:
+                    if self._scope == "product_parse" and not self._scope_is_current(
+                        text, mod_id, key
+                    ):
+                        return None
                     _observe_hit(self._scope, mod_id)
                     return deepcopy(cached) if self._scope == "product_parse" else cached
             except RECOVERABLE_ERRORS as e:
@@ -253,6 +261,10 @@ class IntentCache:
                     return None
                 try:
                     cached = self._read_result(backend, key)
+                    # The actor or model can change while the backend serves a
+                    # hit or miss. Do not publish or bill a superseded lookup.
+                    if not self._scope_is_current(text, mod_id, key):
+                        return None
                     if cached is not None:
                         _observe_hit(self._scope, mod_id)
                         return deepcopy(cached)
@@ -336,7 +348,11 @@ def product_parse_scope() -> str | None:
     owner = current_model_owner_id()
     if request is not None:
         user = resolve_session_user(request)
-        if not user or not getattr(user, "is_active", True):
+        if (
+            not user
+            or not getattr(user, "is_active", False)
+            or getattr(user, "tenant_id", None) != tenant
+        ):
             return None
         actor = str(getattr(user, "id", "") or "")
         if not actor or (owner and owner != actor):
