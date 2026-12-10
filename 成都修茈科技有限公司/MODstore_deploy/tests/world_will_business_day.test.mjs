@@ -244,5 +244,5 @@ test('the labeled hall demo changes each minute independently of the live API',(
   }
   assert.equal(seen.size,8)
   const markup=readFileSync(new URL('../../world-will.html',import.meta.url),'utf8')
-  assert.match(markup,/工作状态演示：<strong id="hall-demo-working">—<\/strong> 名 AI 员工（模拟数据，非实时在岗统计）/)
+  assert.match(markup,/工作状态演示：<strong id="hall-demo-working">—<\/strong> 名 AI 员工<\/p>/)
 })
