@@ -23,9 +23,12 @@ def _eligible(run, now: float) -> bool:
     status = state.get("status")
     if status is not None and not isinstance(status, str):
         return False
-    for name in ("next_attempt_at", "lease_until"):
-        deadline = state.get(name, 0)
-        if type(deadline) not in (int, float) or not 0 <= deadline <= now:
+    attempt = state.get("attempt", 0)
+    if type(attempt) is not int or not 0 <= attempt < 2**63:
+        return False
+    for key in ("next_attempt_at", "lease_until"):
+        value = state.get(key, 0)
+        if type(value) not in (int, float) or not 0 <= value <= now:
             return False
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
@@ -47,7 +50,7 @@ def _eligible(run, now: float) -> bool:
 
 def _candidates(repository, now: float, limit: int):
     """Filter due original rows before LIMIT, including recovery after startup."""
-    from sqlalchemy import JSON, Float, and_, case, cast, func, or_
+    from sqlalchemy import JSON, BigInteger, Float, and_, case, cast, func, or_
     from sqlalchemy.sql.elements import ColumnElement
 
     from app.application.agent_orchestrator.result_verification import PROTOCOL
@@ -93,18 +96,26 @@ def _candidates(repository, now: float, limit: int):
         else:
             return []
 
-        def due(name: str):
-            # Missing clocks predate the observation lease. Never coerce corrupt
-            # clocks to zero or rely on SQL predicate order to protect the cast.
+        def number(name):
             path = ("metadata", _KEY, name)
-            kind = field_type(*path)
-            value = field(*path)
+            kind, value = field_type(*path), field(*path)
+            counter = name == "attempt"
+            # Only absent fields default to zero. Malformed fields remain SQL NULL
+            # and fail the range predicate before they can consume the batch.
             if dialect == "postgresql":
-                valid = and_(kind == "number", func.pg_input_is_valid(value, "double precision"))
-                deadline = case((valid, cast(value, Float)))
+                valid = and_(
+                    kind == "number",
+                    func.pg_input_is_valid(value, "bigint" if counter else "float8"),
+                )
+                # A WHERE condition alone cannot guarantee evaluation before a cast.
+                value = cast(value, BigInteger if counter else Float)
             else:
-                deadline = case((kind.in_(("integer", "real")), value))
-            return or_(kind.is_(None), deadline.between(0, now))
+                valid = (
+                    and_(kind == "integer", func.typeof(value) == "integer")
+                    if counter
+                    else kind.in_(("integer", "real"))
+                )
+            return case((kind.is_(None), 0), (valid, value))
 
         rows = (
             db.query(Run)
@@ -151,8 +162,9 @@ def _candidates(repository, now: float, limit: int):
                         field("metadata", "runtime_context", "source") == "super_employee",
                     ),
                 ),
-                due("next_attempt_at"),
-                due("lease_until"),
+                number("attempt") >= 0,
+                number("next_attempt_at").between(0, now),
+                number("lease_until").between(0, now),
             )
             .order_by(Run.updated_at.asc(), Run.run_id.asc())
             .limit(limit)

@@ -24,12 +24,12 @@ from tests.test_application.verification_observer_fixtures import (
 
 
 @pytest.fixture
-def trusted_actor(locking_engine, monkeypatch):  # noqa: F811
+def trusted_actor(locking_engine, monkeypatch):
     yield from trusted_actors_on_engine(locking_engine, monkeypatch)
 
 
 @pytest.mark.parametrize("clock", ["next_attempt_at", "lease_until"])
-def test_invalid_clocks_preserved_before_candidate_limit(pending_receipt, clock):  # noqa: F811
+def test_invalid_clocks_preserved_before_candidate_limit(pending_receipt, clock):
     runtime = pending_receipt
     bad_ids = []
     for value in (False, True, None, -1, [], {}, "bad", "0", 10**400):
