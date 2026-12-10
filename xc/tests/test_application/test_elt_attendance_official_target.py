@@ -403,6 +403,16 @@ def _rewrite_original_receipt(store, change):
                 proof["entities"] = [
                     item for item in proof["entities"] if item["table"] != "attendance_employees"
                 ]
+        elif change == "hide_created":
+            for proof in receipt["row_receipts"]:
+                for item in proof["entities"]:
+                    item["created"] = False
+        elif change == "wrong_business_id":
+            receipt["row_receipts"][0]["business_id"] = "another-approved-row"
+        elif change == "oversized_id":
+            for item in receipt["row_receipts"][0]["entities"]:
+                if item["table"] == "attendance_employees":
+                    item["id"] = 2**63
         else:
             raise AssertionError(change)
         conn.execute(
@@ -412,7 +422,17 @@ def _rewrite_original_receipt(store, change):
         conn.commit()
 
 
-@pytest.mark.parametrize("change", ["empty_rows", "empty_entities", "missing_employee"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "empty_rows",
+        "empty_entities",
+        "missing_employee",
+        "hide_created",
+        "wrong_business_id",
+        "oversized_id",
+    ],
+)
 def test_http_get_run_keeps_unknown_for_incomplete_row_proofs(
     attendance_store, monkeypatch, change
 ):

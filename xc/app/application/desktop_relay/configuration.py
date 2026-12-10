@@ -137,19 +137,36 @@ class RelayConfigStore:
         receipt: JsonObject | None,
     ) -> bool:
         """Compare and update a single original receipt under the binding's existing lock."""
+        return task_id in self.update_receipts(expected, {task_id: (previous, receipt)})
+
+    def update_receipts(
+        self,
+        expected: RelayBinding,
+        changes: dict[str, tuple[JsonObject | None, JsonObject | None]],
+    ) -> set[str]:
+        """Apply matching original rows in one write; never overwrite a concurrent update."""
+        if not changes:
+            return set()
         with self._lock:
             current = self.ports.read_config()
             if RelayBinding.from_config(current, self.ports.base_url()) != expected:
-                return False
-            receipts = dict(current.get("pending_result_receipts") or {})
-            if receipts.get(task_id) != previous:
-                return False
-            if receipt is None:
-                receipts.pop(task_id, None)
-            else:
-                receipts[task_id] = receipt
-            self.ports.write_config({**current, "pending_result_receipts": receipts})
-            return True
+                return set()
+            rows = current.get("pending_result_receipts")
+            if rows is not None and not isinstance(rows, dict):
+                return set()
+            receipts = dict(rows or {})
+            applied = set()
+            for task_id, (previous, receipt) in changes.items():
+                if receipts.get(task_id) != previous:
+                    continue
+                if receipt is None:
+                    receipts.pop(task_id, None)
+                else:
+                    receipts[task_id] = receipt
+                applied.add(task_id)
+            if applied:
+                self.ports.write_config({**current, "pending_result_receipts": receipts})
+            return applied
 
     def migrate_legacy_once(self) -> None:
         with self._lock:

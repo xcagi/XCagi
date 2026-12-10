@@ -21,6 +21,15 @@ type ReadMode = 'read' | 'auto' | 'retry'
 const path = '/api/desktop/agent-runtime/qualification'
 const states = new Set<Qualification>(['passed', 'required', 'failed', 'interrupted', 'in_progress', 'blocked'])
 const unavailable = '运行状态未能确认，请检查登录状态、模型配置和本机运行环境后重试。'
+const observationUnavailable = '暂时无法读取原运行状态，将自动重试；不会推定验收结果或重新发起验收。'
+const observationBudgetExhausted = '自动观察已达到时限，请手动刷新核对原运行状态；不会重新发起验收。'
+
+function recoverableReadError(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status
+  if (status === 0 || status === 408 || status === 425 || status === 429) return true
+  if (typeof status === 'number') return status >= 500
+  return error instanceof Error && error.message === 'Invalid runtime status'
+}
 
 function statusPayload(value: unknown): RuntimeStatus {
   const data = value as RuntimeStatus | null
@@ -43,7 +52,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
   const account = useAccountProfileStore()
   const status = ref<RuntimeStatus | null>(null)
   const loading = ref(false), checking = ref(false), errorMessage = ref('')
-  let started = false, generation = 0, polls = 0
+  let started = false, generation = 0, polls = 0, failures = 0
   const automaticAttempts = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let operation: { controller: AbortController; mode: ReadMode; promise?: Promise<void> } | null = null
@@ -71,7 +80,7 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
 
   function invalidate() {
     generation++
-    clearTimeout(timer); timer = undefined; polls = 0
+    clearTimeout(timer); timer = undefined; polls = 0; failures = 0
     operation?.controller.abort()
     operation = null
     status.value = null
@@ -86,7 +95,10 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
       return operation.promise!
     }
     clearTimeout(timer); timer = undefined
-    if (!polling) polls = 0
+    if (!polling) { polls = 0; failures = 0 }
+    const observing = polling || status.value?.qualification === 'in_progress'
+    let observedAttempt = observing
+    let lastKnown = status.value?.qualification === 'in_progress' ? status.value : null
     const owner = generation, sameAccount = captureAuthSession()
     const request = { controller: new AbortController(), mode, promise: undefined as Promise<void> | undefined }
     operation = request
@@ -105,6 +117,8 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
       }
       if (current()) {
         status.value = result
+        failures = 0
+        if (result.qualification === 'in_progress') { observedAttempt = true; lastKnown = result }
         // A durable pass ends this attempt; a later expiry can be checked again.
         if (result.qualification === 'passed' && result.route?.route_identity) {
           automaticAttempts.delete(result.route.route_identity)
@@ -133,19 +147,37 @@ export const useAccountRuntimeStore = defineStore('accountRuntime', () => {
             await api.post(path, { retry: explicit }, { signal: request.controller.signal, timeoutMs: 600_000, retry: false, quiet: true })
           } catch (error) { postFailure = failureMessage(error) }
           if (!current()) return
+          // Only this explicit/automatic transition may start an attempt. Every
+          // later timer is a read-only observation of the original attempt.
+          observedAttempt = true
           // Read the persisted result even after a lost POST response. It may be
           // in progress or complete; neither state permits another automatic POST.
           const confirmed = await readStatus()
           if (current() && postFailure && confirmed.qualification === 'required') errorMessage.value = postFailure
         }
       } catch (error) {
-        if (current()) { status.value = null; errorMessage.value = failureMessage(error) }
+        if (current()) {
+          if (observedAttempt && recoverableReadError(error)) {
+            status.value = lastKnown
+            errorMessage.value = observationUnavailable
+          } else {
+            status.value = null
+            errorMessage.value = failureMessage(error)
+          }
+        }
       } finally {
         if (current()) {
           operation = null
           loading.value = checking.value = false
-          if (started && status.value?.qualification === 'in_progress' && ++polls <= 120) {
-            timer = setTimeout(() => { void read('read', true) }, 5_000)
+          const unresolved = status.value?.qualification === 'in_progress' ||
+            (observedAttempt && !!errorMessage.value && errorMessage.value === observationUnavailable)
+          if (started && unresolved && ++polls <= 120) {
+            const delay = errorMessage.value === observationUnavailable
+              ? Math.min(30_000, 5_000 * 2 ** Math.max(0, failures++))
+              : 5_000
+            timer = setTimeout(() => { void read('read', true) }, delay)
+          } else if (started && observedAttempt && polls > 120) {
+            errorMessage.value = observationBudgetExhausted
           }
         }
       }

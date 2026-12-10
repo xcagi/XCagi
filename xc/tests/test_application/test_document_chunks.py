@@ -147,6 +147,65 @@ def test_generated_finite_embedding_preserves_numeric_values(vector) -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("metadata", "expected"),
+    [
+        ({"_embedding": []}, 0),
+        ({"_embedding": [10**400]}, 0),
+        ({"_embedding": ["NaN"]}, 0),
+        ({"_embedding": ["Infinity"]}, 0),
+        ({"_embedding": ["-Infinity"]}, 0),
+        ({"_embedding": ["1e400"]}, 0),
+        ({"_embedding": [1.0, "NaN"]}, 0),
+        ({"_embedding": ["invalid"]}, 0),
+        ({"_embedding": [0.0, 1.0]}, 1),
+        ({"_embedding": ["0.5", "-2.0"]}, 1),
+        ({}, 0),
+        ({"_embedding": "not-a-list"}, 0),
+        (None, 0),
+    ],
+)
+def test_index_metadata_counts_only_valid_embeddings(metadata, expected) -> None:
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from app.application.dataset_rag.vector_index import VectorIndexService
+
+    state = SimpleNamespace(
+        dataset_id="kb",
+        chunks=[SimpleNamespace(metadata=metadata)],
+        documents=[],
+        index={},
+    )
+    before = deepcopy(state.chunks)
+    VectorIndexService(backend=None, embedder=None)._refresh_index_metadata(state)
+    assert state.index["embedding_count"] == expected
+    assert state.index["embedding_persisted"] is bool(expected)
+    assert state.chunks == before
+
+
+def test_index_metadata_mixed_embeddings_preserves_original_chunks() -> None:
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from app.application.dataset_rag.vector_index import VectorIndexService
+
+    state = SimpleNamespace(
+        dataset_id="kb",
+        chunks=[
+            SimpleNamespace(metadata={"_embedding": vector, "tenant_id": "t1"})
+            for vector in ([1, 2], ["NaN"], [], [10**400])
+        ],
+        documents=[],
+        index={},
+    )
+    before = deepcopy(state.chunks)
+    VectorIndexService(backend=None, embedder=None)._refresh_index_metadata(state)
+    assert state.index["embedding_count"] == 1
+    assert state.index["embedding_persisted"] is True
+    assert state.chunks == before
+
+
 def test_chunks_are_paginated_in_document_order(tmp_path) -> None:
     service = _service(tmp_path)
     document_id = _ingest(service)

@@ -139,6 +139,102 @@ describe('account runtime lifecycle', () => {
     expect(boundary.post).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['network', { status: 0, message: 'offline' }],
+    ['service unavailable', { status: 503 }],
+    ['invalid receipt', new Error('Invalid runtime status')],
+  ])('resumes read-only observation after one %s failure without another POST', async (_kind, failure) => {
+    boundary.get
+      .mockResolvedValueOnce(snapshot('in_progress'))
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue(snapshot())
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(2)
+    expect(runtime.status?.qualification).toBe('in_progress')
+    expect(runtime.message).not.toContain('运行验收已通过')
+    expect(runtime.failed).toBe(true)
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(3)
+    expect(runtime.status?.qualification).toBe('passed')
+    expect(runtime.failed).toBe(false)
+    expect(boundary.post).not.toHaveBeenCalled()
+  })
+
+  it('backs off consecutive read failures instead of polling every five seconds', async () => {
+    boundary.get.mockResolvedValueOnce(snapshot('in_progress')).mockRejectedValue({ status: 503 })
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(3)
+    expect(boundary.post).not.toHaveBeenCalled()
+  })
+
+  it('does not start observation when the initial required-status read fails', async () => {
+    boundary.get.mockRejectedValue({ status: 503 })
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(boundary.get).toHaveBeenCalledOnce()
+    expect(boundary.post).not.toHaveBeenCalled()
+  })
+
+  it('cancels recovery timers after the account changes', async () => {
+    boundary.get.mockResolvedValueOnce(snapshot('in_progress')).mockRejectedValue({ status: 503 })
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(boundary.get).toHaveBeenCalledTimes(2)
+
+    boundary.accountEpoch.value++
+    boundary.account.localUserId = 42
+    await settle()
+    const callsAfterAccountChange = boundary.get.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(boundary.get).toHaveBeenCalledTimes(callsAfterAccountChange)
+    expect(boundary.post).not.toHaveBeenCalled()
+  })
+
+  it.each([401, 403])('does not continue polling after HTTP %s', async status => {
+    boundary.get
+      .mockResolvedValueOnce(snapshot('in_progress'))
+      .mockRejectedValueOnce({ status })
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(boundary.get).toHaveBeenCalledTimes(2)
+    expect(runtime.status).toBeNull()
+    expect(runtime.busy).toBe(false)
+    expect(boundary.post).not.toHaveBeenCalled()
+  })
+
+  it('does not repeat the single automatic POST when a later read fails', async () => {
+    boundary.get
+      .mockResolvedValueOnce(snapshot('required'))
+      .mockResolvedValueOnce(snapshot('in_progress'))
+      .mockRejectedValueOnce({ status: 503 })
+      .mockResolvedValue(snapshot())
+    const runtime = useAccountRuntimeStore()
+    await runtime.start()
+    expect(boundary.post).toHaveBeenCalledOnce()
+
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(runtime.status?.qualification).toBe('in_progress')
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(runtime.status?.qualification).toBe('passed')
+    expect(boundary.get).toHaveBeenCalledTimes(4)
+    expect(boundary.post).toHaveBeenCalledOnce()
+  })
+
   it('reads back a lost POST response and polls the original attempt without posting again', async () => {
     boundary.get.mockResolvedValueOnce(snapshot('required')).mockResolvedValue(snapshot('in_progress'))
     boundary.post.mockRejectedValue({ status: 0, message: 'transport acknowledgement lost' })
