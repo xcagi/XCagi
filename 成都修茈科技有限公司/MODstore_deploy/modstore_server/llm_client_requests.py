@@ -192,9 +192,7 @@ def confirmed_no_charge(db: Session, row: LlmClientRequest) -> None:
     db.commit()
 
 
-def finish_released_rejection(
-    db: Session, row: LlmClientRequest, receipt: dict[str, Any]
-) -> None:
+def finish_released_rejection(db: Session, row: LlmClientRequest, receipt: dict[str, Any]) -> None:
     """Publish a verified no-execution rejection after the wallet release."""
     row = _lock_owned_attempt(db, row)
     if row.state == "failed" and not row.done_json:
