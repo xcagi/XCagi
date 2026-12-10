@@ -437,7 +437,21 @@ class XiaoxToolBridge:
                 name = "execute_action"
             # Execute and observe the same canonical action. Switching between
             # native and generic envelopes cannot disguise unchanged business results.
-            result = self._invoke_bound(binding, name, arguments)
+            try:
+                result = self._invoke_bound(binding, name, arguments)
+            except XiaoxBindingError as exc:
+                # Discovery failures are observations too. Keep the original error
+                # contract, but charge repeated non-progress to the existing task
+                # loop detector instead of silently repeating failed descriptions.
+                if name in {"capability_search", "capability_describe"} and exc.code in {
+                    "capability_not_found", "permission_denied", "capability_catalog_unavailable",
+                }:
+                    self.store.observe_tool_result(
+                        binding.run_id, name, arguments,
+                        {"success": False, "status": "not_started", "error_code": exc.code},
+                        generation=binding.metadata["generation"],
+                    )
+                raise
             self.store.observe_tool_result(
                 binding.run_id,
                 name,
