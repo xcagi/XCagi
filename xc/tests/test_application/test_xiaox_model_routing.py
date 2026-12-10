@@ -365,9 +365,14 @@ def _refuse_new_primary_revision(account, monkeypatch, error_code="runtime_model
     return configuration.get_account_runtime_settings("41", qualify=False)
 
 
-def test_new_task_can_use_qualified_backup_after_confirmed_quota_refusal(account, monkeypatch):
+@pytest.mark.parametrize(
+    "error_code", ["runtime_model_quota_exhausted", "runtime_model_account_overdue"]
+)
+def test_new_task_can_use_qualified_backup_after_confirmed_provider_refusal(
+    account, monkeypatch, error_code
+):
     _, alternate, _ = qualified_routes(account, monkeypatch)
-    original_request = _refuse_new_primary_revision(account, monkeypatch)
+    original_request = _refuse_new_primary_revision(account, monkeypatch, error_code)
     selected = configuration.get_account_runtime_settings("41", task_routing=True)
     assert selected.route.identity == alternate.route.identity
     with pytest.raises(configuration.RuntimeSetupError):
