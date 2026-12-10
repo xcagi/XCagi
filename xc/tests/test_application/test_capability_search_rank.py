@@ -129,3 +129,95 @@ def test_semantic_domain_matches_bilingual_paraphrases():
     )
     assert capability_search_score("迟到记录", "attendance.list", "timekeeping entries") > 0
     assert capability_search_score("看看", "inventory.read", "stock on hand") == 0
+
+
+def test_hybrid_search_recovers_semantic_only_paraphrase(monkeypatch):
+    from app.application import capability_search_rank as ranking
+
+    rows = [
+        ("fixture.alpha", "处理周转异常", ""),
+        ("fixture.beta", "登记新员工", ""),
+    ]
+    monkeypatch.setattr(ranking, "_semantic_scores", lambda query, rows: {"fixture.alpha": 0.92})
+    assert ranking.capability_search_score("解决积压", "fixture.alpha", "处理周转异常") == 0
+    scores = ranking.capability_search_scores("解决积压", rows)
+    assert scores["fixture.alpha"] > 0
+    assert scores["fixture.beta"] == 0
+    assert ranking.capability_search_scores("fixture.beta", rows)["fixture.beta"] == 1000
+
+
+def test_hybrid_search_unavailable_preserves_lexical_results(monkeypatch):
+    from app.application import capability_search_rank as ranking
+
+    monkeypatch.setattr(ranking, "_semantic_scores", lambda query, rows: {})
+    rows = [("inventory.balance", "库存明细", ""), ("payroll.list", "薪资明细", "")]
+    assert ranking.capability_search_scores("存货", rows) == {
+        identity: ranking.capability_search_score("存货", identity, description, domain=domain)
+        for identity, description, domain in rows
+    }
+
+
+def test_cached_local_embedding_never_uses_remote_or_unloaded_models(monkeypatch):
+    from app.infrastructure.llm.embedding_service import EmbeddingService
+
+    def forbidden(*args):
+        raise AssertionError("must not load weights or invoke unrestricted embedding")
+
+    for mode in ("remote", "hash", "disabled", "fastembed", "local"):
+        service = EmbeddingService(mode=mode)
+        monkeypatch.setattr(service, "embed", forbidden)
+        monkeypatch.setattr(service, "_get_local_model", forbidden)
+        monkeypatch.setattr(service, "_get_fastembed_model", forbidden)
+        assert service.embed_cached_local(["内部任务"]) == []
+
+
+def test_dense_recall_does_not_bypass_live_scope(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application import capability_catalog, capability_search_rank
+    from app.application.agent_orchestrator import tool_spec
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    spec = tool_spec.ToolActionSpecV2(
+        tool_id="fixture_alpha", action="query", description="处理周转异常",
+        input_schema={"type": "object", "properties": {}},
+    )
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: {
+        (spec.tool_id, spec.action): spec,
+    })
+    monkeypatch.setattr(
+        capability_search_rank, "_semantic_scores", lambda *_: {"fixture_alpha.query": 0.95}
+    )
+    monkeypatch.setattr(capability_catalog, "authorized_tool_specs", lambda *a, **kw: {})
+    binding = SimpleNamespace(metadata={}, context={})
+    assert list(XiaoxToolBridge.visible_actions(binding, ["解决积压"])) == []
+
+
+def test_business_history_breaks_only_relevance_ties(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application import capability_catalog, capability_search_rank
+    from app.application.agent_orchestrator import tool_spec
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    specs = {
+        (name, "query"): tool_spec.ToolActionSpecV2(
+            tool_id=name, action="query", description="库存查询",
+            input_schema={"type": "object", "properties": {}},
+        )
+        for name in ("fixture_a", "fixture_b", "fixture_c")
+    }
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
+    monkeypatch.setattr(capability_search_rank, "_semantic_scores", lambda *_: {})
+    monkeypatch.setattr(
+        capability_catalog, "authorized_tool_specs",
+        lambda context, **kwargs: kwargs["specs"],
+    )
+    monkeypatch.setattr(
+        capability_catalog, "capability_history_rates",
+        lambda context, identities: {"fixture_a.query": 0.2, "fixture_b.query": 0.9},
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
+    binding = SimpleNamespace(metadata={}, context={})
+    found = list(XiaoxToolBridge.visible_actions(binding, ["库存"]))
+    assert [spec.tool_id for spec in found] == ["fixture_b", "fixture_c", "fixture_a"]
