@@ -117,13 +117,16 @@ class TestPersonaRepositoryImplFind:
     """find_by_user_id 行为测试。"""
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("wrong_cache", [False, True])
+    @pytest.mark.parametrize("wrong_cache", [False, True, "invalid-id"])
     async def test_returns_none_when_not_found(self, wrong_cache):
         """用户不存在时返回 None，即使缓存包含另一账号画像。"""
         session = _make_mock_session()
         redis = _make_mock_redis() if wrong_cache else None
         if redis is not None:
-            redis.get.return_value = _make_profile("other").to_dict()
+            cached = _make_profile("other").to_dict()
+            if wrong_cache == "invalid-id":
+                cached["user_id"] = 7
+            redis.get.return_value = cached
         repo = PersonaRepositoryImpl(redis=redis, session_factory=lambda: session)
         result = await repo.find_by_user_id("nonexistent")
         assert result is None
@@ -192,14 +195,17 @@ class TestPersonaRepositoryImplFind:
         session.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("wrong_cache", [False, True])
+    @pytest.mark.parametrize("wrong_cache", [False, True, "invalid-id"])
     async def test_db_exception_propagates(self, wrong_cache):
         """DB 读取异常不得冒充确认不存在或采用另一账号画像。"""
         session = _make_mock_session()
         session.get.side_effect = _db_error("DB down")
         redis = _make_mock_redis() if wrong_cache else None
         if redis is not None:
-            redis.get.return_value = _make_profile("other").to_dict()
+            cached = _make_profile("other").to_dict()
+            if wrong_cache == "invalid-id":
+                cached["user_id"] = 7
+            redis.get.return_value = cached
 
         repo = PersonaRepositoryImpl(redis=redis, session_factory=lambda: session)
         with pytest.raises(OperationalError):
@@ -209,10 +215,18 @@ class TestPersonaRepositoryImplFind:
             redis.set.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_corrupted_cache_falls_back_to_db(self):
-        """缓存数据损坏时回源 DB。"""
+    @pytest.mark.parametrize("bad_user_id", [None, 7, True, ["u-004"], {"id": "u-004"}, "other"])
+    async def test_corrupted_cache_falls_back_to_db(self, bad_user_id):
+        """缓存缺失或损坏账号时先拒绝原始载荷，再回源 DB。"""
         redis = _make_mock_redis()
-        redis.get.return_value = {"invalid": "data"}  # 缺少必需字段
+        if bad_user_id is None:
+            redis.get.return_value = {"invalid": "data"}
+        else:
+            cached = _make_profile("u-004").to_dict()
+            cached["user_id"] = bad_user_id
+            if bad_user_id == "other":
+                cached["identity"]["name"] = 123
+            redis.get.return_value = cached
 
         row = MagicMock()
         row.user_id = "u-004"

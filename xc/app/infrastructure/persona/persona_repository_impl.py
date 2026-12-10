@@ -88,13 +88,13 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
         """查找画像：缓存优先，DB 回源；仅确认不存在时返回 None。"""
         cached = self._cache_get(user_id)
         if cached:
-            try:
-                profile = PersonaProfile.from_dict(cached)
-                if profile.user_id == user_id:
-                    return profile
+            if not isinstance(cached, dict) or cached.get("user_id") != user_id:
                 logger.warning("Persona 缓存画像身份不匹配，回源 DB")
-            except (KeyError, TypeError, ValueError) as exc:
-                logger.warning("Persona 缓存解析失败，回源 DB: %s", exc)
+            else:
+                try:
+                    return PersonaProfile.from_dict(cached)
+                except (KeyError, TypeError, ValueError) as exc:
+                    logger.warning("Persona 缓存解析失败，回源 DB: %s", exc)
 
         row = None
         try:
