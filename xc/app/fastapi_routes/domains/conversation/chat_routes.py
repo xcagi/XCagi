@@ -626,7 +626,6 @@ async def ai_chat_stream_resume(
 
 
 @router.post("/ai/chat")
-@router.post("/ai/chat/v2")
 @router.post("/ai/unified_chat")
 @router.post("/chat/send")
 @router.post("/planner/chat")
@@ -636,7 +635,6 @@ async def ai_chat_unified_compat(request: Request, body: XcagiCompatChatBody) ->
 
 
 @router.post("/ai/chat/batch")
-@router.post("/ai/chat/v2/batch")
 @router.post("/ai/unified_chat/batch")
 async def ai_chat_batch_compat(request: Request, body: XcagiCompatChatBatchBody) -> dict:
     require_execution_host(request)

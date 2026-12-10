@@ -7,11 +7,6 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from app.application.ai_chat.compat.entry import (
-    compat_chat_stream_async,
-    execute_compat_chat,
-    execute_compat_chat_batch,
-)
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
     XcagiCompatChatBatchBody,
     XcagiCompatChatBody,
@@ -41,12 +36,6 @@ async def chat_stream(request: Request, body: dict[str, Any] | None):
 
     model = XcagiCompatChatBody.model_validate(body or {})
     return await ai_unified_chat_stream(request, model)
-
-
-def resolve_ai_tier_for_request(request: Request) -> str:
-    from app.domain.ai.tier import resolve_ai_tier
-
-    return resolve_ai_tier(request)
 
 
 def intent_test(body: dict[str, Any] | None) -> dict[str, Any] | JSONResponse:
@@ -94,9 +83,6 @@ __all__ = [
     "chat",
     "chat_batch",
     "chat_stream",
-    "execute_compat_chat",
-    "execute_compat_chat_batch",
-    "compat_chat_stream_async",
     "intent_test",
     "list_planner_tools_registry",
     "execute_planner_tool_for_request",

@@ -162,10 +162,14 @@ class TestPlannerCompat:
         assert reg["tools"] == ["price_list"]
         assert received[0]["_actor_authorization"] == actor.context["_actor_authorization"]
 
-    def test_resolve_ai_tier_for_request(self) -> None:
-        req = _http_request()
-        with patch("app.domain.ai.tier.resolve_ai_tier", return_value="p1"):
-            assert planner_compat.resolve_ai_tier_for_request(req) == "p1"
+    def test_retired_raw_chat_exports_are_not_available_to_mods(self) -> None:
+        for name in (
+            "execute_compat_chat",
+            "execute_compat_chat_batch",
+            "compat_chat_stream_async",
+            "resolve_ai_tier_for_request",
+        ):
+            assert not hasattr(planner_compat, name)
 
 
 class TestCanonicalServiceExports:

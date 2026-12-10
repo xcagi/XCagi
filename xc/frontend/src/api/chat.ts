@@ -13,8 +13,6 @@ import {
   resolvePlannerChatBatchPath,
   resolvePlannerChatPath,
   resolvePlannerIntentTestPath,
-  resolvePlannerUnifiedChatBatchPath,
-  resolvePlannerUnifiedChatPath,
 } from '@/utils/plannerChatPaths'
 
 export type { PlannerSseEvent }
@@ -162,7 +160,7 @@ export const chatApi = {
   },
 
   sendUnifiedChat(payload: ChatRequest, options: RequestOptions = {}): Promise<ApiResponse<ChatResponse>> {
-    return api.post<ApiResponse<ChatResponse>>(resolvePlannerUnifiedChatPath(), payload, withMarketAuthorization(options))
+    return chatApi.sendChat(payload, options)
   },
 
   /** 专业链路：多条消息一次 HTTP，按顺序 process_chat */
@@ -178,7 +176,7 @@ export const chatApi = {
     payload: ChatRequest & { messages: string[] },
     options: RequestOptions = {},
   ): Promise<ApiResponse<{ success: boolean; results: ChatResponse[]; count: number; batch?: boolean }>> {
-    return api.post(resolvePlannerUnifiedChatBatchPath(), payload, withMarketAuthorization(options))
+    return chatApi.sendChatBatch(payload, options)
   },
 
   getActiveConversation(): Promise<ApiResponse<{ conversation_id: string }>> {
