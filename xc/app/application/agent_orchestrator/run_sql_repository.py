@@ -1896,6 +1896,12 @@ class SQLAlchemyAgentRunRepository:
             )
             record = db.get(AgentRunRecord, str(run_id or ""), populate_existing=True)
             run = self._record_to_run(record) if record is not None else None
+            if action == "pause" and run is not None and run.status == "cancelled":
+                from app.application.agent_orchestrator.task_execution_models import (
+                    ExecutionControlConflict,
+                )
+
+                raise ExecutionControlConflict("任务已结束，迟到的暂停命令不能覆盖原控制回执")
             # Timestamp and supersession follow lock acquisition, so a waiter
             # cannot publish an older intent after a newer command has committed.
             command = TaskControlCommand(
@@ -1935,6 +1941,33 @@ class SQLAlchemyAgentRunRepository:
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
             record = self._latest_control_record(db, run_id)
+            return self._command_record_to_model(record) if record is not None else None
+
+    def latest_cancel_propagation_control(self, run_id: str) -> TaskControlCommand | None:
+        """Return the cancel that owns propagation after its root is cancelled.
+
+        Arbitrary later audit records (including a rejected late pause) must not
+        hide the unfinished child cursor once the root itself is durably cancelled.
+        Before that terminal transition, the ordinary latest-command fence applies.
+        """
+        self._ensure_schema()
+        with self._session_scope(read_only=True) as db:
+            from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
+
+            run = db.get(AgentRunRecord, str(run_id or ""))
+            if run is None or run.status != "cancelled":
+                record = self._latest_control_record(db, run_id)
+            else:
+                record = (
+                    db.query(AgentTaskCommandRecord)
+                    .filter_by(run_id=str(run_id or ""), action="cancel")
+                    .filter(AgentTaskCommandRecord.status.in_(("requested", "applied")))
+                    .order_by(
+                        AgentTaskCommandRecord.created_at.desc(),
+                        AgentTaskCommandRecord.command_id.desc(),
+                    )
+                    .first()
+                )
             return self._command_record_to_model(record) if record is not None else None
 
     @staticmethod

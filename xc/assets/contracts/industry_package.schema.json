@@ -819,6 +819,10 @@
           }
         },
         "allow_cancel_booking": { "const": true },
+        "verify_parent_started": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$"
+        },
         "unique_fields": {
           "type": "array",
           "minItems": 1,
