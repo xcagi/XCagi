@@ -19,6 +19,7 @@ import os
 import time
 import uuid
 from collections.abc import Callable
+from threading import Lock
 from typing import Any, cast
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -460,17 +461,20 @@ def async_cache_decorator(
 
 
 _redis_cache_instance: RedisCache | None = None
+_redis_cache_lock = Lock()
 
 
 def get_redis_cache(redis_client=None) -> RedisCache:
     global _redis_cache_instance
-    if _redis_cache_instance is None:
-        _redis_cache_instance = RedisCache(redis_client)
-    return _redis_cache_instance
+    with _redis_cache_lock:
+        if _redis_cache_instance is None:
+            _redis_cache_instance = RedisCache(redis_client)
+        elif _redis_cache_instance._redis is None and redis_client is not None:
+            _redis_cache_instance._redis = redis_client
+        return _redis_cache_instance
 
 
 def init_redis_cache_from_app(app) -> RedisCache | None:
-    global _redis_cache_instance
     redis_client = (
         getattr(app.extensions.get("cache"), "_client", None)
         if hasattr(app, "extensions")
@@ -493,6 +497,6 @@ def init_redis_cache_from_app(app) -> RedisCache | None:
         except RECOVERABLE_ERRORS as e:
             logger.warning("无法连接 Redis: %s", e)
             return None
-    _redis_cache_instance = RedisCache(redis_client)
+    cache = get_redis_cache(redis_client)
     logger.info("Redis 缓存初始化完成")
-    return _redis_cache_instance
+    return cache
