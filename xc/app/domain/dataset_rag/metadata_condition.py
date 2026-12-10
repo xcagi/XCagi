@@ -66,6 +66,12 @@ def compile_condition(filters: dict[str, Any]) -> Predicate | None:
     return visit(filters[CONDITION], 1)
 
 
+def with_query_tags(metadata_filter: dict[str, Any], tags: Any) -> dict[str, Any]:
+    """Use the same explicit tag precedence for tool calls and streamed queries."""
+    requested = [str(tag) for tag in tags or [] if str(tag).strip()]
+    return {**metadata_filter, "tags": requested} if requested else dict(metadata_filter)
+
+
 def legacy_metadata_matches(metadata: dict[str, Any], metadata_filter: dict[str, Any]) -> bool:
     for key, expected in metadata_filter.items():
         actual = metadata.get(str(key))
