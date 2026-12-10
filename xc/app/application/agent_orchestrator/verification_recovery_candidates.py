@@ -15,7 +15,14 @@ _OBSERVABLE_RUN_STATES = ("blocked", "failed", "running", "unknown")
 def _eligible(run, now: float) -> bool:
     from app.application.agent_orchestrator.result_verification import PROTOCOL
 
-    state = run.metadata.get(_KEY) or {}
+    state = run.metadata.get(_KEY)
+    if state is None:
+        state = {}
+    if not isinstance(state, dict):
+        return False
+    status = state.get("status")
+    if status is not None and not isinstance(status, str):
+        return False
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
         and (run.metadata.get("verification") or {}).get("protocol") == PROTOCOL
@@ -63,6 +70,11 @@ def _candidates(repository, now: float, limit: int):
             def field(*path):
                 return func.json_extract(payload, "$." + ".".join(path))
 
+            def field_type(*path):
+                return func.json_type(payload, "$." + ".".join(path))
+
+            string_type = "text"
+
         elif dialect == "postgresql":
             payload = cast(
                 case((func.pg_input_is_valid(column, "jsonb"), column), else_="{}"), JSON
@@ -73,6 +85,11 @@ def _candidates(repository, now: float, limit: int):
                 return (
                     cast(value, Float) if path[-1] in {"next_attempt_at", "lease_until"} else value
                 )
+
+            def field_type(*path):
+                return func.json_typeof(func.json_extract_path(payload, *path))
+
+            string_type = "string"
 
         else:
             return []
@@ -101,6 +118,11 @@ def _candidates(repository, now: float, limit: int):
                     ),
                 ),
                 field("metadata", "verification", "protocol") == PROTOCOL,
+                # Reject malformed observation state before LIMIT, not after it.
+                func.coalesce(field_type("metadata", _KEY), "null").in_(("object", "null")),
+                func.coalesce(field_type("metadata", _KEY, "status"), "null").in_(
+                    (string_type, "null")
+                ),
                 or_(
                     func.coalesce(field("metadata", _KEY, "status"), "").notin_(_DONE),
                     and_(
