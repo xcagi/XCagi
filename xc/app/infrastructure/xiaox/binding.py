@@ -690,7 +690,12 @@ class XiaoxBindingStore:
             if stalled >= _TOOL_NO_PROGRESS_REPETITIONS:
                 record_loop_stop(run, metadata, history, {"signal": "no_progress"}, stop_msg)
 
-        self.update(run_id, observe, generation=generation, check_budget=False)
+        # Identical receipt polls still consume the original admission budget
+        # and pass the current generation fence. Do not rewrite the complete
+        # run and task projection when the observation adds no facts.
+        self.update(
+            run_id, observe, generation=generation, check_budget=False, skip_unchanged=True
+        )
 
     @contextmanager
     def scope(self, token: str, audience: str = "mcp") -> Iterator[XiaoxBinding]:
