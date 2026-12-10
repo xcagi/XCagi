@@ -265,12 +265,14 @@ class VectorIndexService:
         except RECOVERABLE_ERRORS:
             return None
 
-    def _expected_projection_chunks(self, state: _DatasetState) -> int:
-        """Use the selected backend's row contract for every publication and reload."""
+    def _expected_projection_chunks(self, state: _DatasetState) -> int | None:
+        """Return the backend row count, or unknown for an invalid vector projection."""
         projection = enabled_chunks(state)
         if self._vector_index_backend_name() == "sqlite_vector":
             return len(projection)
-        return sum(bool(_embedding_from_metadata(chunk.metadata or {})) for chunk in projection)
+        return document_embedding_count(
+            [chunk.metadata or {} for chunk in projection], len(projection)
+        )
 
     def _clear_projection_receipt(self, state: _DatasetState) -> None:
         self.loaded_projections.pop(state.dataset_id, None)
@@ -291,6 +293,8 @@ class VectorIndexService:
         try:
             digest = _chunks_source_digest(state)
             expected = self._expected_projection_chunks(state)
+            if expected is None:
+                raise ValueError("dataset vector projection contains invalid embeddings")
             count = self.backend.replace_dataset(state.dataset_id, enabled_chunks(state))
             status = self.backend.status(state.dataset_id)
             if (
