@@ -22,8 +22,6 @@ MAX_PARALLEL_READ_CHILDREN = 4
 # Terminal children no longer occupy a dispatch slot. Unknown outcomes retain
 # the original fence until reconciliation.
 _TERMINAL_CHILD_STATES = frozenset({"completed", "failed", "cancelled", "rejected", "blocked"})
-
-
 _MAX_CALL_RECEIPT_IDENTITIES = 1024
 _ATTEMPT_ADMITTED = "runtime.xiaox.attempt.admitted"
 _HOST_EXIT = "runtime.xiaox.attempt.interrupted"
@@ -84,6 +82,7 @@ def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
             0 if blocked else max(0, MAX_PARALLEL_READ_CHILDREN - len(active))
         ),
     }
+
 
 def native_snapshot_item_terminal(item: dict[str, Any]) -> bool:
     """Use the same status contract for readback and live native observations."""
