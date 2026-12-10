@@ -980,3 +980,47 @@ def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
     assert result["error_code"] == "capability_not_projected"
     assert result["retryable"] is False
     assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
+
+
+def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_setup, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    setup = bridge_setup
+    description = setup.bridge.invoke(
+        setup.grant.mcp_token,
+        "capability_describe",
+        {"tool_id": "customers", "action": "query"},
+    )
+    digest = description["capability"]["schema_digest"]
+    original_dispatch = setup.bridge.orchestrator.execute_dispatched_run
+    both_dispatched = Barrier(2)
+
+    def overlapping_dispatch(run_id):
+        both_dispatched.wait(timeout=15)
+        return original_dispatch(run_id)
+
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", overlapping_dispatch)
+
+    def query(keyword):
+        return setup.bridge.invoke(
+            setup.grant.mcp_token,
+            "execute_action",
+            {
+                "call_id": f"independent-{keyword}",
+                "tool_id": "customers",
+                "action": "query",
+                "schema_digest": digest,
+                "params": {"keyword": keyword},
+            },
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        jobs = [pool.submit(query, keyword) for keyword in ("lookup", "refine")]
+        receipts = [job.result(timeout=60) for job in jobs]
+    assert all(row["verified"] and row["status"] == "completed" for row in receipts)
+    assert len({row["run_id"] for row in receipts}) == 2
+    saved = setup.store.get(setup.run.run_id)
+    assert len(saved.metadata["calls"]) == 2
+    assert all(row["reservation_state"] == "settled" for row in saved.metadata["calls"].values())
+    assert saved.run.metadata["reserved_cost_units"] == 0

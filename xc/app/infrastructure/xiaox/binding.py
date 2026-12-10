@@ -819,6 +819,7 @@ class XiaoxBindingStore:
         generation: int,
         cost_units: int = 0,
         isolated_artifact: bool = False,
+        parallel_read: bool = False,
         goal_node_id: str = "",
         schema_digest: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
@@ -835,6 +836,7 @@ class XiaoxBindingStore:
             generation=generation,
             cost_units=cost_units,
             isolated_artifact=isolated_artifact,
+            parallel_read=parallel_read,
             goal_node_id=goal_node_id,
             schema_digest=schema_digest,
         )

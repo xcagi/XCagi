@@ -329,7 +329,7 @@ class XiaoxTransport:
                 'bearer_token_env_var = "XCMAX_XIAOX_MCP_TOKEN"',
                 "required = true",
                 f"enabled_tools = {q(list(cfg.mcp_tools))}",
-                "supports_parallel_tool_calls = false",
+                "supports_parallel_tool_calls = true",
                 'default_tools_approval_mode = "prompt"',
             ]
         )

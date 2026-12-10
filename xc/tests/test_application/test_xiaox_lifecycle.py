@@ -605,3 +605,64 @@ def test_runtime_feedback_returns_the_original_committed_event_after_reopen(life
     assert committed.data["sequence"] == 1
     assert _record(state, _notice("turn/started", "inProgress"), store=reopened) is None
     assert len(_events(reopened.get(state.run.run_id).run)) == 1
+
+
+def test_independent_free_reads_share_original_sql_run_without_unlocking_writes(lifecycle):
+    state = lifecycle
+    assert _record(state, _notice("turn/started", "inProgress"))
+
+    def claim(index, *, parallel=True, read_only=True, cost=0, keyword=None):
+        return _reopen(state).claim_call(
+            state.run.run_id,
+            f"read-{index}",
+            tool_id="customers",
+            action="query" if read_only else "create",
+            params={"keyword": keyword or f"item-{index}"},
+            read_only=read_only,
+            parallel_read=parallel,
+            cost_units=cost,
+            generation=state.generation,
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(claim, 1)
+        second = pool.submit(claim, 2)
+        rows = [first.result(timeout=15), second.result(timeout=15)]
+    assert all(created and call["parallel_read"] for call, created in rows)
+    assert len({call["child_task_id"] for call, _ in rows}) == 2
+    assert all(call["budget_units"] == call["reservation_units"] == 0 for call, _ in rows)
+
+    for arguments in (
+        {"keyword": "item-1"},
+        {"parallel": False, "read_only": False},
+        {"parallel": False, "cost": 1},
+    ):
+        with pytest.raises(XiaoxBindingError) as denied:
+            claim(9, **arguments)
+        assert denied.value.code == "call_in_progress"
+
+    assert claim(3)[1] and claim(4)[1]
+    with pytest.raises(XiaoxBindingError) as full:
+        claim(5)
+    assert full.value.code == "call_in_progress"
+    persisted = _reopen(state).get(state.run.run_id)
+    assert len(persisted.metadata["calls"]) == 4
+    assert persisted.run.metadata["reserved_cost_units"] == 0
+
+
+def test_parallel_read_claim_never_accepts_cost_or_write(lifecycle):
+    for read_only, cost in ((False, 0), (True, 1)):
+        with pytest.raises(XiaoxBindingError) as denied:
+            lifecycle.store.claim_call(
+                lifecycle.run.run_id,
+                "invalid-parallel",
+                tool_id="customers",
+                action="query",
+                params={},
+                read_only=read_only,
+                parallel_read=True,
+                cost_units=cost,
+                generation=lifecycle.generation,
+            )
+        assert denied.value.code == "invalid_arguments"
+    assert lifecycle.store.get(lifecycle.run.run_id).metadata["calls"] == {}

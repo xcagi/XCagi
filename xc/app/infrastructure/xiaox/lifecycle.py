@@ -676,6 +676,7 @@ def claim_call_in_store(
     generation: int,
     cost_units: int = 0,
     isolated_artifact: bool = False,
+    parallel_read: bool = False,
     goal_node_id: str = "",
     schema_digest: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -691,6 +692,10 @@ def claim_call_in_store(
         raise XiaoxBindingError("invalid_call", "工具调用标识无效")
     if type(cost_units) is not int or cost_units < 0:
         raise XiaoxBindingError("invalid_cost", "工具计费契约无效")
+    if type(parallel_read) is not bool or (
+        parallel_read and (not read_only or isolated_artifact or cost_units != 0)
+    ):
+        raise XiaoxBindingError("invalid_arguments", "并行只允许宿主确认的无费用只读动作")
     if not isinstance(goal_node_id, str) or len(goal_node_id) > 80:
         raise XiaoxBindingError("hierarchy_node_required", "任务目标标识无效")
     fingerprint = canonical_digest({"tool_id": tool_id, "action": action, "params": params})
@@ -867,9 +872,25 @@ def claim_call_in_store(
             raise XiaoxBindingError("call_in_progress", "原模型请求尚未结束，请先等待其计量回执")
         if any((c.get("receipt") or {}).get("pending_approval") for c in calls.values()):
             raise XiaoxBindingError("waiting_user", "请先处理原业务任务的审批")
-        if any(
-            c.get("state") not in {"completed", "failed", "cancelled", "rejected", "blocked"}
+        # Count original children rather than receipt aliases. Only freshly
+        # claimed/submitted zero-cost reads overlap. Writes, legacy calls,
+        # pending/unknown receipts and duplicate inputs keep the existing fence.
+        in_flight = {
+            c["child_task_id"]: c
             for c in calls.values()
+            if c.get("state") not in {"completed", "failed", "cancelled", "rejected", "blocked"}
+        }
+        if in_flight and not (
+            parallel_read
+            and len(in_flight) < 4
+            and all(
+                c.get("parallel_read") is True
+                and c.get("read_only") is True
+                and c.get("state") in {"claimed", "submitted"}
+                and not c.get("receipt")
+                and c.get("fingerprint") != fingerprint
+                for c in in_flight.values()
+            )
         ):
             raise XiaoxBindingError("call_in_progress", "原业务任务尚未结束，请先读取其回执")
         from app.application.agent_orchestrator.subtask_contracts import (
@@ -931,6 +952,11 @@ def claim_call_in_store(
             capacity = min(capacity, node_budget) if capacity is not None else node_budget
         # The active child receives only the execution envelope. Independent
         # final review keeps its earmark in the same original task budget.
+        # Free catalog reads have a fixed zero-cost envelope. Other actions
+        # retain the exclusive remaining-budget reservation; final review keeps
+        # its separately earmarked credit.
+        if parallel_read:
+            capacity = 0
         reservation = cost_units if capacity is None else capacity
         run.metadata["reserved_cost_units"] = reserved + reservation
         from app.infrastructure.xiaox.lifecycle import call_origin
@@ -951,6 +977,7 @@ def claim_call_in_store(
             "state": "claimed",
             "receipt": {},
             "read_only": read_only,
+            **({"parallel_read": True} if parallel_read else {}),
             **({"isolated_artifact": True} if isolated_artifact else {}),
             "created_at": utc_now_iso(),
             "generation": generation,
