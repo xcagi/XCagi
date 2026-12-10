@@ -102,6 +102,9 @@ def extract_json(content: str) -> dict[str, Any] | None:
         elif char == "}":
             depth -= 1
             if depth == 0:
+                # Never choose the first of competing object candidates.
+                if "{" in text[index + 1 :]:
+                    return None
                 try:
                     parsed = strict_json_loads(text[start : index + 1])
                     return parsed if isinstance(parsed, dict) else None

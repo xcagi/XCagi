@@ -334,3 +334,42 @@ class TestSyncBridge:
         ):
             result = so.complete_structured_sync([{"role": "user", "content": "hi"}], schema=SCHEMA)
         assert result.data["intent"] == "sync"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"intent":"first"} {"intent":"second"}',
+        '说明 {"intent":"first"} 更正 {"intent":"second"}',
+        '```json\n{"intent":"first"}\n```\n```json\n{"intent":"second"}\n```',
+        '{"intent":"first"} {"intent":',
+        '{"intent":"first"} 注释 {占位}',
+    ],
+)
+def test_multiple_or_uncertain_object_candidates_are_rejected(raw):
+    assert so.extract_json(raw) is None
+
+
+def test_nested_and_escaped_braces_remain_valid():
+    raw = '{"a":{"b":1},"c":"{\\\"}"}'
+    assert so.extract_json(raw) == {"a": {"b": 1}, "c": '{"}'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_repairs", [0, 1])
+async def test_ambiguous_response_uses_only_existing_repair_budget(max_repairs):
+    first = _llm_payload('{"intent":"first"} 更正 {"intent":"second"}')
+    first["choices"][0]["finish_reason"] = "stop"
+    second = _llm_payload('{"intent":"second"}')
+    second["choices"][0]["finish_reason"] = "stop"
+    with patch.object(
+        so.invoke, "chat_completion_openai_format", AsyncMock(side_effect=[first, second])
+    ) as call:
+        if max_repairs == 0:
+            with pytest.raises(so.StructuredOutputError):
+                await so.complete_structured([], schema=SCHEMA, max_repairs=0)
+        else:
+            result = await so.complete_structured([], schema=SCHEMA, max_repairs=1)
+            assert result.data == {"intent": "second"}
+            assert result.attempts == 2 and result.repaired
+        assert call.await_count == max_repairs + 1
