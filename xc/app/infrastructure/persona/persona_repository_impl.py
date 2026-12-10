@@ -89,7 +89,10 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
         cached = self._cache_get(user_id)
         if cached:
             try:
-                return PersonaProfile.from_dict(cached)
+                profile = PersonaProfile.from_dict(cached)
+                if profile.user_id == user_id:
+                    return profile
+                logger.warning("Persona 缓存画像身份不匹配，回源 DB")
             except (KeyError, TypeError, ValueError) as exc:
                 logger.warning("Persona 缓存解析失败，回源 DB: %s", exc)
 

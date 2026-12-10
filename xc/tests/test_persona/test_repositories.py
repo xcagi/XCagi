@@ -117,16 +117,24 @@ class TestPersonaRepositoryImplFind:
     """find_by_user_id 行为测试。"""
 
     @pytest.mark.asyncio
-    async def test_returns_none_when_not_found(self):
-        """用户不存在时返回 None。"""
+    @pytest.mark.parametrize("wrong_cache", [False, True])
+    async def test_returns_none_when_not_found(self, wrong_cache):
+        """用户不存在时返回 None，即使缓存包含另一账号画像。"""
         session = _make_mock_session()
-        repo = PersonaRepositoryImpl(redis=None, session_factory=lambda: session)
+        redis = _make_mock_redis() if wrong_cache else None
+        if redis is not None:
+            redis.get.return_value = _make_profile("other").to_dict()
+        repo = PersonaRepositoryImpl(redis=redis, session_factory=lambda: session)
         result = await repo.find_by_user_id("nonexistent")
         assert result is None
+        session.get.assert_called_once()
+        if redis is not None:
+            redis.set.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_returns_profile_from_db(self):
-        """DB 命中时返回 PersonaProfile，字段映射正确。"""
+    @pytest.mark.parametrize("wrong_cache", [False, True])
+    async def test_returns_profile_from_db(self, wrong_cache):
+        """DB 命中时返回当前账号 PersonaProfile，忽略错配缓存。"""
         row = MagicMock()
         row.user_id = "u-001"
         row.identity_name = "生产管家"
@@ -145,8 +153,16 @@ class TestPersonaRepositoryImplFind:
         session = _make_mock_session()
         session.get.return_value = row
 
-        repo = PersonaRepositoryImpl(redis=None, session_factory=lambda: session)
+        redis = _make_mock_redis() if wrong_cache else None
+        if redis is not None:
+            redis.get.return_value = _make_profile("other", "物流业").to_dict()
+        repo = PersonaRepositoryImpl(redis=redis, session_factory=lambda: session)
         result = await repo.find_by_user_id("u-001")
+        session.get.assert_called_once()
+        if redis is not None:
+            redis.set.assert_called_once()
+            assert redis.set.call_args.args[0] == "persona:profile:u-001"
+            assert redis.set.call_args.args[1]["user_id"] == "u-001"
 
         assert result is not None
         assert result.user_id == "u-001"
@@ -176,15 +192,21 @@ class TestPersonaRepositoryImplFind:
         session.get.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_db_exception_propagates(self):
-        """DB 读取异常不得冒充确认不存在。"""
+    @pytest.mark.parametrize("wrong_cache", [False, True])
+    async def test_db_exception_propagates(self, wrong_cache):
+        """DB 读取异常不得冒充确认不存在或采用另一账号画像。"""
         session = _make_mock_session()
         session.get.side_effect = _db_error("DB down")
+        redis = _make_mock_redis() if wrong_cache else None
+        if redis is not None:
+            redis.get.return_value = _make_profile("other").to_dict()
 
-        repo = PersonaRepositoryImpl(redis=None, session_factory=lambda: session)
+        repo = PersonaRepositoryImpl(redis=redis, session_factory=lambda: session)
         with pytest.raises(OperationalError):
             await repo.find_by_user_id("u-003")
         session.close.assert_called_once_with()
+        if redis is not None:
+            redis.set.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_corrupted_cache_falls_back_to_db(self):
