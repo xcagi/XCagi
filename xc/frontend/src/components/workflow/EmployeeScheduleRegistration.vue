@@ -3,7 +3,10 @@ import { onMounted, ref } from 'vue'
 import market from '@/api/xcmaxMarketProxy'
 
 const props = defineProps<{ employeeId: string }>()
-type Job = { job_id: string; employee_id: string; task: string; registration_enabled?: boolean; registration_status?: string; effective_start?: string | null; effective_end?: string | null }
+type Job = { job_id: string; employee_id: string; task: string; registration_enabled?: boolean; registration_status?: string; effective_start?: string | null; effective_end?: string | null
+  monthdays?: number[]; monthly_rule?: string; hour?: number; minute?: number; timezone?: string
+  next_run_at?: string | null
+}
 type Form = { job: Job; start: string; end: string }
 const forms = ref<Form[]>([])
 const busy = ref(false)
@@ -26,6 +29,7 @@ async function save(form: Form, enabled: boolean) {
   error.value = ''
   try {
     const window = enabled ? {
+      ...(form.job.monthly_rule ? { monthly_rule: form.job.monthly_rule } : {}),
       effective_start: form.start === utcInput(form.job.effective_start) ? form.job.effective_start : form.start ? new Date(form.start + 'Z').toISOString() : null,
       effective_end: form.end === utcInput(form.job.effective_end) ? form.job.effective_end : form.end ? new Date(form.end + 'Z').toISOString() : null,
     } : undefined
@@ -48,10 +52,15 @@ onMounted(() => refresh().catch(() => { error.value = '定时登记读取失败'
     <form v-for="form in forms" :key="form.job.job_id" @submit.prevent="save(form, true)">
       <fieldset :disabled="busy">
         <legend>{{ form.job.task || form.job.job_id }} · {{ labels[form.job.registration_status || ''] || '未登记' }}</legend>
+        <template v-if="form.job.monthdays?.length">
+          <p>每月 {{ form.job.monthdays.join('、') }} 日 {{ String(form.job.hour).padStart(2, '0') }}:{{ String(form.job.minute).padStart(2, '0') }}（{{ form.job.timezone }}）</p>
+          <small>当月没有该日期时跳过。变更日期或时刻后，请重新确认登记。</small>
+          <small v-if="form.job.next_run_at">下一计划时间 {{ form.job.next_run_at }}</small>
+        </template>
         <label>开始时间（UTC）<input type="datetime-local" step="1" v-model="form.start" /></label>
         <label>结束时间（UTC）<input type="datetime-local" step="1" v-model="form.end" /></label>
         <small>留空表示该方向不限时间，结束时停止准入新轮次。</small>
-        <button type="submit">{{ form.job.registration_enabled ? '保存有效期' : '启用登记' }}</button>
+        <button type="submit">{{ form.job.registration_enabled ? '保存有效期' : form.job.monthdays?.length ? '确认月度计划并启用' : '启用登记' }}</button>
         <button v-if="form.job.registration_enabled" type="button" @click="save(form, false)">停用登记</button>
       </fieldset>
     </form>
