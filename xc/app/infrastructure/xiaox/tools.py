@@ -62,7 +62,7 @@ if TYPE_CHECKING:
 
 _CONTROL_TOOLS = frozenset({"conversation", "clarify"})
 logger = logging.getLogger(__name__)
-_STATIC_TOOL_DEFINITIONS: tuple[tuple[tuple[str, str], ...], list[Tool]] = ((), [])
+_STATIC_TOOL_DEFINITIONS: tuple[tuple[Any, ...], list[Tool]] = ((), [])
 
 
 def _static_tool_definitions() -> list[Tool]:
@@ -76,11 +76,20 @@ def _static_tool_definitions() -> list[Tool]:
     global _STATIC_TOOL_DEFINITIONS
     from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
-    pairs = tuple(sorted(build_tool_specs_v2()))
-    cached_pairs, cached = _STATIC_TOOL_DEFINITIONS
-    if cached_pairs != pairs:
+    catalog = build_tool_specs_v2()
+    pairs = tuple(sorted(catalog))
+    # Only these aliases embed complete static input contracts. A same-name
+    # schema revision must invalidate them; keep ordinary catalog listing cheap.
+    embedded = {("employee", "execute"), *DIRECT_ACTION_TOOLS.values()}
+    contracts = tuple(
+        (key, catalog[key].schema_digest, catalog[key].description)
+        for key in sorted(embedded.intersection(catalog))
+    )
+    cache_key = (pairs, contracts)
+    previous_key, cached = _STATIC_TOOL_DEFINITIONS
+    if previous_key != cache_key:
         cached = mcp_tool_definitions(pairs)
-        _STATIC_TOOL_DEFINITIONS = (pairs, cached)
+        _STATIC_TOOL_DEFINITIONS = (cache_key, cached)
     return cached
 
 

@@ -155,6 +155,7 @@ export function executionToolTitle(toolId: string, action: string, state: string
 export function toolIconClass(toolId: string, action = ''): string {
   // A generic host dispatch is not a terminal command. Keep its existing
   // status icon separate from the business tool/category icon.
+  if ([toolId, action].some(value => labelKey(value) === 'execute_read')) return 'fa-database'
   if ([toolId, action].some(value => labelKey(value) === 'execute_action')) return 'fa-wrench'
   const raw = `${toolId} ${action}`
   if (/business[_-]?db|database|sql|customer|product|material|inventory/i.test(raw)) return 'fa-database'

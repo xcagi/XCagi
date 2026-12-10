@@ -46,3 +46,14 @@ def test_task_projection_exposes_only_exact_authorized_pairs_and_keeps_search_fa
         tool.name for tool in project_task_tool_definitions(definitions, [])
     }
     assert not next(tool for tool in definitions if tool.name == "execute_read").input_schema.get("oneOf")
+
+
+def test_natural_market_question_ignores_conversational_wrappers():
+    for question in ("请问市场有多少商品", "麻烦帮我查一下市场有几个商品"):
+        market = capability_search_score(question, "market.overview", "市场总览、商品总数、在架")
+        unrelated = capability_search_score(question, "customers.query", "查询客户档案")
+        assert market > unrelated
+
+
+def test_exact_identity_retains_priority():
+    assert capability_search_score("MARKET.OVERVIEW", "market.overview", "市场总览") == 1000

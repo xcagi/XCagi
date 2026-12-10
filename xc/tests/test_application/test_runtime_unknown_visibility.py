@@ -52,6 +52,16 @@ def test_static_tool_catalog_avoids_authorization_and_is_cached(monkeypatch):
     assert sorted(tool.name for tool in first) == sorted(XIAOX_TOOL_NAMES)
     assert builds == [original_pairs]
 
+    from dataclasses import replace
+
+    key = ("excel_analysis", "read")
+    original = catalog[key]
+    catalog[key] = replace(original, description=original.description + " revised")
+    refreshed = xi._static_tool_definitions()
+    assert refreshed is not first
+    assert refreshed is xi._static_tool_definitions()
+    assert builds == [original_pairs, original_pairs]
+
     del catalog[("excel_analysis", "read")]
     changed = xi._static_tool_definitions()
     assert changed is not first
@@ -59,7 +69,7 @@ def test_static_tool_catalog_avoids_authorization_and_is_cached(monkeypatch):
     assert sorted(tool.name for tool in changed) == sorted(
         name for name in XIAOX_TOOL_NAMES if name != "execute_excel_read"
     )
-    assert builds == [original_pairs, tuple(sorted(catalog))]
+    assert builds == [original_pairs, original_pairs, tuple(sorted(catalog))]
 
 
 def test_unknown_result_keeps_interrupted_reply_visible():

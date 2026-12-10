@@ -10,10 +10,17 @@ _ALIASES = (
     ("商品数量", "商品总数"),
     ("商品个数", "商品总数"),
     ("商品总量", "商品总数"),
+    ("市场有多少商品", "市场 商品总数"),
+    ("市场有几个商品", "市场 商品总数"),
+    ("商品有多少", "商品总数"),
+    ("商品有几个", "商品总数"),
     ("交付情况", "交付统计"),
     ("客户交付进度", "客户交付"),
 )
 _GENERIC = frozenset({"查询", "统计", "查看", "请问", "一下", "多少", "帮我", "数量", "总数"})
+# Strip conversational wrappers before splitting into Chinese bigrams; otherwise
+# boundary grams such as “查市” and “问客” overwhelm the actual domain words.
+_QUERY_WRAPPERS = re.compile(r"请问|麻烦|帮我|给我|查一下|看一下|查询一下|查看一下|有多少|有几个|有几家|是多少")
 
 
 def _normalize(value: str) -> str:
@@ -48,7 +55,9 @@ def capability_search_score(query: str, identity: str, description: str) -> int:
         return 1000
     if query in text:
         return 100 + len(query)
-    matches = {term for term in _terms(query) if term in text}
+    content = _QUERY_WRAPPERS.sub(" ", query)
+    terms = _terms(content) or _terms(query)
+    matches = {term for term in terms if term in text}
     if not matches:
         return 0
     return 10 * len(matches) + sum(len(term) for term in matches)

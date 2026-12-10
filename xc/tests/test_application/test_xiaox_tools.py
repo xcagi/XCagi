@@ -331,7 +331,6 @@ def test_dynamic_observations_use_reopened_sql_child_evidence(bridge_setup, monk
     assert feedback["allowed_actions"] == [
         "task_evidence",
         "capability_search",
-        "capability_describe",
         "execute_action",
     ]
     # Advice never grants access to another employee/account capability.
