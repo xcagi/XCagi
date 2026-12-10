@@ -69,6 +69,32 @@ def _result_host(url: str) -> str:
         return ""
 
 
+def _search_rows(data: Any, field: str) -> list[Any]:
+    """Distinguish an empty search from a malformed provider receipt."""
+    invalid = "搜索服务返回异常，未取得可核对的结果。"
+    if not isinstance(data, dict):
+        raise ValueError(invalid)
+    rows = data.get(field)
+    if field == "organic_results":
+        metadata = data.get("search_metadata", {})
+        if not isinstance(metadata, dict) or metadata.get("status", "Success") != "Success":
+            raise ValueError(invalid)
+        info = data.get("search_information")
+        # SerpApi may omit the array and include an error message on a successful
+        # empty Google search. Accept only its explicit empty-result state.
+        if (
+            metadata.get("status") == "Success"
+            and isinstance(info, dict)
+            and info.get("organic_results_state") == "Fully empty"
+        ):
+            if field not in data or rows == []:
+                return []
+            raise ValueError(invalid)
+    if "error" in data or not isinstance(rows, list):
+        raise ValueError(invalid)
+    return rows
+
+
 async def _tavily_search(
     query: str, api_key: str, max_results: int, *, include_domains: tuple[str, ...] = ()
 ) -> list[WebSearchHit]:
@@ -88,7 +114,7 @@ async def _tavily_search(
         r.raise_for_status()
         data = r.json()
     out: list[WebSearchHit] = []
-    for item in data.get("results") or []:
+    for item in _search_rows(data, "results"):
         if not isinstance(item, dict):
             continue
         title = str(item.get("title") or "").strip()
@@ -120,7 +146,7 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
         r.raise_for_status()
         data = r.json()
     out: list[WebSearchHit] = []
-    for item in data.get("organic_results") or []:
+    for item in _search_rows(data, "organic_results"):
         if not isinstance(item, dict):
             continue
         title = str(item.get("title") or "").strip()
