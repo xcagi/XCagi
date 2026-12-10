@@ -1,4 +1,13 @@
 // Signed Runtime Mod SDK v1. No local storage, external scripts or HTML interpolation.
+// The backend counts Unicode code points, not UTF-16 code units.
+function withinCsvLimit(raw) {
+  let count = 0
+  for (const _ of raw) {
+    if (++count > 200000) return false
+  }
+  return true
+}
+
 function validReceipt(result, columns) {
   if (result?.schema !== 'business_key_audit.v1' || !['pass', 'review_required'].includes(result.verdict)
       || !Number.isInteger(result.record_count) || result.record_count < 1 || result.record_count > 2000
@@ -40,7 +49,7 @@ export function mount(root, sdk) {
   file.setAttribute('aria-label', '选择 CSV 文件')
   const csv = node('textarea')
   csv.rows = 8
-  csv.maxLength = 200000
+  // A native maxlength can silently truncate a paste before validation.
   csv.placeholder = 'id,site\n001,A\n001,A'
   csv.setAttribute('aria-label', 'CSV 文本')
   const keys = node('textarea')
@@ -85,7 +94,7 @@ export function mount(root, sdk) {
     try {
       const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await selected.arrayBuffer())
       if (!activeFile(token)) return
-      if (contents.length > 200000) throw new Error('CSV 不得超过 200000 字符')
+      if (!withinCsvLimit(contents)) throw new Error('CSV 不得超过 200000 字符')
       importedText = contents
       csv.value = contents
     } catch (error) {
@@ -100,7 +109,11 @@ export function mount(root, sdk) {
     const columns = keys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
     const token = ++generation
     resetOutput()
-    if (!raw.trim() || raw.length > 200000 || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
+    if (!withinCsvLimit(raw)) {
+      status.textContent = 'CSV 不得超过 200000 字符，请分批审计'
+      return
+    }
+    if (!raw.trim() || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
       status.textContent = '请输入有效 CSV 及 1 至 5 个不重复的主键列'
       return
     }

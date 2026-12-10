@@ -220,3 +220,52 @@ it('drops original file text on clear or replacement failure', async () => {
   expect(request).not.toHaveBeenCalled()
   ui.close()
 })
+
+it('never truncates an oversized paste into a successful partial audit', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const prefix = 'id,note\n' + Array.from({length: 199}, (_, i) =>
+    String(i).padStart(4, '0') + ',' + 'x'.repeat(994) + '\n').join('') +
+    '0999,' + 'x'.repeat(986) + '\n'
+  expect(prefix.length).toBe(200000)
+  const raw = prefix + '0000,last\n'
+  expect(ui.csv.hasAttribute('maxlength')).toBe(false)
+  ui.csv.value = raw
+  ui.csv.dispatchEvent(new Event('input'))
+  ui.keys.value = 'id'
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
+  expect(ui.csv.value).toBe(raw)
+  expect(ui.status.textContent).toContain('200000')
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
+
+it.each(['manual', 'file'])('matches backend Unicode code point limits for %s input', async mode => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const head = 'id,site\n001,' + '😀'.repeat(99990) + '\n002,'
+  const tail = '\n003,x'
+  const exact = head + '😀'.repeat(200000 - [...head].length - tail.length) + tail
+  ui.keys.value = 'id\nsite'
+  expect([...exact].length).toBe(200000)
+  const input = async text => {
+    if (mode === 'file') {
+      const pending = deferredFile(ui)
+      pending.finish(text)
+      await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+    } else {
+      ui.csv.value = text
+      ui.csv.dispatchEvent(new Event('input'))
+    }
+  }
+  await input(exact)
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+  expect(JSON.parse(request.mock.calls[0][1].body).csv_text).toBe(exact)
+  await input(exact + 'x')
+  ui.run.click()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
