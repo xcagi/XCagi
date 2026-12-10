@@ -987,3 +987,30 @@ def test_dlq_cleanup_reclaims_alert_windows_without_changing_entry_count(monkeyp
     assert dlq.cleanup_expired() == 0
     assert not sup._groups
     assert dlq.get_alert_stats() == stats
+
+
+def test_alert_windows_continue_to_age_when_wall_clock_jumps_back(monkeypatch):
+    from app.neuro_bus.storage import dead_letter_policies
+
+    wall = [1000.0]
+    tick = [500.0]
+    monkeypatch.setattr(dlq_mod.time, "time", lambda: wall[0])
+    monkeypatch.setattr(dead_letter_policies, "monotonic", lambda: tick[0])
+    sup = AlertSuppressor()
+
+    def record():
+        return sup.record_and_check(DeadLetterReason.TIMEOUT, "a")
+
+    assert record() == (True, 1)
+    wall[0] = 100000.0
+    assert record() == (True, 1)
+    wall[0] = 1001.0
+    assert record() == (False, 2)
+    tick[0] += 299
+    wall[0] += 299
+    assert record() == (False, 3)
+    tick[0] += 2
+    wall[0] += 2
+    assert sup.cleanup_expired() == 1
+    assert record() == (True, 1)
+    assert sup.get_stats()["groups"]["timeout:a"]["total"] == 5
