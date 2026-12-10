@@ -331,6 +331,7 @@ cleanup_xcagi_backups() {
 cleanup_merged_worktrees() {
   local active_cwds
   local branch_head
+  local state
   local removed=0
   local removed_kb=0
   local size_kb
@@ -366,15 +367,25 @@ cleanup_merged_worktrees() {
     case "${active_cwds}" in
       *"${worktree}"*) continue ;;
     esac
-    [[ -z "$(git -C "${worktree}" status --porcelain 2>/dev/null)" ]] || continue
     branch_head="$(git -C "${worktree}" rev-parse HEAD 2>/dev/null || true)"
     [[ -n "${branch_head}" ]] || continue
     git -C "${XCMAX_REPO_ROOT}" merge-base --is-ancestor \
       "${branch_head}" refs/remotes/origin/main 2>/dev/null || continue
     size_kb="$(du -sk "${worktree}" 2>/dev/null | awk '{print $1}')"
     is_uint "${size_kb}" || size_kb=0
+    # Match GitWorkspaceManager's data-preservation checks, including ignored output.
+    if ! state="$(git -C "${worktree}" status --porcelain --ignored \
+      --untracked-files=normal --ignore-submodules=none 2>/dev/null)"; then
+      log "无法核验工作树状态，保留: ${worktree}"
+      continue
+    fi
+    [[ -z "${state}" ]] || continue
     if (( APPLY == 1 )); then
-      git -C "${XCMAX_REPO_ROOT}" worktree remove "${worktree}"
+      if ! git -C "${XCMAX_REPO_ROOT}" -c status.showUntrackedFiles=all \
+        worktree remove -- "${worktree}"; then
+        log "工作树删除未确认，保留待核对: ${worktree}"
+        continue
+      fi
     fi
     removed=$((removed + 1))
     removed_kb=$((removed_kb + size_kb))
