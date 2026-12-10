@@ -256,24 +256,12 @@ def test_official_release_flag_alone_cannot_authorize_unbound_archive(tmp_path: 
     _, manifest, env = _runtime(tmp_path)
     archive = tmp_path / "candidate.tar.gz"
     archive.write_bytes(b"isolated candidate")
-    doc = {
-        **_manifest(approved=False),
-        "artifact": archive.name,
-        "git_sha": "a" * 40,
-        "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
-    }
+    doc = {**_manifest(approved=False), "artifact": archive.name, "git_sha": "a" * 40,
+           "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()}
     manifest.write_text(json.dumps(doc), encoding="utf-8")
-    result = subprocess.run(
-        ["bash", str(SCRIPT)],
-        env={
-            **env,
-            "FHD_OFFICIAL_MAIN_RELEASE": "1",
-            "FHD_EXPECTED_RELEASE_SHA": "",
-            "FHD_EXPECTED_ARTIFACT_SHA256": "",
-        },
-        text=True,
-        capture_output=True,
-    )
+    result = subprocess.run([ "bash", str(SCRIPT)], env={**env, "FHD_OFFICIAL_MAIN_RELEASE": "1",
+                            "FHD_EXPECTED_RELEASE_SHA": "", "FHD_EXPECTED_ARTIFACT_SHA256": ""},
+                            text=True, capture_output=True)
     assert result.returncode == 77
     assert "official release lacks verified root" in (tmp_path / "deploy.log").read_text()
 
@@ -285,19 +273,12 @@ def test_rejected_stable_candidate_is_not_reopened_by_cron(tmp_path: Path) -> No
     identity.write_text("previous-release", encoding="utf-8")
     ledger_env = {**env, "PYTHONPATH": str(FHD_ROOT)}
     approval = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "from app.application.autonomy.approval_resume import request_action, reject_action; "
-                "request_action('apply_release_to_cvm', action_id='release:abc123'); "
-                "reject_action('release:abc123', approver='42433422', reason='withdrawn')"
-            ),
-        ],
-        cwd=FHD_ROOT,
-        env=ledger_env,
-        text=True,
-        capture_output=True,
+        [sys.executable, "-c", (
+            "from app.application.autonomy.approval_resume import request_action, reject_action; "
+            "request_action('apply_release_to_cvm', action_id='release:abc123'); "
+            "reject_action('release:abc123', approver='42433422', reason='withdrawn')"
+        )],
+        cwd=FHD_ROOT, env=ledger_env, text=True, capture_output=True,
     )
     assert approval.returncode == 0, approval.stderr
     for _ in range(2):
@@ -305,18 +286,11 @@ def test_rejected_stable_candidate_is_not_reopened_by_cron(tmp_path: Path) -> No
         assert result.returncode == 77
     assert identity.read_text(encoding="utf-8") == "previous-release"
     state = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "from app.application.autonomy.approval_resume import get_action_state; "
-                "assert get_action_state('release:abc123')['state'] == 'rejected'"
-            ),
-        ],
-        cwd=FHD_ROOT,
-        env=ledger_env,
-        text=True,
-        capture_output=True,
+        [sys.executable, "-c", (
+            "from app.application.autonomy.approval_resume import get_action_state; "
+            "assert get_action_state('release:abc123')['state'] == 'rejected'"
+        )],
+        cwd=FHD_ROOT, env=ledger_env, text=True, capture_output=True,
     )
     assert state.returncode == 0, state.stderr
     log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
