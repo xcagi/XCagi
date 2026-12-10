@@ -109,6 +109,15 @@ def _snapshot(db: Session, run: EltRun, nonce: str) -> tuple[str, dict[str, Any]
         raise _changed()
     target = None
     draft = load_json(run.draft_json, {})
+    if run.target_type == "attendance":
+        from app.application.elt.attendance_target import TARGET_KEY, verify_target
+
+        verify_target(
+            db,
+            draft.get(TARGET_KEY),
+            tenant_id=run.tenant_id,
+            owner_user_id=run.owner_user_id,
+        )
     if run.target_type == "webhook":
         config = (
             db.query(EltTargetConfig)

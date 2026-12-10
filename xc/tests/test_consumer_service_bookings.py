@@ -10,13 +10,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.fixtures.industry_entry import installed_entry
-
 from app.infrastructure.contracts.industry_package_validator import validate_industry_manifest
 from app.infrastructure.mods.mod_auth import ModContext
 from app.mod_sdk import construction_business, owner_workspace
 from app.mod_sdk.industry_seed import industry_mod_id_for, open_industry_seed_mod_ids
-
+from tests.fixtures.industry_entry import installed_entry
 
 PACKS = [
     ("餐饮", "restaurant-dining-industry"),
@@ -146,6 +144,7 @@ def test_existing_bookings_are_indexed_for_each_exclusive_resource(tmp_path):
     }
     first = {"staff": "S", "room": "R", "begins": "2027-01-01", "ends": "2027-01-02"}
     from contextlib import closing
+
     from fastapi import HTTPException
 
     with closing(construction_business.connect(tmp_path / "legacy.db")) as conn, conn:
@@ -240,3 +239,49 @@ def test_restaurant_kitchen_orders_gate_table_turnover(mount_service):
     assert client.post(kitchen, json=order).status_code == 422
     scope.authorized = False
     assert client.get(kitchen).status_code == 403
+
+
+def test_hotel_checkout_correction(mount_service):
+    client, api, scope = mount_service("hotel-accommodation-industry")
+    rooms, bookings, deliveries = (api + "/" + name for name in ("resources", "bookings", "deliveries"))
+    assert client.post(rooms, json=record("R1", location="A-101", specialty="标准间")).status_code == 201
+    assert client.post(bookings, json=booking("B1")).status_code == 201
+    proof = record("P1", booking="B1", accepted_by="OP1", outcome="误录")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(
+            lambda code: client.post(deliveries, json={**proof, "code": code}),
+            ["P1", "P2"],
+        ))
+    assert sorted(response.status_code for response in replies) == [201, 409]
+    winner = next(response.json()["code"] for response in replies if response.status_code == 201)
+    original = next(response.json() for response in replies if response.status_code == 201)
+    assert client.post(deliveries, json={**proof, "code": winner}).json() == original
+
+    def transition(url, code, revision, action="advance"):
+        return client.patch(f"{url}/{code}/{action}", json={"revision": revision})
+
+    assert transition(deliveries, winner, 1).status_code == 409
+    assert transition(deliveries, winner, 2, "cancel").status_code == 409
+    cancelled = transition(deliveries, winner, 1, "cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["stage"] == -1
+    assert transition(deliveries, winner, 1, "cancel").json() == cancelled.json()
+    assert transition(deliveries, winner, 2).status_code == 409
+    assert transition(bookings, "B1", 1).status_code == 200
+    assert transition(bookings, "B1", 2).status_code == 409
+    corrected = record("FINAL", booking="B1", accepted_by="OP2", outcome="查房完成")
+    assert client.post(deliveries, json=corrected).status_code == 201
+    assert client.post(deliveries, json={**corrected, "code": "DUP"}).status_code == 409
+    assert transition(bookings, "B1", 2).status_code == 409
+    assert transition(deliveries, "FINAL", 1).status_code == 200
+    assert transition(deliveries, "FINAL", 2, "cancel").status_code == 409
+    assert transition(bookings, "B1", 2).json()["stage"] == 2
+    assert client.post(deliveries, json={**corrected, "code": "LATE"}).status_code == 409
+
+    reopened, _, _ = mount_service("hotel-accommodation-industry")
+    rows = reopened.get(deliveries).json()["records"]
+    assert {row["code"]: row["stage"] for row in rows} == {winner: -1, "FINAL": 1}
+    assert next(row for row in rows if row["code"] == winner)["data"] == proof["data"]
+    scope.owner = "tenant:2"
+    assert reopened.get(deliveries).json()["records"] == []
+    scope.authorized = False
+    assert reopened.get(api).status_code == 403

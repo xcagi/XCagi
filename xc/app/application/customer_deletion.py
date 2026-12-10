@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import and_, inspect, or_
+from sqlalchemy import and_, inspect, or_, text
 
 from app.infrastructure.tenant_scope import apply_tenant_filter, current_tenant_id, owned_tenant_id
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -72,6 +72,10 @@ def delete_customers(session, ids, *, force=False, runtime_context=None) -> dict
             or str(tenant) != str(runtime_context.get("tenant_id"))
         ):
             raise PermissionError("客户删除归属与签名身份不一致")
+    # Reserve the same customer before checking associations. SQLite ignores
+    # FOR UPDATE, so reserve its writer before the customer/association reads.
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE"))
     query = session.query(PurchaseUnit)
     if current_tenant_id() is not None or owned_tenant_id() is not None:
         query = apply_tenant_filter(query, PurchaseUnit)
@@ -81,7 +85,7 @@ def delete_customers(session, ids, *, force=False, runtime_context=None) -> dict
         )
     elif tenant is not None:
         query = query.filter(PurchaseUnit.tenant_id == tenant)
-    units = query.filter(PurchaseUnit.id.in_(ids)).all()
+    units = query.filter(PurchaseUnit.id.in_(ids)).order_by(PurchaseUnit.id).with_for_update().all()
     # A mixed foreign/missing batch must not silently partially delete local rows.
     if {unit.id for unit in units} != set(ids):
         return {

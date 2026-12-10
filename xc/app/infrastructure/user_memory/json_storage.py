@@ -13,7 +13,13 @@ from app.application.user_memory.protocols import JsonObject
 from app.domain.user_memory.records import UserMemory
 
 
+class MemorySnapshotCapacityError(ValueError):
+    """The original JSON authority exceeds its supported verification capacity."""
+
+
 class JsonMemoryStorage:
+    MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+
     def __init__(
         self,
         path: Path,
@@ -50,10 +56,15 @@ class JsonMemoryStorage:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         descriptor_owned = True
         try:
-            stream = os.fdopen(descriptor, "w", encoding="utf-8")
+            stream = os.fdopen(descriptor, "w", encoding="utf-8", newline="")
             descriptor_owned = False
             with stream:
-                json.dump(data, stream, ensure_ascii=False, indent=2)
+                size = 0
+                for chunk in json.JSONEncoder(ensure_ascii=False, indent=2).iterencode(data):
+                    size += len(chunk.encode("utf-8"))
+                    if size > self.MAX_SNAPSHOT_BYTES:
+                        raise MemorySnapshotCapacityError("memory_snapshot_capacity_exceeded")
+                    stream.write(chunk)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)

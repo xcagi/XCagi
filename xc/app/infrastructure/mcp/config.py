@@ -20,6 +20,10 @@
   }
 }
 ```
+
+本地 stdio 服务可选 ``network_policy: "deny"``，在 Linux 用户/网络命名空间
+中启动，连同子进程阻止访问宿主 IP 网络；不提供文件隔离。缺省 ``inherit``
+保持原行为。系统不支持、隔离无法建立或远端 HTTP 误用 deny 时明确拒绝。
 """
 
 from __future__ import annotations
@@ -60,6 +64,8 @@ class McpServerConfig:
     session_start_tools: tuple[str, ...] = ()
     browser: bool = False
     allowed_tools: tuple[str, ...] | None = None
+    # Optional OS-enforced isolation for a local stdio process and its children.
+    network_policy: str = "inherit"
 
 
 def mcp_enabled() -> bool:
@@ -86,6 +92,12 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
     transport = str(raw.get("transport") or "stdio").strip().lower()
     if transport not in {"stdio", "http"}:
         logger.warning("MCP 服务器 %s 的传输方式不支持：%s", name, transport)
+        return None
+    network_policy = raw.get("network_policy", "inherit")
+    if not isinstance(network_policy, str) or network_policy not in {"inherit", "deny"} or (
+        network_policy == "deny" and transport != "stdio"
+    ):
+        logger.warning("MCP 服务器 %s 的 network_policy 配置无效", name)
         return None
     command = str(raw.get("command") or "").strip()
     url = str(raw.get("url") or "").strip()
@@ -162,6 +174,7 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
             else ()
         ),
         browser=raw.get("browser") is True,
+        network_policy=network_policy,
     )
 
 

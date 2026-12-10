@@ -66,6 +66,8 @@ def test_repository_preserves_original_inventory_checkpoint(gateway, change):
     "defect",
     [
         None,
+        "execution_context",
+        "existing_execution_context",
         "settling",
         "foreign_request",
         "different_response_id",
@@ -95,11 +97,19 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
     assert post(client, model="enterprise/local-agent").status_code == 502
     key, original = next(iter(store.binding.metadata["model_requests"].items()))
     store.run.status = "blocked"
+    execution_context = defect in {"execution_context", "existing_execution_context"}
     original.update(
-        purpose="verification",
+        purpose="execution" if execution_context else "verification",
         verification_job_id="original-review",
         verification_input_digest="original-evidence",
     )
+    prior_observation = {
+        "basis": "responses.usage.input_tokens",
+        "count": response["usage"]["input_tokens"],
+        "observed_at": 2,
+    }
+    if defect == "existing_execution_context":
+        original["_context_input_receipt"] = prior_observation.copy()
     receipt = _original_billing_receipt(key, response["usage"])
     if defect == "foreign_request":
         receipt["client_request_id"] = "another-request"
@@ -187,7 +197,9 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
 
         monkeypatch.setattr(model_reservation, "record_platform_model_usage", activate_after_ledger)
     reconcile_model_receipts(store, store.run)
+    first_receipt = copy.deepcopy(original)
     reconcile_model_receipts(store, store.run)
+    assert original == first_receipt
     assert len(reads) == 1 and len(calls) == 1
     assert store.run.status == "blocked" and not store.run.tool_calls
     if defect == "context_rejection":
@@ -197,7 +209,7 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
         assert "verification_response" not in original
         assert original["verification_job_id"] == "original-review"
         assert original["verification_input_digest"] == "original-evidence"
-    elif defect:
+    elif defect and not execution_context:
         assert (
             original["state"] == "unknown"
             and store.binding.metadata["model_reconciliation_required"]
@@ -212,10 +224,25 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
         assert original["reconciled_response"]["xcagi"]["client_request_id"] == key
         assert original["gateway_receipt_state"] == "completed"
         assert original["provider_response_id"] == payload["id"]
-        assert original["verification_response"] == payload
+        if execution_context:
+            from app.application.agent_orchestrator.trace_payloads import runtime_model_observation
+
+            observation = runtime_model_observation(store.run)["context_capacity"]
+            assert observation["request_id"] == key
+            assert observation["recent_input"] == response["usage"]["input_tokens"]
+            assert observation["window_capacity"] == 32000
+            assert observation["status"] == "observed"
+            assert "verification_response" not in original
+            if defect == "existing_execution_context":
+                assert original["_context_input_receipt"] == prior_observation
+                assert observation["observed_at"] == 2
+        else:
+            assert original["verification_response"] == payload
         assert original["verification_job_id"] == "original-review"
         assert original["verification_input_digest"] == "original-evidence"
         assert len(store.run.llm_calls) == 1 and store.run.metadata["reserved_cost_units"] == 0
+    if defect and not execution_context:
+        assert "_context_input_receipt" not in original
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 

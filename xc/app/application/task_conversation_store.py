@@ -209,7 +209,9 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
         message = str(payload.get("response") or payload.get("message") or "")
     state = execution_result_pending_state(payload) or _payload_status(payload)
     state = {"accepted": "queued", "pending": "queued", "processing": "running"}.get(state, state)
-    stage_summary = _stage_summary(run) if run_id and state in {"running", "planning", "retrying"} else ""
+    stage_summary = (
+        _stage_summary(run) if run_id and state in {"running", "planning", "retrying"} else ""
+    )
     return {
         **view,
         "status": state,
@@ -217,7 +219,8 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
         **({"stage_summary": stage_summary} if stage_summary else {}),
         "message": _plain_text(message)
         if state == "completed"
-        else stage_summary or {
+        else stage_summary
+        or {
             "failed": "原任务执行失败，请查看任务回执。",
             "cancelled": "原任务已取消。",
             "rejected": "原任务已被拒绝。",
@@ -349,19 +352,19 @@ class TaskConversationStore:
             )
 
             if client_message_id:
-                indexed_candidates = (
+                indexed_match = (
                     db.query(AIConversation)
                     .filter(
                         AIConversation.session_id == session_id,
                         AIConversation.user_id == str(user_id),
                         AIConversation.client_message_id == client_message_id,
                     )
-                    .all()
+                    .first()
                 )
-                for candidate in indexed_candidates:
-                    if candidate.role != role or candidate.content != content:
+                if indexed_match is not None:
+                    if indexed_match.role != role or indexed_match.content != content:
                         raise ValueError("message retry does not match the original content")
-                    return int(candidate.id)
+                    return int(indexed_match.id)
                 marker = json.dumps({"client_message_id": client_message_id})[1:-1]
                 legacy_candidates = (
                     db.query(AIConversation)

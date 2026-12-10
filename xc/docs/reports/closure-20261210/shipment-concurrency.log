@@ -1,0 +1,19 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0
+rootdir: /workspace/scratch/618825eae4c1/data-closure/xc
+configfile: pyproject.toml
+plugins: mock-3.17.0, langsmith-0.16.10, cov-7.1.0, asyncio-1.2.0, anyio-4.14.2
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 128 items
+
+tests/test_infrastructure/test_shipment_customer_concurrency.py ........ [  6%]
+....                                                                     [  9%]
+tests/test_infrastructure/test_shipment_record_store_integrity.py ..     [ 10%]
+tests/test_infrastructure/test_shipment_record_store_impl.py ........... [ 19%]
+....                                                                     [ 22%]
+tests/test_application/test_shipment_app_service.py .................... [ 38%]
+.........................................................                [ 82%]
+tests/test_application/test_customer_cascade_authority.py .............. [ 93%]
+........                                                                 [100%]
+
+============================= 128 passed in 23.21s =============================

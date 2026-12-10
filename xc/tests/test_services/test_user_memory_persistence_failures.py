@@ -116,6 +116,69 @@ def test_store_saves_to_disk(tmp_memory_dir):
     assert "u-1" in data
 
 
+@pytest.mark.parametrize("capacity_delta", [-1, 0, 1])
+def test_snapshot_capacity_is_measured_in_utf8_bytes_and_preserves_original(
+    tmp_memory_dir, monkeypatch, capacity_delta
+):
+    from app.infrastructure.user_memory.json_storage import (
+        JsonMemoryStorage,
+        MemorySnapshotCapacityError,
+    )
+
+    store = UserMemoryStore(storage_type="json")
+    store.save_memory("original", UserMemory(user_id="original"))
+    path = tmp_memory_dir / "memory_store.json"
+    original = path.read_bytes()
+    memories = {"新用户": UserMemory(user_id="新用户", preferences={"备注": "中英文边界"})}
+    encoded = json.dumps(
+        {key: memory.to_dict() for key, memory in memories.items()},
+        ensure_ascii=False,
+        indent=2,
+    ).encode("utf-8")
+    monkeypatch.setattr(JsonMemoryStorage, "MAX_SNAPSHOT_BYTES", len(encoded) + capacity_delta)
+    backend = store._repository._backend
+    if capacity_delta < 0:
+        with pytest.raises(MemorySnapshotCapacityError, match="capacity_exceeded"):
+            backend.write(memories)
+        assert path.read_bytes() == original
+        assert "original" in backend.read()
+    else:
+        backend.write(memories)
+        assert path.read_bytes() == encoded
+        assert backend.read()["新用户"].user_id == "新用户"
+    assert list(path.parent.glob(".memory_store.json.*.tmp")) == []
+
+
+
+@pytest.mark.parametrize("size_delta", [-1, 0, 1])
+def test_actual_32_mib_snapshot_boundary_preserves_durable_original(tmp_memory_dir, size_delta):
+    from app.infrastructure.user_memory.json_storage import (
+        JsonMemoryStorage,
+        MemorySnapshotCapacityError,
+    )
+
+    store = UserMemoryStore(storage_type="json")
+    store.save_memory("original", UserMemory(user_id="original"))
+    backend = store._repository._backend
+    original = backend.path.read_bytes()
+    memory = UserMemory(user_id="bulk", preferences={"note": "中文"})
+    empty_bytes = len(
+        json.dumps({"bulk": memory.to_dict()}, ensure_ascii=False, indent=2).encode("utf-8")
+    )
+    capacity = JsonMemoryStorage.MAX_SNAPSHOT_BYTES
+    assert capacity == 32 * 1024 * 1024
+    memory.preferences["note"] += "a" * (capacity + size_delta - empty_bytes)
+    if size_delta > 0:
+        with pytest.raises(MemorySnapshotCapacityError):
+            backend.write({"bulk": memory})
+        assert backend.path.read_bytes() == original
+    else:
+        backend.write({"bulk": memory})
+        assert backend.path.stat().st_size == capacity + size_delta
+        assert backend.read()["bulk"].preferences["note"] == memory.preferences["note"]
+    assert list(backend.path.parent.glob(".memory_store.json.*.tmp")) == []
+
+
 def test_store_non_json_storage_skips_save(tmp_memory_dir):
     store = UserMemoryStore(storage_type="sqlite")
     store._save_all_memories()  # 不写文件

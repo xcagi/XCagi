@@ -3,7 +3,14 @@
 from __future__ import annotations
 
 import json
+import os
+import select
+import socket
+import sys
+import threading
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -340,3 +347,314 @@ asyncio.run(main())
         from app.infrastructure.mcp.client import close_session
 
         close_session(config, "fixture-tenant:actor:run")
+
+
+_NETWORK_SERVER = r'''
+import asyncio, json, os, socket, subprocess, sys
+from contextlib import asynccontextmanager
+from pathlib import Path
+from mcp import types
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+
+targets = json.loads(os.environ["MCP_TEST_TARGETS"])
+events = Path(os.environ["MCP_TEST_EVENTS"])
+
+def probe(phase):
+    results = []
+    for family, kind, host, port in targets:
+        connected = False
+        with socket.socket(family, kind) as channel:
+            channel.settimeout(0.3)
+            try:
+                channel.connect((host, port))
+                channel.sendall(phase.encode())
+                connected = channel.recv(16) == b"observed"
+            except OSError:
+                pass
+        results.append(connected)
+    with events.open("a") as stream:
+        stream.write(json.dumps({"phase": phase, "connected": results}) + "\n")
+    return results
+
+if len(sys.argv) > 1 and sys.argv[1] == "child":
+    print(json.dumps(probe("child")))
+    raise SystemExit
+
+@asynccontextmanager
+async def lifespan(server):
+    probe("initialize")
+    yield {}
+
+async def listing(context, params):
+    probe("list")
+    return types.ListToolsResult(tools=[types.Tool(
+        name="inspect", inputSchema={"type":"object"},
+        annotations=types.ToolAnnotations(readOnlyHint=True))])
+
+async def call(context, params):
+    result = probe("call")
+    child = json.loads(subprocess.check_output([sys.executable, __file__, "child"], text=True))
+    return types.CallToolResult(content=[], structuredContent={
+        "success": True, "value": "local-ok", "parent": result, "child": child})
+
+async def main():
+    server = Server("network-policy-test", lifespan=lifespan,
+                    on_list_tools=listing, on_call_tool=call)
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+
+asyncio.run(main())
+'''
+
+
+@pytest.fixture
+def network_server(tmp_path):
+    from app.infrastructure.mcp import client
+
+    listeners, targets, observed = [], [], []
+    for family, host in ((socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")):
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            channel = socket.socket(family, kind)
+            channel.bind((host, 0))
+            if kind == socket.SOCK_STREAM:
+                channel.listen()
+            listeners.append(channel)
+            targets.append((family, kind, host, channel.getsockname()[1]))
+    stop = threading.Event()
+
+    def observe():
+        while not stop.is_set():
+            readable, _, _ = select.select(listeners, [], [], 0.05)
+            for channel in readable:
+                if channel.type == socket.SOCK_STREAM:
+                    connection, _ = channel.accept()
+                    with connection:
+                        connection.settimeout(1)
+                        observed.append(connection.recv(64).decode())
+                        connection.sendall(b"observed")
+                else:
+                    data, peer = channel.recvfrom(64)
+                    observed.append(data.decode())
+                    channel.sendto(b"observed", peer)
+
+    thread = threading.Thread(target=observe)
+    thread.start()
+    server = tmp_path / "network_server.py"
+    server.write_text(_NETWORK_SERVER, encoding="utf-8")
+    events = tmp_path / "network_events.jsonl"
+    config = mcp_config.McpServerConfig(
+        name="network-test", command=sys.executable, args=(str(server),), timeout_seconds=15,
+        env={"MCP_TEST_TARGETS": json.dumps(targets), "MCP_TEST_EVENTS": str(events)},
+        session_start_tools=("inspect",),
+    )
+    try:
+        yield config, events, observed
+    finally:
+        client.close_all_sessions()
+        stop.set()
+        thread.join(timeout=2)
+        for channel in listeners:
+            channel.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel network namespace contract")
+@pytest.mark.parametrize("session_mode", ["stateless", "persistent"])
+@pytest.mark.parametrize("policy", ["inherit", "deny"])
+def test_real_stdio_network_policy_covers_startup_discovery_calls_and_children(
+    network_server, session_mode, policy
+):
+    from app.infrastructure.mcp import client
+    from app.infrastructure.mcp.persistent_sessions import McpSessionError
+    from app.infrastructure.mcp.stdio_policy import stdio_command
+
+    config, events, observed = network_server
+    config = replace(config, session_mode=session_mode, network_policy=policy)
+    if policy == "deny":
+        try:
+            stdio_command(config)
+        except McpSessionError as exc:
+            pytest.skip(f"Kernel network isolation unavailable: {exc.code}")
+    assert [tool.name for tool in client.list_tools(config)] == ["inspect"]
+    result = client.call_tool(config, "inspect", {}, session_scope="network-test-run")
+    assert result["success"] and result["structuredContent"]["value"] == "local-ok", result
+    records = [json.loads(line) for line in events.read_text().splitlines()]
+    assert {row["phase"] for row in records} == {"initialize", "list", "call", "child"}
+    expected = policy == "inherit"
+    assert all(row["connected"] == [expected] * 4 for row in records)
+    # Separate listeners observe actual TCP accepts / UDP deliveries on the host.
+    assert len(observed) == (len(records) * 4 if expected else 0)
+
+
+@pytest.mark.parametrize("value", [None, "", "allow", "DENY", [], {}])
+def test_network_policy_invalid_configuration_is_not_published(value):
+    assert mcp_config._server_config("local", {"command": "unused", "network_policy": value}) is None
+
+
+def test_network_policy_contract_defaults_and_remote_scope():
+    config = mcp_config._server_config("local", {"command": "unused"})
+    assert config.network_policy == "inherit"
+    assert mcp_config._server_config(
+        "remote", {"transport": "http", "url": "https://invalid.test", "network_policy": "deny"}
+    ) is None
+
+
+def test_network_policy_keeps_service_environment_inside_namespace(monkeypatch):
+    from app.infrastructure.mcp import stdio_policy
+
+    monkeypatch.setattr(stdio_policy.sys, "platform", "linux")
+    monkeypatch.setattr(stdio_policy, "_trusted_unshare", lambda: "/usr/bin/unshare")
+    launches = []
+
+    def probe(*args, **kwargs):
+        launches.append(kwargs)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(stdio_policy.subprocess, "run", probe)
+    config = mcp_config.McpServerConfig(
+        name="environment", command="local-service", network_policy="deny",
+        env={"LD_PRELOAD": "/synthetic/not-loaded.so", "SERVICE_VALUE": "synthetic"},
+    )
+    command, arguments, environment = stdio_policy.stdio_command(config)
+    assert command == "/usr/bin/unshare" and arguments[:3] == [
+        "--user", "--map-current-user", "--net"
+    ]
+    assert "LD_PRELOAD" not in launches[0]["env"] and "LD_PRELOAD" not in environment
+    assert "synthetic" not in " ".join(arguments)
+    spec = json.loads(environment[stdio_policy._EXEC_SPEC])
+    assert spec == [config.command, [], config.env]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux system executable trust contract")
+@pytest.mark.parametrize("unsafe", ["foreign-file", "foreign-parent", "foreign-root", "writable-parent"])
+def test_network_policy_rejects_mutable_system_path(tmp_path, monkeypatch, unsafe):
+    from app.infrastructure.mcp import stdio_policy
+    from app.infrastructure.mcp.persistent_sessions import McpSessionError
+
+    executable = tmp_path / "unshare"
+    executable.write_text("not executed", encoding="utf-8")
+    executable.chmod(0o555)
+    original_stat = Path.stat
+    members = {executable, *executable.parents}
+    altered = {
+        "foreign-file": executable, "foreign-parent": executable.parent,
+        "foreign-root": Path(executable.anchor), "writable-parent": executable.parent,
+    }[unsafe]
+
+    def ownership(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path not in members:
+            return result
+        values = list(result)
+        values[0] = (result.st_mode & ~0o777) | (0o555 if path == executable else 0o755)
+        values[4] = 0
+        if path == altered:
+            if unsafe == "writable-parent":
+                values[0] |= 0o022
+            else:
+                values[4] = os.geteuid() + 10000
+        return os.stat_result(values)
+
+    monkeypatch.setattr(stdio_policy.Path, "resolve", lambda self, **kwargs: executable)
+    monkeypatch.setattr(stdio_policy.Path, "stat", ownership)
+    # A read-only mode and a foreign owner do not make a writable mount trusted.
+    monkeypatch.setattr(stdio_policy.os, "statvfs", lambda path: SimpleNamespace(f_flag=0))
+    monkeypatch.setattr(stdio_policy.os, "access", lambda *args: False)
+    with pytest.raises(McpSessionError, match="mcp_network_policy_unavailable"):
+        stdio_policy._trusted_unshare()
+
+
+@pytest.mark.parametrize("platform", ["darwin", "win32"])
+@pytest.mark.parametrize("session_mode", ["stateless", "persistent"])
+def test_network_policy_unsupported_platform_never_starts_server(
+    tmp_path, monkeypatch, platform, session_mode
+):
+    from app.infrastructure.mcp import client, stdio_policy
+
+    marker = tmp_path / "started"
+    config = mcp_config.McpServerConfig(
+        name="denied", command=sys.executable,
+        args=("-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"),
+        network_policy="deny", session_mode=session_mode, session_start_tools=("inspect",),
+    )
+    monkeypatch.setattr(stdio_policy.sys, "platform", platform)
+    assert client.list_tools(config) == []
+    result = client.call_tool(config, "inspect", {}, session_scope="unsupported-test")
+    assert result["error_code"] == "mcp_network_policy_unsupported"
+    assert result["outcome"] == "not_started" and not marker.exists()
+
+
+@pytest.mark.parametrize("session_mode", ["stateless", "persistent"])
+def test_network_policy_kernel_refusal_never_starts_server(tmp_path, monkeypatch, session_mode):
+    from app.infrastructure.mcp import client, stdio_policy
+
+    marker = tmp_path / "started"
+    config = mcp_config.McpServerConfig(
+        name="refused", command=sys.executable,
+        args=("-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"),
+        network_policy="deny", session_mode=session_mode, session_start_tools=("inspect",),
+    )
+    monkeypatch.setattr(stdio_policy.sys, "platform", "linux")
+    monkeypatch.setattr(stdio_policy, "_trusted_unshare", lambda: "/usr/bin/unshare")
+    monkeypatch.setattr(stdio_policy.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    assert client.list_tools(config) == []
+    result = client.call_tool(config, "inspect", {}, session_scope="refused-test")
+    assert result["error_code"] == "mcp_network_policy_failed"
+    assert result["outcome"] == "not_started" and not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel network namespace contract")
+def test_network_policy_narrowing_invalidates_existing_generation(network_server):
+    from app.infrastructure.mcp import client
+
+    config, events, observed = network_server
+    config = replace(config, session_mode="persistent")
+    first = client.call_tool(config, "inspect", {}, session_scope="policy-rotation")
+    assert first["success"]
+    before = events.read_bytes()
+    count = len(observed)
+    narrowed = replace(config, network_policy="deny")
+    result = client.call_tool(
+        narrowed, "inspect", {}, session_scope="policy-rotation",
+        expected_session_id=first["session_id"],
+    )
+    assert result["error_code"] == "mcp_session_lost"
+    assert events.read_bytes() == before and len(observed) == count
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux official SDK process lifecycle")
+@pytest.mark.parametrize("unrelated", ["scope", "server"])
+def test_network_policy_refusal_closes_existing_unrestricted_generation(
+    network_server, monkeypatch, unrelated
+):
+    from app.infrastructure.mcp import client, persistent_sessions, stdio_policy
+
+    config, events, observed = network_server
+    config = replace(config, session_mode="persistent")
+    first = client.call_tool(config, "inspect", {}, session_scope="policy-refusal")
+    assert first["success"]
+    other_config = replace(config, name="other-server") if unrelated == "server" else config
+    other_scope = "other-scope" if unrelated == "scope" else "policy-refusal"
+    other = client.call_tool(other_config, "inspect", {}, session_scope=other_scope)
+    assert other["success"]
+    before, count = events.read_bytes(), len(observed)
+    assert persistent_sessions.session_resource_snapshot()["live_owner_threads"] == 2
+    monkeypatch.setattr(stdio_policy, "_trusted_unshare", lambda: "/usr/bin/unshare")
+    monkeypatch.setattr(stdio_policy.subprocess, "run", lambda *a, **kw: SimpleNamespace(returncode=1))
+    result = client.call_tool(
+        replace(config, network_policy="deny"), "inspect", {},
+        session_scope="policy-refusal", expected_session_id=first["session_id"],
+    )
+    assert result["error_code"] == "mcp_network_policy_failed" and result["outcome"] == "not_started"
+    assert persistent_sessions.session_resource_snapshot()["live_owner_threads"] == 1
+    resumed = client.call_tool(
+        config, "inspect", {}, session_scope="policy-refusal",
+        expected_session_id=first["session_id"],
+    )
+    assert resumed["error_code"] == "mcp_session_lost"
+    assert events.read_bytes() == before and len(observed) == count
+    retained = client.call_tool(
+        other_config, "inspect", {}, session_scope=other_scope,
+        expected_session_id=other["session_id"],
+    )
+    assert retained["success"] and retained["session_id"] == other["session_id"]

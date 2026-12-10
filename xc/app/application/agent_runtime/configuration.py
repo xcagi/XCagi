@@ -251,9 +251,7 @@ def _qualified_settings(
             try:
                 require_qualified()
                 previous = read_qualification_attempt(attempt, qualification)
-                if (
-                    previous.get("pending_request_id") or previous.get("state") == "failed"
-                ) and not _attempt_binding_changed(previous, settings):
+                if _attempt_blocks_qualification(previous, settings):
                     raise RuntimePolicyError("Current qualification receipt is not successful")
                 if journal_settings.qualification_ack_recoverable(previous):
                     previous.update(state="passed", qualified_at=time.time(), recovered_ack=True)
@@ -683,6 +681,12 @@ def _attempt_binding_changed(attempt: dict, settings: RuntimeSettings) -> bool:
     )
 
 
+def _attempt_blocks_qualification(previous: dict, settings: RuntimeSettings) -> bool:
+    return bool(previous.get("pending_request_id") or previous.get("state") == "failed") and not (
+        _attempt_binding_changed(previous, settings)
+    )
+
+
 def _validate_storage(settings: RuntimeSettings, *, create: bool = False) -> None:
     root, destination = settings.runtime_root, settings.qualification_file
     if root is None or not root.is_absolute():
@@ -744,6 +748,8 @@ def _runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
         try:
             settings.require_qualified()
             journal = read_qualification_attempt(attempt, qualification)
+            if _attempt_blocks_qualification(journal, settings):
+                raise RuntimePolicyError("Current qualification receipt is not successful")
             if not attempt.exists():
                 status["freshness"] = "unknown"
             elif qualification_refresh_due(journal):

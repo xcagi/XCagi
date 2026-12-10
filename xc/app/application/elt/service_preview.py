@@ -104,6 +104,12 @@ class PreviewServiceMixin(SourceServiceMixin, PreviewWorkerMixin):
             "target_config_id": target_config_id,
             "ocr_confirmed": False,
         }
+        if adapter.type == "attendance":
+            from app.application.elt.attendance_target import TARGET_KEY, capture_target
+
+            draft[TARGET_KEY] = capture_target(
+                db, tenant_id=upload.tenant_id, owner_user_id=owner_user_id
+            )
         # 模型推断出的通用表结构随预演草稿保存，执行时据此复用同一张动态表。
         inferred_schema = (
             target_detection.get("dynamic_schema") if isinstance(target_detection, dict) else None

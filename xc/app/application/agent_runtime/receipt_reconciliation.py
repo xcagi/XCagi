@@ -28,6 +28,19 @@ def _check_qualification_receipt(
             diagnostic["reason"] = reason
         return receipt
 
+    def release(reason: str) -> dict:
+        if time.time() < previous.get("pending_receipt_until", float("inf")):
+            return unresolved(reason, pending)
+        if diagnostic is not None:
+            diagnostic["reason"] = reason
+        return {
+            **previous,
+            "pending_request_id": None,
+            "reconciled_request_id": key,
+            "error_code": "runtime_qualification_receipt_unavailable",
+            "receipt_timeout_released": previous.get("automatic_receipt_retry_used") is not True,
+        }
+
     key = previous.get("pending_request_id")
     if (
         route.gateway_kind != "market"
@@ -72,6 +85,10 @@ def _check_qualification_receipt(
     # A status label alone (including a legacy age-derived failure) is not a receipt.
     state = payload.get("state")
     if state != "completed":
+        # Only an original failed/no-result ledger record can prove no execution.
+        # Missing rows cannot fence a delayed POST, even with a legacy retry hint.
+        if state == "failed" and payload.get("retry_safe") is True:
+            return release("terminal_unverified")
         if state in ("processing", "settling"):
             return unresolved(state, pending)
         if state == "not_found":
@@ -98,7 +115,7 @@ def _check_qualification_receipt(
             return unresolved("proof_unverified", pending)
     else:
         from app.infrastructure.xiaox.model_gateway import response_usage
-        from app.infrastructure.xiaox.qualification import _QualificationError, _market_receipt
+        from app.infrastructure.xiaox.qualification import _market_receipt, _QualificationError
 
         terminal = payload.get("response")
         if (

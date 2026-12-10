@@ -126,7 +126,13 @@ class AttendanceAdapter(TargetAdapter):
         cache = context.setdefault("_preview_cache", {})
         seen = cache.setdefault("attendance_business_ids", set())
         repeated_in_input = business_id in seen
-        if business_id and (repeated_in_input or self._business_written(business_id)):
+        proven_existing = bool(
+            isinstance(context.get("attendance_target"), dict)
+            and business_id in self._verified_ids(db, context)
+        )
+        if business_id and (
+            repeated_in_input or proven_existing or self._business_written(business_id, context)
+        ):
             if not repeated_in_input and business_id not in self._verified_ids(db, context):
                 return PreviewDecision(
                     "error",
@@ -173,9 +179,14 @@ class AttendanceAdapter(TargetAdapter):
 
         cache = context.setdefault("_preview_cache", {})
         if "verified_attendance_ids" not in cache:
-            cache["verified_attendance_ids"] = verified_replay_ids(
-                db, self._db_path(), context, self._source_file_key(context)
-            )
+            if isinstance(context.get("attendance_target"), dict):
+                from app.application.elt.attendance_target_store import verified_business_ids
+
+                cache["verified_attendance_ids"] = verified_business_ids(context)
+            else:
+                cache["verified_attendance_ids"] = verified_replay_ids(
+                    db, self._db_path(), context, self._source_file_key(context)
+                )
         return cache["verified_attendance_ids"]
 
     def require_verified_skips(self, db, run, context):
@@ -205,10 +216,23 @@ class AttendanceAdapter(TargetAdapter):
                     "已有考勤记录无法与当前账号的批次核对，请重新预演",
                 )
 
-    def _business_written(self, business_id: str) -> bool:
+    def _business_written(self, business_id: str, context: dict | None = None) -> bool:
         import sqlite3
 
-        db_path = self._db_path()
+        target = (context or {}).get("attendance_target")
+        if isinstance(target, dict):
+            from app.application.elt.attendance_target import scoped_business_id
+            from app.application.elt.attendance_target_store import recorded_business_ids
+
+            cache = context.setdefault("_preview_cache", {})
+            if "recorded_attendance_ids" not in cache:
+                cache["recorded_attendance_ids"] = recorded_business_ids(context)
+            if business_id in cache["recorded_attendance_ids"]:
+                return True
+            db_path = Path(target["db_path"])
+            business_id = scoped_business_id(target, business_id)
+        else:
+            db_path = self._db_path()
         if not db_path.is_file():
             return False
         from app.application.elt.attendance_pipeline import _business_exists
@@ -234,7 +258,8 @@ class AttendanceAdapter(TargetAdapter):
     def execute_batch(
         self, rows: Iterable[dict[str, Any]], context: dict[str, Any]
     ) -> dict[str, Any]:
-        from app.application.elt.attendance_pipeline import persist_attendance_rows
+        from app.application.elt.attendance_target import require_context_target
+        from app.application.elt.attendance_target_store import finish_output, persist_rows
 
         source_path = Path(str(context["upload_path"]))
         if source_path.suffix.lower() not in {".xlsx", ".xlsm"}:
@@ -245,6 +270,7 @@ class AttendanceAdapter(TargetAdapter):
             int(context.get("total_rows") or 0),
             skip_rows=int(context.get("skip_rows") or 0),
         )
+        target = require_context_target(context)
         if not materialized:
             from app.application.elt.attendance_pipeline import _write_output
 
@@ -253,6 +279,7 @@ class AttendanceAdapter(TargetAdapter):
             return {
                 "receipt": {
                     "source_file": self._source_file_key(context),
+                    "target_binding": target,
                     "file_name": output.name,
                     "output_path": str(output),
                     "sha256": digest,
@@ -263,14 +290,11 @@ class AttendanceAdapter(TargetAdapter):
                 },
                 "executed": 0,
             }
-        result = persist_attendance_rows(
-            materialized,
-            db_path=self._db_path(),
-            source_file=self._source_file_key(context),
-            upload_path=source_path,
-            run_id=str(context["run_id"]),
-            require_new_rows=True,
-        )
+        result = persist_rows(materialized, context)
+        receipt_callback = context.get("batch_receipt_callback")
+        if callable(receipt_callback):
+            receipt_callback({"receipt": result, "executed": int(result["executed"])})
+        result = finish_output(result, materialized, context)
         callback = context.get("progress_callback")
         if callable(callback):
             callback(int(result["executed"]), max(1, len(materialized)))
@@ -279,6 +303,10 @@ class AttendanceAdapter(TargetAdapter):
     def rollback_batch(self, context: dict[str, Any], receipt: dict[str, Any]) -> int:
         import sqlite3
 
+        if (receipt.get("rollback_scope") or {}).get("version") == 2:
+            from app.application.elt.attendance_target_store import rollback_rows
+
+            return rollback_rows(context, receipt)
         source_file = str(receipt.get("source_file") or "")
         db_path = Path(str(receipt.get("db_path") or ""))
         if not source_file or not db_path.is_file():

@@ -433,6 +433,47 @@ def _memory_readback(run, *, output=None, context_changes=None):
     )
 
 
+def test_memory_other_owner_capacity_failure_preserves_original_verified_record(
+    memory_case, monkeypatch
+):
+    import app.domain.shared_services.user_memory_service as memory_mod
+    from app.infrastructure.user_memory.json_storage import (
+        JsonMemoryStorage,
+        MemorySnapshotCapacityError,
+    )
+
+    original = memory_case.path.read_bytes()
+    monkeypatch.setattr(JsonMemoryStorage, "MAX_SNAPSHOT_BYTES", len(original) + 10)
+    service = memory_mod.get_user_memory_service()
+    with pytest.raises(MemorySnapshotCapacityError):
+        service._store.save_memory(
+            "unrelated-owner", memory_mod.UserMemory(user_id="unrelated-owner")
+        )
+    assert memory_case.path.read_bytes() == original
+    assert _memory_readback(memory_case.run)["status"] == "verified"
+
+
+def test_memory_legacy_oversize_snapshot_is_inconclusive_and_does_not_replay(
+    memory_case, monkeypatch
+):
+    from app.application.memory_v2_facade import capture_memory_baseline
+    from app.infrastructure.user_memory.json_storage import JsonMemoryStorage
+
+    original = memory_case.path.read_bytes()
+    call = memory_case.run.tool_calls[0]
+    step = memory_case.run.steps[0]
+    monkeypatch.setattr(JsonMemoryStorage, "MAX_SNAPSHOT_BYTES", len(original) - 1)
+    report = _memory_readback(memory_case.run)
+    assert report["status"] == "inconclusive"
+    assert report["code"] == "result_memory_capacity_unavailable"
+    baseline = capture_memory_baseline(step, memory_case.run.metadata["runtime_context"])
+    assert baseline["unavailable_reason"] == "result_memory_capacity_unavailable"
+    call.metadata["verification_contract"]["memory_baseline"] = baseline
+    assert _memory_readback(memory_case.run)["code"] == "result_memory_capacity_unavailable"
+    assert memory_case.path.read_bytes() == original
+    assert len(memory_case.run.tool_calls) == 1
+
+
 def test_memory_readback_survives_service_restart_without_initializing_or_writing(
     memory_case, monkeypatch
 ):

@@ -115,6 +115,10 @@ class RollbackServiceMixin:
             self._record_rollback_metric(run.target_type, "success")
             return cast("dict[str, Any]", self.run_dict(run, file_name=upload.file_name))
         except BOUNDARY_ERRORS as exc:  # Persist failed rollback; never replay unknown effects.
+            from app.application.elt.attendance_target_store import AttendanceRollbackConflict
+
+            if isinstance(exc, AttendanceRollbackConflict):
+                external_started = False
             code, message = safe_error(exc)
             if fail_operation(
                 db, operation, code=code, message=message, outcome_unknown=external_started

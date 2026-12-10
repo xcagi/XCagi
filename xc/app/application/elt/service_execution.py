@@ -378,14 +378,9 @@ class ExecutionServiceMixin(RollbackServiceMixin):
                             last_id = row.id
                             payload = load_json(row.normalized_json, {})
                             if run.target_type == "attendance" and isinstance(payload, dict):
-                                provenance = load_json(row.provenance_json, {})
-                                payload = {
-                                    **payload,
-                                    "source_row": row.source_row,
-                                    "source_sheet": row.source_sheet,
-                                    "slice_id": (provenance.get("slice") or {}).get("slice_id"),
-                                    "validation_result": load_json(row.validation_json, []),
-                                }
+                                from app.application.elt.attendance_target import execution_row
+
+                                payload = execution_row(row)
                             elif run.target_type == "dynamic_table" and isinstance(payload, dict):
                                 # 通用表按 sheet / 区块分表：把来源坐标带进批次，适配器据此建多张表。
                                 from app.application.elt.targets.dynamic import PARTITION_MARKER

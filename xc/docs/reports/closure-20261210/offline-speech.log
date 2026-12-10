@@ -1,0 +1,9 @@
+
+ RUN  v5.0.4 /workspace/scratch/618825eae4c1/data-closure/xc/frontend
+
+
+ Test Files  3 passed (3)
+      Tests  103 passed (103)
+   Start at  09:43:47
+   Duration  2.86s (environment 73%, tests 15%, setup 7%, transform 5%, import 1%)
+
