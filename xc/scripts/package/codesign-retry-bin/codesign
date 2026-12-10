@@ -21,7 +21,7 @@ while :; do
 
   cat "${output_file}" >&2
   if [ "${attempt}" -ge "${max_attempts}" ] || \
-    ! grep -Eqi 'timestamp.*(not available|unavailable|temporar|timed out|timeout|connection|network)|CSSMERR_TP_NOT_TRUSTED' "${output_file}"; then
+    ! grep -Eqi 'timestamp.*(not available|unavailable|temporar|timed out|timeout|connection|network|expected but was not found)|CSSMERR_TP_NOT_TRUSTED' "${output_file}"; then
     rm -f "${output_file}"
     exit "${status}"
   fi

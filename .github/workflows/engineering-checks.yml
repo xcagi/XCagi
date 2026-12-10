@@ -124,6 +124,13 @@ jobs:
           tests/test_application/test_purchase_result_verification.py
           tests/test_scripts/test_macos_legacy_recovery_download.py
           tests/release_gate/test_production_diagnostic_receipt.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify original Apple submission recovery without upload replay
+        run: |
+          node --test desktop/build/notary-submission.test.cjs
+          uv run --no-sync pytest -q tests/test_dev/test_macos_candidate_notarization.py tests/test_scripts/test_codesign_timestamp_retry.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
