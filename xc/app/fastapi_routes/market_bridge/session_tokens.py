@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from logging import Logger
 from typing import TYPE_CHECKING, Literal, Protocol
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -19,6 +20,9 @@ TokenKind = Literal["access", "refresh"]
 class SessionTokenRepository(Protocol):
     def save(self, sid: str, access: str, refresh: str) -> None: ...
     def clear(self, sid: str) -> None: ...
+    def clear_if_matches(
+        self, sid: str, access: str, refresh: str, owner: int | None
+    ) -> bool: ...
     def read(self, sid: str, kind: TokenKind) -> str: ...
     def latest(self, kind: TokenKind, user_id: int | None = None) -> str: ...
     def owner(self, sid: str) -> int | None: ...
@@ -49,6 +53,28 @@ class SQLSessionTokens:
                 if getattr(row, "market_refresh_token", None):
                     row.market_refresh_token = None
                 db.commit()
+
+    @staticmethod
+    def _matches_token(column, expected: str):
+        normalized = func.trim(func.coalesce(column, ""))
+        return normalized == expected if expected else or_(column.is_(None), normalized == "")
+
+    def clear_if_matches(self, sid: str, access: str, refresh: str, owner: int | None) -> bool:
+        model = self.session_model()
+        owner_match = model.user_id.is_(None) if owner is None else model.user_id == owner
+        conditions = [
+            model.session_id == sid,
+            owner_match,
+            self._matches_token(model.market_access_token, access),
+            self._matches_token(model.market_refresh_token, refresh),
+        ]
+        values = {"market_access_token": None, "market_refresh_token": None}
+        with self.database() as db:
+            changed = db.query(model).filter(*conditions).update(
+                values, synchronize_session=False
+            )
+            db.commit()
+        return changed == 1
 
     def read(self, sid: str, kind: TokenKind) -> str:
         model = self.session_model()
@@ -106,6 +132,26 @@ class SessionTokens:
             self.repository.clear(sid)
         except RECOVERABLE_ERRORS as exc:
             self.logger.warning("Could not clear market token: %s", type(exc).__name__)
+
+    def clear_if_matches(
+        self, session_id: str, access: str, refresh: str, owner: int | None
+    ) -> bool:
+        sid = (session_id or "").strip()
+        if not sid:
+            return False
+        try:
+            changed = self.repository.clear_if_matches(sid, access, refresh, owner)
+        except RECOVERABLE_ERRORS as exc:
+            self.logger.warning("Could not conditionally clear market token: %s", type(exc).__name__)
+            return False
+        if changed:
+            for tokens, expected in (
+                (self.access_tokens, access),
+                (self.refresh_tokens, refresh),
+            ):
+                if tokens.get(sid) == expected:
+                    tokens.pop(sid, None)
+        return changed
 
     def read_confirmed(self, session_id: str, kind: TokenKind) -> str:
         """Read authoritative state or raise when revocation cannot be confirmed."""

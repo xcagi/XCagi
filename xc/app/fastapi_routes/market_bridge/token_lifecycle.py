@@ -82,7 +82,7 @@ class TokenLifecycle:
             self.save(sid, access, new_refresh)
         return access
 
-    async def probe(self, session_id: str, clear: Callable[[str], None]) -> str:
+    async def probe(self, session_id: str, clear: Callable[..., bool | None]) -> str:
         """Apply a definitive rejection only to the credentials actually probed."""
 
         def identity() -> tuple[str, str, int | None]:
@@ -129,8 +129,9 @@ class TokenLifecycle:
                 self.logger.warning("market session clear deferred: credential store unavailable")
                 return self.access_token(session_id)
             if identity() == before:
-                invalidate_fast_token_validation(session_id)
-                clear(session_id)
+                cleared = clear(session_id, expected=before)
+                if cleared is not False:
+                    invalidate_fast_token_validation(session_id)
         return token if identity() == before else self.access_token(session_id)
 
     async def resolve(

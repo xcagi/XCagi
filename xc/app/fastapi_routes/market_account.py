@@ -286,9 +286,18 @@ def save_session_market_token(
     return _session_tokens().save(session_id, token, refresh_token)
 
 
-def clear_session_market_token(session_id: str) -> None:
+def clear_session_market_token(
+    session_id: str, expected: tuple[str, str, int | None] | None = None
+) -> bool | None:
+    tokens = _session_tokens()
+    if expected is not None:
+        changed = tokens.clear_if_matches(session_id, *expected)
+        if changed:
+            invalidate_fast_token_validation(session_id)
+        return changed
     invalidate_fast_token_validation(session_id)
-    return _session_tokens().clear(session_id)
+    tokens.clear(session_id)
+    return None
 
 
 def session_market_token(session_id: str) -> str:

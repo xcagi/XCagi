@@ -393,6 +393,38 @@ class TestCrossWorkerMarketCredentialAuthority:
         assert worker.read("shared-sid", "access") == "old-access"
         assert worker.read("shared-sid", "refresh") == "old-refresh"
 
+    @pytest.mark.asyncio
+    async def test_probe_clear_cannot_delete_token_saved_after_final_identity_check(
+        self, sql_tokens, monkeypatch
+    ):
+        worker_a, worker_b = sql_tokens(), sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker_a)
+        remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        original_clear = ma.clear_session_market_token
+
+        def save_new_credentials_then_clear(*args, **kwargs):
+            worker_b.save("shared-sid", "new-access", "new-refresh")
+            return original_clear(*args, **kwargs)
+
+        monkeypatch.setattr(ma, "clear_session_market_token", save_new_credentials_then_clear)
+        result = await ma.resolve_valid_market_access_token_fast("shared-sid")
+
+        assert result == "new-access"
+        fresh_worker = sql_tokens()
+        assert fresh_worker.read("shared-sid", "access") == "new-access"
+        assert fresh_worker.read("shared-sid", "refresh") == "new-refresh"
+
+    def test_compare_and_clear_requires_access_refresh_and_owner(self, sql_tokens):
+        worker = sql_tokens()
+        assert not worker.clear_if_matches("shared-sid", "old-access", "wrong-refresh", 7)
+        assert worker.read("shared-sid", "access") == "old-access"
+        assert not worker.clear_if_matches("shared-sid", "old-access", "old-refresh", 2256)
+        assert worker.read("shared-sid", "refresh") == "old-refresh"
+        assert worker.clear_if_matches("shared-sid", "old-access", "old-refresh", 2255)
+        assert worker.read("shared-sid", "access") == ""
+        assert worker.read("shared-sid", "refresh") == ""
+
 
 class TestSessionMarketRefreshToken:
     def test_empty_sid_returns_empty(self):
