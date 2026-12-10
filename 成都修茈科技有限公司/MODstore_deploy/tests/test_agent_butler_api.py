@@ -1890,7 +1890,7 @@ async def test_public_model_retries_require_the_remaining_shared_budget(
     _assert_incomplete_public_receipt(result)
     assert result["answer_source"] == "consultation_timeout_fallback"
     assert completion.await_count == 1
-    assert completion.await_args.kwargs["max_tokens"] == (4096 if stage == "planner" else 3072)
+    assert completion.await_args.kwargs["max_tokens"] == (8192 if stage == "planner" else 3072)
     assert budget._PUBLIC_CHAT_DEADLINE.get() is None
 
 
