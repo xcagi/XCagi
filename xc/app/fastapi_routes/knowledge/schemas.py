@@ -225,11 +225,14 @@ class DatasetQueryRequest(BaseModel):
     version: str = Field(
         "", max_length=80, description="document version number, vN, latest, or empty"
     )
-    metadata_filter: dict[str, Any] = Field(default_factory=dict, description=(
-        "Legacy metadata equality and tags, with optional $where_v1. Use and/or groups "
-        "or {field, op, value}. Numeric: gt/gte/lt/lte. ISO dates: before/after/"
-        "on_or_before/on_or_after. Typed scalar equality: eq."
-    ))
+    metadata_filter: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Legacy metadata equality and tags, with optional $where_v1. Use and/or groups "
+            "or {field, op, value}. Numeric: gt/gte/lt/lte. ISO dates: before/after/"
+            "on_or_before/on_or_after. Typed scalar equality: eq."
+        ),
+    )
     tags: list[str] = Field(
         default_factory=list, max_length=_MAX_TAGS, description="only return documents with any tag"
     )
@@ -246,6 +249,17 @@ class DatasetQueryRequest(BaseModel):
         description="prompt evidence budget; 0 uses XCAGI_KB_MAX_CONTEXT_CHARS (default 6000)",
     )
     rerank: bool = Field(False, description="apply cross-encoder reranking with safe fallback")
+    rerank_score_threshold: float | None = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Inclusive per-anchor text cross-encoder score floor. Requires a server-approved "
+            "unit scale. Disables lexical fallback, extra memory and adjacent context."
+        ),
+    )
     retrieval_mode: Literal["hybrid", "vector", "keyword"] = Field(
         "hybrid", description="hybrid RRF | vector only | keyword (BM25) only"
     )

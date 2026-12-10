@@ -9,9 +9,11 @@ hash（无语义向量）时，可显式设置 ``FHD_RERANK_AUTO=1`` 让检索�
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import threading
+from numbers import Real
 from typing import Any, Callable
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -72,15 +74,35 @@ class CrossEncoderReranker:
             return None
         return self._model
 
+    @property
+    def unit_score_contract(self) -> dict[str, str] | None:
+        """Require an operator-validated backend:model pair, never infer a scale from one batch.
+
+        FHD_RERANK_UNIT_MODEL names the exact deployed text model whose native scores are
+        known to increase with relevance in [0, 1]. A backend switch invalidates the
+        declaration. Keep local model paths private and do not claim probabilities.
+        """
+        identity = f"{self._backend}:{self._model_name}"
+        if not self._backend or os.environ.get("FHD_RERANK_UNIT_MODEL", "").strip() != identity:
+            return None
+        return {
+            "backend": self._backend,
+            "model_sha256": hashlib.sha256(self._model_name.encode()).hexdigest(),
+            "scale": "unit_interval",
+        }
+
     def score(self, query: str, passages: list[str]) -> list[float]:
         model = self._model_or_none()
         if model is None or not passages:
             return []
         try:
             if self._backend == "fastembed":
-                return [float(value) for value in list(model.rerank(query, passages))]
-            raw = model.predict([(query, text) for text in passages])
-            return [float(value) for value in list(raw)]
+                raw = list(model.rerank(query, passages))
+            else:
+                raw = list(model.predict([(query, text) for text in passages]))
+            if any(isinstance(value, bool) or not isinstance(value, Real) for value in raw):
+                return []
+            return [float(value) for value in raw]
         except RECOVERABLE_ERRORS:
             logger.warning("rerank 打分失败，回退词法重排", exc_info=True)
             return []

@@ -15,9 +15,12 @@ from app.application.dataset_rag.models import (
     _dict_to_retrieved_chunk,
 )
 from app.application.dataset_rag.retrieval_policy import (
+    RerankFloor,
     _deterministic_answer,
     evidence_grounding,
+    rerank_failure,
     resolve_min_relevance,
+    valid_rerank_score,
 )
 from app.application.dataset_rag.vector_index import VectorIndexService
 from app.infrastructure.rag import HybridRetriever, RetrievedChunk
@@ -77,11 +80,13 @@ class DatasetAnswers:
         query: Callable[..., dict[str, Any]],
         multi_query: Callable[..., dict[str, Any]],
         record_gap: Callable[[str, str, str], None],
+        recheck_anchors: Callable[..., list[dict[str, Any]]],
     ) -> None:
         self._vector = vector
         self._query = query
         self._multi_query = multi_query
         self._record_query_gap = record_gap
+        self._recheck_anchors = recheck_anchors
 
     def answer(
         self,
@@ -94,6 +99,7 @@ class DatasetAnswers:
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -112,6 +118,7 @@ class DatasetAnswers:
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             context_window=1,
             history=history,
@@ -139,6 +146,7 @@ class DatasetAnswers:
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         context_window: int = 0,
         history: list[dict[str, Any]] | None = None,
@@ -174,6 +182,9 @@ class DatasetAnswers:
                 "citations": [],
                 "answer": "",
             }
+        if rerank_score_threshold is not None and not valid_rerank_score(rerank_score_threshold):
+            return rerank_failure(dataset_ids=keys, invalid=True)
+        floor = RerankFloor(rerank_score_threshold) if rerank_score_threshold is not None else None
         original_query = query
         rewritten = ""
         if history:
@@ -196,13 +207,14 @@ class DatasetAnswers:
                 version=version,
                 metadata_filter=metadata_filter,
                 rerank=False,
+                _pool_candidates=floor is not None,
                 access_context=access_context,
-                context_window=context_window,
+                context_window=0 if floor else context_window,
                 min_relevance=min_relevance,
                 retrieval_mode=retrieval_mode,
                 vector_weight=vector_weight,
                 keyword_weight=keyword_weight,
-                expand_section=expand_section,
+                expand_section=False if floor else expand_section,
                 # Retrieval uses the shared rewrite; gap accounting uses the user's text.
                 _gap_original_query=original_query,
             )
@@ -235,11 +247,22 @@ class DatasetAnswers:
             query,
             finals,
             rerank=rerank,
+            floor=floor,
             mmr_lambda=mmr_lambda,
             retrieval_mode=retrieval_mode,
             vector_weight=vector_weight,
             keyword_weight=keyword_weight,
         )
+        if fused is None:
+            return rerank_failure(dataset_ids=keys)
+        if floor and fused:
+            fused = self._recheck_anchors(
+                fused,
+                tenants={key: str(result.get("tenant_id") or "") for key, result in results},
+                version=version,
+                metadata_filter=metadata_filter,
+                access_context=access_context,
+            )
         grounding = evidence_grounding(query, [_dict_to_retrieved_chunk(row) for row in fused])
         threshold = resolve_min_relevance(min_relevance)
         payload: dict[str, Any] = {
@@ -251,7 +274,8 @@ class DatasetAnswers:
             "answer": "",
             "grounding": round(grounding, 4),
             "min_relevance": round(threshold, 4),
-            "answer_grounded": grounding >= threshold,
+            "answer_grounded": bool(fused) and grounding >= threshold,
+            **(floor.report if floor else {}),
             "tenant_id": str(results[0][1].get("tenant_id") if results else ""),
             "version": str(version or ""),
             "datasets": [
@@ -277,11 +301,12 @@ class DatasetAnswers:
         top_k: int,
         *,
         rerank: bool,
+        floor: RerankFloor | None = None,
         mmr_lambda: float | None = None,
         retrieval_mode: str = "hybrid",
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
         """Rank pooled candidates from several datasets on a single scoring scale."""
         if not pooled:
             return []
@@ -324,10 +349,11 @@ class DatasetAnswers:
         # MMR 需要完整候选池才能在长尾里挑出「不同文档」；池子本身已按
         # 每个库的候选上限收敛，不会无限膨胀。
         retrieve_k = len(top) if lambda_value > 0 else top_k
-        if rerank or auto:
-            top = _semantic_rerank_chunks(
-                query, top, top_k=retrieve_k, auto=auto
-            ) or _rerank_chunks(query, top, top_k=retrieve_k)
+        if rerank or auto or floor is not None:
+            ranked = _semantic_rerank_chunks(query, top, top_k=retrieve_k, auto=auto, floor=floor)
+            if ranked is None and floor is not None:
+                return None
+            top = ranked if ranked is not None else _rerank_chunks(query, top, top_k=retrieve_k)
         else:
             top = top[:retrieve_k]
         if lambda_value > 0:
@@ -366,6 +392,7 @@ class DatasetAnswers:
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -385,6 +412,7 @@ class DatasetAnswers:
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             context_window=1,
             history=history,
@@ -491,6 +519,7 @@ class DatasetAnswers:
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -513,6 +542,7 @@ class DatasetAnswers:
                 version=version,
                 metadata_filter=metadata_filter,
                 rerank=rerank,
+                rerank_score_threshold=rerank_score_threshold,
                 access_context=access_context,
                 context_window=1,
                 history=history,
@@ -544,6 +574,7 @@ class DatasetAnswers:
                 "grounding": result.get("grounding", 0.0),
                 "answer_grounded": result.get("answer_grounded", False),
                 "chunk_count": len(result.get("chunks") or []),
+                **({"rerank_filter": result["rerank_filter"]} if "rerank_filter" in result else {}),
                 "chunks": result.get("chunks") or [],
             },
         }
@@ -554,7 +585,12 @@ class DatasetAnswers:
         if not result.get("success"):
             yield {
                 "event": "error",
-                "data": {"message": "知识库检索失败，请检查访问权限和查询条件"},
+                "data": (
+                    {"message": result["message"], "error_code": result["error_code"]}
+                    if result.get("error_code")
+                    in {"rerank_unavailable", "invalid_rerank_threshold"}
+                    else {"message": "知识库检索失败，请检查访问权限和查询条件"}
+                ),
             }
             return
         if prepared is None:

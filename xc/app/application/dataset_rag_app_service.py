@@ -237,6 +237,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             lambda **options: self.query(**options),
             lambda **options: self.multi_query(**options),
             self._record_query_gap,
+            self._retrieval.recheck_anchors,
         )
         with self._repository.lock:
             pass
@@ -605,6 +606,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         include_sheet_context: bool = False,
         context_window: int = 0,
@@ -616,6 +618,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         keyword_weight: float = 1.0,
         expand_section: bool = False,
         _gap_original_query: str | None = None,
+        _pool_candidates: bool = False,
     ) -> dict[str, Any]:
         original_query = query
         rewritten = ""
@@ -633,8 +636,10 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             include_sheet_context=include_sheet_context,
+            _pool_candidates=_pool_candidates,
             context_window=context_window,
             min_relevance=min_relevance,
             mmr_lambda=mmr_lambda,
@@ -907,6 +912,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -926,6 +932,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             history=history,
             min_relevance=min_relevance,
@@ -947,6 +954,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         context_window: int = 0,
         history: list[dict[str, Any]] | None = None,
@@ -966,6 +974,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             context_window=context_window,
             history=history,
@@ -989,7 +998,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         retrieval_mode: str = "hybrid",
         vector_weight: float = 1.0,
         keyword_weight: float = 1.0,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
         return self._answers._pool_retrieve(
             pooled,
             query,
@@ -1012,6 +1021,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -1031,6 +1041,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             history=history,
             min_relevance=min_relevance,
@@ -1060,6 +1071,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         version: str | int = "",
         metadata_filter: dict[str, Any] | None = None,
         rerank: bool = False,
+        rerank_score_threshold: float | None = None,
         access_context: DatasetAccessContext | dict[str, Any] | None = None,
         history: list[dict[str, Any]] | None = None,
         min_relevance: float | None = None,
@@ -1079,6 +1091,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             version=version,
             metadata_filter=metadata_filter,
             rerank=rerank,
+            rerank_score_threshold=rerank_score_threshold,
             access_context=access_context,
             history=history,
             min_relevance=min_relevance,
