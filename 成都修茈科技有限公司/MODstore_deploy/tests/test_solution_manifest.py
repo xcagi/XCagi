@@ -286,6 +286,76 @@ def test_semantic_plan_rejects_missing_source_invalid_dependencies_and_partial_t
         semantic_requirements(questions, "预算1万可行，建议分阶段验收。")
 
 
+def test_semantic_plan_accepts_explained_reference_objects_without_relaxing_ids():
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    questions = [CUSTOMER_QUESTION]
+    data = _semantic_fixture(questions)
+    data["context_sources"] = [{"id": 1, "reason": "客户的行业与规模约束"}]
+    data["summary_steps"] = [
+        {"step": 1, "description": "核心业务场景"},
+        {"step": 2, "description": "客户验收结果"},
+    ]
+    requirements, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert "需求依据：1" in requirements
+    assert summary == (1, 2)
+
+    for bad in ([{"reason": "缺少编号"}], [{"id": 0}], [{"id": True}], [1, 1]):
+        invalid = _semantic_fixture(questions)
+        invalid["context_sources"] = bad
+        with pytest.raises(ValueError, match="引用"):
+            parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+    invalid = _semantic_fixture(questions)
+    invalid["summary_steps"] = [{"step": 99, "description": "越界编号"}]
+    assert parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))[1] == ()
+
+
+def test_semantic_plan_accepts_requirement_id_and_numbered_summary_text():
+    from modstore_server.solution_manifest import parse_semantic_plan
+
+    questions = [CUSTOMER_QUESTION]
+    data = _semantic_fixture(questions)
+    data["context_sources"] = [{"requirement_id": 1, "reason": "行业与规模"}]
+    data["summary_steps"] = ["1. 梳理生产流程", "2. 核对工单与库存"]
+    _, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert summary == (1, 2)
+
+    data["steps"][1]["requires"] = [{"step": 1, "reason": "先完成首步"}]
+    requirements, _ = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert "前置环节：1" in requirements
+
+    data["context_sources"] = [{"id": 1, "text": "50人工厂的完整方案约束"}]
+    data["summary_steps"] = [
+        {"step": 1, "action": "梳理流程", "acceptance": "流程可核对"},
+        {"step": 2, "action": "核对结果", "acceptance": "结果可验收"},
+    ]
+    data["steps"][1]["requires"] = [1, 2]
+    requirements, summary = parse_semantic_plan(questions, json.dumps(data, ensure_ascii=False))
+    assert summary == (1, 2)
+    assert "前置环节：1" in requirements
+
+    invalid = _semantic_fixture(questions)
+    invalid["context_sources"] = [{"requirement_id": 1, "id": 2, "reason": "冲突编号"}]
+    with pytest.raises(ValueError, match="引用"):
+        parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+    invalid = _semantic_fixture(questions)
+    invalid["context_sources"] = [{"requirement_id": 1, "unexpected": "未知字段"}]
+    with pytest.raises(ValueError, match="引用"):
+        parse_semantic_plan(questions, json.dumps(invalid, ensure_ascii=False))
+
+
+def test_planning_prompt_shows_integer_reference_arrays():
+    from modstore_server.solution_manifest import semantic_planning_messages
+
+    prompt = semantic_planning_messages([CUSTOMER_QUESTION])[0]["content"]
+    assert "sources:[1]" in prompt
+    assert "requires:[1,2]" in prompt
+    assert "summary_steps:[1,2,8]" in prompt
+    assert "禁止输出" in prompt and "requirement_id" in prompt
+
+
 @pytest.mark.asyncio
 async def test_incomplete_enterprise_plan_retries_without_publishing_generic_answer(
     catalogue, monkeypatch
@@ -856,3 +926,32 @@ async def test_discarded_enterprise_attempt_clears_reviewed_prefix(monkeypatch):
     assert len(seen) == 2 and step["action"] in seen[0] and seen[1] is None
     assert result == {"success": True, "content": clarification, "message": clarification}
     assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_planner_starts_with_enough_output_budget_for_complete_json(catalogue, monkeypatch):
+    from modstore_server import agent_butler_api as facade
+    from modstore_server import agent_butler_api_merged as routes
+
+    question = "我们是一家50人的制造工厂，请给出完整生产管理落地方案"
+    complete = json.dumps(_semantic_fixture([question]), ensure_ascii=False)
+    requested = []
+
+    async def planning_stream(provider, **kwargs):
+        requested.append(kwargs["max_tokens"])
+        if kwargs["max_tokens"] == 4096:
+            # Production spends about 40s and finishes with length after a
+            # partial JSON document; repeating the whole plan misses deadline.
+            yield {"type": "delta", "delta": '{"steps":[{"action":"半截方案'}
+            yield {"type": "finish", "finish_reason": "length"}
+            return
+        yield {"type": "delta", "delta": complete}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "model", "", None))
+    monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)
+    requirements, summary, _ = await routes._semantic_solution_requirements(
+        catalogue, [question], preview=lambda _summary: None
+    )
+    assert requested == [8192]
+    assert "【待确认实施步骤】" in requirements

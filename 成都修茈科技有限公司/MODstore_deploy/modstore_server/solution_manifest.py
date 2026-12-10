@@ -229,6 +229,9 @@ def semantic_planning_messages(
                 "包括规模、预算和既有系统等约束。所有原需求编号必须被steps.sources或context_sources覆盖，"
                 "不能将需要完成的业务目标仅放进约束。行业、店铺数、员工数、仓库数、预算等是背景约束，绝不是实施步骤。"
                 "每个action必须是具体的业务操作或实施动作，不得将客户原话分段复述、把企业背景作为交付缺口。编号从1开始。"
+                "sources、requires、context_sources和summary_steps的数组元素只能是整数，"
+                "例如sources:[1]、requires:[1,2]、context_sources:[1]、summary_steps:[1,2,8]；"
+                '禁止输出{"id":1}、{"requirement_id":1}、{"step":1}或"1.说明"等对象或字符串。'
                 "各文字字段使用单行短句，每个字段不超过80字，关键词2至32字。"
                 "如客户只说想要方案但尚未说明行业或业务目标，先返回仅含clarifying_question的JSON，"
                 "提出一个关于客户业务事实的必要问题（例如正在使用的软件、业务输入或预期结果）；"
@@ -255,7 +258,30 @@ def semantic_planning_messages(
     ]
 
 
-def _plan_ids(value, upper: int, *, required: bool = False) -> list[int]:
+def _plan_reference_id(item, keys: tuple[str, ...] = ("id",)):
+    if not isinstance(item, dict):
+        return item
+    identifiers = [key for key in keys if key in item]
+    if len(identifiers) != 1 or set(item) - set(keys) - {
+        "reason",
+        "description",
+        "text",
+        "action",
+        "acceptance",
+    }:
+        return item
+    return item[identifiers[0]]
+
+
+def _plan_ids(
+    value,
+    upper: int,
+    *,
+    required: bool = False,
+    keys: tuple[str, ...] = ("id", "requirement_id"),
+) -> list[int]:
+    if isinstance(value, list):
+        value = [_plan_reference_id(item, keys) for item in value]
     if (
         not isinstance(value, list)
         or (required and not value)
@@ -314,7 +340,10 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
             raise ValueError("规划步骤字段不完整")
         refs = _plan_ids(step["sources"], len(sources), required=True)
         covered.update(refs)
-        requires = _plan_ids(step["requires"], index - 1)
+        requires = _plan_ids(step["requires"], index, keys=("id", "step"))
+        if index in requires and len(requires) > 1:
+            requires = [dependency for dependency in requires if dependency != index]
+        requires = _plan_ids(requires, index - 1, keys=("id", "step"))
         terms = step["search_terms"]
         if not isinstance(terms, list) or not 1 <= len(terms) <= 8:
             raise ValueError("规划缺少能力检索词")
@@ -356,6 +385,15 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
     if len(result) > 24000:
         raise WorkflowTooLarge("完整方案超出需求表容量，请分阶段核对。")
     summary = data.get("summary_steps")
+    if isinstance(summary, list):
+        normalized_summary = []
+        for item in summary:
+            item = _plan_reference_id(item, ("step",))
+            if isinstance(item, str):
+                match = re.match(r"^\s*(\d{1,2})\s*[.、:：]\s*\S+", item)
+                item = int(match.group(1)) if match else item
+            normalized_summary.append(item)
+        summary = normalized_summary
     if (
         not isinstance(summary, list)
         or not 1 <= len(summary) <= 3
