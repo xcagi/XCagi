@@ -21,7 +21,6 @@ from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 from app.application.agent_orchestrator.tool_spec import (
     ToolActionSpecV2,
     get_tool_action_spec,
-    validate_schema_object,
     validate_tool_call,
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
@@ -1009,10 +1008,9 @@ class XiaoxToolBridge:
             exc.before_dispatch = True
             raise
         validation = validate_tool_call(
-            spec.tool_id, spec.action, params, resolved_spec=spec
+            spec.tool_id, spec.action, params, resolved_spec=spec, require_exact_input=True
         )
-        schema_valid, _ = validate_schema_object(spec.input_schema, params)
-        if not validation.ok or not schema_valid:
+        if not validation.ok:
             # The exact-payload validator already runs Draft 2020-12 with
             # stricter required/format checks. Build the model-facing field
             # diagnostics only on rejection, not on every successful call.
@@ -1030,6 +1028,11 @@ class XiaoxToolBridge:
                 ),
                 **({"schema_violation": violation} if violation else {}),
             }
+        # The shared validator returns the exact execution payload, including
+        # established scalar/array normalizations, not a domain-only projection.
+        assert validation.normalized_params is not None
+        params = validation.normalized_params
+        args["params"] = params
         if spec.tool_id == "aiopen" and not spec.is_read_only_call(params):
             from app.application.aiopen.agent_bridge import inline_verification
 
@@ -1172,7 +1175,8 @@ class XiaoxToolBridge:
             schema_digest=args.get("schema_digest"),
         )
         if not created:
-            return self._evidence(self.store.get(binding.run_id), call_id)
+            # _evidence performs its own fresh, generation-bound store check.
+            return self._evidence(binding, call_id)
         if call.get("draft_scope"):
             approval_preview = f"发布第 {call['draft_scope']['version']} 版待验收草稿"
         context = self._child_context(binding, call)
