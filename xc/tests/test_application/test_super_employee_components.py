@@ -823,3 +823,122 @@ def test_relay_reads_host_publication_of_original_development_request(tmp_path, 
         "push",
     ]
     assert not _classify_terminal_result(row, message=message, request_id="different")[0]
+
+
+def _guest_para(tmp_path, monkeypatch, handler):
+    for key in (
+        f"{CLAUDE_PROFILE.env_super_prefix}_PARA_TOKEN",
+        "MODSTORE_PARA_TOKEN",
+        "DEVFLEET_TOKEN",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv(f"{CLAUDE_PROFILE.env_super_prefix}_PARA_API_URL", "https://para.test")
+    service = SuperEmployeeService(
+        CLAUDE_PROFILE,
+        storage_root=tmp_path,
+        http_client_factory=lambda: httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    service._para._token_cache = {}
+    return service
+
+
+def test_guest_401_next_original_read_refreshes_without_business_post(tmp_path, monkeypatch):
+    calls, state = [], {"login": 0, "revoke": False}
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        if request.url.path == "/api/auth/guest":
+            state["login"] += 1
+            return httpx.Response(200, json={"token": f"guest-{state['login']}"})
+        if state["revoke"] and request.headers["Authorization"] == "Bearer guest-1":
+            return httpx.Response(401, json={"error": "expired"})
+        return httpx.Response(200, json={"task": {"id": "original", "status": "completed"}})
+
+    service = _guest_para(tmp_path, monkeypatch, handler)
+    assert service._fetch_para_task("original")["status"] == "completed"
+    state["revoke"] = True
+    assert service._fetch_para_task("original") is None
+    assert state["login"] == 1  # No retry inside the rejected request.
+    assert service._fetch_para_task("original")["status"] == "completed"
+    assert state["login"] == 2
+    assert [p for m, p in calls if m == "POST"] == ["/api/auth/guest"] * 2
+    assert [p for m, p in calls if m == "GET"] == ["/api/tasks/original"] * 3
+
+
+@pytest.mark.parametrize("status,fixed", [(403, False), (500, False), (401, True)])
+def test_para_non_auth_errors_and_fixed_token_do_not_refresh(tmp_path, monkeypatch, status, fixed):
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        if request.url.path == "/api/auth/guest":
+            return httpx.Response(200, json={"token": "guest"})
+        return httpx.Response(status, json={"error": "rejected"})
+
+    service = _guest_para(tmp_path, monkeypatch, handler)
+    if fixed:
+        monkeypatch.setenv(f"{CLAUDE_PROFILE.env_super_prefix}_PARA_TOKEN", "fixed")
+    for _ in range(2):
+        assert service._fetch_para_task("original") is None
+    assert calls.count("/api/auth/guest") == (0 if fixed else 1)
+
+
+def test_late_guest_401_retains_new_token(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.application.super_employee import para as para_module
+
+    started, release = Event(), Event()
+    state = {"now": 0, "login": 0}
+    monkeypatch.setattr(para_module.time, "time", lambda: state["now"])
+
+    def handler(request):
+        if request.url.path == "/api/auth/guest":
+            state["login"] += 1
+            return httpx.Response(200, json={"token": f"guest-{state['login']}"})
+        started.set()
+        assert release.wait(5)
+        return httpx.Response(401, json={"error": "expired"})
+
+    service = _guest_para(tmp_path, monkeypatch, handler)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(service._fetch_para_task, "original")
+        assert started.wait(5)
+        state["now"] = 10000
+        try:
+            with service._http_client_factory() as client:
+                assert service._para_token(client, "https://para.test") == "guest-2"
+        finally:
+            release.set()
+        assert future.result(timeout=5) is None
+    with service._http_client_factory() as client:
+        assert service._para_token(client, "https://para.test") == "guest-2"
+    assert state["login"] == 2
+
+
+def test_guest_write_401_is_not_replayed(tmp_path, monkeypatch):
+    from app.application.super_employee.para import ParaRemoteError
+
+    posts = []
+
+    def handler(request):
+        posts.append(request.url.path)
+        if request.url.path == "/api/auth/guest":
+            return httpx.Response(200, json={"token": "guest"})
+        return httpx.Response(401, json={"error": "expired"})
+
+    service = _guest_para(tmp_path, monkeypatch, handler)
+    with service._http_client_factory() as client:
+        token = service._para_token(client, "https://para.test")
+        with pytest.raises(ParaRemoteError):
+            service._para_request(
+                client,
+                "https://para.test",
+                token,
+                "POST",
+                "/api/tasks",
+                json_body={"client_request_id": "original-write"},
+            )
+    assert posts == ["/api/auth/guest", "/api/tasks"]
+    assert service._para._token_cache == {}
