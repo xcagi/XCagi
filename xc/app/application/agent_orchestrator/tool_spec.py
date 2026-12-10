@@ -660,7 +660,7 @@ def _validate_input_schema_with_references(
     same_exact_payload = False
     if exact_payload is not None and allow_references_from is None and not allow_missing_fields:
         try:
-            same_exact_payload = json.dumps(
+            same_exact_payload = params == exact_payload and json.dumps(
                 params, sort_keys=True, allow_nan=False
             ) == json.dumps(exact_payload, sort_keys=True, allow_nan=False)
         except (TypeError, ValueError, RecursionError):
