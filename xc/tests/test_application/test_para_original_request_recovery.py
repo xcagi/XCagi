@@ -366,7 +366,8 @@ def test_resume_health_failure_keeps_frozen_ack(
     tmp_path, monkeypatch, approved, core, status, version
 ):
     create, requests, created, state = server(tmp_path, monkeypatch, devices=2)
-    context = {"request_id": "health-after-ack", "mode": "code", "para_tier": 2}
+    request_id = f"health-after-ack-{status}-{version}"
+    context = {"request_id": request_id, "mode": "code", "para_tier": 2}
 
     def resume_after_health_failure(first, bound):
         assert first["dispatch"]["status"] == "dispatch_unknown"
