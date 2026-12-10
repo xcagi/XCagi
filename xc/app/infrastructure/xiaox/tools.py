@@ -1010,8 +1010,11 @@ class XiaoxToolBridge:
             spec.tool_id, spec.action, params, resolved_spec=spec
         )
         schema_valid, _ = validate_schema_object(spec.input_schema, params)
-        violation = action_schema_violation(spec, params)
-        if not validation.ok or not schema_valid or violation:
+        if not validation.ok or not schema_valid:
+            # The exact-payload validator already runs Draft 2020-12 with
+            # stricter required/format checks. Build the model-facing field
+            # diagnostics only on rejection, not on every successful call.
+            violation = action_schema_violation(spec, params)
             error_code = validation.error_code or "schema_validation_failed"
             return {
                 "success": False,
