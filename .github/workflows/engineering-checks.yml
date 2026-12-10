@@ -145,6 +145,10 @@ jobs:
           tests/routes/test_mod_store_routes.py
           tests/test_application/test_super_employee_history_index.py
           tests/test_application/test_mcp_tools.py
+          tests/test_routes/test_mobile_component_boundaries.py
+          tests/test_routes/test_mobile_api_extensions_ext3.py
+          tests/test_routes/test_mobile_api_extensions_ext2.py
+          tests/test_routes/test_mobile_api_extensions.py
           --junitxml=${{ runner.temp }}/integrated-runtime.xml
       - name: Require the native replay corruption regressions to execute
         run: |
