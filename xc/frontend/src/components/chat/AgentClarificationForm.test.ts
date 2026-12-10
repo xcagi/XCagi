@@ -170,3 +170,52 @@ it('shows the persisted deadline and disables the same question exactly at expir
     wrapper.unmount()
   } finally { vi.useRealTimers() }
 })
+
+const pairQuestion = { step_id: 'join-step', question: '选择左表与右表', fields: [
+  { key: 'file_paths', label: '合并工作簿', type: 'array', input_kind: 'workbook_pair', accept: '.xlsx', max_bytes: 256 },
+] }
+
+async function chooseSide(wrapper: ReturnType<typeof mount>, index: number, name: string) {
+  const input = wrapper.findAll('input[type=file]')[index]
+  Object.defineProperty(input.element, 'files', { value: [new File(['content'], name)], configurable: true })
+  await input.trigger('change')
+  await flushPromises()
+}
+
+it('requires both uploads and explicit left/right confirmation regardless of upload order', async () => {
+  answer.mockReset().mockResolvedValue({ success: true })
+  upload.mockReset().mockResolvedValueOnce([{ uploadId: 'right' }]).mockResolvedValueOnce([{ uploadId: 'left' }])
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'original', question: pairQuestion } })
+  await chooseSide(wrapper, 1, 'receipt.xlsx')
+  await wrapper.get('form').trigger('submit')
+  await chooseSide(wrapper, 0, 'orders.xlsx')
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+  await wrapper.get('input[type=checkbox]').setValue(true)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await wrapper.get('form').trigger('submit')
+  expect(answer).toHaveBeenCalledTimes(1)
+  expect(answer).toHaveBeenCalledWith('original', {
+    step_id: 'join-step', parameters: { file_paths: ['left', 'right'] },
+  })
+})
+
+it('never submits partial, duplicate, failed, or replaced pairs without fresh confirmation', async () => {
+  answer.mockReset()
+  upload.mockReset().mockResolvedValueOnce([{ uploadId: 'left' }]).mockResolvedValueOnce([])
+    .mockResolvedValueOnce([{ uploadId: 'left' }]).mockResolvedValueOnce([{ uploadId: 'right' }])
+    .mockResolvedValueOnce([{ uploadId: 'new' }])
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'original', question: pairQuestion } })
+  await chooseSide(wrapper, 0, 'orders.xlsx')
+  for (const name of ['broken.xlsx', 'same.xlsx']) {
+    await chooseSide(wrapper, 1, name)
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+  }
+  await chooseSide(wrapper, 1, 'right.xlsx')
+  await wrapper.get('input[type=checkbox]').setValue(true)
+  await chooseSide(wrapper, 1, 'changed.xlsx')
+  await wrapper.get('form').trigger('submit')
+  expect(answer).not.toHaveBeenCalled()
+})
