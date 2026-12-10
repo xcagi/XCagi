@@ -116,6 +116,9 @@ def _parse_manifest_schedule(manifest: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not _facade()._truthy(schedule.get("enabled"), default=False):
         return None
+    # Do not silently dispatch in the host timezone before per-plan enrollment is supported.
+    if "timezone" in schedule:
+        raise ValueError("explicit employee schedule timezone is not supported")
     return schedule
 
 
