@@ -19,6 +19,7 @@ XC_SOURCE_ROOT = Path("xc/.github/workflows")
 XC_WORKFLOWS = {
     "capability-trainer.yml": "fhd-capability-trainer.yml",
     "security-full-scan.yml": "fhd-security-full-scan.yml",
+    "ci-cd.yml": "fhd-ci-cd.yml",
 }
 
 

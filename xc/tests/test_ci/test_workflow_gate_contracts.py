@@ -187,7 +187,7 @@ def test_original_controls_are_blocking_and_share_the_candidate_identity():
     checkout = next(
         step for step in postgres["steps"] if step.get("uses", "").startswith("actions/checkout@")
     )
-    assert checkout["with"]["fetch-depth"] == "${{ github.event_name == 'push' && '0' || '2' }}"
+    assert checkout["with"]["fetch-depth"] == 0
     scope = next(
         step
         for step in postgres["steps"]
@@ -270,20 +270,21 @@ def test_parallel_work_keeps_cheap_guards_and_publish_dependencies():
         )
 
 
-def test_pr_and_push_collection_and_aggregation_share_the_original_scope():
+def test_release_collection_and_aggregation_use_complete_history_and_global_coverage():
     workflow = yaml.safe_load(CI_SOURCE.read_text())
-    assert "github.event_name == 'pull_request'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "github.event_name == 'push'" in workflow["env"]["CI_TEST_SCOPE"]
-    assert "startsWith(github.ref, 'refs/heads/')" in workflow["env"]["CI_TEST_SCOPE"]
+    assert workflow["env"]["CI_TEST_SCOPE"] == ""
+    triggers = yaml.load(CI_SOURCE.read_text(), Loader=yaml.BaseLoader)["on"]
+    assert set(triggers) == {"workflow_dispatch"}
     jobs = workflow["jobs"]
     guard_commands = "\n".join(step.get("run", "") for step in jobs["guard-temp-scripts"]["steps"])
-    assert '--scope-report "$CI_TEST_SCOPE"' in guard_commands
+    assert 'release_full_scope.py --source-sha "$EXPECTED_SOURCE_SHA"' in guard_commands
+    assert "change_classifier.py" not in guard_commands
     for job in ("backend-test-shard", "backend-test", "frontend-test-shard", "frontend-test"):
         steps = jobs[job]["steps"]
         checkout = next(
             step for step in steps if step.get("uses", "").startswith("actions/checkout@")
         )
-        assert checkout["with"]["fetch-depth"] == "${{ github.event_name == 'push' && '0' || '2' }}"
+        assert checkout["with"]["fetch-depth"] == 0
         scope = next(
             step
             for step in steps
@@ -305,9 +306,7 @@ def test_pr_and_push_collection_and_aggregation_share_the_original_scope():
         for step in jobs["guard-temp-scripts"]["steps"]
         if step.get("uses", "").startswith("actions/checkout@")
     )
-    assert (
-        guard_checkout["with"]["fetch-depth"] == "${{ github.event_name == 'push' && '0' || '2' }}"
-    )
+    assert guard_checkout["with"]["fetch-depth"] == 0
 
 
 def test_standalone_mobile_workflow_runs_the_full_flutter_suite_and_preserves_candidates():

@@ -31,6 +31,7 @@ MOD_RENAMES = {
 XC_RENAMES = {
     "capability-trainer.yml": "fhd-capability-trainer.yml",
     "security-full-scan.yml": "fhd-security-full-scan.yml",
+    "ci-cd.yml": "fhd-ci-cd.yml",
 }
 XC_ROOT_WORKFLOWS = {"security-full-scan.yml"}
 
@@ -92,6 +93,25 @@ def _render_xc(src: Path) -> tuple[str, str] | None:
         return None
     if src.name not in XC_ROOT_WORKFLOWS:
         body = _insert_defaults(body, "defaults:\n  run:\n    working-directory: xc")
+    if src.name == "ci-cd.yml":
+        # Job/step directories and action inputs resolve from the repository
+        # root, independently of defaults.run.working-directory.
+        for directory in ("frontend", "desktop"):
+            body = body.replace(
+                f"working-directory: {directory}\n",
+                f"working-directory: xc/{directory}\n",
+            ).replace(
+                f"cache-dependency-path: {directory}/package-lock.json",
+                f"cache-dependency-path: xc/{directory}/package-lock.json",
+            )
+        body = (
+            body.replace("path: dist/deploy", "path: xc/dist/deploy")
+            .replace("            dist/deploy/", "            xc/dist/deploy/")
+            .replace("          context: .\n", "          context: xc\n")
+            .replace(
+                "file: ./ops/docker/Dockerfile.fhd-api", "file: ./xc/ops/docker/Dockerfile.fhd-api"
+            )
+        )
     header = (
         f"# CI SSOT: generated from xc/.github/workflows/{src.name} "
         "— DO NOT edit here.\n"
