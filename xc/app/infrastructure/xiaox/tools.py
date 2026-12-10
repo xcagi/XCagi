@@ -430,13 +430,15 @@ class XiaoxToolBridge:
         *,
         candidate_limit: int | None = None,
         inline_only: bool = False,
+        preferred_actions: set[str] | None = None,
     ) -> Iterator[ToolActionSpecV2]:
         from app.application.capability_catalog import authorized_tool_specs, capability_history_rates
 
         allowed_actions = binding.metadata.get("allowed_actions")
+        preferred_actions = preferred_actions or set()
         candidates = None
         scores: dict[str, int] = {}
-        if allowed_actions is not None or words:
+        if allowed_actions is not None or words or preferred_actions:
             from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
             # Search only static contract text before projecting live authority.
@@ -461,6 +463,7 @@ class XiaoxToolBridge:
                 candidates = {
                     key: spec for key, spec in candidates.items()
                     if scores.get(f"{key[0]}.{key[1]}", 0) > 0
+                    or f"{key[0]}.{key[1]}" in preferred_actions
                 }
             if not candidates:
                 return
@@ -473,7 +476,10 @@ class XiaoxToolBridge:
         def rank(item):
             key, spec = item
             identity = f"{key[0]}.{key[1]}"
-            return (-scores.get(identity, 0), -history.get(identity, 0.5), key)
+            return (
+                identity not in preferred_actions,
+                -scores.get(identity, 0), -history.get(identity, 0.5), key,
+            )
 
         # Limit the number of authorized candidates, not the number of
         # untrusted matches examined. Denied or oversized actions must not
@@ -514,10 +520,27 @@ class XiaoxToolBridge:
         if not query:
             return []
         words = query.split()
-        # Examine ranked batches until enough live, embeddable contracts remain.
-        # The full catalog remains reachable through capability_search.
-        # The live candidate iterator already uses the shared hybrid score.
-        return list(cls.visible_actions(binding, words, candidate_limit=8, inline_only=True))
+        # Prefer the original hierarchy's ready leaf contracts rather than
+        # repeatedly exposing only tools for the initial user message.
+        # This is a presentation hint; authorization and plan admission remain
+        # mandatory, and the full catalog remains reachable through search.
+        from app.domain.task_lifecycle.hierarchy import HierarchyError, hierarchy_snapshot
+
+        preferred: set[str] = set()
+        plan = binding.run.metadata.get("runtime_hierarchy")
+        if plan:
+            try:
+                snapshot = hierarchy_snapshot(plan, binding.metadata.get("calls", {}))
+                for node_id in snapshot["ready_node_ids"]:
+                    capability = snapshot["nodes"][node_id].get("capability") or {}
+                    if capability.get("tool_id") and capability.get("action"):
+                        preferred.add(f'{capability["tool_id"]}.{capability["action"]}')
+            except HierarchyError:
+                # A malformed plan cannot grant visibility or prevent discovery.
+                pass
+        return list(cls.visible_actions(
+            binding, words, candidate_limit=8, inline_only=True, preferred_actions=preferred,
+        ))
 
     def _discover_employees(
         self, binding: XiaoxBinding, query: str,
