@@ -21,13 +21,18 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
 import re
 import time
-from collections.abc import Callable
+from _thread import LockType
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from copy import deepcopy
 from threading import Lock
 from typing import Any
+from weakref import WeakValueDictionary
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.performance.redis_cache import RedisCache, get_redis_cache
@@ -87,12 +92,15 @@ class IntentCache:
         default_ttl: int = _DEFAULT_TTL,
         backend: RedisCache | None = None,
         enabled: bool | None = None,
+        reuse_scope: Callable[[], str | None] | None = None,
     ):
         self._scope = scope
         self._version = str(version)
         self._default_ttl = int(default_ttl)
         self._backend = backend
         self._backend_lock = Lock()
+        self._reuse_scope = reuse_scope
+        self._product_locks: WeakValueDictionary[str, LockType] = WeakValueDictionary()
         self._backend_retry_at = 0.0
         self._enabled = _ENABLED if enabled is None else bool(enabled)
 
@@ -113,8 +121,16 @@ class IntentCache:
             return self._backend
 
     def make_key(self, text: str, mod_id: str | None) -> str:
-        norm = _normalize_text(text)
         tenant = (mod_id or "_global").strip() or "_global"
+        if self._scope == "product_parse":
+            # Product codes and raw_data are case/whitespace sensitive. Never
+            # read an old normalized product entry across model or actor changes.
+            scope = self._reuse_scope() if self._reuse_scope else tenant
+            if not scope:
+                raise ValueError("product cache reuse scope unavailable")
+            digest = hashlib.sha256(json.dumps([scope, text]).encode()).hexdigest()
+            return f"{self._scope}:v{self._version}:{tenant}:{digest}"
+        norm = _normalize_text(text)
         return f"{self._scope}:v{self._version}:{tenant}:{_digest(norm)}"
 
     def get(self, text: str, mod_id: str | None = None) -> Any:
@@ -124,7 +140,7 @@ class IntentCache:
         if backend is None:
             return None
         try:
-            return backend.get(self.make_key(text, mod_id))
+            return self._read_result(backend, self.make_key(text, mod_id))
         except RECOVERABLE_ERRORS as e:
             logger.debug("IntentCache.get failed: %s", e)
             _observe_error(self._scope, "get")
@@ -150,6 +166,46 @@ class IntentCache:
             logger.debug("IntentCache.set failed: %s", e)
             _observe_error(self._scope, "set")
             return False
+
+    def _read_result(self, backend: RedisCache, key: str) -> Any:
+        if (
+            self._scope == "product_parse"
+            and isinstance(backend, RedisCache)
+            and backend.is_available
+        ):
+            # A local copy could outlive Redis TTL or a different worker's invalidation.
+            return backend.get(key, use_local=False)
+        return backend.get(key)
+
+    @contextmanager
+    def _product_slot(self, key: str, backend: RedisCache) -> Iterator[bool]:
+        # A caller only keeps a local lock alive while waiting or computing.
+        with self._backend_lock:
+            lock = self._product_locks.setdefault(key, Lock())
+        deadline = time.monotonic() + 15
+        if not lock.acquire(timeout=15):
+            yield False
+            return
+        token = None
+        try:
+            # Reuse the existing expiring Redis lease across workers. Avoid
+            # taking a new lease when this process already filled the cache.
+            if isinstance(backend, RedisCache) and backend.is_available:
+                delay = 0.005
+                while backend.get(key, use_local=False) is None:
+                    token = backend.acquire_lock(key, ttl=120)
+                    if token is not None or not backend.is_available:
+                        break
+                    if time.monotonic() >= deadline:
+                        yield False
+                        return
+                    time.sleep(delay)
+                    delay = min(0.05, delay * 2)
+            yield True
+        finally:
+            lock.release()
+            if token is not None:
+                backend.release_lock(key, token)
 
     def get_or_compute(
         self,
@@ -180,14 +236,49 @@ class IntentCache:
         if backend is not None and text:
             try:
                 key = self.make_key(text, mod_id)
-                cached = backend.get(key)
+                cached = self._read_result(backend, key)
                 if cached is not None:
                     _observe_hit(self._scope, mod_id)
-                    return cached
+                    return deepcopy(cached) if self._scope == "product_parse" else cached
             except RECOVERABLE_ERRORS as e:
                 logger.debug("IntentCache lookup failed: %s", e)
                 _observe_error(self._scope, "lookup")
 
+        if key is not None and backend is not None and self._scope == "product_parse":
+            with self._product_slot(key, backend) as acquired:
+                if not acquired:
+                    # Product parsing already falls back to rules on timeout.
+                    return None
+                if not self._scope_is_current(text, mod_id, key):
+                    return None
+                try:
+                    cached = self._read_result(backend, key)
+                    if cached is not None:
+                        _observe_hit(self._scope, mod_id)
+                        return deepcopy(cached)
+                except RECOVERABLE_ERRORS:
+                    _observe_error(self._scope, "lookup")
+                    key = None
+                return self._compute(text, mod_id, compute_fn, should_cache, backend, key, ttl)
+
+        return self._compute(text, mod_id, compute_fn, should_cache, backend, key, ttl)
+
+    def _scope_is_current(self, text: str, mod_id: str | None, key: str) -> bool:
+        try:
+            return self.make_key(text, mod_id) == key
+        except RECOVERABLE_ERRORS:
+            return False
+
+    def _compute(
+        self,
+        text: str,
+        mod_id: str | None,
+        compute_fn: Callable[[], Any],
+        should_cache: Callable[[Any], bool] | None,
+        backend: RedisCache | None,
+        key: str | None,
+        ttl: int | None,
+    ) -> Any:
         start = time.perf_counter()
         result = compute_fn()
         elapsed = time.perf_counter() - start
@@ -198,7 +289,15 @@ class IntentCache:
         if key is not None and backend is not None:
             try:
                 if predicate(result):
-                    backend.set(key, result, ttl=ttl or self._default_ttl)
+                    if self._scope == "product_parse":
+                        if not self._scope_is_current(text, mod_id, key):
+                            return None
+                        options = {}
+                        if isinstance(backend, RedisCache) and backend.is_available:
+                            options["use_local"] = False
+                        backend.set(key, deepcopy(result), ttl=ttl or self._default_ttl, **options)
+                    else:
+                        backend.set(key, result, ttl=ttl or self._default_ttl)
             except RECOVERABLE_ERRORS as e:
                 logger.debug("IntentCache set failed: %s", e)
                 _observe_error(self._scope, "set")
@@ -213,6 +312,51 @@ class IntentCache:
             backend.delete(self.make_key(text, mod_id))
         except RECOVERABLE_ERRORS as e:
             logger.debug("IntentCache.invalidate failed: %s", e)
+
+
+def product_parse_scope() -> str | None:
+    """Only a live host actor on an identifiable shared route may reuse a parse."""
+    from app.domain.context.current_request import current_tenant_id, get_current_request
+    from app.infrastructure.auth.dependencies import resolve_session_user
+    from app.infrastructure.llm.client import has_request_llm_client
+    from app.infrastructure.llm.model_admission import (
+        _route_key,
+        current_model_owner_id,
+        current_model_run_id,
+    )
+    from app.infrastructure.llm.providers.openai_compatible_provider import OpenAICompatibleProvider
+    from app.infrastructure.llm.providers.registry import get_active_provider
+
+    # Never fold a separately billed run, a request-private client, or an
+    # unidentified actor into a process-wide model cache.
+    tenant = current_tenant_id()
+    if not tenant or has_request_llm_client() or current_model_run_id():
+        return None
+    request = get_current_request()
+    owner = current_model_owner_id()
+    if request is not None:
+        user = resolve_session_user(request)
+        if not user or not getattr(user, "is_active", True):
+            return None
+        actor = str(getattr(user, "id", "") or "")
+        if not actor or (owner and owner != actor):
+            return None
+        owner = actor
+    if not owner:
+        return None
+    provider = get_active_provider(profile="product_parser")
+    if provider is None:
+        return None
+    # A lazily created adapter changes the route fingerprint on its first call.
+    # Resolve its configuration before taking the lease, without running inference.
+    for _ in range(8):
+        inner = getattr(provider, "_inner", None)
+        if inner is None or inner is provider:
+            break
+        provider = inner
+    if isinstance(provider, OpenAICompatibleProvider) and provider._ensure_adapter() is None:
+        return None
+    return json.dumps([tenant, owner, _route_key(provider, None)])
 
 
 def _default_should_cache_intent(result: Any) -> bool:
