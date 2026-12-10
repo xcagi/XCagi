@@ -61,6 +61,27 @@ class SQLAlchemyShipmentRecordStore(ShipmentRecordStorePort):
         )
 
         with get_db() as db:
+            from app.db.models import PurchaseUnit
+            from app.infrastructure.tenant_scope import current_tenant_id
+
+            tenant_id = current_tenant_id()
+            if unit_id is not None:
+                bind = db.get_bind()
+                dialect = getattr(getattr(bind, "dialect", None), "name", "")
+                if dialect == "sqlite" and not db.in_transaction():
+                    db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                customer_query = db.query(PurchaseUnit).filter(PurchaseUnit.id == unit_id)
+                if isinstance(tenant_id, int):
+                    customer_query = customer_query.filter(PurchaseUnit.tenant_id == tenant_id)
+                if dialect != "sqlite":
+                    customer_query = customer_query.with_for_update()
+                if customer_query.first() is None:
+                    db.rollback()
+                    return {
+                        "success": False,
+                        "error": "客户不存在或已被删除",
+                        "error_code": "customer_deleted",
+                    }
             record = ShipmentRecord(
                 purchase_unit=unit_name,
                 unit_id=unit_id,
@@ -77,9 +98,6 @@ class SQLAlchemyShipmentRecordStore(ShipmentRecordStorePort):
                 raw_text=raw_text or "",
                 parsed_data=parsed_data_json,
             )
-            from app.infrastructure.tenant_scope import current_tenant_id
-
-            tenant_id = current_tenant_id()
             if isinstance(tenant_id, int):
                 record.tenant_id = tenant_id
             db.add(record)
