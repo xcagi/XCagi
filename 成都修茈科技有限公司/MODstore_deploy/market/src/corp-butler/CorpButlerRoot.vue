@@ -94,11 +94,18 @@
             <textarea id="career-advisor-input" ref="advisorInput" v-model="advisorDraft" maxlength="2000" rows="2"
               placeholder="输入你的问题，或聊聊现在的业务…" :disabled="agentStore.isLoading" @keydown="onAdvisorKeydown"></textarea>
             <div class="career-advisor-compose-actions">
+              <button class="career-advisor-voice" type="button" :aria-pressed="advisorVoiceState !== 'idle'"
+                :disabled="agentStore.isLoading || advisorVoiceState === 'stopping'" @click="toggleAdvisorVoice">
+                <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11v1a7 7 0 0 0 14 0v-1M12 19v3m-3 0h6"/></svg>
+                {{ advisorVoiceState === 'idle' ? '语音输入' : advisorVoiceState === 'stopping' ? '正在转写' : advisorVoiceReady ? '结束语音' : '取消连接' }}
+              </button>
               <span>{{ advisorDraft.length }}/2000</span>
-              <button class="career-advisor-send" type="submit" :disabled="agentStore.isLoading || !advisorDraft.trim()">{{ agentStore.isLoading ? '回复中' : '发送' }} <span aria-hidden="true">↑</span></button>
+              <button class="career-advisor-send" type="submit" :disabled="agentStore.isLoading || advisorVoiceState !== 'idle' || !advisorDraft.trim()">{{ agentStore.isLoading ? '回复中' : '发送' }} <span aria-hidden="true">↑</span></button>
             </div>
+            <p v-if="advisorVoiceHint || advisorVoiceMessage" class="career-advisor-voice-status" role="status">{{ advisorVoiceMessage || advisorVoiceHint }}</p>
+            <p v-if="advisorVoicePreview" class="career-advisor-voice-preview">{{ advisorVoicePreview }}</p>
           </form>
-          <p class="career-advisor-note">AI 咨询仅供参考，请勿发送密码、验证码或客户隐私。<a href="/privacy.html">隐私政策</a></p>
+          <p class="career-advisor-note">语音可能由浏览器或语音服务处理，转写文字可编辑，确认后才发送。AI 咨询仅供参考，请勿发送密码、验证码或客户隐私。<a href="/privacy.html">隐私政策</a></p>
         </div>
       </div>
 
@@ -200,6 +207,7 @@ import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import AdvisorSolutionCards from './AdvisorSolutionCards.vue'
 import { isCorpMobileViewport } from './corpViewport'
 import { useCorpAgentEngine } from '../composables/agent/useCorpAgentEngine'
+import { useSpeechRecognition } from '../composables/useSpeechRecognition'
 import { CORP_RECEPTION_GREETING } from '../content/siteKnowledge'
 import type { QuickAction } from '../content/siteKnowledge'
 import {
@@ -261,6 +269,8 @@ const advisorPrompts = computed(() => publicRole.value === 'x'
 
 function selectRole(next: ConsultationRole) {
   if (!isAdvisorPage || next === activeRole.value || agentStore.isLoading) return
+  cancelAdvisorVoice()
+  advisorVoiceMessage.value = ''
   liveAdvisorEpoch += 1
   const nextPublicRole = next === 'c' && !hasMarketToken.value ? 'c' : 'x'
   closeSystemConfiguration()
@@ -291,6 +301,8 @@ function onSolutionReceived(event: Event) {
 function invalidateSupportOwner() {
   receiptId.value = 0
   if (!isAdvisorPage) return
+  cancelAdvisorVoice()
+  advisorVoiceMessage.value = ''
   liveAdvisorEpoch += 1
   // Never keep authenticated work orders mounted across identity replacement.
   supportOpened.value = false
@@ -309,6 +321,95 @@ function supportOwnerStorageChanged(event: StorageEvent) {
   if (event.key === RECEPTION_OWNER_KEY || event.key === null) invalidateSupportOwner()
 }
 const advisorInput = ref<HTMLTextAreaElement | null>(null)
+const advisorAsr = useSpeechRecognition()
+const advisorVoiceState = ref<'idle' | 'listening' | 'stopping'>('idle')
+const advisorVoiceMessage = ref('')
+const advisorVoicePreview = ref('')
+const advisorVoiceReady = computed(() => advisorAsr.sessionReady.value)
+const advisorVoiceHint = computed(() => advisorVoiceState.value === 'idle' ? ''
+  : advisorVoiceState.value === 'stopping' ? '正在完成转写…'
+    : advisorAsr.loadingHint.value || (advisorVoiceReady.value ? '正在聆听，请说出你的业务需求。' : '正在准备语音识别…'))
+let advisorVoiceEpoch = 0
+
+function cancelAdvisorVoice() {
+  if (advisorVoiceState.value === 'idle') return
+  advisorVoiceEpoch += 1
+  advisorAsr.abort()
+  advisorVoiceState.value = 'idle'
+  advisorVoicePreview.value = ''
+  advisorVoiceMessage.value = ''
+}
+
+function finishAdvisorVoice(epoch: number, text: string) {
+  if (epoch !== advisorVoiceEpoch || advisorVoiceState.value === 'idle') return
+  cancelAdvisorVoice()
+  const recognized = text.trim()
+  if (!recognized) {
+    advisorVoiceMessage.value = '未识别到文字，请重试或直接输入。'
+    return
+  }
+  const current = advisorDraft.value
+  const separator = current && !/\s$/.test(current) ? ' ' : ''
+  const available = Math.max(0, 2000 - current.length - separator.length)
+  const addition = recognized.slice(0, available).replace(/[\uD800-\uDBFF]$/, '')
+  if (addition) advisorDraft.value = current + separator + addition
+  advisorVoiceMessage.value = addition.length < recognized.length
+    ? '已达到输入长度上限，请编辑文字后继续。'
+    : '已转成文字，可编辑后发送。'
+  void nextTick(() => advisorInput.value?.focus())
+}
+
+async function toggleAdvisorVoice() {
+  if (!isAdvisorPage || agentStore.isLoading || advisorVoiceState.value === 'stopping') return
+  if (advisorVoiceState.value === 'listening') {
+    if (!advisorVoiceReady.value) {
+      cancelAdvisorVoice()
+      return
+    }
+    const epoch = advisorVoiceEpoch
+    advisorVoiceState.value = 'stopping'
+    try {
+      finishAdvisorVoice(epoch, await advisorAsr.stopListening())
+    } catch {
+      if (epoch !== advisorVoiceEpoch) return
+      cancelAdvisorVoice()
+      advisorVoiceMessage.value = '语音转写失败，请重试或直接输入。'
+    }
+    return
+  }
+  if (advisorDraft.value.length >= 2000) {
+    advisorVoiceMessage.value = '已达到输入长度上限，请编辑后继续。'
+    return
+  }
+  const epoch = ++advisorVoiceEpoch
+  advisorVoiceState.value = 'listening'
+  advisorVoiceMessage.value = ''
+  advisorVoicePreview.value = ''
+  try {
+    await advisorAsr.startListening(result => {
+      if (epoch !== advisorVoiceEpoch || advisorVoiceState.value === 'idle') return
+      advisorVoicePreview.value = result.text
+      // One utterance per activation; only populate the draft, never send it.
+      if (result.isFinal && advisorVoiceState.value === 'listening') finishAdvisorVoice(epoch, result.text)
+    }, message => {
+      if (epoch !== advisorVoiceEpoch) return
+      cancelAdvisorVoice()
+      advisorVoiceMessage.value = message || '语音识别不可用，请检查麦克风权限或直接输入。'
+    }, undefined, { skipAuthenticatedBackend: !marketTokenPresent() })
+  } catch {
+    if (epoch !== advisorVoiceEpoch) return
+    cancelAdvisorVoice()
+    advisorVoiceMessage.value = '无法启动语音识别，请检查麦克风权限或直接输入。'
+  }
+}
+
+watch(advisorPane, pane => { if (pane !== 'chat') cancelAdvisorVoice() })
+watch(() => agentStore.isLoading, loading => { if (loading) cancelAdvisorVoice() })
+function onAdvisorHashChange() {
+  if (['#human-consultation', '#quick-inquiry', '#full-inquiry', '#contact-channels', '#enterprise-intake'].includes(location.hash)) {
+    cancelAdvisorVoice()
+  }
+}
 const advisorLog = ref<HTMLElement | null>(null)
 const advisorMessages = computed(() => agentStore.messages.filter(m => m.role === 'user' || m.role === 'assistant'))
 const latestAdvisorReply = computed(() => [...advisorMessages.value].reverse().find(m =>
@@ -382,6 +483,8 @@ function scrollAdvisorLog() {
 
 async function chooseAdvisorPrompt(prompt: string) {
   if (agentStore.isLoading) return
+  cancelAdvisorVoice()
+  advisorVoiceMessage.value = ''
   advisorDraft.value = prompt
   await nextTick()
   advisorInput.value?.focus()
@@ -397,6 +500,7 @@ function markCallbackEdited() {
 }
 
 function prepareCallback() {
+  cancelAdvisorVoice()
   const field = callbackMessageField()
   if (!field || field.dataset.callbackDraftHandled === 'true') return
   if (field.value) {
@@ -493,6 +597,8 @@ function loadAdvisorDraft(context: string): Promise<Partial<ContactIntakeState>>
 }
 
 function clearAdvisor() {
+  cancelAdvisorVoice()
+  advisorVoiceMessage.value = ''
   receiptId.value = 0
   liveAdvisorEpoch += 1
   closeSystemConfiguration()
@@ -561,7 +667,8 @@ function transferAdvisorPlan() {
 
 async function submitAdvisor() {
   const message = advisorDraft.value.trim()
-  if (!message || agentStore.isLoading) return
+  if (!message || agentStore.isLoading || advisorVoiceState.value !== 'idle') return
+  advisorVoiceMessage.value = ''
   advisorDraft.value = ''
   await sendAdvisorQuestion(message, editingFailureId.value)
 }
@@ -631,8 +738,10 @@ function scheduleWelcome() {
   }, 3000)
 }
 function onWelcomeVisibility() {
-  if (document.visibilityState === 'hidden') dismissWelcome()
-  else scheduleWelcome()
+  if (document.visibilityState === 'hidden') {
+    cancelAdvisorVoice()
+    dismissWelcome()
+  } else scheduleWelcome()
 }
 function openWelcome() {
   dismissWelcome()
@@ -768,6 +877,8 @@ onMounted(() => {
     window.addEventListener('xc-solution-received', onSolutionReceived)
     window.addEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
     window.addEventListener('storage', supportOwnerStorageChanged)
+    window.addEventListener('pagehide', cancelAdvisorVoice)
+    window.addEventListener('hashchange', onAdvisorHashChange)
   }
   window.addEventListener('resize', onViewportResize)
   window.addEventListener('xc-corp-intake-assist', onIntakeAssist)
@@ -785,6 +896,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('xc-solution-received', onSolutionReceived)
   window.removeEventListener(RECEPTION_OWNER_KEY, invalidateSupportOwner)
   window.removeEventListener('storage', supportOwnerStorageChanged)
+  window.removeEventListener('pagehide', cancelAdvisorVoice)
+  window.removeEventListener('hashchange', onAdvisorHashChange)
+  cancelAdvisorVoice()
   document.getElementById('consultation-tab-human')?.removeEventListener('click', prepareCallback)
   callbackMessageField()?.removeEventListener('input', markCallbackEdited)
   window.removeEventListener('resize', onViewportResize)
@@ -875,6 +989,11 @@ onBeforeUnmount(() => {
 .career-advisor-form textarea:focus { outline: none; }
 .career-advisor-compose-actions { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
 .career-advisor-compose-actions > span { color: #7b8795; font-size: 11px; }
+.career-advisor-voice { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; min-height: 36px; padding: 6px 10px; border: 1px solid #d5dce5; border-radius: 9px; background: #fff; color: #263e56; font: inherit; font-size: 13px; cursor: pointer; }
+.career-advisor-voice[aria-pressed="true"] { color: #a52d32; border-color: #dbaeb0; background: #fff4f4; }
+.career-advisor-voice:disabled { opacity: .5; cursor: not-allowed; }
+.career-advisor-voice-status, .career-advisor-voice-preview { margin: 5px 0 0; color: #526176; font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.career-advisor-voice-preview { padding: 6px; background: #f2f6fa; border-radius: 5px; }
 .career-advisor-send { padding: 9px 16px; border: 0; border-radius: 9px; background: #263e56; color: #fff; font: inherit; font-size: 13px; font-weight: 650; cursor: pointer; }
 .career-advisor-send:disabled { opacity: .45; cursor: not-allowed; }
 .career-advisor-note { margin: 9px 0 0; font-size: 11px; line-height: 1.6; color: #697585; }

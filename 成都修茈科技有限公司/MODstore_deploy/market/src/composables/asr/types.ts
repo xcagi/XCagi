@@ -38,6 +38,8 @@ export interface ASRBackend {
 export type StartListeningOptions = {
   /** 持续聆听模式：跳过不适合长听的 Whisper 本地模型 */
   continuous?: boolean
+  /** 公开访客没有市场账号令牌，跳过需要认证的 FunASR 入口；仅用于单次输入。 */
+  skipAuthenticatedBackend?: boolean
   /** 用户手势内预取的麦克风流 */
   mediaStream?: MediaStream | Promise<MediaStream>
 }
