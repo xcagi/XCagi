@@ -268,3 +268,45 @@ def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch
     assert [spec.tool_id for spec in XiaoxToolBridge._task_specs(binding)] == [
         "fixture_delivery", "fixture_inventory",
     ]
+
+def test_public_exact_lookup_does_not_substitute_other_authorized_actions(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application import capability_catalog
+    from app.application.agent_orchestrator import tool_spec
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    target = ("super_employee", "develop")
+    other = ("employee", "context")
+    specs = {
+        key: tool_spec.ToolActionSpecV2(
+            tool_id=key[0], action=key[1], description="研发任务",
+            input_schema={"type": "object", "properties": {}},
+        )
+        for key in (target, other)
+    }
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
+    monkeypatch.setattr(capability_catalog, "capability_history_rates", lambda *args: {})
+    monkeypatch.setattr(capability_catalog, "_semantic_scores", lambda *args: {})
+    permitted = {other}
+    monkeypatch.setattr(
+        capability_catalog, "authorized_tool_specs",
+        lambda context, **kwargs: {
+            key: value for key, value in kwargs["specs"].items() if key in permitted
+        },
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
+    binding = SimpleNamespace(metadata={}, context={})
+
+    def pairs(words, **kwargs):
+        return [
+            (spec.tool_id, spec.action)
+            for spec in XiaoxToolBridge.visible_actions(binding, words, **kwargs)
+        ]
+
+    assert pairs(["super_employee.develop"], exact_lookup=True) == []
+    assert pairs(["研发任务"], exact_lookup=True) == [other]
+    permitted.add(target)
+    assert pairs(["super_employee.develop"], exact_lookup=True) == [target]
+    binding.metadata["allowed_actions"] = ["employee.context"]
+    assert pairs(["super_employee.develop"], exact_lookup=True) == []

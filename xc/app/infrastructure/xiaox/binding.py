@@ -92,7 +92,6 @@ class XiaoxBindingError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
-        # This describes the current invocation only, never a prior call's effect.
         self.before_dispatch = False
 
 
@@ -690,9 +689,7 @@ class XiaoxBindingStore:
             if stalled >= _TOOL_NO_PROGRESS_REPETITIONS:
                 record_loop_stop(run, metadata, history, {"signal": "no_progress"}, stop_msg)
 
-        # Identical receipt polls still consume the original admission budget
-        # and pass the current generation fence. Do not rewrite the complete
-        # run and task projection when the observation adds no facts.
+        # Unchanged polls keep admission accounting and the generation fence.
         self.update(
             run_id, observe, generation=generation, check_budget=False, skip_unchanged=True
         )
@@ -871,10 +868,7 @@ class XiaoxBindingStore:
             calls = binding.metadata.get("calls") or {}
             observed = calls.get(call_id) or {}
             original_child = observed.get("child_run_id") or child_run_id
-            # A child admission or ordinary business receipt without artifacts
-            # cannot publish a file. Avoid a second parent CAS for these calls.
-            # Receipts with artifact candidates still use the original verifier
-            # and the fresh CAS, including recovery of previously missed files.
+            # Only receipts with artifact candidates trigger the fresh CAS.
             if original_child and any(
                 row.get("child_run_id") == original_child
                 and (row.get("receipt") or {}).get("artifacts")

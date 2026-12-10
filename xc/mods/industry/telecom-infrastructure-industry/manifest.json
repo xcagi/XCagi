@@ -1,7 +1,7 @@
 {
   "id": "telecom-infrastructure-industry",
   "name": "通信与数字基础设施行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "网络资源、设备、工单、运维的业务登记与状态核验。",
   "primary": false,
