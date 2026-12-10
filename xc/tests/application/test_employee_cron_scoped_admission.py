@@ -440,13 +440,12 @@ def test_scheduler_loop_discovers_once_and_routes_only_its_own_candidates(canoni
 
 def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admission_sessions):
     import json
-    from types import SimpleNamespace
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.db.models import UserPreference
     from app.db.models.agent import AgentTaskRecord
 
     stamp = utc_now_naive().isoformat()
-    job = SimpleNamespace(job_id="daily", employee_id="clerk", weekdays=tuple(range(1, 8)))
+    job = scheduler.EmployeeCronJob("daily", "clerk", "check", "daily", 9, 0, "UTC", True)
     actor = {"user_id": "2", "tenant_id": "1"}
     repo = SQLAlchemyAgentRunRepository(session_factory=admission_sessions, auto_create=False)
     candidate = {"run_id": "active", "user_id": "2", "message": "original", "metadata": {
