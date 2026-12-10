@@ -34,6 +34,7 @@ from modstore_server.xiaoc_life_policy import (
     LifePolicy,
     LifePolicyError,
     LifeUpdate,
+    authorized_deadline,
     parse_time,
     utcnow,
 )
@@ -176,10 +177,12 @@ def _blockers(data: dict[str, Any], session: Session) -> list[str]:
     if not _active_principal(session, data.get("owner_user_id")):
         blocked.append("自主活动尚未绑定有效的管理员授权")
     policy = data["policy"]
-    if policy["daily_token_limit"] <= 0:
+    if not policy.get("daily_token_unlimited") and policy["daily_token_limit"] <= 0:
         blocked.append("自主活动每日模型预算为零")
     expiry = policy.get("authorization_expires_at")
-    if not expiry or parse_time(expiry) <= utcnow():
+    if not policy.get("authorization_indefinite") and (
+        not expiry or parse_time(expiry) <= utcnow()
+    ):
         blocked.append("自主活动预算未授权或已到期")
     if data.get("unknown_usage"):
         blocked.append("上一轮模型用量或执行结果未知，保留额度等待回执核对")
@@ -199,7 +202,9 @@ def _admission_blockers(data: dict[str, Any]) -> list[str]:
     blocked = []
     if budget["cycles"] >= policy["daily_cycle_limit"]:
         blocked.append("今日自主活动次数已耗尽")
-    if budget["used_tokens"] + budget["reserved_tokens"] >= policy["daily_token_limit"]:
+    if not policy.get("daily_token_unlimited") and (
+        budget["used_tokens"] + budget["reserved_tokens"] >= policy["daily_token_limit"]
+    ):
         blocked.append("今日自主活动模型预算已耗尽")
     return blocked
 
@@ -593,6 +598,15 @@ def update_settings(
                 "before_paused": was_paused,
                 "stopped": data.get("stopped", False),
                 "paused": data["paused"],
+                "budget_authorization": {
+                    key: data["policy"].get(key)
+                    for key in (
+                        "daily_token_limit",
+                        "daily_token_unlimited",
+                        "authorization_expires_at",
+                        "authorization_indefinite",
+                    )
+                },
             },
         )
 
@@ -762,7 +776,11 @@ def claim_cycle(*, domain: str, reserve_tokens: int) -> dict[str, Any] | None:
             - budget["exploration_tokens"]
             - budget["exploration_reserved_tokens"]
         )
-        reserved = min(reserve_tokens, max(0, lane_cap - lane_used))
+        if policy.get("daily_token_unlimited"):
+            lane_enabled = not exploring or policy["exploration_percent"] > 0
+            reserved = reserve_tokens if lane_enabled else 0
+        else:
+            reserved = min(reserve_tokens, max(0, lane_cap - lane_used))
         if reserve_tokens and reserved <= 0:
             _audit_admission_denial(data, session, ["domain_token_allocation_exhausted"])
             return None
@@ -780,9 +798,7 @@ def claim_cycle(*, domain: str, reserve_tokens: int) -> dict[str, Any] | None:
             "phase": "claimed",
             "phase_started_at": now.isoformat(),
             "started_at": now.isoformat(),
-            "deadline": min(
-                now + timedelta(seconds=300), parse_time(policy["authorization_expires_at"])
-            ).isoformat(),
+            "deadline": authorized_deadline(policy, now + timedelta(seconds=300)).isoformat(),
         }
         data["active_cycle"] = cycle
         budget["cycles"] += 1
