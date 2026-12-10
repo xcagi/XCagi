@@ -184,26 +184,27 @@ def _semantic_embedding_available(embedding_count: int = 0) -> bool:
 
 def _chunks_source_digest(state: _DatasetState) -> str:
     """Include every persisted vector input, including scope and model identity."""
-    return hashlib.sha256(
-        json.dumps(
-            [
-                {
-                    "text": chunk.text,
-                    "source": chunk.source,
-                    "chunk_index": chunk.chunk_index,
-                    "char_start": chunk.char_start,
-                    "char_end": chunk.char_end,
-                    "source_url": chunk.source_url,
-                    "page": chunk.page,
-                    "metadata": chunk.metadata,
-                }
-                for chunk in enabled_chunks(state)
-            ],
-            ensure_ascii=False,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-    ).hexdigest()
+    digest = hashlib.sha256(b"[")
+    for index, chunk in enumerate(enabled_chunks(state)):
+        if index:
+            digest.update(b",")
+        row = {
+            "text": chunk.text,
+            "source": chunk.source,
+            "chunk_index": chunk.chunk_index,
+            "char_start": chunk.char_start,
+            "char_end": chunk.char_end,
+            "source_url": chunk.source_url,
+            "page": chunk.page,
+            "metadata": chunk.metadata,
+        }
+        digest.update(
+            json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode(
+                "utf-8"
+            )
+        )
+    digest.update(b"]")
+    return digest.hexdigest()
 
 
 class VectorIndexService:

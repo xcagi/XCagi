@@ -112,8 +112,8 @@ def _has_later_complete_object(text: str, start: int) -> bool:
                 # Keep checking nested candidates even when their outer object
                 # is malformed or left incomplete.
                 continue
-            except ValueError:
-                # Duplicate keys/non-finite values still form another object.
+            except (ValueError, RecursionError):
+                # A second candidate that cannot be safely decoded is still ambiguous.
                 return True
             return True
     return False
@@ -130,6 +130,8 @@ def _extract_json(content: str) -> dict[str, Any] | None:
     try:
         parsed = strict_json_loads(text)
         return parsed if isinstance(parsed, dict) else None
+    except RecursionError:
+        return None
     except ValueError:
         pass
     start = text.find("{")
@@ -160,14 +162,14 @@ def _extract_json(content: str) -> dict[str, Any] | None:
                     raise _AmbiguousJSONObjects(_AMBIGUOUS_OBJECTS_ERROR)
                 try:
                     parsed = strict_json_loads(text[start : index + 1])
-                except ValueError:
+                except (ValueError, RecursionError):
                     return None
                 return parsed if isinstance(parsed, dict) else None
     if in_string or escape or not 0 < depth <= 2:
         return None
     try:
         parsed = strict_json_loads(text[start:] + ("}" * depth))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return parsed if isinstance(parsed, dict) else None
 

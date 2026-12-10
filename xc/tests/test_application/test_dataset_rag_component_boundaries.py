@@ -603,3 +603,86 @@ def test_document_receipt_distinguishes_durable_source_from_unverified_projectio
     assert status["document_count"] == 1
     assert status["index"]["vector_backend_sync_status"] == "synced"
     assert status["index"]["vector_backend_chunk_count"] == status["chunk_count"]
+
+@pytest.mark.parametrize("disabled", ["none", "first", "all", "empty"])
+def test_vector_source_digest_matches_persisted_json_bytes(disabled, monkeypatch):
+    import hashlib
+    import json
+
+    from app.application.dataset_rag import vector_index
+    from app.application.dataset_rag.models import (
+        DatasetDocument,
+        _DatasetState,
+        chunk_key,
+        enabled_chunks,
+    )
+    from app.infrastructure.rag import RetrievedChunk
+
+    chunks = [
+        RetrievedChunk(
+            text=f"库存 📦 {index}",
+            source="policy.md",
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 20,
+            char_end=index * 20 + 8,
+            source_url="https://example.com/policy",
+            page=index + 1,
+            metadata={
+                "document_id": "doc",
+                "document_version": 2,
+                "tenant_id": "tenant",
+                "_embedding": [0.1, -0.0, 1.25],
+                "_embedding_fingerprint": "model:3",
+                "nested": {"z": [None, True], "a": "中文"},
+            },
+        )
+        for index in range(3)
+    ]
+    doc = DatasetDocument("doc", "policy.md", "markdown", 24, len(chunks))
+    if disabled == "first":
+        doc.disabled_chunk_keys = frozenset({chunk_key(chunks[0])})
+    elif disabled == "all":
+        doc.disabled_chunk_keys = frozenset(chunk_key(chunk) for chunk in chunks)
+    state = _DatasetState("kb", documents={"doc": doc}, chunks=[] if disabled == "empty" else chunks)
+    enabled = enabled_chunks(state)
+    old_rows = [
+        {
+            "text": chunk.text,
+            "source": chunk.source,
+            "chunk_index": chunk.chunk_index,
+            "char_start": chunk.char_start,
+            "char_end": chunk.char_end,
+            "source_url": chunk.source_url,
+            "page": chunk.page,
+            "metadata": chunk.metadata,
+        }
+        for chunk in enabled
+    ]
+    expected = hashlib.sha256(
+        json.dumps(old_rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    dumps = json.dumps
+    projected = []
+
+    def track_rows(value, *args, **kwargs):
+        if isinstance(value, dict) and "chunk_index" in value:
+            projected.append(value["chunk_index"])
+        assert not (
+            isinstance(value, list)
+            and value
+            and isinstance(value[0], dict)
+            and "chunk_index" in value[0]
+        ), "must not materialize the full projection"
+        return dumps(value, *args, **kwargs)
+
+    monkeypatch.setattr(vector_index.json, "dumps", track_rows)
+    assert vector_index._chunks_source_digest(state) == expected
+    assert projected == [chunk.chunk_index for chunk in enabled]
+    if enabled:
+        enabled[0].metadata["tenant_id"] = "changed"
+        assert vector_index._chunks_source_digest(state) != expected
+        enabled[0].metadata["invalid"] = object()
+        with pytest.raises(TypeError):
+            vector_index._chunks_source_digest(state)
+

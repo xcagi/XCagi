@@ -194,7 +194,9 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
             continue
         try:
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
+        except (OSError, ValueError, RecursionError):
+            # JSONDecodeError and UnicodeError are ValueError subclasses.
+            logger.warning("invalid employee manifest skipped pack=%s", child.name)
             continue
         if not isinstance(data, dict):
             continue
