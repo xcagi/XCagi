@@ -93,6 +93,13 @@ def account(monkeypatch, tmp_path):
         "httpx_sync_client",
         lambda **kwargs: httpx.Client(transport=httpx.MockTransport(response), **kwargs),
     )
+    from app.application.agent_runtime import receipt_reconciliation
+
+    monkeypatch.setattr(
+        receipt_reconciliation,
+        "httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(response), **kwargs),
+    )
     monkeypatch.setattr(
         configuration,
         "_account_connection",
