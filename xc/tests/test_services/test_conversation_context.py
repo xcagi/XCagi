@@ -234,29 +234,18 @@ class TestGetOrCreateContextAsync:
     async def test_enriches_with_web_search(self, host):
         ctx_input = {"kitten_analyzer": True, "kitten_web_search": True}
         with patch(
-            "app.domain.shared_services.conversation.context.kitten_web_search",
-            new_callable=AsyncMock,
-            create=True,
-        ) as mock_ws:
-            # The import inside the method will try to import from app.infrastructure.web_search
-            # We need to patch at the module level
-            with patch.dict(
-                "sys.modules",
-                {
-                    "app.infrastructure.web_search": MagicMock(
-                        kitten_web_search=AsyncMock(
-                            return_value={
-                                "success": True,
-                                "hits": [{"title": "t"}],
-                                "provider": "p",
-                                "query": "q",
-                            }
-                        )
-                    )
-                },
-            ):
-                ctx = await host._get_or_create_context_async("u1", ctx_input, "search query")
-                assert isinstance(ctx, ConversationContext)
+            "app.infrastructure.web_search.kitten_web_search", new_callable=AsyncMock
+        ) as search:
+            search.return_value = {
+                "success": True,
+                "hits": [{"title": "t"}],
+                "provider": "p",
+                "query": "q",
+            }
+            ctx = await host._get_or_create_context_async("u1", ctx_input, "search query")
+        search.assert_awaited_once_with("search query", user_key="u1")
+        assert isinstance(ctx, ConversationContext)
+        assert ctx.metadata["request_context"]["web_search_results"] == [{"title": "t"}]
 
 
 # ---------------------------------------------------------------------------
@@ -359,62 +348,70 @@ class TestEnrichKittenWebSearchIfNeeded:
     @pytest.mark.asyncio
     async def test_search_success(self, host):
         ctx = {"kitten_analyzer": True, "kitten_web_search": True}
-        with patch.dict(
-            "sys.modules",
-            {
-                "app.infrastructure.web_search": MagicMock(
-                    kitten_web_search=AsyncMock(
-                        return_value={
-                            "success": True,
-                            "hits": [{"title": "result"}],
-                            "provider": "p",
-                            "query": "q",
-                        }
-                    )
-                )
-            },
-        ):
+        with patch(
+            "app.infrastructure.web_search.kitten_web_search", new_callable=AsyncMock
+        ) as search:
+            search.return_value = {
+                "success": True,
+                "hits": [{"title": "result"}],
+                "provider": "p",
+                "query": "q",
+            }
             result = await host._enrich_kitten_web_search_if_needed(ctx, "search", "u1")
-            assert result["web_search_results"] == [{"title": "result"}]
-            assert "web_search_error" not in result
-            assert result["web_search_meta"]["provider"] == "p"
+        search.assert_awaited_once_with("search", user_key="u1")
+        assert result["web_search_results"] == [{"title": "result"}]
+        assert "web_search_error" not in result
+        assert result["web_search_meta"]["provider"] == "p"
 
     @pytest.mark.asyncio
     async def test_search_failure(self, host):
         ctx = {"kitten_analyzer": True, "kitten_web_search": True}
-        with patch.dict(
-            "sys.modules",
-            {
-                "app.infrastructure.web_search": MagicMock(
-                    kitten_web_search=AsyncMock(
-                        return_value={
-                            "success": False,
-                            "message": "timeout",
-                            "provider": None,
-                            "query": "q",
-                        }
-                    )
-                )
-            },
-        ):
+        with patch(
+            "app.infrastructure.web_search.kitten_web_search", new_callable=AsyncMock
+        ) as search:
+            search.return_value = {
+                "success": False,
+                "message": "timeout",
+                "provider": None,
+                "query": "q",
+            }
             result = await host._enrich_kitten_web_search_if_needed(ctx, "search", "u1")
-            assert result["web_search_results"] == []
-            assert "web_search_error" in result
+        assert result["web_search_results"] == []
+        assert result["web_search_error"] == "timeout"
 
     @pytest.mark.asyncio
     async def test_search_exception(self, host):
         ctx = {"kitten_analyzer": True, "kitten_web_search": True}
-        with patch.dict(
-            "sys.modules",
-            {
-                "app.infrastructure.web_search": MagicMock(
-                    kitten_web_search=AsyncMock(side_effect=ConnectionError("network"))
-                )
-            },
-        ):
+        with patch(
+            "app.infrastructure.web_search.kitten_web_search", new_callable=AsyncMock
+        ) as search:
+            search.side_effect = ConnectionError("network")
             result = await host._enrich_kitten_web_search_if_needed(ctx, "search", "u1")
-            assert result["web_search_results"] == []
-            assert "network" in result.get("web_search_error", "")
+        assert result["web_search_results"] == []
+        assert "network" in result.get("web_search_error", "")
+
+    @pytest.mark.asyncio
+    async def test_restricted_failure_clears_previous_turn_and_does_not_retry(self, host):
+        active = {"kitten_analyzer": True, "kitten_web_search": True}
+        previous = host.create_context("u1")
+        previous.metadata["request_context"] = {
+            **active,
+            "web_search_results": [{"title": "previous"}],
+            "web_search_meta": {"scope": {"status": "matched", "used": ["previous.org"]}},
+        }
+        current = {**active, "kitten_search_domains": ["example.org"]}
+        with patch(
+            "app.infrastructure.web_search.kitten_web_search", new_callable=AsyncMock
+        ) as search:
+            search.side_effect = ConnectionError("network")
+            result = await host._get_or_create_context_async("u1", current, " query ")
+        search.assert_awaited_once_with("query", user_key="u1", include_domains=["example.org"])
+        saved = result.metadata["request_context"]
+        assert saved["kitten_search_domains"] == ["example.org"]
+        assert saved["web_search_results"] == []
+        assert "web_search_meta" not in saved
+        assert "限定来源" in saved["web_search_error"]
+        assert "network" not in saved["web_search_error"]
 
 
 # ---------------------------------------------------------------------------
