@@ -660,11 +660,22 @@ async def test_terminal_refusal_is_recoverable_by_request_id(
 
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("wallet_response_lost", [False, True])
-async def test_account_overdue_releases_original_request(billed, db, stream, wallet_response_lost):
-    billed.update(
-        status=403,
-        error_body={"error": {"code": "AccountOverdueError", "message": "account overdue"}},
-    )
+@pytest.mark.parametrize(
+    "error_body",
+    [
+        {"error": {"code": "AccountOverdueError", "message": "account overdue"}},
+        {"error": {"type": "AccountOverdueError", "message": "account overdue"}},
+        {
+            "error": {
+                "message": 'litellm.PermissionDeniedError: DashscopeException - {"error":{"code":"AccountOverdueError"}}'
+            }
+        },
+    ],
+)
+async def test_account_overdue_releases_original_request(
+    billed, db, stream, wallet_response_lost, error_body
+):
+    billed.update(status=403, error_body=error_body)
     if wallet_response_lost:
         billed["wallet"].release.side_effect = TimeoutError("lost release response")
         with pytest.raises(HTTPException) as error:
