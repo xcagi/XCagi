@@ -172,13 +172,11 @@ def _extract_json(content: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
-def extract_json(content: str, *, _raise_ambiguous: bool = False) -> dict[str, Any] | None:
+def extract_json(content: str) -> dict[str, Any] | None:
     """从 LLM 输出提取唯一 object 根 JSON；容忍 fence 与首尾废话。"""
     try:
         return _extract_json(content)
     except _AmbiguousJSONObjects:
-        if _raise_ambiguous:
-            raise
         return None
 
 
@@ -288,11 +286,12 @@ async def _complete_structured(
             raise StructuredOutputError(attempts_used, ["模型响应超过允许长度"], "")
         last_raw = raw
         parse_error = "输出中未找到有效 JSON object"
-        try:
-            data = extract_json(raw, _raise_ambiguous=True)
-        except _AmbiguousJSONObjects:
-            data = None
-            parse_error = _AMBIGUOUS_OBJECTS_ERROR
+        data = extract_json(raw)
+        if data is None:
+            try:
+                _extract_json(raw)
+            except _AmbiguousJSONObjects:
+                parse_error = _AMBIGUOUS_OBJECTS_ERROR
         if data is None:
             last_errors = [parse_error]
         else:
