@@ -49,6 +49,32 @@ export interface KittenChatSendDeps {
   scrollChatToBottom: () => void
 }
 
+function verifiedSources(
+  domains: string[],
+  scope: Record<string, unknown>,
+  hits: ReturnType<typeof extractWebSearchHits>,
+): string[] {
+  const { requested: expected, used: reported } = scope
+  if (scope.status !== 'matched' || !Array.isArray(expected) || !Array.isArray(reported)
+    || !hits.length || hits.length > 10) return []
+  try {
+    // Compare the exact request even on recovery, before admitting any link to the export list.
+    const requested = new Set(domains.map(name => new URL('https://' + name).hostname.replace(/\.$/, '')))
+    if (expected.length !== requested.size || ![...requested].every(d => expected.includes(d))) return []
+    const used = new Set<string>()
+    for (const { url } of hits) {
+      const link = new URL(url)
+      const host = link.hostname.replace(/\.$/, '')
+      if (!['https:', 'http:'].includes(link.protocol) || link.username || link.password
+        || ![...requested].some(d => host === d || host.endsWith('.' + d))) return []
+      used.add(host)
+    }
+    return reported.length === used.size && [...used].every(d => reported.includes(d)) ? [...used] : []
+  } catch {
+    return []
+  }
+}
+
 export function useKittenChatSend(deps: KittenChatSendDeps) {
   const {
     messages,
@@ -141,11 +167,11 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       const reply = asRecord(envelope.result || envelope)
       const data = asRecord(reply.data)
       const scope = asRecord(asRecord(data.web_search_meta).scope)
-      const confirmed = scope.status === 'matched' && Array.isArray(scope.used) && scope.used.length > 0
-      lastWebSearchHits.value = !domains.length || confirmed ? extractWebSearchHits(reply) : []
+      const hits = extractWebSearchHits(reply)
+      const used = domains.length ? verifiedSources(domains, scope, hits) : []
+      lastWebSearchHits.value = !domains.length || used.length ? hits : []
       if (domains.length) {
-        const used = Array.isArray(scope.used) ? scope.used.join('、') : ''
-        const outcome = confirmed ? '匹配来源 ' + used : asString(data.web_search_error) || '未取得限定来源的检索回执'
+        const outcome = used.length ? '匹配来源 ' + used.join('、') : asString(data.web_search_error) || '未取得限定来源的检索回执'
         kittenSourceNote.value = '本轮限定 ' + domains.join('、') + '。' + outcome
       }
       const failed = phase === KITTEN_PHASE.error
