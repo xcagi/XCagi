@@ -1744,3 +1744,22 @@ def test_monthdays_enrollment_rejects_stale_rule_and_legacy_monthly_run():
     assert _legacy_daily_run(SimpleNamespace(metadata={}), daily)
     for key in ("cron_monthdays", "cron_monthly_rule"):
         assert not _legacy_daily_run(SimpleNamespace(metadata={key: None}), daily)
+
+
+def test_monthly_manual_run_cannot_become_daily_enrollment(canonical_cron):
+    from app.application.employee_runtime.scheduler_canonical import registered_contexts
+    from app.db.models.agent import AgentRunRecord
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    job.schedule, job.weekdays, job.monthdays = "monthly", (), (1, 15)
+    manual = case.invoke()["result"]
+    assert manual["run_id"]
+    job.schedule, job.weekdays, job.monthdays = "daily", scheduler.DAILY_WEEKDAYS, ()
+    assert registered_contexts(job, case.repository) == []
+    listed = scheduler.get_employee_cron_jobs(runtime_context=case.actor.context)[0]
+    assert listed["result"]["run_id"] == manual["run_id"]
+    assert listed["registration_enabled"] is False
+    assert listed["registration_required"] is True
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 1
