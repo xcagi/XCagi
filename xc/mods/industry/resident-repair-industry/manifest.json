@@ -1,7 +1,7 @@
 {
   "id": "resident-repair-industry",
   "name": "生活服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "维修班组档案、维修派工单与维修验收，可按时段预约和查回履约结果。",
   "primary": false,
@@ -157,7 +157,12 @@
             "label": "维修结果与验收意见",
             "type": "text"
           }
-        ]
+        ],
+        "unique_fields": [
+          "booking"
+        ],
+        "verify_parent_started": "booking",
+        "allow_cancel_booking": true
       }
     ]
   }
