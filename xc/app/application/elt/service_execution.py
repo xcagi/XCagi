@@ -378,7 +378,9 @@ class ExecutionServiceMixin(RollbackServiceMixin):
                             last_id = row.id
                             payload = load_json(row.normalized_json, {})
                             if run.target_type == "attendance" and isinstance(payload, dict):
-                                from app.application.elt.attendance_target import execution_row
+                                from app.application.elt.attendance_target_store import (
+                                    execution_row,
+                                )
 
                                 payload = execution_row(row)
                             elif run.target_type == "dynamic_table" and isinstance(payload, dict):

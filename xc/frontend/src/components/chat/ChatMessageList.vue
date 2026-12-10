@@ -45,9 +45,9 @@
             <ChatTypingIndicator v-if="isMessageStreaming(msg)" v-bind="activeStage(msg)" :started-at="msg.streamStartedAt" />
             <ChatTurnTrace v-if="msg.trace?.length" :items="msg.trace" />
             <TraceCollapsible
-              v-if="msg.thinkingSteps && !stepChainFor(msg).length && !(hasOrchestrationTrace(msg) && orchestrationTraceFor(msg).phases.length)"
+              v-if="standaloneProcessRecord(msg) && hasProcessDetails(msg)"
               class="message-task-trace__activity"
-              :default-open="isMessageStreaming(msg)"
+              :default-open="false"
             >
               <TraceCollapsibleTrigger class="message-task-trace__trigger">
                 <TraceLine>
@@ -57,6 +57,11 @@
               </TraceCollapsibleTrigger>
               <TraceCollapsibleContent><pre>{{ msg.thinkingSteps }}</pre></TraceCollapsibleContent>
             </TraceCollapsible>
+            <TraceLine v-else-if="standaloneProcessRecord(msg)" class="message-task-trace__activity">
+              <TraceIcon><i class="fa fa-list-ul"></i></TraceIcon>
+              <TraceTitle>过程记录</TraceTitle>
+              <span>{{ msg.thinkingSteps?.trim() }}</span>
+            </TraceLine>
             <AgentRunTrace
               v-if="hasOrchestrationTrace(msg) && !prefersToolSteps(msg)"
               :trace="orchestrationTraceFor(msg)"
@@ -289,9 +294,9 @@
           </button>
         </div>
         <div v-if="msg.role === 'ai' && !msg.streamingShell && ['unknown', 'blocked'].includes(msg.workflowAction || '') && receiptStatus(msg) === 'unknown'" class="message-recovery" data-testid="chat-unknown-recovery">
-          <p class="message-recovery__text">本轮结果未知，请先核对。</p>
+          <p class="message-recovery__text">{{ recoveryText(msg) }}</p>
         </div>
-        <div v-else-if="msg.role === 'ai' && !isMessageStreaming(msg) && !msg.streamingShell && isFailedChatReply(msg) && !hasIncompleteToolReceipt(msg)" class="message-recovery" data-testid="chat-error-recovery">
+        <div v-else-if="msg.role === 'ai' && !isMessageStreaming(msg) && !msg.streamingShell && (isFailedChatReply(msg) || receiptStatus(msg) === 'not_started') && !hasIncompleteToolReceipt(msg)" class="message-recovery" data-testid="chat-error-recovery">
           <p class="message-recovery__text">{{ recoveryText(msg) }}</p>
         </div>
         <div v-else-if="msg.role === 'ai' && !msg.streamingShell && canConfirmPreview(msg)" class="message-recovery" data-testid="chat-destructive-preview">
@@ -363,7 +368,7 @@ import { chatMessageKey } from '@/utils/chatMessageIdentity'
 import { shouldDeferMarkdownWhileStreaming } from '@/utils/chatMarkdownStreaming'
 import { CHAT_HISTORY_WINDOW, useChatHistoryWindow } from '@/composables/useChatHistoryWindow'
 import { isFailedChatReply, proactiveReplyMessageId, type ProactiveReplySuggestion } from '@/composables/useProactiveReplySuggestions'
-import { chatFailureRecoveryText, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
+import { chatFailureRecoveryText, formatChatFailureMarkdown, hasChatDatabaseFailure, safeChatFailureBody, CHAT_DATABASE_ERROR } from '@/components/chat/chatFailureRecovery'
 import { useChatCodeCopy, writeChatClipboard } from '@/composables/useChatCodeCopy'
 
 useI18n()
@@ -440,9 +445,19 @@ function businessResultText(message: ChatMessage): string {
 }
 
 function hasTaskTrace(message: ChatMessage): boolean {
-  return Boolean(isMessageStreaming(message) || message.trace?.length || message.thinkingSteps
+  return Boolean(isMessageStreaming(message) || message.trace?.length || message.thinkingSteps?.trim()
     || hasOrchestrationTrace(message) || stepChainFor(message).length
     || hasReceiptDetails(message) || receiptSummary(message))
+}
+
+function standaloneProcessRecord(message: ChatMessage): boolean {
+  return Boolean(message.thinkingSteps?.trim() && !stepChainFor(message).length
+    && !(hasOrchestrationTrace(message) && orchestrationTraceFor(message).phases.length))
+}
+
+function hasProcessDetails(message: ChatMessage): boolean {
+  const text = message.thinkingSteps?.trim() || ''
+  return Boolean(text && !/^(?:正在分析你的需求|正在分析需求|正在处理任务|正在生成回复|正在思考)[。.…\s]*$/.test(text))
 }
 
 function activeStage(message: ChatMessage): { label: string; toolRunning?: boolean } {
@@ -468,8 +483,7 @@ function hasReceiptDetails(message: ChatMessage): boolean {
   return Boolean(
     message.workflowAction
     || message.nodeResults?.length
-    || message.contextSummary
-    || message.thinkingSteps,
+    || message.contextSummary,
   )
 }
 
@@ -565,7 +579,16 @@ function originalRequest(index: number): string {
 
 function recoveryText(message: ChatMessage): string {
   const status = receiptStatus(message)
-  if (status === 'not_started') return chatFailureRecoveryText({ outcome: 'not_executed' })
+  if (status === 'not_started') {
+    return '本轮业务未开始。请处理上方原因后继续；若原验收仍在对账，请勿重复发起。'
+  }
+  if (status === 'failed' && !message.execution) {
+    return '本轮请求失败。若已执行过业务操作，请先核对原任务及回执，再决定是否重试。'
+  }
+  if (status === 'unknown' && message.workflowAction === 'blocked'
+    && message.execution?.outcome !== 'unknown' && message.execution?.effect !== 'unknown') {
+    return '本轮执行受阻。业务执行证据尚未核实，请查看原任务及回执，勿重复提交。'
+  }
   return chatFailureRecoveryText(status === 'unknown' ? undefined : message.execution)
 }
 
@@ -647,7 +670,7 @@ function presentation(message: ChatMessage): Presentation {
 }
 function messageHtml(message: ChatMessage): string {
   return presentation(message).html ??= message.role === 'ai'
-    ? sanitizeChatBubbleMarkdown(safeChatFailureBody(aiMarkdownSourceFromContent(message.content))) : sanitizeChatBubbleHtml(message.content)
+    ? sanitizeChatBubbleMarkdown(formatChatFailureMarkdown(aiMarkdownSourceFromContent(message.content))) : sanitizeChatBubbleHtml(message.content)
 }
 function messageCanSpeak(message: ChatMessage): boolean {
   // Speech preparation parses the full Markdown document. Do it after the
@@ -1061,6 +1084,18 @@ watch(
   padding-left: 20px;
   font: inherit;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Keep the response body within reach even when the user expands a long trace. */
+.message-task-trace__activity pre,
+.message-task-trace :deep(.asc-steps),
+.message-task-trace :deep(.art-stream),
+.message-task-trace :deep(.chat-turn-trace__list),
+.message-receipt__body {
+  max-height: min(40vh, 320px);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
 }
 
 .message-receipt__status {

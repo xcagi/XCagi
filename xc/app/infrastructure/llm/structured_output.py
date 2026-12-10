@@ -42,6 +42,11 @@ _REPAIR_TEMPLATE = (
     "校验错误：{errors}\n"
     "请只返回修正后的 JSON，不要解释、不要 markdown 代码块。"
 )
+_AMBIGUOUS_OBJECTS_ERROR = "输出包含多个独立完整 JSON object，存在格式歧义；禁止静默选取或合并"
+
+
+class _AmbiguousJSONObjects(ValueError):
+    """Multiple complete object candidates were returned in one completion."""
 
 
 class StructuredOutputError(Exception):
@@ -64,8 +69,57 @@ class StructuredResult:
     model: str = ""
 
 
-def extract_json(content: str) -> dict[str, Any] | None:
-    """从 LLM 输出提取 object 根 JSON；容忍 fence 与首尾废话。"""
+def _has_later_complete_object(text: str, start: int) -> bool:
+    """Detect any complete object candidate after the first root object."""
+    object_starts: list[int] = []
+    in_string = False
+    escape = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if not object_starts:
+            # Ignore quotes and braces in prose until the next object begins.
+            if char == "{":
+                object_starts.append(index)
+                in_string = False
+                escape = False
+            continue
+        # A literal control character is invalid inside a JSON string.
+        # Recover scanning after malformed prose instead of masking later objects.
+        if in_string and ord(char) < 32:
+            object_starts.clear()
+            in_string = False
+            escape = False
+            continue
+        if escape:
+            escape = False
+            continue
+        if char == "\\" and in_string:
+            escape = True
+            continue
+        if char == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if char == "{":
+            object_starts.append(index)
+        elif char == "}" and object_starts:
+            object_start = object_starts.pop()
+            candidate = text[object_start : index + 1]
+            try:
+                strict_json_loads(candidate)
+            except json.JSONDecodeError:
+                # Keep checking nested candidates even when their outer object
+                # is malformed or left incomplete.
+                continue
+            except ValueError:
+                # Duplicate keys/non-finite values still form another object.
+                return True
+            return True
+    return False
+
+
+def _extract_json(content: str) -> dict[str, Any] | None:
     text = (content or "").strip()
     if not text:
         return None
@@ -102,11 +156,13 @@ def extract_json(content: str) -> dict[str, Any] | None:
         elif char == "}":
             depth -= 1
             if depth == 0:
+                if _has_later_complete_object(text, index + 1):
+                    raise _AmbiguousJSONObjects(_AMBIGUOUS_OBJECTS_ERROR)
                 try:
                     parsed = strict_json_loads(text[start : index + 1])
-                    return parsed if isinstance(parsed, dict) else None
                 except ValueError:
                     return None
+                return parsed if isinstance(parsed, dict) else None
     if in_string or escape or not 0 < depth <= 2:
         return None
     try:
@@ -114,6 +170,14 @@ def extract_json(content: str) -> dict[str, Any] | None:
     except ValueError:
         return None
     return parsed if isinstance(parsed, dict) else None
+
+
+def extract_json(content: str) -> dict[str, Any] | None:
+    """从 LLM 输出提取唯一 object 根 JSON；容忍 fence 与首尾废话。"""
+    try:
+        return _extract_json(content)
+    except _AmbiguousJSONObjects:
+        return None
 
 
 def validate_payload(schema: dict[str, Any], payload: dict[str, Any]) -> tuple[bool, str]:
@@ -221,9 +285,14 @@ async def _complete_structured(
         if max_response_chars is not None and len(raw) > max_response_chars:
             raise StructuredOutputError(attempts_used, ["模型响应超过允许长度"], "")
         last_raw = raw
-        data = extract_json(raw)
+        parse_error = "输出中未找到有效 JSON object"
+        try:
+            data = _extract_json(raw)
+        except _AmbiguousJSONObjects:
+            data = None
+            parse_error = _AMBIGUOUS_OBJECTS_ERROR
         if data is None:
-            last_errors = ["输出中未找到有效 JSON object"]
+            last_errors = [parse_error]
         else:
             ok, message = validate_payload(schema, data)
             if ok:

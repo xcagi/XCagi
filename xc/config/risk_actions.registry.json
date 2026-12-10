@@ -255,6 +255,246 @@
     }
   },
   "tools": {
+    "market": {
+      "description": "平台管理员只读市场总览与商品查询",
+      "availability": "shared",
+      "actions": {
+        "overview": {
+          "description": "市场总览、商品总数、在架、下架、待审核、受限数量；平台管理员只读统计。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "catalog_query": {
+          "description": "市场商品目录查询，按名称或商品 ID、状态分页查询；平台管理员只读。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "",
+                  "pending",
+                  "listed",
+                  "restricted",
+                  "delisted"
+                ]
+              },
+              "search": {
+                "type": "string",
+                "maxLength": 200
+              }
+            }
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "delivery": {
+      "description": "平台管理员只读客户交付中心与企业客户统计",
+      "availability": "shared",
+      "actions": {
+        "overview": {
+          "description": "客户交付中心、企业客户数量、买断交付、体验交付和定制交付统计；平台管理员只读。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "standard_query": {
+          "description": "客户交付中心购买、买断交付统计，待安装、待首次登录、交付完成；平台管理员只读。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "trial_query": {
+          "description": "客户交付中心体验客户、体验交付、待安装和首次登录统计；平台管理员只读。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "custom_query": {
+          "description": "客户交付中心定制交付工单总数及最近工单阶段统计；平台管理员只读，不触发对账。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
     "super_employee": {
       "description": "管理端外部 CLI/Para 单次工具调用；保留工厂能力、工作区隔离及原回执，接单不代表业务完成。",
       "actions": {

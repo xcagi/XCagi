@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
-from modstore_server.api.deps import get_current_user, get_db
+from modstore_server.api.deps import get_current_user, get_db, require_admin
 from modstore_server.customer_delivery_workbench_start import (
     _start_custom_delivery_run as _start_custom_delivery_run,
 )
@@ -229,6 +229,35 @@ async def _custom_delivery_payload(
             "commerce_blockers": commerce_blockers,
         },
     }
+
+
+@router.get("/custom-deliveries/statistics")
+async def custom_delivery_statistics(
+    limit: int = Query(100, ge=1, le=100),
+    db: Session = Depends(get_db),
+    _user: User = Depends(require_admin),
+):
+    """Read the existing stage projection without payment/failure reconciliation.
+
+    Stage counts use the same recent-ticket scope as the delivery-center page.
+    The total is the complete SQL count; a sample must never be called complete.
+    No ticket contents, customer identifiers, or artifact credentials are returned.
+    """
+    query = db.query(CustomerServiceTicket).filter(CustomerServiceTicket.intent == "custom_delivery")
+    total = query.count()
+    rows = (
+        query.order_by(CustomerServiceTicket.updated_at.desc(), CustomerServiceTicket.id.desc())
+        .limit(limit)
+        .all()
+    )
+    stages: dict[str, int] = {}
+    for row in rows:
+        payload = await _custom_delivery_payload(row)
+        stage = str((payload.get("custom_delivery") or {}).get("stage") or "unknown")
+        if stage not in {"commerce", "queued", "production", "acceptance", "rework", "delivering", "delivered"}:
+            stage = "unknown"
+        stages[stage] = stages.get(stage, 0) + 1
+    return {"total": total, "sampled": len(rows), "stage_counts": stages}
 
 
 @router.get("/custom-deliveries")

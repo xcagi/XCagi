@@ -166,8 +166,8 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
         catch (error) { if (pagePreparations.has(prepare)) throw error }
       }
       if (!await waitForWorkspace(current, signal) || !current()) return
-      // Read qualification behind the usable workspace; opening it never starts
-      // a model check. The server remains the gate for every actual task.
+      // Automatically prepare the configured account route behind the usable
+      // workspace. The server owns qualification, budget and receipt checks.
       void accountRuntime.start()
       await nextTick()
     }, isAdminConsoleSpa() ? ADMIN_STARTUP_TIMEOUT_MS : undefined)

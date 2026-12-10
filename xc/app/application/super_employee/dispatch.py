@@ -557,7 +557,11 @@ class EmployeeDispatcher:
         *,
         recovery_verified: bool = False,
     ) -> dict[str, Any]:
+        previous = request.get("dispatch_receipt") or {}
         if not recovery_verified:
+            blocked_status = (
+                "dispatch_pending" if previous.get("status") == "dispatch_pending" else "dispatch_error"
+            )
             try:
                 health = client.get(f"{api_url}/api/health")
                 health.raise_for_status()
@@ -565,7 +569,8 @@ class EmployeeDispatcher:
                     return self._persist_receipt(
                         request,
                         {
-                            "status": "dispatch_error",
+                            **(previous if blocked_status == "dispatch_pending" else {}),
+                            "status": blocked_status,
                             "dispatcher": "para_api",
                             "api_url": api_url,
                             "reason": "para_original_request_recovery_unavailable",
@@ -575,8 +580,8 @@ class EmployeeDispatcher:
                 return self._persist_receipt(
                     request,
                     {
-                        **request.get("dispatch_receipt", {}),
-                        "status": "dispatch_error",
+                        **previous,
+                        "status": blocked_status,
                         "reason": str(exc)[:500],
                     },
                 )
@@ -598,7 +603,6 @@ class EmployeeDispatcher:
             or os.environ.get("DEVFLEET_REPO_URL")
             or ""
         ).strip()
-        previous = request.get("dispatch_receipt") or {}
         plan = previous.get("plan")
         if plan is not None and (
             not isinstance(plan, list) or _digest(plan) != previous.get("plan_sha256")

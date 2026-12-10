@@ -218,7 +218,18 @@ async def platform_model_catalog(
     target = str(provider or "").strip().lower()
     if target and target not in KNOWN_PROVIDERS:
         return {"ok": False, "error": f"unknown provider: {target}", "providers": []}
-    provider_ids = [target] if target else list(KNOWN_PROVIDERS)
+    # Use the same platform pool as the desktop default resolver. User BYOK
+    # catalogs remain account-scoped and are intentionally not part of it.
+    if platform_api_key("litellm"):
+        if target and target != "litellm":
+            return {
+                "ok": False,
+                "error": "provider is outside the unified gateway model pool",
+                "providers": [],
+            }
+        provider_ids = ["litellm"]
+    else:
+        provider_ids = [target] if target else list(KNOWN_PROVIDERS)
 
     def _read_credentials(provider_id: str) -> tuple[str | None, str | None]:
         with get_session_factory()() as session:
@@ -246,13 +257,18 @@ async def platform_model_catalog(
             force_refresh=bool(refresh),
         )
         detailed = list(block.get("models_detailed") or [])
-        runtime_models = [
-            str(row.get("id") or "").strip()
-            for row in detailed
-            if isinstance(row, dict)
-            and row.get("runtime_selectable") is True
-            and str(row.get("id") or "").strip()
-        ]
+        # The canonical catalog may deliberately return an empty runtime list.
+        # Never reconstruct eligibility from the full model list in that case.
+        runtime_models = block.get("runtime_models")
+        if runtime_models is None:
+            runtime_models = [
+                row["id"]
+                for row in detailed
+                if isinstance(row, dict)
+                and row.get("runtime_selectable") is True
+                and row.get("id")
+            ]
+        runtime_models = [str(mid).strip() for mid in runtime_models if str(mid).strip()]
         return {
             "provider": provider_id,
             "configured": True,
@@ -335,7 +351,15 @@ async def switch_runtime_route(
         return {"ok": False, "error": f"no platform api key: {provider_id}"}
 
     catalog = await platform_model_catalog(provider_id, refresh=refresh_catalog)
+    if not catalog.get("ok"):
+        return {"ok": False, "error": catalog.get("error") or "platform catalog unavailable"}
     block = (catalog.get("providers") or [{}])[0]
+    if provider_id == "litellm" and model_id not in (block.get("runtime_models") or []):
+        return {
+            "ok": False,
+            "error": "model is outside the unified gateway runtime pool",
+            "available_runtime_models": list(block.get("runtime_models") or [])[:200],
+        }
     available = [str(x) for x in (block.get("models") or [])]
     if model_id not in available and not force:
         return {
@@ -415,6 +439,13 @@ async def rollback_runtime_route(
         )
     provider = str(target.get("provider") or "")
     model = str(target.get("model") or "")
+    from modstore_server.llm_key_resolver import platform_api_key
+
+    if platform_api_key("litellm"):
+        catalog = await platform_model_catalog(provider)
+        block = (catalog.get("providers") or [{}])[0]
+        if not catalog.get("ok") or model not in (block.get("runtime_models") or []):
+            return {"ok": False, "error": "rollback target is outside the unified gateway runtime pool"}
     health = await _probe_route(provider, model)
     if not health.get("ok") and not force:
         return {
