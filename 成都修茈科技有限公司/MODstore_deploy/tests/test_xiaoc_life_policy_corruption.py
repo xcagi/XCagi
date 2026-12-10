@@ -1,11 +1,14 @@
 """Invalid persisted policy remains readable, blocked and explicitly repairable."""
 
 import json
+
 import pytest
+
 from modstore_server import xiaoc_life_store as store
 from modstore_server.db.xiaoc_life import XiaoCLifeState
 from modstore_server.xiaoc_life_policy import IDENTITY_ID, LifeUpdate
-from tests.test_xiaoc_life_state import database as database, configure
+from tests.test_xiaoc_life_state import configure
+from tests.test_xiaoc_life_state import database as database
 
 
 @pytest.mark.parametrize(
