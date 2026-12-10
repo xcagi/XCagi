@@ -136,6 +136,11 @@ def begin(
         done = json.loads(row.done_json or "{}")
         db.commit()
         return "replay", done
+    if row.state == "settling" and _settling_expired(row):
+        # Release the stuck original settlement in place so the key can run again.
+        row.state = "failed"
+        row.updated_at = datetime.now(UTC)
+        db.flush()
     if row.state != "failed" and not (row.state == "processing" and _stale(row, deadline_s)):
         # Callers may read the external wallet next; never hold the writer
         # while reconciling an attempt owned by another handler.
