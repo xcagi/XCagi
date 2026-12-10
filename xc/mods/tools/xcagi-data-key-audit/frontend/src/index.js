@@ -42,7 +42,7 @@ export function mount(root, sdk) {
   const page = node('section')
   page.style.cssText = 'max-width:900px;margin:auto;padding:24px;display:grid;gap:12px'
   const title = node('h1', '业务数据主键审计')
-  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；选择文件后按原解码文本审计，手工编辑后按文本框内容审计。结果序号从第一条数据记录开始，不含表头。')
+  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；选择文件后按原解码文本审计，手工编辑后按文本框内容审计。结果序号从第一条数据记录开始，不含表头。每次仅审计本次输入；分批结果不能证明整份数据无重复主键。')
   const file = node('input')
   file.type = 'file'
   file.accept = '.csv,text/csv'
@@ -88,13 +88,16 @@ export function mount(root, sdk) {
     const selected = file.files?.[0]
     csv.value = ''
     if (!selected) return
-    if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
+    if (selected.size > 800000) { status.textContent = '文件超过 800000 字节，本次未审计；分批无法检查跨批重复主键'; return }
     filePending = true
     run.disabled = true
     try {
       const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await selected.arrayBuffer())
       if (!activeFile(token)) return
-      if (!withinCsvLimit(contents)) throw new Error('CSV 不得超过 200000 字符')
+      if (!withinCsvLimit(contents)) {
+        status.textContent = 'CSV 不得超过 200000 字符，本次未审计；分批无法检查跨批重复主键'
+        return
+      }
       importedText = contents
       csv.value = contents
     } catch (error) {
@@ -110,7 +113,7 @@ export function mount(root, sdk) {
     const token = ++generation
     resetOutput()
     if (!withinCsvLimit(raw)) {
-      status.textContent = 'CSV 不得超过 200000 字符，请分批审计'
+      status.textContent = 'CSV 不得超过 200000 字符，本次未审计；分批无法检查跨批重复主键'
       return
     }
     if (!raw.trim() || columns.length < 1 || columns.length > 5 || new Set(columns).size !== columns.length) {
@@ -136,6 +139,7 @@ export function mount(root, sdk) {
         '空主键记录：' + (result.missing_key_records.join('、') || '无'),
         '重复主键组：' + (result.duplicate_groups.map(group => group.join('、')).join('；') || '无'),
         '输入及主键摘要 SHA-256：' + result.source_sha256,
+        '审计范围：仅本次输入，不含其他批次',
         '未修改原始数据'
       ].join('\n')
     } catch (error) {
