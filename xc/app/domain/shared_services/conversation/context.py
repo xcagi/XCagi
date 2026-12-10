@@ -153,29 +153,11 @@ class ContextMixin:
     ) -> dict[str, Any] | None:
         if not isinstance(context, dict):
             return context
-        if not context.get("kitten_analyzer") or not context.get("kitten_web_search"):
+        if not context.get("kitten_analyzer"):
             return context
-        try:
-            from app.infrastructure.web_search import kitten_web_search
+        from app.infrastructure.web_search import search_context
 
-            result = await kitten_web_search(message.strip(), user_key=user_id or "anonymous")
-        except RECOVERABLE_ERRORS as exc:
-            logger.warning("kitten web search: %s", exc)
-            out = dict(context)
-            out["web_search_results"] = []
-            out["web_search_error"] = str(exc)
-            return out
-        out = dict(context)
-        out["web_search_results"] = result.get("hits") if result.get("success") else []
-        if not result.get("success"):
-            out["web_search_error"] = result.get("message") or "search failed"
-        else:
-            out.pop("web_search_error", None)
-        out["web_search_meta"] = {
-            "provider": result.get("provider"),
-            "query": result.get("query"),
-        }
-        return out
+        return await search_context(context, message, user_id or "anonymous")
 
     def _apply_request_context(
         self,
@@ -205,23 +187,25 @@ class ContextMixin:
                 )
             else:
                 merged.pop("kitten_business_snapshot", None)
-            if not ctx.get("kitten_web_search"):
-                merged.pop("web_search_results", None)
-                merged.pop("web_search_error", None)
-                merged.pop("web_search_meta", None)
-            if "web_search_results" in ctx:
+            # Never restore another turn's citations or scope when a search is disabled or fails.
+            if "kitten_search_domains" not in ctx or not ctx.get("kitten_web_search"):
+                merged.pop("kitten_search_domains", None)
+            merged.pop("web_search_results", None)
+            if ctx.get("kitten_web_search") and "web_search_results" in ctx:
                 merged["web_search_results"] = self._sanitize_web_search_results(
                     ctx.get("web_search_results")
                 )
-            if ctx.get("web_search_error"):
+            if ctx.get("kitten_web_search") and ctx.get("web_search_error"):
                 merged["web_search_error"] = str(ctx.get("web_search_error"))[:500]
             elif "web_search_error" in merged:
                 merged.pop("web_search_error", None)
             meta = ctx.get("web_search_meta")
-            if isinstance(meta, dict) and meta:
+            if ctx.get("kitten_web_search") and isinstance(meta, dict) and meta:
                 merged["web_search_meta"] = {
-                    k: str(v)[:200] for k, v in meta.items() if v is not None
+                    k: str(v)[:200] for k, v in meta.items() if v is not None and k != "scope"
                 }
+                if isinstance(meta.get("scope"), dict):
+                    merged["web_search_meta"]["scope"] = meta["scope"]
             elif "web_search_meta" in merged:
                 merged.pop("web_search_meta", None)
         conv_context.metadata.setdefault("request_context", {})

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import market from '@/api/xcmaxMarketProxy'
 
 const props = defineProps<{ employeeId: string }>()
-type Job = { job_id: string; employee_id: string; task: string; registration_enabled?: boolean; registration_status?: string; effective_start?: string | null; effective_end?: string | null
+type Job = { result?: { task_id?: string }; job_id: string; employee_id: string; task: string; registration_enabled?: boolean; registration_status?: string; effective_start?: string | null; effective_end?: string | null
   monthdays?: number[]; monthly_rule?: string; hour?: number; minute?: number; timezone?: string
   next_run_at?: string | null
 }
@@ -12,6 +13,10 @@ const forms = ref<Form[]>([])
 const busy = ref(false)
 const error = ref('')
 const labels: Record<string, string> = {active: '已生效', upcoming: '待生效', expired: '已到期', disabled: '已停用', invalid: '有效期异常'}
+function historyTask(job: Job) {
+  const task = job.result?.task_id
+  return typeof task === 'string' ? task.trim() : ''
+}
 function utcInput(value?: string | null) {
   if (!value) return ''
   const date = new Date(value)
@@ -57,6 +62,10 @@ onMounted(() => refresh().catch(() => { error.value = '定时登记读取失败'
           <small>当月没有该日期时跳过。变更日期或时刻后，请重新确认登记。</small>
           <small v-if="form.job.next_run_at">下一计划时间 {{ form.job.next_run_at }}</small>
         </template>
+        <RouterLink v-if="historyTask(form.job)"
+          :to="{ name: 'employee-workbench', query: { employee: form.job.employee_id, task: historyTask(form.job) } }">
+          历次运行
+        </RouterLink>
         <label>开始时间（UTC）<input type="datetime-local" step="1" v-model="form.start" /></label>
         <label>结束时间（UTC）<input type="datetime-local" step="1" v-model="form.end" /></label>
         <small>留空表示该方向不限时间，结束时停止准入新轮次。</small>

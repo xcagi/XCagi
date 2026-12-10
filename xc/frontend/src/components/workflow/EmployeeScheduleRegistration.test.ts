@@ -43,3 +43,23 @@ describe('employee schedule window', () => {
       { monthly_rule: 'frozen', effective_start: null, effective_end: null })
   })
 })
+
+it('links only a settled task identity without treating admission observations as runs', async () => {
+  const job = { employee_id: 'mine', task: '定时对账', schedule: 'monthly', weekdays: [], monthdays: [1, 15], hour: 9, minute: 5, timezone: 'Asia/Shanghai' }
+  vi.mocked(market.localEmployeeCronJobs).mockResolvedValueOnce({ jobs: [
+    { ...job, job_id: 'daily', result: { task_id: 'employee_cron_a' } },
+    { ...job, job_id: 'waiting', admission_observation: { task_id: 'not-a-run' } },
+    { ...job, job_id: 'invalid', result: { task_id: '   ' } },
+  ] })
+  const wrapper = mount(EmployeeScheduleRegistration, {
+    props: { employeeId: 'mine' },
+    global: { stubs: { RouterLink: { props: ['to'], template: '<a :data-task="to.query.task" :data-employee="to.query.employee" :data-route="to.name"><slot/></a>' } } },
+  })
+  await flushPromises()
+  expect(wrapper.get('fieldset').text().match(/每月 1、15 日/g)).toHaveLength(1)
+  expect(wrapper.findAll('a')).toHaveLength(1)
+  expect(wrapper.get('a').text()).toBe('历次运行')
+  expect(wrapper.get('a').attributes()).toMatchObject({
+    'data-task': 'employee_cron_a', 'data-employee': 'mine', 'data-route': 'employee-workbench',
+  })
+})

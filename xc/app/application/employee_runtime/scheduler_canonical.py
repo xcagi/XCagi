@@ -154,7 +154,10 @@ def read_occurrence(
     if run is None:
         return None
     _assert_original(run, job, context)
-    return receipt(run, replay=True)
+    result = receipt(run, replay=True)
+    if not _legacy_daily_run(run, job):
+        result["requires_explicit_registration"] = True
+    return result
 
 
 def _occurrence_records(db, series, tenant, owner, slot):

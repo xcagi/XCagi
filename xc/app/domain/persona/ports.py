@@ -16,6 +16,11 @@ class PersonaProfileRepository(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    async def create_if_absent(self, profile: PersonaProfile) -> PersonaProfile:
+        """首次创建只允许插入。若其他请求已创建，返回已存在的画像。"""
+        raise NotImplementedError
+
+    @abstractmethod
     async def save(self, profile: PersonaProfile) -> PersonaProfile:
         """保存画像（新增或更新）。"""
         raise NotImplementedError

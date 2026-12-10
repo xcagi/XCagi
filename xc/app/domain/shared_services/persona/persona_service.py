@@ -73,7 +73,7 @@ class PersonaService:
         profile = await self._repo.find_by_user_id(user_id)
         if profile is None:
             profile = PersonaProfile.create(user_id=user_id, industry=industry)
-            await self._repo.save(profile)
+            return await self._repo.create_if_absent(profile)
         return profile
 
     async def update_on_message(

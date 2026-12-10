@@ -42,7 +42,14 @@ class TestPersonaProfileRepositoryContract:
 
     @pytest.mark.parametrize(
         "method_name",
-        ["find_by_user_id", "save", "delete", "append_event", "list_recent_events"],
+        [
+            "find_by_user_id",
+            "create_if_absent",
+            "save",
+            "delete",
+            "append_event",
+            "list_recent_events",
+        ],
     )
     def test_abstract_method_exists(self, method_name: str):
         """所有抽象方法必须存在且标记为 @abstractmethod。"""
@@ -102,7 +109,9 @@ def _make_mock_session():
     """构造 mock DB session，支持 get/merge/add/query/commit/close。"""
     session = MagicMock()
     session.get.return_value = None
-    session.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
+    session.query.return_value.filter.return_value.order_by.return_value.limit.return_value.all.return_value = (
+        []
+    )
     return session
 
 

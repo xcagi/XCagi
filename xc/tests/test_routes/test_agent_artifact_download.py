@@ -198,3 +198,54 @@ def test_download_rejects_expanded_file_without_returning_original_bytes(deliver
     assert response.content != content
     assert "x-artifact-sha256" not in response.headers
     assert "x-artifact-size" not in response.headers
+
+
+@pytest.mark.parametrize("expanded_mib", [0, 16, 64, 128])
+def test_concurrent_download_and_receipt_readback_share_size_bound(delivery, expanded_mib):
+    """Use native directory handles on each platform, never a simulated Windows reader."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from app.application.agent_orchestrator.artifact_files import (
+        read_owned_run_file,
+        read_verified_run_file,
+    )
+
+    client, repo, run, receipt, content = delivery
+    before = repo.get(run.run_id).to_dict()
+    if expanded_mib:
+        with artifact_path(run.run_id, receipt["artifact_id"]).open("r+b") as stream:
+            stream.truncate(expanded_mib * 1024 * 1024)
+    ready = Barrier(4, timeout=30)
+
+    def read(index):
+        ready.wait()
+        if index < 2:
+            response = client.get(receipt["uri"], headers={"X-Session-ID": "valid"})
+            if expanded_mib:
+                assert response.status_code == 410
+                assert "x-artifact-sha256" not in response.headers
+                assert "x-artifact-size" not in response.headers
+                assert response.json()["success"] is False
+            else:
+                assert response.status_code == 200
+                assert response.content == content
+                assert response.headers["x-artifact-sha256"] == hashlib.sha256(content).hexdigest()
+                assert int(response.headers["content-length"]) == len(content)
+                assert response.headers["cache-control"] == "private, no-store"
+            return
+        original = repo.get(run.run_id)
+        artifact = original.artifacts[0]
+        if index == 2:
+            reader, args = read_owned_run_file, (original, artifact)
+        else:
+            reader, args = read_verified_run_file, (original.run_id, artifact.to_dict())
+        if expanded_mib:
+            with pytest.raises(ValueError, match="checksum"):
+                reader(*args)
+        else:
+            assert reader(*args) == content
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(read, range(4)))
+    assert repo.get(run.run_id).to_dict() == before
