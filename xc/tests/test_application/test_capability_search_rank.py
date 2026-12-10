@@ -221,3 +221,47 @@ def test_business_history_breaks_only_relevance_ties(monkeypatch):
     binding = SimpleNamespace(metadata={}, context={})
     found = list(XiaoxToolBridge.visible_actions(binding, ["库存"]))
     assert [spec.tool_id for spec in found] == ["fixture_b", "fixture_c", "fixture_a"]
+
+
+def test_ready_hierarchy_projection_prioritizes_authorized_contracts(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application import capability_catalog, capability_search_rank
+    from app.application.agent_orchestrator import tool_spec
+    from app.domain.task_lifecycle import hierarchy
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    specs = {
+        (name, "query"): tool_spec.ToolActionSpecV2(
+            tool_id=name, action="query", description=description,
+            input_schema={"type": "object", "properties": {}},
+        )
+        for name, description in (
+            ("fixture_inventory", "库存查询"),
+            ("fixture_delivery", "客户交付记录"),
+            ("fixture_denied", "无关能力"),
+        )
+    }
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
+    monkeypatch.setattr(capability_search_rank, "_semantic_scores", lambda *_: {})
+    monkeypatch.setattr(
+        capability_catalog, "authorized_tool_specs",
+        lambda context, **kwargs: {
+            key: value for key, value in kwargs["specs"].items() if key[0] != "fixture_denied"
+        },
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
+    monkeypatch.setattr(hierarchy, "hierarchy_snapshot", lambda *_: {
+        "ready_node_ids": ["next", "denied"],
+        "nodes": {
+            "next": {"capability": {"tool_id": "fixture_delivery", "action": "query"}},
+            "denied": {"capability": {"tool_id": "fixture_denied", "action": "query"}},
+        },
+    })
+    binding = SimpleNamespace(
+        metadata={}, context={},
+        run=SimpleNamespace(message="库存", metadata={"runtime_hierarchy": {"version": 1}}),
+    )
+    assert [spec.tool_id for spec in XiaoxToolBridge._task_specs(binding)] == [
+        "fixture_delivery", "fixture_inventory",
+    ]
