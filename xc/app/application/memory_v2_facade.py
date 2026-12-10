@@ -68,6 +68,9 @@ def _memory_source():
     return policy, JsonMemoryStorage, path, canonical_hash(str(path))
 
 
+_MAX_MEMORY_SNAPSHOT_BYTES = 32 * 1024 * 1024
+
+
 def _memory_snapshot(backend, path):
     from app.application.shipment_excel_elt_security import (
         _open_directory_under_root,
@@ -95,13 +98,11 @@ def _memory_snapshot(backend, path):
             return {}
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or not 0 < info.st_size <= 32 * 1024 * 1024
-            ):
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size <= 0:
                 raise ValueError("memory snapshot is not a bounded regular file")
-            content = stream.read(32 * 1024 * 1024 + 1)
+            if info.st_size > _MAX_MEMORY_SNAPSHOT_BYTES:
+                raise RuntimeError("memory snapshot exceeds bounded verification limit")
+            content = stream.read(_MAX_MEMORY_SNAPSHOT_BYTES + 1)
             if len(content) != info.st_size:
                 raise ValueError("memory snapshot changed while reading")
             return backend.decode_snapshot(json.loads(content.decode("utf-8")))

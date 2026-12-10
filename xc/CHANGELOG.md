@@ -1,4 +1,5 @@
 ## Unreleased
+- MemoryV2 独立核验读取全局 JSON 快照超过 32 MiB 受控上限时改为抛出 `RuntimeError`（归类为 `inconclusive/result_source_unavailable`），不再误判为 `failed/result_evidence_mismatch`，保留非普通文件/链接/空文件的 `ValueError` 门禁（#2116）。
 - 对话知识召回在同一授权轮次内复用相同展开文本、模型及凭据配置的成功查询向量，各数据集仍独立检索与核验；不缓存失败、不跨租户或轮次（#2086）。
 - 同步前端构建契约回归中的通知收件箱测试选择，保留现有测试及失败传播门禁。
 - 发货记录落库在写事务内加锁复核非空 `unit_id` 对应客户仍存在，并发删除后拒绝写入悬空客户 ID，保留历史 `unit_id=None` 兼容合同（#2099）。
