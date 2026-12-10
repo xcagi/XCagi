@@ -685,9 +685,17 @@ def hierarchy_snapshot(
             ),
             "task_ids": sorted(str(identity[0]) for identity in associated),
         }
+    active = sorted(_leaves(ROOT_NODE_ID, children) - replacements.keys())
+    ready = [
+        key
+        for key in active
+        if nodes[key]["kind"] == "atomic"
+        and snapshots[key]["state"] == "pending"
+        and not any(nodes[parent]["blocked_on"] for parent in _ancestors(key, nodes))
+        and _dependency_receipts_verified(key, nodes, dependencies, snapshots)
+    ]
     repair_view: dict[str, Any] = {}
     if replacements:
-        active = sorted(_leaves(ROOT_NODE_ID, children) - replacements.keys())
         for key, row in snapshots.items():
             resolved = _resolve_replacement(key, replacements)
             row.update(
@@ -698,15 +706,6 @@ def hierarchy_snapshot(
             )
         repair_view = {
             "replacements": copy.deepcopy(replacements),
-            "active_leaf_node_ids": active,
-            "ready_node_ids": [
-                key
-                for key in active
-                if nodes[key]["kind"] == "atomic"
-                and snapshots[key]["state"] == "pending"
-                and not any(nodes[parent]["blocked_on"] for parent in _ancestors(key, nodes))
-                and _dependency_receipts_verified(key, nodes, dependencies, snapshots)
-            ],
         }
     digest = hierarchy_identity(plan, calls)
     return {
@@ -716,6 +715,8 @@ def hierarchy_snapshot(
         "root_node_id": ROOT_NODE_ID,
         "nodes": snapshots,
         "execution_dependencies": copy.deepcopy(plan["execution_dependencies"]),
+        "active_leaf_node_ids": active,
+        "ready_node_ids": ready,
         "status": snapshots[ROOT_NODE_ID]["state"],
         "completed": snapshots[ROOT_NODE_ID]["state"] == "verified",
         "all_business_verified": snapshots[ROOT_NODE_ID]["state"] == "verified",
