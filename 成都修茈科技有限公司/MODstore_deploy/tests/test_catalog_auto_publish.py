@@ -47,7 +47,13 @@ def signing_key(tmp_path, monkeypatch):
     return path
 
 
-def _package(pkg_id: str, version: str = "1.0.0", *, signing_key: Path) -> bytes:
+def _package(
+    pkg_id: str,
+    version: str = "1.0.0",
+    *,
+    signing_key: Path,
+    commerce: dict | None = None,
+) -> bytes:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
         archive.writestr(
@@ -61,6 +67,7 @@ def _package(pkg_id: str, version: str = "1.0.0", *, signing_key: Path) -> bytes
                     "public_listing": True,
                     "backend": {"entry": "blueprints", "init": "mod_init"},
                     "frontend": {"routes": "routes"},
+                    **({"commerce": commerce} if commerce is not None else {}),
                 }
             ),
         )
@@ -903,3 +910,67 @@ def test_employee_promotion_rejects_industry_before_creating_release(client, mon
     assert catalog_store.list_versions(pkg_id) == [original]
     with get_session_factory()() as session:
         assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
+
+@pytest.mark.parametrize(
+    "submitted",
+    [
+        None,
+        {"mode": "free"},
+        {"mode": "paid", "price": 0},
+        {"mode": "paid", "price": 20},
+        {"mode": "paid", "price": True},
+        [],
+    ],
+)
+def test_public_signed_commerce_cannot_be_overridden(
+    client, monkeypatch, tmp_path, signing_key, submitted
+):
+    from modstore_server.catalog_store import get_package
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"auto-commerce-{uuid.uuid4().hex[:12]}"
+    declared = {"mode": "paid", "price": 19.99}
+    raw = _package(pkg_id, signing_key=signing_key, commerce=declared)
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr("modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: "")
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "public_listing": True,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    if submitted is not None:
+        metadata["commerce"] = submitted
+
+    def upload():
+        return client.post(
+            "/v1/packages",
+            headers={"Authorization": "Bearer auto-token-dedicated"},
+            data={"metadata": json.dumps(metadata)},
+            files={"file": (f"{pkg_id}-1.0.0.xcmod", raw, "application/zip")},
+        )
+
+    rejected = upload()
+    assert rejected.status_code == 403, rejected.text
+    assert "manifest.commerce" in rejected.text
+    assert get_package(pkg_id, "1.0.0") is None
+    with get_session_factory()() as db:
+        assert db.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
+
+    metadata["commerce"] = declared
+    accepted = upload()
+    assert accepted.status_code == 200, accepted.text
+    with get_session_factory()() as db:
+        row = db.query(CatalogItem).filter_by(pkg_id=pkg_id).one()
+        assert row.is_public and float(row.price) == 19.99

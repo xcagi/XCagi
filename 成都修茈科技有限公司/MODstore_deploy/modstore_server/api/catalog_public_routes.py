@@ -42,6 +42,7 @@ from modstore_server.catalog_public_index import (
 from modstore_server.catalog_publication_policy import (
     is_market_product_artifact,
     is_private_package,
+    require_public_commerce_alignment,
     require_public_manifest,
 )
 from modstore_server.catalog_store import (
@@ -289,6 +290,7 @@ async def api_upload_package(
     if public_listing:
         try:
             require_public_manifest(manifest)
+            require_public_commerce_alignment(manifest, rec)
             if str(manifest.get("artifact") or artifact).strip().lower() != artifact:
                 raise ValueError("metadata 与包内 manifest 商品制品类型不一致")
         except ValueError as exc:

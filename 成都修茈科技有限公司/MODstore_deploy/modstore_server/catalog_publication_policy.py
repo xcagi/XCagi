@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -55,3 +56,20 @@ def require_public_manifest(manifest: dict[str, Any]) -> None:
         raise ValueError(
             "通用发布仅接受显式 public_listing=true 的公开包；客户私包须走已绑定 owner 的工单生产中心"
         )
+
+def require_public_commerce_alignment(manifest: dict[str, Any], metadata: dict[str, Any]) -> None:
+    """Bind explicitly declared commercial metadata to the signed archive."""
+    if "commerce" not in manifest:
+        return
+    declared = manifest["commerce"]
+    submitted = metadata.get("commerce")
+    if not isinstance(declared, dict) or not isinstance(submitted, dict):
+        raise ValueError("metadata.commerce 与包内 manifest.commerce 不一致")
+    try:
+        matches = json.dumps(declared, sort_keys=True, allow_nan=False) == json.dumps(
+            submitted, sort_keys=True, allow_nan=False
+        )
+    except (TypeError, ValueError):
+        matches = False
+    if not matches:
+        raise ValueError("metadata.commerce 与包内 manifest.commerce 不一致")
