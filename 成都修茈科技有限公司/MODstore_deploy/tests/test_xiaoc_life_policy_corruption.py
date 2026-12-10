@@ -1,14 +1,64 @@
 """Invalid persisted policy remains readable, blocked and explicitly repairable."""
 
 import json
+from datetime import timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
-
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from modstore_server import xiaoc_life_api as api
 from modstore_server import xiaoc_life_store as store
+from modstore_server.api.deps import get_current_user
 from modstore_server.db.xiaoc_life import XiaoCLifeState
 from modstore_server.xiaoc_life_policy import IDENTITY_ID, LifeUpdate
+
 from tests.test_xiaoc_life_state import configure
 from tests.test_xiaoc_life_state import database as database
+
+UTC_OVERFLOW = ("0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00")
+
+
+@pytest.mark.parametrize("expiry", UTC_OVERFLOW)
+def test_expiry_outside_utc_years_is_rejected_and_repairable(database, expiry):
+    before = configure()
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, is_admin=True)
+    with TestClient(app) as client:
+        body = {
+            "expected_revision": before["revision"],
+            "policy": {"authorization_expires_at": expiry},
+        }
+        assert client.put("/life", json=body).status_code == 422
+        current = client.get("/life").json()
+        for field in ("revision", "budget", "policy"):
+            assert current[field] == before[field]
+        with database() as session:
+            row = session.get(XiaoCLifeState, IDENTITY_ID)
+            data = json.loads(row.state_json)
+            data["policy"].update(body["policy"])
+            row.state_json = json.dumps(data)
+            session.commit()
+        blocked = client.get("/life").json()
+        assert blocked["status"] == "blocked"
+        assert blocked["policy"]["authorization_expires_at"] == expiry
+        assert any("策略状态无效" in reason for reason in blocked["blockers"])
+        assert store.claim_cycle(domain="enterprise", reserve_tokens=100) is None
+        blocked = client.get("/life").json()
+        assert blocked["budget"] == before["budget"]
+        assert not blocked.get("active_cycle")
+        valid = store.utcnow() + timedelta(days=1)
+        body["expected_revision"] = blocked["revision"]
+        body["policy"]["authorization_expires_at"] = valid.astimezone(
+            timezone(timedelta(hours=8))
+        ).isoformat()
+        response = client.put("/life", json=body)
+        assert response.status_code == 200
+        repaired = response.json()
+        assert repaired["revision"] == blocked["revision"] + 1
+        assert repaired["policy"]["authorization_expires_at"] == valid.isoformat()
+        assert repaired["budget"] == before["budget"]
 
 
 @pytest.mark.parametrize(
