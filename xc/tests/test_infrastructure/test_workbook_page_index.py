@@ -592,3 +592,51 @@ def test_filtered_oversized_cell_is_explicitly_rejected_without_an_empty_continu
     assert partial["cells"] == first["cells"] and partial["has_more"] is True
     with pytest.raises(ValueError, match="native_fact_exceeds_page_byte_budget"):
         _page(path, **args, offset=partial["next_offset"], cursor=partial["next_cursor"])
+
+
+@pytest.mark.parametrize("selector", ["value", "style"])
+def test_single_complete_lookup_pages_skip_linear_scan(tmp_path, monkeypatch, selector):
+    path = _workbook(tmp_path, rows=180, value="分页" * 50)
+    first = _page(path, limit=1)
+    digest = first["source_sha256"]
+    style = first["cells"][0]["style_id"]
+    query = (
+        {"style_id": style} if selector == "style" else {"value_match": _match("text", "分页" * 50)}
+    )
+    total = 540 if selector == "style" else 180
+    original = pages._CellIndex.matches
+
+    def reject_scan(*args, **kwargs):
+        pytest.fail("complete single postings must be sliced, not streamed")
+        yield from original(*args, **kwargs)
+
+    monkeypatch.setattr(pages._CellIndex, "matches", reject_scan)
+    options = {"expected_sha256": digest, "limit": 1000, **query}
+    addresses = []
+    while True:
+        page = _page(path, **options)
+        assert page["total_items"] == total
+        assert page["page_bytes"] <= pages.PAGE_BYTE_BUDGET
+        addresses.extend(cell["address"] for cell in page["cells"])
+        if not page["has_more"]:
+            break
+        assert page["next_offset"] == len(addresses) < total
+        options.update(offset=len(addresses), cursor=page["next_cursor"])
+    columns = "ABC" if selector == "style" else "B"
+    assert addresses == [f"{col}{row}" for row in range(1, 181) for col in columns]
+    assert page["offset"] > 0 and page["next_offset"] is None
+    assert not _page(path, style_id="missing", expected_sha256=digest)["cells"]
+
+
+def test_single_posting_terminal_offsets_and_range_fallback(tmp_path):
+    path = _workbook(tmp_path, rows=4)
+    source = reader.read_workbook_facts(path)
+    index = pages.WorkbookPageIndex.build(source, 1_000_000)
+    key, _ = pages.validate_lookup(_match("text", "中文"), None)
+    args = {"view": "cells", "sheet_name": "Data", "limit": 2, "value_key": key}
+    last = pages.project_workbook_page(index, bounds=None, offset=3, **args)
+    assert [cell["address"] for cell in last["cells"]] == ["B4"]
+    assert not pages.project_workbook_page(index, bounds=None, offset=4, **args)["cells"]
+    with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
+        pages.project_workbook_page(index, bounds=None, offset=5, **args)
+    assert not pages.project_workbook_page(index, bounds=(1, 1, 1, 4), offset=0, **args)["cells"]
