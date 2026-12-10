@@ -54,7 +54,15 @@ class AITool(Base):
 
 class AIConversation(Base):
     __tablename__ = "ai_conversations"
-    __table_args__ = (Index("ix_ai_conversations_owner_cursor", "session_id", "user_id", "id"),)
+    __table_args__ = (
+        Index("ix_ai_conversations_owner_cursor", "session_id", "user_id", "id"),
+        Index(
+            "ix_ai_conversations_client_message_id",
+            "session_id",
+            "user_id",
+            "client_message_id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     session_id: Mapped[str] = mapped_column(
@@ -67,6 +75,7 @@ class AIConversation(Base):
     content: Mapped[str] = mapped_column(String, nullable=False)
     intent: Mapped[Optional[str]] = mapped_column(String)
     conversation_metadata: Mapped[Optional[str]] = mapped_column(String)
+    client_message_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     created_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
     session: Mapped[AIConversationSession] = relationship(

@@ -349,17 +349,32 @@ class TaskConversationStore:
             )
 
             if client_message_id:
-                marker = json.dumps({"client_message_id": client_message_id})[1:-1]
-                candidates = (
+                indexed_match = (
                     db.query(AIConversation)
                     .filter(
                         AIConversation.session_id == session_id,
                         AIConversation.user_id == str(user_id),
+                        AIConversation.client_message_id == client_message_id,
+                    )
+                    .first()
+                )
+                if indexed_match is not None:
+                    if indexed_match.role != role or indexed_match.content != content:
+                        raise ValueError("message retry does not match the original content")
+                    return int(indexed_match.id)
+
+                marker = json.dumps({"client_message_id": client_message_id})[1:-1]
+                legacy_candidates = (
+                    db.query(AIConversation)
+                    .filter(
+                        AIConversation.session_id == session_id,
+                        AIConversation.user_id == str(user_id),
+                        AIConversation.client_message_id.is_(None),
                         AIConversation.conversation_metadata.contains(marker, autoescape=True),
                     )
                     .all()
                 )
-                for candidate in candidates:
+                for candidate in legacy_candidates:
                     try:
                         prior = json.loads(candidate.conversation_metadata or "{}")
                     except (TypeError, ValueError):
@@ -387,6 +402,7 @@ class TaskConversationStore:
                 content=content,
                 intent=intent,
                 conversation_metadata=metadata,
+                client_message_id=client_message_id or None,
                 created_at=now,
             )
             db.add(message)
