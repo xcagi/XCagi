@@ -345,8 +345,12 @@ def test_refusal_message_reaches_the_chat_summary():
     assert "前序结果为空" in _result_summary(run, [])
 
 
-@pytest.mark.parametrize("stored_idempotent", [False, True])
-def test_downstream_reference_refusal_blocks_replay_of_completed_stock_out(db, stored_idempotent):
+@pytest.mark.parametrize(
+    "stored_idempotent,invalid_index", [(False, False), (True, False), (False, True)]
+)
+def test_downstream_reference_refusal_blocks_replay_of_completed_stock_out(
+    db, stored_idempotent, invalid_index
+):
     from app.application.agent_orchestrator.run_lifecycle import requires_retry_reconciliation
 
     orchestrator, executor = _orchestrator()
@@ -363,7 +367,12 @@ def test_downstream_reference_refusal_blocks_replay_of_completed_stock_out(db, s
             node_id="shipment",
             tool_id="business_db",
             action="read",
-            params={"entity": "customers", "keyword": "{{stock_out.data.missing_field}}"},
+            params={
+                "entity": "customers",
+                "keyword": "{{stock_out.data[1].id}}"
+                if invalid_index
+                else "{{stock_out.data.missing_field}}",
+            },
             risk="low",
             idempotent=True,
             depends_on=["stock_out"],
@@ -391,7 +400,7 @@ def test_downstream_reference_refusal_blocks_replay_of_completed_stock_out(db, s
     run.metadata["plan"] = plan_to_dict(plan)
     orchestrator._execute_ready_steps(run, runtime_context={})
     assert run.status == (
-        "blocked" if stored_idempotent else "failed"
+        "blocked" if stored_idempotent or invalid_index else "failed"
     ) and requires_retry_reconciliation(run), (
         run.error,
         run.metadata.get("recovery"),
@@ -399,7 +408,9 @@ def test_downstream_reference_refusal_blocks_replay_of_completed_stock_out(db, s
     )
     assert stock.status == "completed" and stock.output is result
     assert run.metadata["recovery"]["step_ids"] == [stock.step_id]
-    if stored_idempotent:
+    if invalid_index:
+        assert "参数引用路径无效" in run.error
+    elif stored_idempotent:
         assert run.error == "计划风险/幂等策略与持久化执行步骤不一致，拒绝执行"
     else:
         assert "本步骤未执行" in run.error and "未做任何修改" not in run.error

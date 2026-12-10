@@ -418,13 +418,15 @@ async def test_completed_sdk_invalid_plan_reaches_original_goal_review(
     )
 
 
-@pytest.mark.parametrize("index", ["0", "1"])
+@pytest.mark.parametrize("index", ["0", "1", "9" * 5000], ids=["zero", "nonzero", "long"])
 def test_plan_proof_requires_resolvable_lookup_index(plan, trusted_actor, monkeypatch, index):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     actor = trusted_actor(permissions=["customer.view", "business_db.read"])
     plan.run.user_id = str(actor.user_id)
     plan.run.metadata["runtime_context"] = actor.context
     plan.run.metadata["runtime_goal_contract"] = build_goal_contract(plan.run)
+    plan.freeze({"source": plan.run.message, "kind": "reply"})
+    plan.binding = XiaoxBinding(plan.run)
     lookup = {
         "kind": "tool",
         "node_id": "lookup",
@@ -443,10 +445,13 @@ def test_plan_proof_requires_resolvable_lookup_index(plan, trusted_actor, monkey
         "depends_on": ["lookup"],
     }
     raw = json.dumps({"plan": {"kind": "steps", "steps": [lookup, read]}})
-    delivery = render_action_plan(XiaoxBinding(plan.run), raw)
+    delivery = render_action_plan(plan.binding, raw)
     if index == "0":
         assert delivery.proof, delivery.error
     else:
         assert "参数引用路径无效" in delivery.error
         assert not delivery.proof and not delivery.output
+        report = plan.verify_plan(delivery)
+        assert report["status"] == "needs_work" and not report["accepted"]
+        assert report["error_code"] == "plan_delivery_invalid"
     assert not plan.requests
