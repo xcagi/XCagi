@@ -856,3 +856,32 @@ async def test_discarded_enterprise_attempt_clears_reviewed_prefix(monkeypatch):
     assert len(seen) == 2 and step["action"] in seen[0] and seen[1] is None
     assert result == {"success": True, "content": clarification, "message": clarification}
     assert attempts == 2
+
+
+@pytest.mark.asyncio
+async def test_planner_starts_with_enough_output_budget_for_complete_json(catalogue, monkeypatch):
+    from modstore_server import agent_butler_api as facade
+    from modstore_server import agent_butler_api_merged as routes
+
+    question = "我们是一家50人的制造工厂，请给出完整生产管理落地方案"
+    complete = json.dumps(_semantic_fixture([question]), ensure_ascii=False)
+    requested = []
+
+    async def planning_stream(provider, **kwargs):
+        requested.append(kwargs["max_tokens"])
+        if kwargs["max_tokens"] == 4096:
+            # Production spends about 40s and finishes with length after a
+            # partial JSON document; repeating the whole plan misses deadline.
+            yield {"type": "delta", "delta": '{"steps":[{"action":"半截方案'}
+            yield {"type": "finish", "finish_reason": "length"}
+            return
+        yield {"type": "delta", "delta": complete}
+        yield {"type": "finish", "finish_reason": "stop"}
+
+    monkeypatch.setattr(facade, "_resolve_corp_credentials", lambda *_: ("test", "model", "", None))
+    monkeypatch.setattr(facade, "chat_dispatch_stream", planning_stream)
+    requirements, summary, _ = await routes._semantic_solution_requirements(
+        catalogue, [question], preview=lambda _summary: None
+    )
+    assert requested == [8192]
+    assert "【待确认实施步骤】" in requirements
