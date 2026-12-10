@@ -402,3 +402,76 @@ def test_idle_sweep_reads_waiting_clocks_together_without_sqlite_writer_lock(tmp
         assert "BEGIN IMMEDIATE" not in statements
     finally:
         engine.dispose()
+
+@pytest.mark.parametrize("payload", ["{", "", "[1]", "null", "true", "42", '"text"'])
+def test_corrupt_sql_approval_receipt_does_not_block_peer_or_invent_history(
+    approval_storage, payload, monkeypatch
+):
+    from sqlalchemy import text
+
+    from app.application.agent_orchestrator.approval_grant import (
+        ApprovalGrantError,
+        issue_approval_grant,
+    )
+    from app.application.agent_orchestrator.approval_transaction import approve_and_enqueue
+    from app.application.agent_orchestrator.tool_permission import _approval_expired
+    from app.db.models.agent_approval import AgentApprovalConsumption
+    from app.domain.task_lifecycle.control import TaskLifecycleError
+
+    state = approval_storage
+    if state.engine is None:
+        pytest.skip("SQL receipt corruption")
+    monkeypatch.setenv("SECRET_KEY", "corrupt-approval-test-" * 4)
+    waiting = state.queue.enqueue_waiting_approval(state.run, approver="owner")
+    grant = issue_approval_grant(state.run, principal_id="owner")["grant"]
+    run_before = state.runs.get(waiting.run_id).to_dict()
+    AgentApprovalConsumption.__table__.create(state.engine, checkfirst=True)
+    scope = {"tenant": waiting.tenant_id, "run": waiting.run_id}
+    with state.queue.transaction() as db:
+        db.execute(
+            text(
+                "UPDATE task_lifecycle_records SET body_json=:payload "
+                "WHERE module='agent' AND tenant_id=:tenant AND task_id=:run"
+            ),
+            {**scope, "payload": payload},
+        )
+    peer = state.runs.save(
+        AgentRun("peer-owner", "peer task", metadata={"runtime_context": {"tenant_id": "peer"}})
+    )
+    state.queue.enqueue(peer)
+    other = state.runs.save(
+        AgentRun(
+            "peer-owner", "peer approval", status="waiting_user",
+            metadata={"runtime_context": {"tenant_id": "peer"}},
+        )
+    )
+    state.queue.enqueue_waiting_approval(other, approver="peer-owner")
+    future = (datetime.fromisoformat(waiting.updated_at) + timedelta(days=2)).isoformat()
+    claimed = state.queue.claim("peer-worker", tenant_id="peer", lease_seconds=30, now=future)
+    assert claimed is not None and claimed.run_id == peer.run_id
+    assert state.queue.get(other.run_id).last_error_code == "approval_timeout"
+    with pytest.raises(TaskLifecycleError, match="审批原始回执无效"):
+        state.queue.resolve_approval(waiting.run_id, "approve", "owner")
+    with pytest.raises(TaskLifecycleError, match="审批原始回执无效"):
+        _approval_expired(state.queue, waiting.run_id)
+    with pytest.raises((TaskLifecycleError, ApprovalGrantError)):
+        approve_and_enqueue(
+            state.runs,
+            state.queue,
+            run_id=waiting.run_id,
+            token=grant,
+            principal_id="owner",
+            runtime_context={},
+        )
+    assert state.queue.get(waiting.run_id).to_dict() == waiting.to_dict()
+    assert state.runs.get(waiting.run_id).to_dict() == run_before
+    with state.queue.transaction(read_only=True) as db:
+        stored = db.execute(
+            text(
+                "SELECT body_json FROM task_lifecycle_records "
+                "WHERE module='agent' AND tenant_id=:tenant AND task_id=:run"
+            ),
+            scope,
+        ).scalar_one()
+        assert stored == payload
+        assert db.query(AgentApprovalConsumption).count() == 0

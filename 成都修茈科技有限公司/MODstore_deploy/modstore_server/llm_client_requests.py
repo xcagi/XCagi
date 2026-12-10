@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from modstore_server.db.llm_chat import LlmClientRequest
 
+UPSTREAM_ACCOUNT_OVERDUE = "CODEX_UPSTREAM_ACCOUNT_OVERDUE"
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 _STALE_GRACE_S = 60.0
 # A settling row without a saved wallet draft may have already incurred an
@@ -186,6 +187,27 @@ def confirmed_no_charge(db: Session, row: LlmClientRequest) -> None:
         db.rollback()
         raise HTTPException(409, "原模型请求不能释放")
     row.state = "processing"
+    row.done_json = None
+    row.updated_at = datetime.now(UTC)
+    db.commit()
+
+
+def finish_released_rejection(
+    db: Session, row: LlmClientRequest, receipt: dict[str, Any]
+) -> None:
+    """Publish a verified no-execution rejection after the wallet release."""
+    row = _lock_owned_attempt(db, row)
+    if row.state == "failed" and not row.done_json:
+        db.commit()
+        return
+    if (
+        row.state != "settling"
+        or not row.done_json
+        or json.loads(row.done_json).get("pending_settlement") != receipt
+    ):
+        db.rollback()
+        raise HTTPException(409, "原模型拒绝回执已变化")
+    row.state = "failed"
     row.done_json = None
     row.updated_at = datetime.now(UTC)
     db.commit()

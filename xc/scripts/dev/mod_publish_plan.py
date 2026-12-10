@@ -370,9 +370,10 @@ def reconcile_public_inventory(
     rows = []
     for source in inventory:
         item = catalog.get(source["id"])
+        expected_type = {"mod": "module", "employee_pack": "employee"}[source["artifact"]]
         if item is None:
             status = "not_visible" if complete else "unknown"
-        elif source["artifact"] == "employee_pack" and item["product_type"] != "employee":
+        elif item["product_type"] != expected_type:
             status = "category_mismatch"
         elif item["market_version"] != source["version"]:
             status = "different_version"

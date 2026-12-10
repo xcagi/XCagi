@@ -178,6 +178,12 @@ def _replay(receipt: dict[str, Any]) -> JSONResponse | StreamingResponse:
 
 
 def _rejection_response(code: str, headers: dict[str, str] | None = None) -> JSONResponse:
+    if code == ledger.UPSTREAM_ACCOUNT_OVERDUE:
+        return JSONResponse(
+            {"detail": {"code": code, "message": "供应商账号欠费", "retry_safe": True}},
+            status_code=403,
+            headers=headers,
+        )
     if code == _INPUT_LIMIT:
         return JSONResponse(
             {"detail": {"code": code, "message": "模型拒绝了超出上下文上限的输入。"}},
@@ -196,9 +202,36 @@ def _rejection_response(code: str, headers: dict[str, str] | None = None) -> JSO
     )
 
 
+def _account_overdue(detail: Any) -> bool:
+    if not isinstance(detail, dict):
+        return False
+    if any(detail.get(field) == "AccountOverdueError" for field in ("code", "type")):
+        return True
+    message = detail.get("message")
+    if message == "AccountOverdueError":
+        return True
+    # The LiteLLM permission adapter can serialize the original provider JSON
+    # into its message. Require the exact upstream error code, not a substring.
+    if isinstance(message, str) and message.startswith("litellm.PermissionDeniedError:"):
+        start = message.find("{")
+        if start >= 0:
+            try:
+                wrapped = json.loads(message[start:])
+            except ValueError:
+                return False
+            if isinstance(wrapped, dict):
+                inner = wrapped.get("error", wrapped)
+                return isinstance(inner, dict) and any(
+                    inner.get(field) == "AccountOverdueError" for field in ("code", "type")
+                )
+    return False
+
+
 def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | None:
     body = error.body if isinstance(error.body, dict) else {}
     detail = body.get("error", body)
+    if error.status_code == 403 and _account_overdue(detail):
+        return ledger.UPSTREAM_ACCOUNT_OVERDUE
     message = detail.get("message") if isinstance(detail, dict) else None
     if not isinstance(message, str):
         return None

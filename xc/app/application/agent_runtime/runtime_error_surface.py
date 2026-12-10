@@ -26,6 +26,7 @@ _QUALIFICATION_ERRORS = {
     "runtime_model_response_failed": "模型响应失败，请检查已保存的模型配置。",
     "runtime_model_probe_failed": "模型验收请求未完成，请检查模型网关连接。",
     "runtime_model_quota_exhausted": "当前模型供应商的用量额度已用尽。",
+    "runtime_model_account_overdue": "供应商账号欠费，请更换已授权的可用模型或联系供应商恢复账号。",
     "runtime_qualification_receipt_pending": "后台正在核对原模型验收请求，保留原请求及用量记录。",
     "runtime_qualification_receipt_unknown": "原模型验收到达对账时限，终态仍待确认，原请求已保留。",
     "runtime_qualification_receipt_unavailable": "原验收请求已结束，缺少可用于验收的完整执行证据。",

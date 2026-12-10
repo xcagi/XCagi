@@ -86,7 +86,7 @@ def _elapsed_approval_rows(
 ) -> list[AgentTaskExecutionRecord]:
     from app.db.models.agent import AgentTaskExecutionRecord as Queue
     from app.db.models.task_lifecycle import TaskLifecycleRecord as Lifecycle
-    from app.domain.task_lifecycle.control import SessionBook
+    from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError
 
     # Read each original request time with its queue identity in one snapshot.
     # Missing legacy rows still use updated_at, invalid times remain pending.
@@ -102,16 +102,17 @@ def _elapsed_approval_rows(
         )
         .filter(Queue.state.in_(tuple(APPROVAL_STATES)))
     )
-    due_ids = [
-        run_id
-        for run_id, updated_at, payload in waiting.yield_per(256)
+    due_ids = []
+    for run_id, updated_at, payload in waiting.yield_per(256):
+        try:
+            body = SessionBook.decode_body(payload, strict=True)
+        except TaskLifecycleError:
+            # Keep corrupt receipts pending without blocking unrelated work.
+            continue
         if approval_deadline_elapsed(
-            approval_request_time(SessionBook.decode_body(payload), updated_at),
-            current,
-            timeout_seconds,
-            expiry_scan=True,
-        )
-    ]
+            approval_request_time(body, updated_at), current, timeout_seconds, expiry_scan=True
+        ):
+            due_ids.append(run_id)
     # Only due rows need full queue objects. Re-read their current state here
     # and their original clock again under the normal settlement transaction.
     rows = []
@@ -143,7 +144,7 @@ def expire_sql_approvals(
         SQLAlchemyAgentRunRepository,
     )
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
-    from app.domain.task_lifecycle.control import remember
+    from app.domain.task_lifecycle.control import TaskLifecycleError, remember
 
     has_runs: bool | None = None
     elapsed = False
@@ -155,7 +156,12 @@ def expire_sql_approvals(
         rows = [candidate]
     _begin_queue_write(db)
     for record in rows:
-        body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
+        try:
+            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id), strict=True)
+        except TaskLifecycleError:
+            if candidate is not None:
+                raise
+            continue
         started = approval_request_time(body, record.updated_at)
         if not approval_deadline_elapsed(
             started, current, timeout_seconds, expiry_scan=candidate is None
@@ -223,7 +229,15 @@ def expire_sql_approvals(
                     )
 
                     expire_parked_import_approval(db, parent, at=current)
-            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
+            try:
+                body = book.get(
+                    "agent", str(record.tenant_id or ""), str(record.run_id), strict=True
+                )
+            except TaskLifecycleError:
+                if candidate is not None:
+                    raise
+                expiry.rollback()
+                continue
             remember(
                 body,
                 at=current,
@@ -825,7 +839,12 @@ class SQLAlchemyTaskExecutionRepository:
             ):
                 return None
             book = SessionBook(db)
-            body = book.get("agent", str(existing.tenant_id or ""), str(existing.run_id))
+            body = book.get(
+                "agent",
+                str(existing.tenant_id or ""),
+                str(existing.run_id),
+                strict=approval_actor is not None,
+            )
             if approval_actor is not None:
                 if existing.state not in APPROVAL_STATES:
                     return None
@@ -1029,7 +1048,8 @@ class SQLAlchemyTaskExecutionRepository:
 
             record = db.get(AgentTaskExecutionRecord, str(run_id or ""))
             tenant = str(record.tenant_id or "") if record is not None else ""
-            return SessionBook(db).get("agent", tenant, str(run_id or ""))
+            strict = record is not None and record.state in (*APPROVAL_STATES, "paused", "blocked")
+            return SessionBook(db).get("agent", tenant, str(run_id or ""), strict=strict)
 
     def expire_approval_if_due_in_session(
         self, db: Session, record: AgentTaskExecutionRecord | None, book: Any, current: str
@@ -1043,7 +1063,7 @@ class SQLAlchemyTaskExecutionRepository:
         # Older suspended runs may still carry a review window. Keep their
         # existing pause or block, while refusing an overdue approval.
         if record.state in {"paused", "blocked"}:
-            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id))
+            body = book.get("agent", str(record.tenant_id or ""), str(record.run_id), strict=True)
             started = approval_request_time(body, record.updated_at)
             return approval_deadline_elapsed(started, current, self._approval_timeout_seconds)
         return False

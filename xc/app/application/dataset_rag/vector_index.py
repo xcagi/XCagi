@@ -89,9 +89,12 @@ def _embedding_metadata(embedder: Callable[[str], list[float]] | None, text: str
     if not isinstance(embedding, list) or not embedding:
         return {}
     try:
-        metadata: dict[str, Any] = {"_embedding": [float(value) for value in embedding]}
-    except (TypeError, ValueError):
+        vector = [float(value) for value in embedding]
+    except (TypeError, ValueError, OverflowError):
         return {}
+    if not all(isfinite(value) for value in vector):
+        return {}
+    metadata: dict[str, Any] = {"_embedding": vector}
     fingerprint = _embedding_fingerprint(embedder)
     if fingerprint:
         metadata["_embedding_fingerprint"] = fingerprint

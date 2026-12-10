@@ -1,0 +1,179 @@
+"""Read platform operating facts through the original market authority, not tenant ERP.
+
+Only a live, non-impersonating platform administrator with an actor-bound market
+session may discover or execute these fixed read contracts.
+"""
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from urllib.parse import urlencode
+
+from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+_MARKET_KEYS = ("total", "pending", "listed", "restricted", "delisted")
+_DELIVERY_KEYS = (
+    "purchased_accounts", "pending_install", "pending_first_login", "completed",
+    "customer_installed_devices", "internal_receipts_excluded", "internal_device_ids_configured",
+)
+_PRODUCT_FIELDS = ("id", "pkg_id", "name", "version", "artifact", "is_public", "compliance_status")
+
+
+def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None) -> bool:
+    from app.application.desktop_admin_gate import is_desktop_runtime
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError, _bound_actor, company_control_session,
+    )
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    try:
+        if is_desktop_runtime() or context.get("tenant_id") or context.get("_mod_authorization"):
+            return False
+        actor = resolved_actor if resolved_actor is not None else _bound_actor(context)
+        binding = context.get("_actor_authorization")
+        if not isinstance(binding, dict) or not is_platform_admin(actor):
+            return False
+        if not company_control_session(binding):
+            return False
+        market = binding["market_authorization"]
+        owner = market.get("session_owner_id")
+        return (
+            market.get("account_kind") == "admin"
+            and type(owner) is int and owner > 0
+            and market.get("account_owner_id") in (None, owner)
+            and not binding.get("mod_id")
+            and not binding.get("execution_tenant_id")
+        )
+    except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
+        return False
+
+
+class ReadFailure(Exception):
+    def __init__(self, code: str, message: str):
+        self.code = code
+        self.message = message
+        super().__init__(message)
+
+
+def _count(value: Any) -> int:
+    if type(value) is not int or value < 0:
+        raise ReadFailure("platform_read_invalid_receipt", "市场统计回执不完整，不能将缺失数据视为零。")
+    return value
+
+
+def _counts(value: Any, keys: tuple[str, ...]) -> dict[str, int]:
+    if not isinstance(value, dict):
+        raise ReadFailure("platform_read_invalid_receipt", "市场统计回执缺少统计字段。")
+    return {key: _count(value.get(key)) for key in keys}
+
+
+async def _read(path: str, authorization: str) -> dict[str, Any]:
+    from app.fastapi_routes.market_account import _proxy_json
+
+    result = await _proxy_json(
+        "GET", path, authorization=authorization, return_error_payload=True,
+        sensitive=True, timeout=15.0, retries=1,
+    )
+    if not isinstance(result, dict) or result.get("__proxy_error__") or result.get("success") is False:
+        status = result.get("status_code") if isinstance(result, dict) else getattr(result, "status_code", None)
+        if status in (401, 403):
+            raise ReadFailure("platform_read_permission_denied", "市场管理员登录或授权已失效。")
+        raise ReadFailure("platform_read_unavailable", "市场服务查询失败，未取得可信统计。")
+    return result
+
+
+async def _market(action: str, params: dict, authorization: str) -> dict:
+    query = {"limit": 1} if action == "overview" else {
+        "limit": params.get("limit", 20), "offset": params.get("offset", 0),
+        "status": params.get("status", ""), "search": params.get("search", ""),
+    }
+    result = await _read("/api/admin/catalog?" + urlencode(query), authorization)
+    counts = _counts(result.get("counts"), _MARKET_KEYS)
+    if action == "overview":
+        return {"counts": counts, "source": "market_admin_catalog"}
+    items = result.get("items")
+    if not isinstance(items, list) or any(not isinstance(row, dict) for row in items):
+        raise ReadFailure("platform_read_invalid_receipt", "商品目录回执格式无效。")
+    return {
+        "items": [{key: row[key] for key in _PRODUCT_FIELDS if key in row} for row in items],
+        "total": _count(result.get("total")), "counts": counts,
+        "offset": query["offset"], "limit": query["limit"], "source": "market_admin_catalog",
+    }
+
+
+async def _delivery(kind: str, authorization: str) -> dict:
+    if kind == "custom":
+        result = await _read("/api/customer-service/custom-deliveries/statistics?limit=100", authorization)
+        stages = result.get("stage_counts")
+        if not isinstance(stages, dict) or any(
+            key not in {"commerce", "queued", "production", "acceptance", "rework", "delivering", "delivered", "unknown"}
+            for key in stages
+        ):
+            raise ReadFailure("platform_read_invalid_receipt", "定制交付统计回执格式无效。")
+        total = _count(result.get("total"))
+        sampled = _count(result.get("sampled"))
+        stage_counts = {key: _count(value) for key, value in stages.items()}
+        if sum(stage_counts.values()) != sampled or sampled > total:
+            raise ReadFailure("platform_read_invalid_receipt", "定制交付统计口径不一致。")
+        return {"total": total, "sampled": sampled, "stage_counts": stage_counts,
+                "stage_counts_complete": sampled == total, "source": "custom_delivery_tickets"}
+    result = await _read(f"/api/admin/customer-deliveries/{kind}?limit=1", authorization)
+    summary = _counts(result.get("summary"), _DELIVERY_KEYS)
+    total = _count(result.get("total"))
+    if summary["purchased_accounts"] != total:
+        raise ReadFailure("platform_read_invalid_receipt", "交付总数与原始统计不一致。")
+    if result.get("summary_scope") != "all_matching_accounts":
+        raise ReadFailure("platform_read_invalid_receipt", "交付服务尚未提供全量统计回执，不能把分页当作总数。")
+    return {"total": total, "summary": summary, "source": f"{kind}_delivery_accounts"}
+
+
+async def _enterprise_count(authorization: str) -> int:
+    result = await _read("/api/admin/users?limit=1&offset=0&is_enterprise=true", authorization)
+    return _count(result.get("total"))
+
+
+async def execute_platform_read(tool_id: str, action: str, params: dict, context: dict) -> dict:
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.application.agent_orchestrator.tool_spec import validate_tool_call
+    from app.application.market_llm.authentication import authenticated_agent_session_id
+    from app.fastapi_routes.market_account import _auth_header, resolve_valid_market_access_token
+
+    if (tool_id, action) not in {
+        ("market", "overview"), ("market", "catalog_query"), ("delivery", "overview"),
+        ("delivery", "standard_query"), ("delivery", "trial_query"), ("delivery", "custom_query"),
+    }:
+        return {"success": False, "error_code": "capability_not_found", "message": "未知平台读取能力。"}
+    validation = validate_tool_call(tool_id, action, params)
+    if not validation.ok:
+        return {"success": False, "error_code": validation.error_code, "message": validation.message}
+    try:
+        denial = actor_tool_denial(tool_id, action, context, params)
+        if denial is not None:
+            return {"success": False, "error_code": "platform_read_permission_denied",
+                    "message": "仅当前已登录的平台管理员可查询平台经营数据。"}
+        sid = authenticated_agent_session_id(context)
+        token = await resolve_valid_market_access_token(sid, allow_latest=False)
+        authorization = _auth_header(token or "")
+        if not authorization or not platform_read_allowed(context):
+            raise ReadFailure("platform_read_permission_denied", "当前平台管理员会话未绑定有效市场授权。")
+        if tool_id == "market":
+            data = await _market(action, params, authorization)
+        elif action == "overview":
+            enterprise, standard, trial, custom = await asyncio.gather(
+                _enterprise_count(authorization), _delivery("standard", authorization),
+                _delivery("trial", authorization), _delivery("custom", authorization),
+            )
+            data = {"enterprise_customers": enterprise, "standard": standard, "trial": trial, "custom": custom}
+        else:
+            data = await _delivery(action.removesuffix("_query"), authorization)
+        if not platform_read_allowed(context):
+            raise ReadFailure("platform_read_permission_denied", "读取期间账号授权发生变化。")
+        return {"success": True, "data": data}
+    except ReadFailure as exc:
+        return {"success": False, "error_code": exc.code, "message": exc.message}
+    except PermissionError:
+        return {"success": False, "error_code": "platform_read_permission_denied",
+                "message": "当前平台管理员登录已失效。"}
+    except RECOVERABLE_ERRORS:
+        return {"success": False, "error_code": "platform_read_unavailable",
+                "message": "市场数据暂不可读，未取得可信统计。"}
