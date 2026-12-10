@@ -20,7 +20,7 @@ import httpx
 import pytest
 from fastapi import BackgroundTasks, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.im_app_service import ImApplicationService
@@ -576,7 +576,10 @@ def _database_port(sessions: sessionmaker[Session]):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tenant", [11, 22, None])
-async def test_worklists_project_the_signed_in_members_host_records(database, tenant, monkeypatch):
+@pytest.mark.parametrize("status", [None, "approved", "rejected", "withdrawn", "cancelled"])
+async def test_worklists_project_the_signed_in_members_host_records(
+    database, tenant, status, monkeypatch
+):
     from app.application.auth_app_service import get_auth_app_service
     from app.application.customer_app_service import CustomerApplicationService
     from app.infrastructure.tenant_scope import owned_tenant_scope
@@ -596,6 +599,8 @@ async def test_worklists_project_the_signed_in_members_host_records(database, te
                         business_type="synthetic",
                         applicant_id=71,
                         title=f"approval-{tid}-{seq}",
+                        status=status or "pending",
+                        business_data=json.dumps({"data": "x" * 16384}),
                     )
                 )
             db.add(
@@ -626,7 +631,18 @@ async def test_worklists_project_the_signed_in_members_host_records(database, te
     )
     user = SimpleNamespace(id=71, tenant_id=tenant)
     customers = await component.mobile_customers(1, 20, user)
-    approvals = await component.mobile_approval_list(_request(), None, 2, 1, user)
+    approval_queries = []
+
+    def record_approval_query(conn, cursor, statement, parameters, context, executemany):
+        if "approval_requests" in statement.lower():
+            approval_queries.append(statement.lower())
+
+    engine = database.kw["bind"]
+    event.listen(engine, "before_cursor_execute", record_approval_query)
+    try:
+        approvals = await component.mobile_approval_list(_request(), status, 2, 1, user)
+    finally:
+        event.remove(engine, "before_cursor_execute", record_approval_query)
     shipments = await component.mobile_shipments(1, 20, user)
     if tenant is None:
         assert [r.status_code for r in (customers, approvals, shipments)] == [403, 403, 403]
@@ -643,6 +659,11 @@ async def test_worklists_project_the_signed_in_members_host_records(database, te
     own = models._approval_items(user)
     assert len(own) == 2
     assert approvals["data"]["items"] == [{**own[1], "applicant_id": 71}]
+    if status is not None:
+        assert len(approval_queries) == 1
+        assert "business_data" not in approval_queries[0]
+        assert "description" not in approval_queries[0]
+        assert models.approval_page((71, tenant), status, 2, 1) == ([], 2)
 
 
 def test_conversation_projection_uses_session_owner_even_if_message_claims_another(database):
