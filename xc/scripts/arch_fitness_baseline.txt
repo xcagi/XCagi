@@ -1,7 +1,7 @@
 # Architecture debt snapshot. New keys fail the gate; remove keys as files are split.
-[domain->infrastructure] app/domain/shared_services/ai_product_parser.py:296
-[domain->infrastructure] app/domain/shared_services/ai_product_parser.py:377
-[domain->infrastructure] app/domain/shared_services/conversation/context.py:159
+[domain->infrastructure] app/domain/shared_services/ai_product_parser.py:297
+[domain->infrastructure] app/domain/shared_services/ai_product_parser.py:380
+[domain->infrastructure] app/domain/shared_services/conversation/context.py:158
 [domain->infrastructure] app/domain/shared_services/conversation/context.py:6
 [domain->infrastructure] app/domain/shared_services/conversation/manager.py:133
 [domain->infrastructure] app/domain/shared_services/conversation/manager.py:71
