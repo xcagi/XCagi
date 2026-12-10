@@ -307,6 +307,11 @@ async def api_upload_package(
             raise HTTPException(400, "公开发布包必须通过宿主受信 Ed25519 验签") from exc
         if verified.get("manifest") != manifest or verified.get("package_sha256") != raw_sha256:
             raise HTTPException(400, "受信签名包身份与发布 metadata 不一致")
+    if public_listing and existing is not None:
+        try:
+            require_public_commerce_alignment(manifest, existing)
+        except ValueError as exc:
+            raise HTTPException(409, "已有登记商业属性与签名包不一致，请核对原记录") from exc
     existing_review = existing.get("review") if isinstance(existing, dict) else None
     if (
         existing
@@ -366,6 +371,12 @@ async def api_upload_package(
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    # append_package can return a previously registered row after a concurrent upload.
+    if public_listing:
+        try:
+            require_public_commerce_alignment(manifest, saved)
+        except ValueError as exc:
+            raise HTTPException(409, "已有登记商业属性与签名包不一致，请核对原记录") from exc
     _upsert_market_listing(saved, public_listing=public_listing)
 
     # Invalidate all list/index caches; individual detail keys expire on their own TTL.

@@ -911,6 +911,7 @@ def test_employee_promotion_rejects_industry_before_creating_release(client, mon
     with get_session_factory()() as session:
         assert session.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None
 
+
 @pytest.mark.parametrize(
     "submitted",
     [
@@ -937,7 +938,9 @@ def test_public_signed_commerce_cannot_be_overridden(
     monkeypatch.setattr(
         "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
     )
-    monkeypatch.setattr("modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: "")
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: ""
+    )
     metadata = {
         "id": pkg_id,
         "version": "1.0.0",
@@ -974,3 +977,61 @@ def test_public_signed_commerce_cannot_be_overridden(
     with get_session_factory()() as db:
         row = db.query(CatalogItem).filter_by(pkg_id=pkg_id).one()
         assert row.is_public and float(row.price) == 19.99
+    repeated = upload()
+    assert repeated.status_code == 200, repeated.text
+    assert repeated.json()["idempotent"] is True
+
+
+@pytest.mark.parametrize("late_registration", [False, True])
+def test_public_signed_commerce_rejects_mismatched_existing_record(
+    client, monkeypatch, tmp_path, signing_key, late_registration
+):
+    from modstore_server import catalog_store
+    from modstore_server.api import catalog_public_routes
+    from modstore_server.models import CatalogItem, get_session_factory
+
+    pkg_id = f"auto-commerce-replay-{uuid.uuid4().hex[:12]}"
+    declared = {"mode": "paid", "price": 19.99}
+    raw = _package(pkg_id, signing_key=signing_key, commerce=declared)
+    monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_TOKEN", "auto-token-dedicated")
+    monkeypatch.setenv("MODSTORE_AUTO_PUBLISH_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(
+        "modstore_server.package_sandbox_audit.run_package_audit_async", _review_pass
+    )
+    monkeypatch.setattr(
+        "modstore_server.api.catalog_public_routes.insert_embedding", lambda **_: ""
+    )
+    metadata = {
+        "id": pkg_id,
+        "version": "1.0.0",
+        "artifact": "mod",
+        "public_listing": True,
+        "commerce": declared,
+        "automation_provenance": {
+            "source_repository": "owner/repo",
+            "source_sha": "a" * 40,
+            "workflow_run_id": "123",
+            "package_sha256": hashlib.sha256(raw).hexdigest(),
+        },
+    }
+    archive = tmp_path / "historical.xcmod"
+    archive.write_bytes(raw)
+    catalog_store.append_package(
+        {**metadata, "commerce": {"mode": "free"}, "review": {"summary": {"pass": True}}},
+        archive,
+    )
+    before = catalog_store.packages_path().read_bytes()
+    if late_registration:
+        # A row registered after the initial read is still returned by append_package.
+        monkeypatch.setattr(catalog_public_routes, "get_package", lambda *_: None)
+    rejected = client.post(
+        "/v1/packages",
+        headers={"Authorization": "Bearer auto-token-dedicated"},
+        data={"metadata": json.dumps(metadata)},
+        files={"file": (f"{pkg_id}-1.0.0.xcmod", raw, "application/zip")},
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert catalog_store.packages_path().read_bytes() == before
+    with get_session_factory()() as db:
+        assert db.query(CatalogItem).filter_by(pkg_id=pkg_id).first() is None

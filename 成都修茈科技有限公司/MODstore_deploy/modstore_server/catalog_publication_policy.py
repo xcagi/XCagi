@@ -57,6 +57,7 @@ def require_public_manifest(manifest: dict[str, Any]) -> None:
             "通用发布仅接受显式 public_listing=true 的公开包；客户私包须走已绑定 owner 的工单生产中心"
         )
 
+
 def require_public_commerce_alignment(manifest: dict[str, Any], metadata: dict[str, Any]) -> None:
     """Bind explicitly declared commercial metadata to the signed archive."""
     if "commerce" not in manifest:
