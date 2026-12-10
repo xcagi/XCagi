@@ -75,7 +75,10 @@ def active_child_calls(metadata: dict[str, Any]) -> dict[str, dict[str, Any]]:
 def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
     """Project the very same concurrency fence used by the SQL claim."""
     active = active_child_calls(metadata)
-    calls = (metadata.get("calls") or {}).values()
+    calls = tuple((metadata.get("calls") or {}).values())
+    # A receipt alias is not a separate slot, but a stale alias must never hide
+    # a more restrictive observation of the same in-flight original child.
+    active_aliases = [call for call in calls if call["child_task_id"] in active]
     limit = host_parallel_read_limit()
     remaining_calls = max(0, _MAX_EXECUTED_CALLS - len({call["child_task_id"] for call in calls}))
     model_calls = (metadata.get("model_requests") or {}).values()
@@ -90,7 +93,11 @@ def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
             or call.get("read_only") is not True
             or call.get("state") not in {"claimed", "submitted"}
             or bool(call.get("receipt"))
-            for call in active.values()
+            for call in active_aliases
+        )
+        or any(
+            call.get("fingerprint") != active[call["child_task_id"]].get("fingerprint")
+            for call in active_aliases
         )
     )
     return {
@@ -941,7 +948,10 @@ def claim_call_in_store(
         if in_flight and not (
             parallel_read
             and parallel_read_capacity(metadata)["available_parallel_read_slots"] > 0
-            and all(c.get("fingerprint") != fingerprint for c in in_flight.values())
+            and all(
+                c.get("fingerprint") != fingerprint
+                for c in calls.values() if c["child_task_id"] in in_flight
+            )
         ):
             raise XiaoxBindingError("call_in_progress", "原业务任务尚未结束，请先读取其回执")
         from app.application.agent_orchestrator.subtask_contracts import (

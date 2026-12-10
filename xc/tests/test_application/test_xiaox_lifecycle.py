@@ -779,3 +779,51 @@ def test_parallel_read_limit_is_host_controlled(monkeypatch):
     assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 1
     monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "2")
     assert parallel_read_capacity({"calls": active})["available_parallel_read_slots"] == 0
+
+
+@pytest.mark.parametrize("restrictive_first", [False, True])
+@pytest.mark.parametrize(
+    "restrictive",
+    [
+        {"state": "unknown"},
+        {"state": "submitted", "receipt": {"pending_approval": True}},
+        {"state": "claimed", "parallel_read": False},
+        {"state": "completed", "receipt": {"status": "completed"}},
+        {"fingerprint": "different"},
+    ],
+)
+def test_parallel_slots_preserve_strictest_original_child_observation(
+    monkeypatch, restrictive_first, restrictive
+):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    original = {
+        "child_task_id": "same-child",
+        "state": "claimed",
+        "parallel_read": True,
+        "read_only": True,
+        "fingerprint": "original",
+    }
+    rows = [("original", original), ("alias", {**original, **restrictive})]
+    if restrictive_first:
+        rows.reverse()
+    projection = parallel_read_capacity({"calls": dict(rows)})
+    assert projection["active_children"] == 1
+    assert projection["available_parallel_read_slots"] == 0
+
+
+def test_parallel_slots_count_consistent_receipt_aliases_once(monkeypatch):
+    from app.infrastructure.xiaox.lifecycle import parallel_read_capacity
+
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "4")
+    call = {
+        "child_task_id": "same-child",
+        "state": "claimed",
+        "parallel_read": True,
+        "read_only": True,
+        "fingerprint": "original",
+    }
+    result = parallel_read_capacity({"calls": {"first": call, "alias": dict(call)}})
+    assert result["active_children"] == 1
+    assert result["available_parallel_read_slots"] == 3

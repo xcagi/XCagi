@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
+from app.fastapi_routes._route_helpers import require_execution_host
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,7 @@ _INTENT_PACKAGES_STATE: dict[str, bool] = {
 
 
 def _authenticated_chat_body(request: Request, body: dict[str, Any]) -> dict[str, Any]:
+    require_execution_host(request)
     from app.fastapi_routes.xcagi_compat_chat_helpers import (
         _runtime_context_with_authenticated_actor,
     )
