@@ -51,6 +51,50 @@ def test_section_title_returns_nearest_heading() -> None:
     assert section_title("没有标题的纯文本", 3) == ""
 
 
+def test_document_section_index_matches_single_offset_title_semantics() -> None:
+    from app.application.dataset_rag.chunk_context import DocumentSectionIndex
+
+    text = (
+        "before\r\n# Alpha\r\nbody\r\n## Beta title\r\n"
+        "####### invalid\r\n###\t\r\n# 最后标题\r\nend"
+    )
+    index = DocumentSectionIndex(text)
+    for offset in range(-3, len(text) + 3):
+        assert index.title(offset) == section_title(text, offset), offset
+    assert index.metadata(text.index("end")) == {"section": "最后标题"}
+
+
+def test_fixed_chunk_ingestion_scans_document_headings_once(
+    tmp_path, monkeypatch
+) -> None:
+    from app.application.dataset_rag import chunk_context
+
+    original = chunk_context._HEADING
+    calls: list[tuple[object, ...]] = []
+
+    class _CountingHeading:
+        def finditer(self, *args, **kwargs):
+            calls.append(args)
+            return original.finditer(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(original, name)
+
+    monkeypatch.setattr(chunk_context, "_HEADING", _CountingHeading())
+    service = _service(tmp_path)
+    service.ingest_document(
+        dataset_id="kb",
+        source="repeat.md",
+        text=("# 标题\n" + "库存核对与出库记录。\n" * 30),
+        tenant_id="t1",
+        chunk_strategy="fixed",
+        chunk_size=60,
+        chunk_overlap=0,
+        access_context=_ctx(),
+    )
+    assert len(calls) == 1
+
+
 def test_heading_whitespace_cannot_trigger_backtracking_or_cross_lines() -> None:
     subprocess.run(
         [

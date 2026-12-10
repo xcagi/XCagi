@@ -17,7 +17,7 @@ from app.application.dataset_rag.access_policy import (
     _ensure_tenant_allowed,
     _resolve_tenant_for_access,
 )
-from app.application.dataset_rag.chunk_context import section_metadata
+from app.application.dataset_rag.chunk_context import DocumentSectionIndex
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
     document_read_filter,
@@ -281,6 +281,7 @@ class DocumentLifecycle:
                 version_label=version_text,
                 metadata=base_metadata,
             )
+            section_index = DocumentSectionIndex(extracted_text)
             retrieved_chunks = [
                 RetrievedChunk(
                     text=chunk.text,
@@ -298,7 +299,7 @@ class DocumentLifecycle:
                         "tenant_id": tenant_key,
                         "document_version": document_version,
                         "version_label": version_text,
-                        **section_metadata(extracted_text, chunk.char_start),
+                        **section_index.metadata(chunk.char_start),
                         **_embedding_metadata(self._vector.embedder, chunk.text),
                         **base_metadata,
                     },

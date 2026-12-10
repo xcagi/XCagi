@@ -2,11 +2,35 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from typing import Any
 
 _HEADING = re.compile(r"(?m)^(#{1,6})[ \t]([^\n]*)")
 _MAX_SECTION_CHARS = 200
+
+
+class DocumentSectionIndex:
+    """Heading spans for repeated chunk lookups within one document."""
+
+    def __init__(self, text: str):
+        self._text = text
+        self._spans = [match.span(2) for match in _HEADING.finditer(text)]
+        self._starts = [start for start, _ in self._spans]
+
+    def title(self, offset: int) -> str:
+        if not self._text:
+            return ""
+        end = max(0, min(len(self._text), int(offset) + 1))
+        index = bisect.bisect_right(self._starts, end) - 1
+        if index < 0:
+            return ""
+        start, title_end = self._spans[index]
+        return self._text[start : min(title_end, end)].strip()[:_MAX_SECTION_CHARS]
+
+    def metadata(self, offset: int) -> dict[str, str]:
+        title = self.title(offset)
+        return {"section": title} if title else {}
 
 
 def section_title(text: str, offset: int) -> str:
