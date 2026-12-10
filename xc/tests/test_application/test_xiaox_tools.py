@@ -217,6 +217,25 @@ def test_dispatch_exception_settles_child_and_releases_next_call(bridge_setup, m
     assert next_call["run_id"] != first["run_id"]
 
 
+@pytest.mark.parametrize(
+    "failure", [ConnectionResetError("MCP connection lost"), TimeoutError("timeout")]
+)
+def test_operational_dispatch_failure_returns_original_receipt(bridge_setup, monkeypatch, failure):
+    setup = bridge_setup
+
+    def fail_before_tool(_run_id):
+        raise failure
+
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", fail_before_tool)
+    args = {"tool_id": "customers", "action": "query", "params": {}, "call_id": "first"}
+    result = _invoke(setup.bridge, setup.grant.mcp_token, "execute_action", args)
+    original = setup.bridge.invoke(setup.grant.mcp_token, "task_evidence", {"call_id": "first"})
+    assert result["status"] == original["status"] == "failed"
+    assert result["run_id"] == original["run_id"]
+    assert result["verified"] is False
+    assert setup.store.get(setup.run.run_id).metadata.get("reserved_cost_units", 0) == 0
+
+
 def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(bridge_setup):
     setup = bridge_setup
     args = {

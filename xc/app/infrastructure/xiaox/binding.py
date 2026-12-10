@@ -92,6 +92,8 @@ class XiaoxBindingError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+        # This describes the current invocation only, never a prior call's effect.
+        self.before_dispatch = False
 
 
 def _tool_observation(name: str, result: dict[str, Any]) -> dict[str, Any]:

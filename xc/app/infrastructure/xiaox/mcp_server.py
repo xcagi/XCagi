@@ -109,6 +109,11 @@ def _production_server(app: Any):
                 # the model to repeat a search after a known authorization failure.
                 if params.name == "capability_describe" and exc.code == "capability_not_found":
                     result["message"] = "能力未注册，本次未执行；如有其他业务能力，可按目标重新检索一次。"
+            elif exc.before_dispatch:
+                # The current request was rejected before claiming a business
+                # child. This does not establish an earlier call_id's outcome.
+                # Do not invite a replay of an original operation.
+                result.update(status="not_started", retryable=False)
             elif exc.code in {"capability_not_found", "capability_not_projected", "permission_denied", "schema_changed", "capability_catalog_unavailable"}:
                 # Unlike discovery, an execution error can arise after dispatch.
                 # Do not assert not_started without its durable receipt.

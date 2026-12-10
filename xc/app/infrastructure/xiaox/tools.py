@@ -55,7 +55,12 @@ from app.infrastructure.xiaox.tool_schemas import (
 from app.infrastructure.xiaox.tool_schemas import (
     schema_violation as schema_violation,
 )
-from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
+from app.utils.operational_errors import (
+    BOUNDARY_ERRORS,
+    INFRA_TRANSIENT,
+    RECOVERABLE_ERRORS,
+    operational_failure_category,
+)
 
 if TYPE_CHECKING:
     from mcp.types import Tool
@@ -828,8 +833,12 @@ class XiaoxToolBridge:
         return params
 
     def _execute(self, binding: XiaoxBinding, args: dict[str, Any]) -> dict[str, Any]:
-        params = self.action_parameters(args)
-        spec = self.authorized_action_spec(binding, args)
+        try:
+            params = self.action_parameters(args)
+            spec = self.authorized_action_spec(binding, args)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
         params = coerce_schema_scalars(spec.input_schema, params)
         args = {**args, "params": params}
         from app.application.agent_runtime.task_complexity import execution_advice
@@ -856,7 +865,11 @@ class XiaoxToolBridge:
                 "error_code": "execution_mode_plan_blocked",
                 "message": blocked,
             }
-        self._check_schema(spec, args)
+        try:
+            self._check_schema(spec, args)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
         validation = validate_tool_call(spec.tool_id, spec.action, params)
         schema_valid, _ = validate_schema_object(spec.input_schema, params)
         violation = action_schema_violation(spec, params)
@@ -885,7 +898,11 @@ class XiaoxToolBridge:
                     "error_code": "verification_required",
                     "message": "请先提供同 session_id 的明确 verification 后置条件；本次未执行。",
                 }
-        self._check_gate(binding, spec, params)
+        try:
+            self._check_gate(binding, spec, params)
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
         call_id = args.get("call_id")
         if not isinstance(call_id, str) or not call_id.strip() or len(call_id) > 160:
             raise XiaoxBindingError("invalid_call", "工具调用标识无效")
@@ -1070,10 +1087,16 @@ class XiaoxToolBridge:
             # 只读子任务必须派发；自动审批模式下的写子任务也不再停在审批断点。
             try:
                 self.orchestrator.execute_dispatched_run(child.run_id)
-            except BOUNDARY_ERRORS:
+            except BOUNDARY_ERRORS as exc:
                 logger.exception("Xiaox child dispatch failed: %s", child.run_id)
                 self.orchestrator.fail_dispatched_run(child.run_id, open_effects=not safe_read)
-                self._evidence(binding, call_id, dispatched=True)
+                receipt = self._evidence(binding, call_id, dispatched=True)
+                # Return the durable child receipt instead of a second, ambiguous
+                # MCP error. Programming errors still propagate for diagnostics.
+                if isinstance(exc, INFRA_TRANSIENT) and operational_failure_category(exc) in {
+                    "transient", "permission", "permanent",
+                }:
+                    return receipt
                 raise
             # Return the admitted call's receipt even if dispatch consumed the budget.
             return self._evidence(binding, call_id, dispatched=True)

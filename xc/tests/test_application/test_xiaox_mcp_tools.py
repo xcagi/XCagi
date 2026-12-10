@@ -314,6 +314,19 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
         assert denied["status"] == unknown["status"] == "not_started"
         assert "next_call" not in unknown and "next_call" not in denied
         assert denied["retryable"] is False and unknown["retryable"] is False
+        # Execution must report the same pre-dispatch denial, without
+        # manufacturing a child or inviting a retry.
+        for tool_id, action, code in (
+            ("customers", "create", "permission_denied"),
+            ("fixture_missing", "missing", "capability_not_found"),
+        ):
+            rejected = call(
+                "execute_action", tool_id=tool_id, action=action,
+                params={}, call_id=f"rejected-{tool_id}", schema_digest="a" * 64,
+            )
+            assert rejected["error_code"] == code
+            assert rejected["status"] == "not_started"
+            assert rejected["retryable"] is False
     assert setup.store.get(run.run_id).metadata["calls"] == {}
 
 

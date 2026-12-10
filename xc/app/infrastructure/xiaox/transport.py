@@ -448,7 +448,7 @@ class XiaoxTransport:
         except BOUNDARY_ERRORS as exc:
             code = (
                 "xiaox_connection_lost"
-                if type(exc).__name__ == "TransportClosedError"
+                if isinstance(exc, ConnectionError) or type(exc).__name__ == "TransportClosedError"
                 else "xiaox_request_failed"
             )
             logger.warning(
