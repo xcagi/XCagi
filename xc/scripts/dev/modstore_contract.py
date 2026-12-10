@@ -26,8 +26,9 @@ STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
     # 2026-12-10 integration: delivery statistics (#2237), billing (#2217),
     # model pool (#2218), signed commerce alignment (#998), public chat budget
-    # (#1180), planner output budget (#2312), and pinned-Black formatting restoration.
-    "modstore_server": "64020d11c1111653fcadd26092a2f7200443eb10",
+    # (#1180), planner output budget (#2312), equivalent reference shapes (#2318),
+    # and pinned-Black formatting restoration.
+    "modstore_server": "07c511a71342dcc87f85b0894a44d464925e3396",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
