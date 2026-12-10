@@ -3,26 +3,44 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
+from collections.abc import Iterable
 from typing import Any
 
 _HEADING = re.compile(r"(?m)^(#{1,6})[ \t]([^\n]*)")
 _MAX_SECTION_CHARS = 200
 
 
+def _section_titles(text: str, offsets: Iterable[int]) -> list[str]:
+    if not text:
+        return ["" for _ in offsets]
+    ends = [max(0, min(len(text), int(offset) + 1)) for offset in offsets]
+    spans = [match.span(2) for match in _HEADING.finditer(text, 0, max(ends, default=0))]
+    starts = [start for start, _ in spans]
+    titles = []
+    for end in ends:
+        index = bisect_right(starts, end) - 1
+        if index < 0:
+            titles.append("")
+        else:
+            start, stop = spans[index]
+            # Preserve the old prefix scan even when the offset is inside a heading.
+            titles.append(text[start : min(stop, end)].strip()[:_MAX_SECTION_CHARS])
+    return titles
+
+
 def section_title(text: str, offset: int) -> str:
     """返回偏移位置之前最近的 Markdown 标题（没有则为空）。"""
-    if not text:
-        return ""
-    end = max(0, min(len(text), int(offset) + 1))
-    title = ""
-    for match in _HEADING.finditer(text, 0, end):
-        title = match.group(2).strip()
-    return title[:_MAX_SECTION_CHARS]
+    return _section_titles(text, [offset])[0]
+
+
+def section_metadata_batch(text: str, offsets: Iterable[int]) -> list[dict[str, str]]:
+    """一次扫描文档标题，为每个原始偏移生成章节元数据。"""
+    return [{"section": title} if title else {} for title in _section_titles(text, offsets)]
 
 
 def section_metadata(text: str, offset: int) -> dict[str, str]:
-    title = section_title(text, offset)
-    return {"section": title} if title else {}
+    return section_metadata_batch(text, [offset])[0]
 
 
 def _leading_heading(text: str) -> str:

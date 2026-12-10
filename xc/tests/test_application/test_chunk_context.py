@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 
@@ -9,6 +10,7 @@ import pytest
 
 from app.application.dataset_rag.chunk_context import (
     expanded_context,
+    section_metadata_batch,
     section_title,
 )
 from app.application.dataset_rag.models import DatasetAccessContext
@@ -66,6 +68,28 @@ def test_heading_whitespace_cannot_trigger_backtracking_or_cross_lines() -> None
     assert section_title("# \nbody without heading", 30) == ""
     assert section_title("###\tTitle  \r\nbody", 30) == "Title"
     assert section_title("####### invalid\nbody", 30) == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "无标题正文",
+        "# first\n## \nbody\n# next\r\n",
+        "####### invalid\n#\t" + "字" * 250 + "\n# repeat\n# repeat",
+        "# first\n# \t\n# last",
+    ],
+)
+def test_section_metadata_batch_preserves_prefix_scan(text: str) -> None:
+    offsets = list(reversed(range(-2, len(text) + 3)))
+    expected = []
+    for offset in offsets:
+        end = max(0, min(len(text), offset + 1))
+        matches = list(re.finditer(r"(?m)^(#{1,6})[ \t]([^\n]*)", text[:end]))
+        title = matches[-1].group(2).strip()[:200] if matches else ""
+        expected.append({"section": title} if title else {})
+    assert section_metadata_batch(text, iter(offsets)) == expected
+    assert section_metadata_batch(text, []) == []
 
 
 def test_expanded_context_stays_inside_same_document() -> None:
