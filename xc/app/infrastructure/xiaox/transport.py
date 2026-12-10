@@ -819,10 +819,16 @@ class XiaoxTransport:
                         break
                     yield event
         except TimeoutError:
+            # The authenticated terminal was already delivered. A timeout while
+            # backfilling optional items is equivalent to unavailable readback:
+            # unresolved items remain pending, but the native terminal cannot
+            # be downgraded to an unknown turn or trigger a second execution.
+            if completed:
+                return
             # The execution deadline may expire just after the native turn settles.
             # Outside that deadline, allow only the existing bounded read of the
             # original turn, never another turn/start or a business replay.
-            if not completed and self.turn_id:
+            if self.turn_id:
                 terminal = await self._read_terminal_turn(self.turn_id)
                 if terminal is not None:
                     completed = True
