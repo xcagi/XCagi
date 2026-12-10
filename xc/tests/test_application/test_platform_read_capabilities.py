@@ -6,6 +6,7 @@ import pytest
 from app.application.agent_orchestrator.tool_permission import actor_tool_denial
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 from app.application.tools import platform_read
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.mark.parametrize("tool,action", [
