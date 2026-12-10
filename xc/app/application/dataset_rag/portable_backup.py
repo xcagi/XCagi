@@ -51,7 +51,7 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
     validate_portable_capacity(len(documents_payload), len(chunks_payload))
     synonyms = normalize_synonyms(data.get("synonyms"))
     raw_qa = data.get("qa_pairs", [])
-    qa_pairs = normalize_qa_pairs(raw_qa)
+    qa_pairs = normalize_qa_pairs(raw_qa, strict=True)
     if (
         not isinstance(raw_qa, list)
         or any(not isinstance(pair, dict) for pair in raw_qa)
