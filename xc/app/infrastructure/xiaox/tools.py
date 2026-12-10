@@ -365,6 +365,7 @@ class XiaoxToolBridge:
         resolved_actor: Any | None = None,
         *,
         candidate_limit: int | None = None,
+        inline_only: bool = False,
     ) -> Iterator[ToolActionSpecV2]:
         from app.application.capability_catalog import authorized_tool_specs
 
@@ -381,37 +382,60 @@ class XiaoxToolBridge:
             for key, spec in build_tool_specs_v2().items():
                 if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
                     continue
+                if inline_only and not inline_contract_supported(spec):
+                    continue
                 if words and not capability_search_score(
-                    " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description
+                    " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description,
+                    domain=spec.owner_mod_id,
                 ):
                     continue
                 candidates[key] = spec
             if not candidates:
                 return
-            if candidate_limit is not None:
-                ranked = sorted(
-                    candidates.items(),
-                    key=lambda item: (
-                        -capability_search_score(
-                            " ".join(words), f"{item[0][0]}.{item[0][1]}", item[1].description
-                        ),
-                        item[0],
-                    ),
-                )
-                candidates = dict(ranked[:candidate_limit])
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
-        try:
-            specs = authorized_tool_specs(
-                binding.context, include_aiopen=True, specs=candidates, raise_on_unavailable=True
+        def rank(item):
+            key, spec = item
+            return (
+                -capability_search_score(
+                    " ".join(words), f"{key[0]}.{key[1]}", spec.description,
+                    domain=spec.owner_mod_id,
+                ),
+                key,
             )
+
+        # Limit the number of authorized candidates, not the number of
+        # untrusted matches examined. Denied or oversized actions must not
+        # crowd out the caller's actual capability.
+        if candidates is not None and candidate_limit is not None:
+            if candidate_limit <= 0:
+                return
+            ordered = sorted(candidates.items(), key=rank)
+            batches = (
+                dict(ordered[index:index + candidate_limit])
+                for index in range(0, len(ordered), candidate_limit)
+            )
+        else:
+            batches = iter((candidates,))
+        remaining = candidate_limit
+        try:
+            for batch in batches:
+                specs = authorized_tool_specs(
+                    binding.context, include_aiopen=True, specs=batch, raise_on_unavailable=True
+                )
+                for _, spec in sorted(specs.items(), key=rank):
+                    if inline_only and not inline_contract_supported(spec):
+                        continue
+                    if cls._allowed(spec, binding, resolved_actor=resolved_actor):
+                        yield spec
+                        if remaining is not None:
+                            remaining -= 1
+                            if remaining <= 0:
+                                return
         except AgentModAuthorizationError as exc:
             raise XiaoxBindingError("permission_denied", "当前登录授权已失效") from exc
         except RECOVERABLE_ERRORS as exc:
             raise XiaoxBindingError("capability_catalog_unavailable", "能力目录暂不可读，请稍后重新查询") from exc
-        for _, spec in sorted(specs.items()):
-            if cls._allowed(spec, binding, resolved_actor=resolved_actor):
-                yield spec
 
     @classmethod
     def _task_specs(cls, binding: XiaoxBinding) -> list[ToolActionSpecV2]:
@@ -419,13 +443,16 @@ class XiaoxToolBridge:
         if not query:
             return []
         words = query.split()
-        # Rank cheap static metadata first, then project at most 24 live candidates.
+        # Examine ranked batches until enough live, embeddable contracts remain.
         # The full catalog remains reachable through capability_search.
-        specs = cls.visible_actions(binding, words, candidate_limit=24)
+        specs = cls.visible_actions(binding, words, candidate_limit=24, inline_only=True)
         return sorted(
             (spec for spec in specs if inline_contract_supported(spec)),
             key=lambda spec: (
-                -capability_search_score(query, f"{spec.tool_id}.{spec.action}", spec.description),
+                -capability_search_score(
+                    query, f"{spec.tool_id}.{spec.action}", spec.description,
+                    domain=spec.owner_mod_id,
+                ),
                 spec.tool_id,
                 spec.action,
             ),
@@ -440,8 +467,9 @@ class XiaoxToolBridge:
                 if exc.code not in {"permission_denied", "capability_catalog_unavailable"}:
                     raise
                 selected = []
-            visible = set()
-            for name, (tool_id, action) in HOST_CONTRACT_READ_TOOLS.items():
+            aliases = {"execute_employee": ("employee", "execute"), **DIRECT_ACTION_TOOLS}
+            live_aliases = {}
+            for name, (tool_id, action) in aliases.items():
                 try:
                     spec = self.authorized_action_spec(
                         binding, {"tool_id": tool_id, "action": action}, describe=True
@@ -450,13 +478,32 @@ class XiaoxToolBridge:
                     if exc.code not in {"permission_denied", "capability_not_found", "capability_catalog_unavailable"}:
                         raise
                     continue
-                if host_read_eligible(spec):
-                    visible.add(name)
-            return project_task_tool_definitions(
-                (tool for tool in definitions
-                 if tool.name not in HOST_CONTRACT_READ_TOOLS or tool.name in visible),
-                selected,
-            )
+                if name in HOST_CONTRACT_READ_TOOLS and not host_read_eligible(spec):
+                    continue
+                live_aliases[name] = spec
+            # Fixed names are compatibility envelopes only; their advertised
+            # contracts and presence are derived from the same live authority.
+            projected = []
+            for original in definitions:
+                if original.name not in aliases:
+                    projected.append(original)
+                    continue
+                spec = live_aliases.get(original.name)
+                if spec is None:
+                    continue
+                tool = copy.deepcopy(original)
+                wire_fields = ("call_id", "schema_digest", "goal_node_id")
+                wire = {key: tool.input_schema["properties"][key] for key in wire_fields}
+                required = [
+                    key for key in tool.input_schema.get("required", []) if key in wire
+                ]
+                tool.input_schema = copy.deepcopy(spec.input_schema)
+                tool.input_schema.setdefault("properties", {}).update(wire)
+                tool.input_schema["required"] = [
+                    *tool.input_schema.get("required", []), *required,
+                ]
+                projected.append(tool)
+            return project_task_tool_definitions(projected, selected)
 
     def _prepare_host_read(
         self, binding: XiaoxBinding, arguments: dict[str, Any], *, task_projection: bool,
@@ -610,7 +657,8 @@ class XiaoxToolBridge:
                 matches.sort(
                     key=lambda spec: (
                         -capability_search_score(
-                            " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description
+                            " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description,
+                            domain=spec.owner_mod_id,
                         ),
                         spec.tool_id,
                         spec.action,
