@@ -625,6 +625,24 @@ class XiaoxToolBridge:
             )
         return result
 
+    def reject_invalid_schema(
+        self, token: str, name: str, result: dict[str, Any]
+    ) -> dict[str, Any]:
+        """Count protocol-level rejections without dispatching or recording raw inputs."""
+        try:
+            with self._scope(token) as binding:
+                generation = binding.metadata["generation"]
+                self.store.admit_tool_invocation(
+                    binding.run_id, name, {}, generation=generation
+                )
+                self.store.observe_tool_result(
+                    binding.run_id, name, {}, result, generation=generation
+                )
+        except XiaoxBindingError as exc:
+            exc.before_dispatch = True
+            raise
+        return result
+
     def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(arguments, dict):
             raise XiaoxBindingError("invalid_arguments", "工具参数必须是对象")
