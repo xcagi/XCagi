@@ -507,7 +507,7 @@ def _replay_unavailable_response() -> JSONResponse:
     )
 
 
-@router.post("/ai/unified_chat/stream")
+@router.post("/ai/unified_chat/stream", deprecated=True)
 @router.post("/ai/chat/stream")
 async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
     from app.infrastructure.auth.agent_principal import require_agent_principal
@@ -626,16 +626,16 @@ async def ai_chat_stream_resume(
 
 
 @router.post("/ai/chat")
-@router.post("/ai/unified_chat")
-@router.post("/chat/send")
-@router.post("/planner/chat")
+@router.post("/ai/unified_chat", deprecated=True)
+@router.post("/chat/send", deprecated=True)
+@router.post("/planner/chat", deprecated=True)
 async def ai_chat_unified_compat(request: Request, body: XcagiCompatChatBody) -> dict:
     require_execution_host(request)
     return await execute_compat_chat(request, body)
 
 
 @router.post("/ai/chat/batch")
-@router.post("/ai/unified_chat/batch")
+@router.post("/ai/unified_chat/batch", deprecated=True)
 async def ai_chat_batch_compat(request: Request, body: XcagiCompatChatBatchBody) -> dict:
     require_execution_host(request)
     return await execute_compat_chat_batch(request, body)

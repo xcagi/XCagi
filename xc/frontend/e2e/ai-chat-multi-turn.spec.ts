@@ -9,7 +9,7 @@ test.describe('AI multi-turn conversation @multi_turn', () => {
 
     let chatCalls = 0
     let lastRequestBody: any = null
-    await page.route('**/api/chat/send', async (route) => {
+    await page.route('**/api/ai/chat', async (route) => {
       chatCalls += 1
       const body = route.request().postDataJSON()
       lastRequestBody = body
@@ -35,7 +35,7 @@ test.describe('AI multi-turn conversation @multi_turn', () => {
     await expect(page.locator('.app-shell.is-ready')).toBeVisible({ timeout: 25_000 })
 
     const firstResult = await page.evaluate(async () => {
-      const r = await fetch('/api/chat/send', {
+      const r = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ message: '今天天气怎么样？', conversation_id: 'conv-e2e-001' }),
@@ -50,7 +50,7 @@ test.describe('AI multi-turn conversation @multi_turn', () => {
 
     const firstReply = String(firstResult.body?.data?.reply || '')
     const secondResult = await page.evaluate(async (firstReplyCopy) => {
-      const r = await fetch('/api/chat/send', {
+      const r = await fetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
