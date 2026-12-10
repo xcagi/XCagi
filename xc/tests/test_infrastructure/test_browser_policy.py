@@ -10,6 +10,7 @@ from app.application.tools.browser import allowed_origins
 from app.desktop_automation.computer_browser import BrowserTarget, PlaywrightComputer
 from app.desktop_automation.computer_browser import _locator as computer_locator
 from app.domain.browser_contract import BrowserLocator, BrowserStep
+from app.infrastructure.browser.navigation import ExplicitGetNavigation, UnconfirmedRedirect
 from app.infrastructure.browser.runtime import _locator as agent_locator
 from app.infrastructure.browser.runtime import _origin
 
@@ -140,8 +141,6 @@ def test_desktop_iframe_uses_same_strict_locator():
     ],
 )
 def test_redirect_only_belongs_to_the_explicitly_requested_url(actual):
-    from app.infrastructure.browser.navigation import ExplicitGetNavigation
-
     frame = object()
     route_request = Mock(method="GET", frame=frame, url=actual)
     route_request.is_navigation_request.return_value = True
@@ -150,8 +149,6 @@ def test_redirect_only_belongs_to_the_explicitly_requested_url(actual):
 
 
 def test_redirect_response_must_belong_to_the_intercepted_main_frame_request():
-    from app.infrastructure.browser.navigation import ExplicitGetNavigation, UnconfirmedRedirect
-
     frame = object()
     url = "https://app.example.test/login"
     request = Mock(method="GET", frame=frame, url=url)
@@ -174,3 +171,92 @@ def test_redirect_response_must_belong_to_the_intercepted_main_frame_request():
 def test_pointer_gestures_cannot_change_arguments_or_dialog_policy(action, extra):
     with pytest.raises(ValidationError):
         BrowserStep.model_validate({"action": action, "locator": {"selector": "#cell"}, **extra})
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize(
+    "location, expected",
+    [
+        ("?", "/start?"),
+        ("/start?", "/start?"),
+        ("/next?", "/next?"),
+        ("?#next", "/start?#next"),
+        ("/next?#next", "/next?#next"),
+        ("?new=2", "/start?new=2"),
+        ("/next", "/next"),
+    ],
+)
+def test_redirect_query_semantics(status, location, expected):
+    origin = "https://app.invalid"
+    frame = object()
+    request = Mock(method="GET", frame=frame, url=origin + "/start?old=1")
+    request.is_navigation_request.return_value = True
+    navigation = ExplicitGetNavigation(request.url)
+    assert navigation.intercept(request, frame, status, location)
+    assert navigation.advance(Mock(request=request))
+    assert navigation.url == origin + expected
+
+
+@pytest.mark.parametrize(
+    "start, location",
+    [
+        ("/start?old=1", "?old=1"),
+        ("/start?old=1", "#fragment"),
+        ("/start?", "?"),
+        ("/start?", "#fragment"),
+        ("/start", "https://other.invalid/start?"),
+        ("/start", "//other.invalid/start?"),
+        ("/start", "/next? "),
+        ("/start", "/next\\?"),
+    ],
+)
+def test_redirect_query_policy_negative(start, location):
+    frame = object()
+    request = Mock(method="GET", frame=frame, url="https://app.invalid" + start)
+    request.is_navigation_request.return_value = True
+    assert not ExplicitGetNavigation(request.url).intercept(request, frame, 302, location)
+
+
+def test_empty_query_and_absent_query_are_distinct_but_loop_still_blocked():
+    origin = "https://app.invalid"
+    frame = object()
+    navigation = ExplicitGetNavigation(origin + "/start")
+    request = Mock(method="GET", frame=frame, url=navigation.url)
+    request.is_navigation_request.return_value = True
+    assert navigation.intercept(request, frame, 302, "?")
+    assert navigation.advance(Mock(request=request))
+    assert navigation.url == origin + "/start?"
+    request = Mock(method="GET", frame=frame, url=navigation.url)
+    request.is_navigation_request.return_value = True
+    assert not navigation.intercept(request, frame, 302, "/start")
+
+
+@pytest.mark.parametrize("change", ["method", "frame", "is_navigation", "url", "status"])
+def test_empty_query_does_not_relax_interception(change):
+    origin = "https://app.invalid"
+    frame = object()
+    url = origin + "/start?old=1"
+    request = Mock(method="GET", frame=frame, url=url)
+    request.is_navigation_request.return_value = True
+    status = 302
+    if change == "method":
+        request.method = "POST"
+    elif change == "frame":
+        request.frame = object()
+    elif change == "is_navigation":
+        request.is_navigation_request.return_value = False
+    elif change == "url":
+        request.url = origin + "/start?old=2"
+    else:
+        status = 200
+    assert not ExplicitGetNavigation(url).intercept(request, frame, status, "?")
+
+
+def test_empty_query_response_identity():
+    frame = object()
+    request = Mock(method="GET", frame=frame, url="https://app.invalid/start?old=1")
+    request.is_navigation_request.return_value = True
+    navigation = ExplicitGetNavigation(request.url)
+    assert navigation.intercept(request, frame, 302, "?")
+    with pytest.raises(UnconfirmedRedirect):
+        navigation.advance(Mock(request=object()))

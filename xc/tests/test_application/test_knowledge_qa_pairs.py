@@ -11,6 +11,10 @@
 
 from __future__ import annotations
 
+import csv
+import io
+import json
+
 import pytest
 
 from app.application.dataset_rag.models import DatasetAccessContext
@@ -250,3 +254,42 @@ def test_faq_capacity_rejects_uncommitted_rows_and_preserves_other_tenants(tmp_p
     replaced = reopened.set_qa_pairs("kb-faq", extra, access_context=_ctx())
     assert replaced["success"] is True and replaced["total"] == 1
     assert _service(tmp_path).qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 1
+
+
+@pytest.mark.parametrize("field,limit", [("question", 500), ("answer", 5000)])
+@pytest.mark.parametrize("fmt", ["list", "json", "csv", "tsv"])
+@pytest.mark.parametrize("replace", [True, False])
+def test_overlong_faq_write_preserves_snapshot(tmp_path, field, limit, fmt, replace) -> None:
+    service = _service(tmp_path)
+    pair = {"question": "问题", "answer": "答案"}
+    pair[field] = "规" * limit
+    assert service.set_qa_pairs("kb-faq", [pair], access_context=_ctx())["success"]
+    assert service.set_qa_pairs("kb-faq", _PAIRS, access_context=_ctx("t2"))["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    rows = [pair, {**pair, field: pair[field] + "禁止"}]
+    if fmt == "json":
+        payload = json.dumps(rows, ensure_ascii=False)
+    elif fmt in {"csv", "tsv"}:
+        stream = io.StringIO()
+        writer = csv.writer(stream, delimiter="\t" if fmt == "tsv" else ",")
+        writer.writerow(["question", "answer"])
+        writer.writerows((row["question"], row["answer"]) for row in rows)
+        payload = stream.getvalue()
+    else:
+        payload = rows
+    result = service.set_qa_pairs("kb-faq", payload, replace=replace, access_context=_ctx())
+    assert result["success"] is False
+    assert "exceeds" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx())["pairs"][0][field] == pair[field]
+    assert reopened.qa_pairs("kb-faq", access_context=_ctx("t2"))["total"] == 2
+
+
+@pytest.mark.parametrize("field,limit", [("question", 500), ("answer", 5000)])
+def test_overlong_faq_suffix_collision_rejected_before_dedupe(field, limit) -> None:
+    pair = {"question": "问题", "answer": "答案"}
+    rows = [{**pair, field: "规" * limit + suffix} for suffix in ("允许", "禁止")]
+    with pytest.raises(ValueError, match="exceeds"):
+        normalize_qa_pairs(rows, strict=True)
+    assert len(normalize_qa_pairs(rows)) == 1

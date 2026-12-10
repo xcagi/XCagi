@@ -37,7 +37,7 @@ jobs:
       - run: uv sync --locked --python 3.12 --extra server-api --extra dev
       - name: Verify enterprise grants, revocation and runtime admission
         env:
-          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/xcagi_autonomy_test
+          XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/xcagi_autonomy_test
         # The external store's activation evidence has its own pinned contract in mod-ecosystem.
         run: >-
           uv run --no-sync pytest -q
@@ -113,6 +113,17 @@ jobs:
           scripts/ci/test_modstore_release_approval.py
           tests/test_dev/test_publish_ci_workflows_to_root.py
           tests/test_dev/test_check_net_deletion.py
+          tests/test_ci/test_private_scan_archive.py
+          tests/test_ci/test_security_daily_evidence.py
+          tests/test_ci/test_workflow_gate_contracts.py
+          tests/test_ci/test_workflow_trigger_lanes.py
+          tests/test_application/test_agent_tool_registry_storage.py
+          tests/test_services/test_purchase_order_commit_receipt.py
+          tests/test_application/test_knowledge_qa_pairs.py
+          tests/test_routes/test_mobile_notification_inbox.py
+          tests/test_application/test_purchase_result_verification.py
+          tests/test_scripts/test_macos_legacy_recovery_download.py
+          tests/release_gate/test_production_diagnostic_receipt.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
@@ -474,6 +485,7 @@ jobs:
           tests/test_application/test_super_employee_canonical_para.py
           tests/test_application/test_super_employee_canonical.py
           tests/test_application/test_para_lost_ack_verification.py
+          tests/test_application/test_super_employee_components.py::test_late_guest_login_failure_retains_new_token
       - name: Verify compatibility chat timeout contracts
         run: >-
           uv run --no-sync pytest -q
@@ -503,7 +515,7 @@ jobs:
           tail -n 2 "$RUNNER_TEMP/test-collection.log"
       - name: Verify PostgreSQL history and transactional recovery
         env:
-          PGPORT: ${{ job.services.postgres.ports[5432] }}
+          PGPORT: ${{ job.services.postgres.ports['5432'] }}
           PGUSER: xcagi_ci
           PGPASSWORD: local_ci_only
           PGHOST: 127.0.0.1
@@ -568,13 +580,31 @@ jobs:
               assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
               print(f"PASS: {name}")
           PY
-          uv run --no-sync pytest -q \
+          uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/learning-checkpoint.xml" \
             tests/test_neuro_bus/test_replanning_experience.py::test_native_original_decision_is_durable_unknown_context_not_processor_credit \
             tests/test_neuro_bus/test_replanning_experience.py::test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocable \
             tests/test_neuro_bus/test_replanning_experience.py::test_legacy_acknowledged_feedback_recovers_missing_events_once \
             tests/test_neuro_bus/test_replanning_experience.py::test_native_cached_windows_revalidate_original_inventory_and_receipts \
             tests/test_neuro_bus/test_learning_sql_recovery.py::test_parallel_repeat_commits_once \
-            tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential
+            tests/test_neuro_bus/test_learning_sql_recovery.py::test_new_shadow_keeps_active_monitor_and_previous_rollback_is_not_self_referential \
+            tests/test_neuro_bus/test_learning_checkpoint_isolation.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          report = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "learning-checkpoint.xml")
+          cases = {case.attrib["name"]: case for case in report.iter("testcase")}
+          for backend in ("sqlite", "postgres"):
+              for node in (
+                  "test_corruption_does_not_take_slots_or_advance_unknown_cursors",
+                  "test_checkpoint_changes_between_discovery_and_claim",
+                  "test_manifest_only_snapshot_cannot_enter_evaluation_with_current_sources",
+              ):
+                  name = f"{node}[{backend}]"
+                  assert name in cases, f"Missing original learning checkpoint evidence: {name}"
+                  assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
+          PY
           uv run --no-sync pytest -q \
             tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
@@ -610,10 +640,11 @@ jobs:
             ${{ runner.temp }}/postgres-bootstrap.xml
             ${{ runner.temp }}/refund-employee-workbook.xml
             ${{ runner.temp }}/task-scope-snapshot.xml
+            ${{ runner.temp }}/learning-checkpoint.xml
           if-no-files-found: error
       - name: Verify NeuroBus delivery and recovery on Redis
         env:
-          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}/15
+          XCAGI_NEUROBUS_TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}/15
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           uv run --no-sync python - <<'PYTHON'
