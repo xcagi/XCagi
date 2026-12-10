@@ -501,13 +501,15 @@ _GUARD: AutonomyGuard | None = None
 _GUARD_POLICY_ENV = ""
 
 
-def _medium_policy_env_marker() -> str:
-    return str(os.environ.get("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY") or "").strip().lower()
+def _policy_env_marker() -> str:
+    medium = str(os.environ.get("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY") or "").strip().lower()
+    high = str(os.environ.get("XCAGI_AUTONOMY_HIGH_RISK_POLICY") or "").strip().lower()
+    return f"medium={medium};high={high}"
 
 
 def get_autonomy_guard() -> AutonomyGuard:
     global _GUARD, _GUARD_POLICY_ENV
-    marker = _medium_policy_env_marker()
+    marker = _policy_env_marker()
     if _GUARD is None or marker != _GUARD_POLICY_ENV:
         _GUARD = AutonomyGuard()
         _GUARD_POLICY_ENV = marker
@@ -517,7 +519,7 @@ def get_autonomy_guard() -> AutonomyGuard:
 def reload_autonomy_guard() -> AutonomyGuard:
     global _GUARD, _GUARD_POLICY_ENV
     _GUARD = AutonomyGuard()
-    _GUARD_POLICY_ENV = _medium_policy_env_marker()
+    _GUARD_POLICY_ENV = _policy_env_marker()
     return _GUARD
 
 

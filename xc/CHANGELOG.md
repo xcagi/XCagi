@@ -1,5 +1,5 @@
 ## Unreleased
-- 稳定通道 CVM 发布在保留 HIGH 风险、精确制品校验、拒绝/撤销记录和回滚路径的前提下，按 `high_risk_policy=auto_approve` 自动放行 `apply_release_to_cvm`，不再生成人工待审批；其他 HIGH 动作及调用方临时升级的风险仍需人工，可用 `XCAGI_AUTONOMY_HIGH_RISK_POLICY=require_human` 回退。
+- 稳定通道 CVM 发布在保留 HIGH 风险、精确制品校验、拒绝/撤销记录和回滚路径的前提下，按 `high_risk_policy=auto_approve` 自动放行 `apply_release_to_cvm`，不再生成人工待审批；升级前遗留的 pending 凭真实部署结果结清并清理过期积压，HIGH 环境变量可热回退。其他 HIGH 动作及调用方临时升级的风险仍需人工，可用 `XCAGI_AUTONOMY_HIGH_RISK_POLICY=require_human` 回退。
 - 小X独立模型验收的请求使用当前轮次剩余授权时间，并受同一截止时间约束；市场请求已派发后断连或超时保留原请求键进入只读回执核对，避免将未取得回执当作可直接重试（#1661）。
 - 结构化模型输出的超深 JSON 候选沿原解析失败边界拒绝；后续无法安全解码的完整候选不再中断或绕过多对象歧义检查，保留原有限纠错预算（#2199）。
 - 全局 HTTP 限流按现有注册路由的业务组分类，未登记组共用受限桶；认证子路径复用原认证前缀额度，避免请求路径不断增加限流器实例，保留已登记组的独立配额、原后端及代理规则（#2365）。

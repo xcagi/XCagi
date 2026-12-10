@@ -20,6 +20,7 @@ from app.application.autonomy.approval_center import (
 from app.application.autonomy.approval_resume import (
     ApprovalStateError,
     complete_action,
+    complete_automatic_action,
     get_action_state,
     mark_approval_requested,
     reject_action,
@@ -446,6 +447,23 @@ def test_global_guard_refreshes_when_env_policy_changes(monkeypatch) -> None:
     automatic = get_autonomy_guard().evaluate("rollback_release", action_id="env-refresh:auto")
     assert automatic.allowed is True
     assert automatic.decision == "auto_approve"
+
+
+def test_global_guard_refreshes_when_high_policy_fallback_changes(monkeypatch) -> None:
+    monkeypatch.setenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", "auto_approve")
+    reload_autonomy_guard()
+    automatic = get_autonomy_guard().evaluate(
+        "apply_release_to_cvm", action_id="high-env-refresh:auto"
+    )
+    assert automatic.allowed is True
+
+    monkeypatch.setenv("XCAGI_AUTONOMY_HIGH_RISK_POLICY", "require_human")
+    pending = get_autonomy_guard().evaluate(
+        "apply_release_to_cvm", action_id="high-env-refresh:pending"
+    )
+    assert pending.allowed is False
+    assert pending.requires_confirmation is True
+    assert pending.policy == "require_human"
     assert automatic.requires_confirmation is False
 
 
@@ -1039,6 +1057,41 @@ def test_executed_release_reconciles_obsolete_approval_backlog(monkeypatch) -> N
     snapshot = approval_center_snapshot()
     assert snapshot["summary"]["states"] == {"superseded": 2, "executed": 1}
     assert snapshot["summary"]["waiting"] == 0
+
+
+@pytest.mark.parametrize("success", [True, False])
+def test_automatic_release_outcome_settles_preexisting_pending_without_human_approval(
+    success: bool,
+) -> None:
+    action_id = "release:" + "4" * 40
+    request_action("apply_release_to_cvm", action_id=action_id)
+    assert get_action_state(action_id)["state"] == "pending_approval"
+
+    completed = complete_automatic_action(
+        action_id,
+        success=success,
+        outcome={"deployment_outcome": "executed" if success else "execution_failed"},
+    )
+
+    assert completed["state"] == ("executed" if success else "execution_failed")
+    assert completed["approval_mode"] == "automatic"
+    assert completed["approver"] == "system:high-risk-policy"
+    assert completed.get("approval_id", "") == ""
+    assert list_pending_actions() == []
+    # A real outcome replay is an idempotent acknowledgement.
+    replayed = complete_automatic_action(action_id, success=success, outcome={})
+    assert replayed["state"] == completed["state"]
+
+
+def test_automatic_release_outcome_cannot_close_rejected_or_unknown_actions() -> None:
+    rejected_id = "release:" + "5" * 40
+    request_action("apply_release_to_cvm", action_id=rejected_id)
+    reject_action(rejected_id, approver="reviewer")
+    with pytest.raises(ApprovalStateError, match="terminal"):
+        complete_automatic_action(rejected_id, success=True, outcome={})
+
+    with pytest.raises(ApprovalStateError, match="not found"):
+        complete_automatic_action("release:missing", success=True, outcome={})
 
 
 def test_other_risk_modules_are_delegating_facades() -> None:

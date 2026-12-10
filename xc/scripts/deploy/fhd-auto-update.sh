@@ -183,7 +183,11 @@ audit_production_release_outcome() {
     "$AUTONOMY_PYTHON" - <<'PY' "$release_id" "$outcome" "${FHD_OFFICIAL_MAIN_RELEASE:-0}"
 import sys
 
-from app.application.autonomy.approval_resume import complete_action, get_action_state
+from app.application.autonomy.approval_resume import (
+    complete_action,
+    complete_automatic_action,
+    get_action_state,
+)
 from app.domain.autonomy.audit_log import append_autonomy_audit
 
 release_id, outcome, official = sys.argv[1:4]
@@ -195,6 +199,13 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
         success=outcome == "executed",
         approver=str(approval["approver"]),
         approval_id=str(approval.get("approval_id") or ""),
+        outcome={"deployment_outcome": outcome, "execution_mode": "automatic"},
+    )
+    raise SystemExit(0)
+if approval.get("state") in {"pending_approval", "approval_requested"}:
+    complete_automatic_action(
+        action_id,
+        success=outcome == "executed",
         outcome={"deployment_outcome": outcome, "execution_mode": "automatic"},
     )
     raise SystemExit(0)
@@ -413,7 +424,7 @@ if [[ "${FHD_OFFICIAL_MAIN_RELEASE:-0}" == 1 ]]; then
   log "正式 main 构建已按常设发布授权核验 version=$VERSION sha=$GIT_SHA"
 fi
 
-log "发现新版本 version=$VERSION sha=$GIT_SHA，开始 tarball 应用"
+log "发现新版本 version=$VERSION sha=${GIT_SHA}，开始 tarball 应用"
 APPLY_ENV=(
   "FHD_RELEASE_TARBALL=$TARBALL"
   "FHD_DEPLOY_ROOT=$DEPLOY_ROOT"
