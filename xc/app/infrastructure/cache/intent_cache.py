@@ -183,11 +183,14 @@ class IntentCache:
 
     @contextmanager
     def _product_slot(self, key: str, backend: RedisCache) -> Iterator[bool]:
+        from app.application.tool_execution_deadline import remaining_invocation_seconds
+
         # A caller only keeps a local lock alive while waiting or computing.
         with self._backend_lock:
             lock = self._product_locks.setdefault(key, Lock())
-        deadline = time.monotonic() + 15
-        if not lock.acquire(timeout=15):
+        wait = remaining_invocation_seconds(15.0)
+        deadline = time.monotonic() + wait
+        if wait <= 0 or not lock.acquire(timeout=wait):
             yield False
             return
         token = None
@@ -197,15 +200,15 @@ class IntentCache:
             if isinstance(backend, RedisCache) and backend.is_available:
                 delay = 0.005
                 while backend.get(key, use_local=False) is None:
-                    token = backend.acquire_lock(key, ttl=120)
-                    if token is not None or not backend.is_available:
-                        break
                     if time.monotonic() >= deadline:
                         yield False
                         return
-                    time.sleep(delay)
+                    token = backend.acquire_lock(key, ttl=120)
+                    if token is not None or not backend.is_available:
+                        break
+                    time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
                     delay = min(0.05, delay * 2)
-            yield True
+            yield time.monotonic() < deadline and remaining_invocation_seconds(15.0) > 0
         finally:
             lock.release()
             if token is not None:
@@ -291,6 +294,11 @@ class IntentCache:
         key: str | None,
         ttl: int | None,
     ) -> Any:
+        if self._scope == "product_parse":
+            from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+            if remaining_invocation_seconds(15.0) <= 0:
+                return None
         start = time.perf_counter()
         result = compute_fn()
         elapsed = time.perf_counter() - start
