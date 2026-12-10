@@ -14,9 +14,9 @@ import json
 import logging
 import os
 import sqlite3
-import uuid
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -31,14 +31,24 @@ _lock = threading.Lock()
 _db_path: Path | None = None
 
 
-def _decode_change_payload(raw: str) -> dict[str, Any]:
-    """Never turn a damaged original into an acknowledged empty object."""
+def decode_sync_object(raw: str | bytes) -> dict[str, Any]:
+    """Reject ambiguous or lossy records before advancing any delivery state."""
+
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate sync field")
+        return obj
+
     try:
-        payload = json.loads(raw)
+        text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+        payload = json.loads(text, object_pairs_hook=unique)
+        if not isinstance(payload, dict):
+            raise ValueError("sync object required")
+        # json.loads can accept overflow, non-finite values and lone surrogates.
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
     except (ValueError, TypeError, RecursionError) as exc:
         raise ValueError("invalid sync change payload") from exc
-    if not isinstance(payload, dict):
-        raise ValueError("invalid sync change payload")
     return payload
 
 
@@ -492,7 +502,7 @@ class SyncDb:
         result = []
         for row in rows:
             d = dict(row)
-            d["payload"] = _decode_change_payload(d.pop("payload_json"))
+            d["payload"] = decode_sync_object(d.pop("payload_json"))
             result.append(d)
         return result
 
@@ -597,7 +607,7 @@ class SyncDb:
             d = dict(row)
             d["delivery_id"] = str(uuid.uuid5(namespace, str(d["id"])))
             try:
-                d["payload"] = _decode_change_payload(d.pop("payload_json"))
+                d["payload"] = decode_sync_object(d.pop("payload_json"))
             except ValueError:
                 d["payload"] = None
             result.append(d)
