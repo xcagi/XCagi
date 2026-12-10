@@ -207,7 +207,7 @@ for(const boardKey of ['goals','breakpoints']){
     }
   })
 }
-test('customer summaries disclose stale or absent evidence and team fallback never invents live work',()=>{
+test('customer summaries disclose stale or absent evidence and team roster does not invent live work',()=>{
   const api=customerApi(),root={}
   assert.match(api.renderHome(null),/产品进展暂未同步/)
   assert.match(api.renderHome({...customerBoard(),stale:true}),/数据暂未刷新/)
@@ -216,8 +216,33 @@ test('customer summaries disclose stale or absent evidence and team fallback nev
   const team={counts:{roster:1,working:1},departments:[{employees:[{employee_id:'user-customer-service-officer',activity:'PR #999'}]}]}
   api.renderTeam(team,false,root)
   assert.match(root.innerHTML,/已登记 1 名正式 AI 员工/)
-  assert.match(root.innerHTML,/工作状态待同步/)
-  assert.doesNotMatch(root.innerHTML,/PR #999|user-customer-service-officer/)
+  assert.match(root.innerHTML,/实际运行状态见技术记录/)
+  assert.doesNotMatch(root.innerHTML,/PR #999|user-customer-service-officer|正在工作/)
+  const previous=root.innerHTML
   api.renderTeam(team,true,root)
-  assert.match(root.innerHTML,/1 名员工正在工作/)
+  assert.equal(root.innerHTML,previous)
+})
+
+test('the labeled hall demo changes each minute independently of the live API',()=>{
+  let clock=Date.parse(now),tick,delay
+  const count={textContent:''}
+  class Clock extends Date { static now(){return clock} }
+  vm.runInNewContext(customerScript,{
+    Date:Clock,window:{setInterval(callback,ms){tick=callback;delay=ms}},
+    document:{querySelector:selector=>selector==='#hall-demo-working'?count:selector==='[data-customer-hall]'?{}:null},
+  })
+  assert.equal(delay,1000)
+  const initial=count.textContent
+  clock+=30000;tick();assert.equal(count.textContent,initial)
+  const seen=new Set([Number(initial)])
+  for(let i=0;i<240;i++){
+    const previous=count.textContent
+    clock+=60000;tick()
+    assert.match(count.textContent,/^(?:[5-9]|1[0-2])$/)
+    assert.notEqual(count.textContent,previous)
+    seen.add(Number(count.textContent))
+  }
+  assert.equal(seen.size,8)
+  const markup=readFileSync(new URL('../../world-will.html',import.meta.url),'utf8')
+  assert.match(markup,/工作状态演示：<strong id="hall-demo-working">—<\/strong> 名 AI 员工（模拟数据，非实时在岗统计）/)
 })
