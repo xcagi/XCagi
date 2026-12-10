@@ -25,9 +25,13 @@ def platform_small_pool(tmp_path, monkeypatch):
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(models, "get_session_factory", lambda: factory)
     monkeypatch.setattr(llm_key_resolver, "KNOWN_PROVIDERS", ("openai", "deepseek"))
-    monkeypatch.setattr(
-        llm_key_resolver, "platform_credentials", lambda _provider: ("platform-test-key", None)
-    )
+
+    def credentials(provider):
+        if provider == "litellm":
+            return None, None
+        return "platform-test-key", None
+
+    monkeypatch.setattr(llm_key_resolver, "platform_credentials", credentials)
     monkeypatch.setattr(llm_catalog, "_cache", {})
     yield engine
     assert engine.pool.checkedout() == 0

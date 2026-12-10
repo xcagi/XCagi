@@ -323,7 +323,7 @@ async def _pipeline_mod(
 
     # ── validate ──────────────────────────────────────────────────────
     await _set_step(sid, "validate", "running", "分析员工可用性闭环…")
-    readiness: Dict[str, Any] = {}
+    readiness: Dict[str, Any] = {"ok": False, "error": "未取得用户校验上下文"}
     try:
         sf2 = get_session_factory()
         with sf2() as db2:
@@ -333,7 +333,8 @@ async def _pipeline_mod(
     except RECOVERABLE_ERRORS as exc:
         logger.warning("butler pipeline validate failed: %s", exc)
         readiness = {"ok": False, "error": str(exc)}
-    await _set_step(sid, "validate", "done", "校验完成")
+    if not isinstance(readiness, dict):
+        readiness = {"ok": False, "error": "校验回执格式无效"}
 
     # ── complete ──────────────────────────────────────────────────────
     artifact = {
@@ -345,6 +346,15 @@ async def _pipeline_mod(
         "readiness": readiness,
         "mod_dir": str(mod_dir),
     }
+    if readiness.get("ok") is not True:
+        await _fail_session(
+            sid,
+            "validate",
+            "文件已改写，但服务端校验未通过或未取得有效回执；请核对原任务及快照，不要重复改写",
+            artifact=artifact,
+        )
+        return
+    await _set_step(sid, "validate", "done", "校验完成")
     await _finalize_session_done(sid, artifact)
 
 

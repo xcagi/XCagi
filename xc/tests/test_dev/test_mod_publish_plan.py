@@ -102,6 +102,55 @@ def test_exact_main_ancestor_and_all_source_roots(repository):
         plan.discover(repository, "a" * 40)
 
 
+@pytest.mark.parametrize("filename", ["中文.txt", "line\nbreak.txt", "tab\tname.txt"])
+def test_changed_quoted_paths_require_version_bump(repository, filename):
+    source = "xc/mods/host-one"
+    path = repository / source / "backend" / filename
+    path.write_text("original\n")
+    git(repository, "config", "core.quotePath", "true")
+    before = commit_main(repository, "tracked unusual filename")
+    path.write_text("changed\n")
+    sha = commit_main(repository, "change unusual filename without version")
+    with pytest.raises(ValueError, match="strictly higher manifest.version"):
+        plan.discover(repository, sha, base_sha=before)
+    with pytest.raises(ValueError, match="strictly higher manifest.version"):
+        plan.discover(repository, sha, "host-one")
+    write_mod(repository, source, "1.0.1")
+    sha = commit_main(repository, "versioned unusual filename update")
+    assert plan.discover(repository, sha, base_sha=before) == [
+        {"id": "host-one", "source": source, "version": "1.0.1"}
+    ]
+
+
+
+@pytest.mark.parametrize("mod_id", ["", "host-one"])
+def test_cross_package_rename_requires_source_version_bump(repository, mod_id):
+    source = "xc/mods/host-one"
+    destination = "xc/mods/host-two"
+    write_mod(repository, destination)
+    git(repository, "config", "diff.renames", "true")
+    before = commit_main(repository, "two packages")
+    git(
+        repository, "mv", f"{source}/backend/worker.py",
+        f"{destination}/backend/moved.py",
+    )
+    (repository / destination / "manifest.json").write_text(
+        json.dumps({"id": "host-two", "version": "1.0.1"})
+    )
+    sha = commit_main(repository, "move file and bump only destination")
+    with pytest.raises(ValueError, match="host-one: source changed"):
+        plan.discover(repository, sha, mod_id, base_sha=before)
+
+    (repository / source / "manifest.json").write_text(
+        json.dumps({"id": "host-one", "version": "1.0.1"})
+    )
+    sha = commit_main(repository, "bump source too")
+    rows = plan.discover(repository, sha, mod_id, base_sha=before)
+    assert {row["id"]: row["version"] for row in rows} == (
+        {"host-one": "1.0.1"} if mod_id else {"host-one": "1.0.1", "host-two": "1.0.1"}
+    )
+
+
 def test_branch_only_source_rejected(repository):
     git(repository, "update-ref", "refs/remotes/origin/main", "HEAD")
     git(repository, "commit", "--allow-empty", "-qm", "unmerged private branch")
@@ -120,6 +169,92 @@ def test_changed_mirror_cannot_publish_over_stale_canonical(repository):
     write_mod(repository, source, "1.0.1")
     with pytest.raises(ValueError, match="canonical source disagree"):
         plan.discover(repository, commit_main(repository, "mirror only fix"))
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["dirty_manifest", "staged_manifest", "dirty_backend", "dirty_roster", "staged_roster", "untracked"],
+)
+def test_discover_rejects_source_changes_outside_exact_commit(repository, kind):
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+    sha = commit_main(repository, "tracked roster")
+    source = repository / "xc/mods/host-one"
+    if kind in {"dirty_manifest", "staged_manifest"}:
+        path = source / "manifest.json"
+        path.write_text(json.dumps({"id": "host-one", "version": "1.0.1", "public_listing": True}))
+    elif kind == "dirty_backend":
+        path = source / "backend/worker.py"
+        path.write_text("unreviewed source\n")
+    elif kind in {"dirty_roster", "staged_roster"}:
+        path = roster
+        path.write_text('{"retired_employee_ids":["host-one"]}')
+    else:
+        write_mod(repository, "xc/mods/tools/untracked")
+    if kind.startswith("staged"):
+        git(repository, "add", str(path.relative_to(repository)))
+    with pytest.raises(ValueError, match="differs from source_sha"):
+        plan.discover(repository, sha, "host-one")
+
+
+def test_discover_ignores_untracked_manifest_even_when_gitignored(repository):
+    git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+    sha = git(repository, "rev-parse", "HEAD")
+    git(repository, "update-ref", "refs/remotes/origin/main", sha)
+    (repository / ".git/info/exclude").write_text("xc/mods/tools/ignored/\n")
+    write_mod(repository, "xc/mods/tools/ignored")
+    with pytest.raises(ValueError, match="no source manifest"):
+        plan.discover(repository, sha, "ignored")
+    (repository / "unrelated.txt").write_text("unrelated")
+    assert plan.discover(repository, sha, "host-one") == [
+        {"id": "host-one", "source": "xc/mods/host-one", "version": "1.0.0"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "relative,blocked",
+    [
+        ("backend/injected.local.py", True),
+        ("backend/中文 空格.local.py", True),
+        ("__pycache__/worker.pyc", False),
+        (".env.local", False),
+        ("META-INF/signature.json", False),
+    ],
+)
+def test_discover_rejects_ignored_files_that_would_enter_package(repository, relative, blocked):
+    source = "xc/mods/host-one"
+    git(repository, "commit", "--allow-empty", "-qm", "unrelated")
+    sha = git(repository, "rev-parse", "HEAD")
+    git(repository, "update-ref", "refs/remotes/origin/main", sha)
+    (repository / ".git/info/exclude").write_text(
+        "*.local.py\n__pycache__/\n.env*\nMETA-INF/\n"
+    )
+    target = repository / source / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("ignored payload\n")
+    assert not git(repository, "status", "--porcelain=v1", "--", source)
+    if blocked:
+        with pytest.raises(ValueError, match="ignored file would enter publication package"):
+            plan.discover(repository, sha, "host-one")
+    else:
+        assert plan.discover(repository, sha, "host-one") == [
+            {"id": "host-one", "source": source, "version": "1.0.0"}
+        ]
+
+
+@pytest.mark.parametrize("kind", ["dirty", "staged", "untracked"])
+def test_public_source_filter_requires_exact_tracked_roster(repository, kind):
+    roster = repository / "xc/config/duty_roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text("{}")
+    if kind != "untracked":
+        commit_main(repository, "tracked roster")
+        roster.write_text('{"retired_employee_ids":["host-one"]}')
+        if kind == "staged":
+            git(repository, "add", str(roster.relative_to(repository)))
+    with pytest.raises(subprocess.CalledProcessError):
+        plan.public_source_filter(repository)
 
 
 def test_required_checks_use_exact_sha_latest_attempt_and_expected_app():

@@ -249,13 +249,19 @@ class SessionProgress:
         if status in ("done", "error", "skipped"):
             self.record_skip(step_id, status, session)
 
-    async def fail(self, sid: str, step_id: str, error: str) -> None:
+    async def fail(
+        self, sid: str, step_id: str, error: str, *, artifact: Payload | None = None
+    ) -> None:
         message = (error or "步骤失败").strip()[:1000]
         async with self.store.lock:
             self.store.hydrate(sid)
             session = self.store.data.get(sid)
             if not session:
                 return
+            if artifact is not None:
+                if session.get("status") in ("error", "done"):
+                    return
+                session["artifact"] = artifact
             session.update(status="error", error=message)
             selected = next(
                 (

@@ -69,7 +69,7 @@ def test_software_failed_test_cannot_be_verified():
 def test_model_cost_uses_exact_decimal_and_completed_job():
     doc = load("ai-data-industry")
     payload = dict(job_id="job1", measured_units="2.5", unit_rate="0.4", billing_receipt="bill1")
-    rows = {("jobs", "job1"): {"id": "job1", "status": "running"}}
+    rows = {("jobs", "job1"): {"id": "job1", "status": "running", "usage": "2.50"}}
     resolve = resolver(rows)
     assert metrics(doc, "costs", payload, resolve)["amount"] == "1.00"
     extended = {**payload, "measured_units": "12345678901234567890", "unit_rate": "12345678901234567890"}
@@ -133,3 +133,25 @@ def test_research_result_requires_verified_experiment():
         advance(doc, "results", payload, "reviewed", "accepted", resolver({
             ("experiments", "e1"): {"id": "e1", "status": "executed"},
         }))
+
+
+@pytest.mark.parametrize("status", ["draft", "reconciled"])
+@pytest.mark.parametrize("usage", ["2.4", "2.6", None])
+def test_ai_cost_cannot_reconcile_or_review_mismatched_usage(status, usage):
+    doc = load("ai-data-industry")
+    payload = dict(job_id="job1", measured_units="2.5", unit_rate="0.4", billing_receipt="bill1")
+    resolve = resolver({("jobs", "job1"): {"id": "job1", "status": "completed", "usage": usage}})
+    target = "reconciled" if status == "draft" else "reviewed"
+    with pytest.raises(ValueError):
+        advance(doc, "costs", payload, status, target, resolve)
+
+
+@pytest.mark.parametrize("units,usage", [("2.5", "2.50"), ("0.00", "0"), ("1e3", "1000")])
+def test_ai_cost_accepts_numerically_equal_usage_and_preserves_precision(units, usage):
+    doc = load("ai-data-industry")
+    payload = dict(job_id="job1", measured_units=units, unit_rate="0.4", billing_receipt="bill1")
+    resolve = resolver({("jobs", "job1"): {"id": "job1", "status": "completed", "usage": usage}})
+    assert advance(doc, "costs", payload, "draft", "reconciled", resolve)["status"] == "reconciled"
+    assert advance(doc, "costs", payload, "reconciled", "reviewed", resolve)["status"] == "reviewed"
+    entity = next(row for row in doc["entities"] if row["id"] == "costs")
+    assert entity["record_verification_at"] == "reviewed"
