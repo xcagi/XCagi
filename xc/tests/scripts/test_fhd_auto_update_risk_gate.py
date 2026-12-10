@@ -175,7 +175,10 @@ def test_stable_auto_update_cron_auto_approves_release_without_ledger_pending(
     assert not ledger.exists() or "pending_approval" not in ledger.read_text(encoding="utf-8")
 
 
-def test_successful_cron_deploy_settles_preexisting_pending_release(tmp_path: Path) -> None:
+@pytest.mark.parametrize("fail_first", [False, True])
+def test_successful_cron_deploy_settles_preexisting_pending_release(
+    tmp_path: Path, fail_first: bool
+) -> None:
     deploy_root, manifest, env = _runtime(tmp_path)
     env.pop("XCAGI_AUTONOMY_HIGH_RISK_POLICY", None)
     env["XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH"] = str(
@@ -234,6 +237,16 @@ def test_successful_cron_deploy_settles_preexisting_pending_release(tmp_path: Pa
         deploy_root / "scripts" / "deploy" / "lib" / "dora_event.sh",
     )
 
+    if fail_first:
+        original_apply = apply_script.read_text(encoding="utf-8")
+        apply_script.write_text("#!/bin/sh\nexit 17\n", encoding="utf-8")
+        failed = subprocess.run(["bash", str(deployed_script)], env=env, capture_output=True)
+        assert failed.returncode == 17, failed.stderr
+        ledger = Path(ledger_env["XCAGI_AUTONOMY_APPROVAL_LEDGER_PATH"])
+        failure = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+        assert failure["state"] == "execution_failed"
+        apply_script.write_text(original_apply, encoding="utf-8")
+
     result = subprocess.run(
         ["bash", str(deployed_script)], env=env, text=True, capture_output=True, errors="replace"
     )
@@ -256,6 +269,9 @@ def test_successful_cron_deploy_settles_preexisting_pending_release(tmp_path: Pa
         capture_output=True,
     )
     assert state.returncode == 0, state.stderr
+    if fail_first:
+        settled = json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])
+        assert settled["retry_of_failed_at"] == failure["execution_failed_at"]
     log = (tmp_path / "deploy.log").read_text(encoding="utf-8")
     assert "tarball 自动更新完成" in log
 

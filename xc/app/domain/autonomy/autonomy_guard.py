@@ -305,7 +305,10 @@ class AutonomyGuard:
                 automatic_reason = "medium_risk_policy=cooldown_60min; first action in window"
         elif (
             risk == RiskLevel.HIGH
+            and action_name == "apply_release_to_cvm"
             and registry_risk == RiskLevel.HIGH
+            and isinstance(autonomous_spec, dict)
+            and autonomous_spec.get("allow_auto_execute") is True
             and allow_auto
             and self.high_risk_policy == HighRiskPolicy.AUTO_APPROVE
         ):

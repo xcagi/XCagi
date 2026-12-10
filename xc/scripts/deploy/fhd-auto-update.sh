@@ -183,11 +183,8 @@ audit_production_release_outcome() {
     "$AUTONOMY_PYTHON" - <<'PY' "$release_id" "$outcome" "${FHD_OFFICIAL_MAIN_RELEASE:-0}"
 import sys
 
-from app.application.autonomy.approval_resume import (
-    complete_action,
-    complete_automatic_action,
-    get_action_state,
-)
+from app.application.autonomy import approval_resume
+from app.application.autonomy.approval_resume import complete_action, get_action_state
 from app.domain.autonomy.audit_log import append_autonomy_audit
 
 release_id, outcome, official = sys.argv[1:4]
@@ -202,11 +199,20 @@ if approval.get("state") == "approved" and str(approval.get("approver") or "").s
         outcome={"deployment_outcome": outcome, "execution_mode": "automatic"},
     )
     raise SystemExit(0)
-if approval.get("state") in {"pending_approval", "approval_requested"}:
-    complete_automatic_action(
+# A rollback can restore an app that predates automatic settlement. Keep
+# reporting approved outcomes above and preserve the legacy audit path below.
+settle = getattr(approval_resume, "complete_automatic_action", None)
+retry = (
+    approval.get("state") == "execution_failed"
+    and approval.get("approval_mode") == "automatic"
+    and outcome == "executed"
+)
+if settle is not None and (retry or approval.get("state") in {"pending_approval", "approval_requested"}):
+    settle(
         action_id,
         success=outcome == "executed",
         outcome={"deployment_outcome": outcome, "execution_mode": "automatic"},
+        **({"retry_of_failed_at": approval["execution_failed_at"]} if retry else {}),
     )
     raise SystemExit(0)
 append_autonomy_audit(
