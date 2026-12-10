@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import os
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from app.application.agent_runtime.verification_budget import (
@@ -17,7 +18,23 @@ PROTOCOL = "xiaox.lifecycle.v1"
 METHODS = frozenset({"turn/started", "turn/completed", "item/started", "item/completed"})
 _TERMINAL = frozenset({"completed", "failed", "interrupted", "declined"})
 _MAX_EXECUTED_CALLS = 256
-MAX_PARALLEL_READ_CHILDREN = 4
+MAX_PARALLEL_READ_CEILING = 32
+
+
+def host_parallel_read_limit() -> int:
+    """Bound read concurrency by host configuration, never model input."""
+    configured = os.environ.get("XCAGI_XIAOX_PARALLEL_READ_LIMIT")
+    if configured is not None:
+        try:
+            return max(1, min(MAX_PARALLEL_READ_CEILING, int(configured)))
+        except ValueError:
+            return 1  # Invalid deployment configuration fails conservatively.
+    affinity = getattr(os, "sched_getaffinity", None)
+    try:
+        cpus = len(affinity(0)) if affinity is not None else (os.cpu_count() or 1)
+    except OSError:
+        cpus = os.cpu_count() or 1
+    return max(1, min(8, cpus))
 
 # Terminal children no longer occupy a dispatch slot. Unknown outcomes retain
 # the original fence until reconciliation.
@@ -59,6 +76,8 @@ def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
     """Project the very same concurrency fence used by the SQL claim."""
     active = active_child_calls(metadata)
     calls = (metadata.get("calls") or {}).values()
+    limit = host_parallel_read_limit()
+    remaining_calls = max(0, _MAX_EXECUTED_CALLS - len({call["child_task_id"] for call in calls}))
     model_calls = (metadata.get("model_requests") or {}).values()
     blocked = (
         metadata.get("active_phase") == "verification"
@@ -75,11 +94,11 @@ def parallel_read_capacity(metadata: dict[str, Any]) -> dict[str, int]:
         )
     )
     return {
-        "max_active_children": MAX_PARALLEL_READ_CHILDREN,
+        "max_active_children": limit,
         "max_active_write_children": 1,
         "active_children": len(active),
         "available_parallel_read_slots": (
-            0 if blocked else max(0, MAX_PARALLEL_READ_CHILDREN - len(active))
+            0 if blocked else min(remaining_calls, max(0, limit - len(active)))
         ),
     }
 
