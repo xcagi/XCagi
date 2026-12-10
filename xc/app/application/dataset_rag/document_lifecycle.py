@@ -45,10 +45,13 @@ from app.application.dataset_rag.repository import (
     DatasetSnapshotCapacityError,
     DatasetSnapshotError,
 )
-from app.application.dataset_rag.vector_index import VectorIndexService, _embedding_metadata
+from app.application.dataset_rag.vector_index import (
+    VectorIndexService,
+    _embedding_metadata,
+    document_embedding_count,
+)
 from app.infrastructure.document_parsing.file_scan import FileScanBlocked, admit_file
 from app.infrastructure.rag import RetrievedChunk
-from app.infrastructure.rag.dataset_vector_index import _embedding_from_metadata
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.security.safe_download_path import UnsafeDownloadPathError
 
@@ -135,18 +138,12 @@ class DocumentLifecycle:
                 and meta.get("tenant_id") == document.tenant_id
                 and meta.get("document_version") == document.version
             ]
-            count = None
-            if len(metas) == document.chunk_count:
-                try:
-                    count = sum(bool(_embedding_from_metadata(m)) for m in metas)
-                except OverflowError:
-                    pass
             return {
                 "success": True,
                 "dataset_id": dataset_key,
                 "document": document.to_dict(),
                 "chunk_count": document.chunk_count,
-                "document_embedding_count": count,
+                "document_embedding_count": document_embedding_count(metas, document.chunk_count),
                 "document_persisted": True,
                 "vector_backend_sync_status": state.index.get(
                     "vector_backend_sync_status", "unverified"

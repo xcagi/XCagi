@@ -138,6 +138,21 @@ def backfill_missing_embeddings(
     return changed
 
 
+def document_embedding_count(metas: list[dict[str, Any]], expected: int) -> int | None:
+    if len(metas) != expected:
+        return None
+    count = 0
+    try:
+        for meta in metas:
+            vector = _embedding_from_metadata(meta)
+            if not all(isfinite(value) for value in vector):
+                return None
+            count += bool(vector)
+    except OverflowError:
+        return None
+    return count
+
+
 def _semantic_embedding_available(embedding_count: int = 0) -> bool:
     """语义向量是否真正生效。
 

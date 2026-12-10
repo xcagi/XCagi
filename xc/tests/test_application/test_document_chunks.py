@@ -70,8 +70,15 @@ def test_ingest_receipt_counts_only_target_document_vectors(tmp_path) -> None:
     assert new["document_persisted"] is True
 
 
-def test_ingest_receipt_overflow_preserves_committed_document(tmp_path, monkeypatch) -> None:
-    from app.application.dataset_rag import document_lifecycle
+@pytest.mark.parametrize(
+    "invalid_vector",
+    [[10**400], ["NaN"], ["Infinity"], ["-Infinity"], ["1e400"], [1.0, "NaN"]],
+    ids=["overflow", "nan", "positive-inf", "negative-inf", "float-overflow", "mixed"],
+)
+def test_ingest_receipt_invalid_vector_preserves_committed_document(
+    tmp_path, monkeypatch, invalid_vector
+) -> None:
+    from app.application.dataset_rag import vector_index
 
     service = _service(tmp_path)
     kwargs = {
@@ -82,11 +89,11 @@ def test_ingest_receipt_overflow_preserves_committed_document(tmp_path, monkeypa
         "idempotency_key": "receipt-overflow",
         "access_context": _ctx(),
     }
-    parse = document_lifecycle._embedding_from_metadata
+    parse = vector_index._embedding_from_metadata
     with monkeypatch.context() as patch:
         patch.setattr(
-            document_lifecycle, "_embedding_from_metadata",
-            lambda metadata: parse({**metadata, "_embedding": [10**400]}),
+            vector_index, "_embedding_from_metadata",
+            lambda metadata: parse({**metadata, "_embedding": invalid_vector}),
         )
         first = service.ingest_document(**kwargs)
         retry = service.ingest_document(**kwargs)
