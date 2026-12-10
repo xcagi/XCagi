@@ -356,3 +356,61 @@ def test_restart_after_intermediate_device_ack_resumes_only_unsent_suffix(
     assert all(body["branch"] == bodies[0]["branch"] for body in bodies)
     assert requests.count(("POST", "para.test", "/api/tasks")) == device_count
     assert not any(host == "hook.test" for _, host, _ in requests)
+
+
+@pytest.mark.parametrize(
+    "status,version",
+    [(200, None), (200, 0), (200, 2), (200, True), (200, "1"), (503, None), (429, None), (0, None)],
+)
+def test_resume_health_failure_keeps_frozen_ack(
+    tmp_path, monkeypatch, approved, core, status, version
+):
+    create, requests, created, state = server(tmp_path, monkeypatch, devices=2)
+    context = {"request_id": "health-after-ack", "mode": "code", "para_tier": 2}
+
+    def resume_after_health_failure(first, bound):
+        assert first["dispatch"]["status"] == "dispatch_unknown"
+        state["available"] = True
+        observed = create().read_dispatch_receipt(
+            user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+        )
+        assert observed["dispatch"]["status"] == "dispatch_pending"
+        path = Path(first["dispatch"]["outbox_path"])
+        original = json.loads(path.read_text(encoding="utf-8"))["dispatch_receipt"]
+        assert len(original["devices"]) == len(created) == 1
+        original_get = httpx.Client.get
+
+        def get(client, url, *args, **kwargs):
+            if str(url).endswith("/api/health"):
+                req = httpx.Request("GET", url)
+                if status == 0:
+                    raise httpx.ConnectTimeout("health unavailable", request=req)
+                return httpx.Response(
+                    status, json={"task_request_recovery_version": version}, request=req
+                )
+            return original_get(client, url, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(httpx.Client, "get", get)
+            blocked = create()._invoke_native(**bound)["dispatch"]
+            assert blocked["status"] == "dispatch_pending"
+            assert blocked["accepted"] is blocked["safe_to_fallback"] is False
+            assert blocked["reason"]
+            saved = json.loads(path.read_text(encoding="utf-8"))["dispatch_receipt"]
+            for key in ("request_id", "task_id", "devices", "plan", "plan_sha256", "para_tier"):
+                assert saved[key] == original[key]
+            read_only = create().read_dispatch_receipt(
+                user_id=core.actor.user_id, request_id=context["request_id"], task_id=""
+            )
+            assert read_only["dispatch"]["status"] == "dispatch_pending"
+            assert len(created) == requests.count(("POST", "para.test", "/api/tasks")) == 1
+
+        return create()._invoke_native(**bound)
+
+    final = approved(create(), context, on_native_return=resume_after_health_failure)
+    assert final["dispatch"]["accepted"] is True
+    bodies = [entry[0] for entry in created.values()]
+    assert [body["device_id"] for body in bodies] == ["device-0", "device-1"]
+    assert bodies[1]["task_id"] == "task-original"
+    assert requests.count(("POST", "para.test", "/api/tasks")) == 2
+    assert not any(host == "hook.test" for _, host, _ in requests)
