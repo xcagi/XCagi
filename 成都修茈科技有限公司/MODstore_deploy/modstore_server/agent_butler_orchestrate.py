@@ -36,7 +36,7 @@ from modstore_server.xiaoc_life_chat import require_manual_life_capability
 logger = logging.getLogger(__name__)
 
 
-_PUBLIC_CHAT_TIMEOUT_SECONDS = 40.0
+_PUBLIC_CHAT_TIMEOUT_SECONDS = 90.0
 _PUBLIC_CHAT_FINISH_RESERVE_SECONDS = 5.0
 _PUBLIC_CHAT_RETRY_MIN_SECONDS = 15.0
 _PUBLIC_CHAT_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
