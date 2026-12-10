@@ -456,3 +456,31 @@ def test_typed_employee_rows_receive_complete_result_without_scalar_narrowing():
         {"input": {"table_json": {"rows": "{{query.data.orders}}"}}}, outputs, bad, schema
     )
     assert bad
+
+
+@pytest.mark.parametrize(
+    "index",
+    ["1", "02", "99", "１", "9" * 5000, "0" * 5000],
+    ids=["one", "padded", "large", "unicode", "oversize", "oversize-zero"],
+)
+def test_unusable_index_is_refused_before_dispatch_and_during_replay(index):
+    from app.application.agent_orchestrator.param_references import validate_plan_references
+
+    template = "{{lookup.data[" + index + "].id}}"
+    params = {"rows": [{"id": template, "label": "客户 " + template}]}
+    assert validate_plan_references(params, {"lookup"}) == "参数引用路径无效"
+    problems = []
+    outputs = {"lookup": {"data": [{"id": 7}, {"id": 8}]}}
+    assert resolve_references(params, outputs, problems) == params
+    assert len(problems) == 2 and all("下标无法唯一确定" in p for p in problems)
+
+
+def test_zero_index_still_requires_a_unique_row():
+    from app.application.agent_orchestrator.param_references import validate_plan_references
+
+    params = {"id": "{{lookup.rows[0].id}}"}
+    assert validate_plan_references(params, {"lookup"}) is None
+    problems, ambiguous = [], []
+    outputs = {"lookup": {"data": [{"id": 7}, {"id": 8}]}}
+    assert resolve_references(params, outputs, problems, None, ambiguous) == params
+    assert len(problems) == len(ambiguous) == 1
