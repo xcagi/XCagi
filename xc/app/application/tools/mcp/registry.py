@@ -179,10 +179,14 @@ def _discover(
         if not infos and not resource_actions:
             continue
         tool_id = tool_id_for(config.name)
+        # Validate the entire remote catalog before projecting any of its actions.
+        # A conflict within one server must not erase distinct healthy servers.
+        names = {info.name for info in infos}
+        if len(names) != len(infos) or names.intersection(RESOURCE_ACTIONS):
+            logger.warning("MCP 服务器 %s 动作目录存在重复或保留名称，未注册", config.name)
+            continue
         actions: dict[str, Any] = {}
         for info in infos:
-            if info.name in actions or info.name in RESOURCE_ACTIONS:
-                raise ValueError(f"Duplicate MCP capability: {tool_id}.{info.name}")
             actions[info.name] = _action_spec(info, config)
         for name in resource_actions:
             actions.setdefault(name, dict(_RESOURCE_ACTION_SPECS[name]))
