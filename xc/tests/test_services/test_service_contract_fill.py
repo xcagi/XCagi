@@ -437,3 +437,11 @@ def test_mod_generation_publish_failure_does_not_report_success_or_advance_pipel
     assert response.status_code == 500
     assert pipelines._pipeline_file(8001).read_bytes() == before
     assert list(_contract_generation.iterdir()) == []
+
+
+def test_legacy_services_dynamic_import_reaches_domain_product_query_rules():
+    from app.domain.app_pure import product_query_context as domain_rules
+    from app.services import product_query_context as legacy_rules
+
+    assert legacy_rules is domain_rules
+    assert legacy_rules.is_full_product_list_phrase("所有产品")
