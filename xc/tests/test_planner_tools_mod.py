@@ -52,9 +52,8 @@ def test_list_planner_tools_registry_detail_mod_facade(monkeypatch):
     monkeypatch.setattr(pnt, "is_planner_native_tools_enabled", lambda: False)
     data = pt.list_planner_tools_registry_detail()
     assert data.get("execution_via_mod_facade") is True
-    from tests.mod_sdk_expectations import MOD_FACADE_EXECUTION_PATHS
-
-    assert data.get("execution_path") in MOD_FACADE_EXECUTION_PATHS
+    assert data.get("execution_path") == "host.workflow"
+    assert data.get("source") == "host.workflow_tool_registry"
     assert "tools/execute" in str(data.get("tools_execute_endpoint") or "")
 
 
@@ -76,7 +75,7 @@ def test_resolve_planner_tool_executor_env(monkeypatch):
         "app.mod_sdk.planner_tools.is_planner_tools_via_mod_enabled",
         lambda: True,
     )
-    assert resolve_planner_tool_executor().__name__ == "execute_planner_workflow_tool"
+    assert resolve_planner_tool_executor().__name__ == "execute_workflow_tool"
     raw = execute_planner_workflow_tool("excel_chart_recommend", {})
     assert json.loads(raw)["error_code"] == "unknown_tool"
     assert json.loads(raw)["execution_status"] == "not_started"

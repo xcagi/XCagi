@@ -15,7 +15,7 @@ from app.application import capability_catalog
 from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_runtime.task_complexity import assess_task, initialize_complexity
 from app.domain.task_lifecycle.agent_runtime_contract import build_goal_contract
-from app.infrastructure.xiaox.binding import XiaoxBinding
+from app.infrastructure.xiaox.binding import XiaoxBinding, XiaoxBindingError
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.test_application.test_employee_catalog_contract_facts import PERMISSIONS, _ledger, _run
@@ -135,7 +135,7 @@ def test_delegation_existence_does_not_read_employee_task_history(
     "reason",
     ["missing_list", "missing_execute", "wrong_tenant", "retired", "bad_signature", "no_runtime"],
 )
-def test_delegation_remains_closed_when_admission_fails(employee_account, reason):
+def test_delegation_remains_closed_when_admission_fails(employee_account, reason, monkeypatch):
     from app.application.employee_runtime import loader
     from app.db.models.permission import Role
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
@@ -188,5 +188,59 @@ def test_delegation_remains_closed_when_admission_fails(employee_account, reason
                 )
                 == []
             )
+    if reason == "wrong_tenant":
+        from copy import deepcopy
+
+        from app.application.agent_runtime import task_complexity
+
+        # A revoked identity is not an authorized actor with an empty directory.
+        # Keep the real authorization path and fail if it reads downstream facts.
+        before = deepcopy(binding.run.to_dict())
+
+        def forbidden(*args, **kwargs):
+            pytest.fail("cross-tenant assessment must not read downstream host facts")
+
+        monkeypatch.setattr(task_complexity, "_attachment_metadata", forbidden)
+        monkeypatch.setattr(capability_catalog, "available_employees", forbidden)
+        with pytest.raises(XiaoxBindingError) as denied:
+            assess_task(XiaoxToolBridge, binding, {})
+        assert denied.value.code == "permission_denied"
+        assert denied.value.before_dispatch is True
+        assert isinstance(denied.value.__cause__, AgentModAuthorizationError)
+        assert binding.run.to_dict() == before
+        return
+
     result = assess_task(XiaoxToolBridge, binding, {})
     assert result["success"] and result["host_facts"]["can_delegate"] is False
+
+
+def test_assessment_denied_if_employee_catalogue_recheck_loses_authority(
+    employee_account, monkeypatch
+):
+    from copy import deepcopy
+
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    actor = employee_account.actor
+    binding = _binding(actor)
+    before = deepcopy(binding.run.to_dict())
+    original = capability_catalog.available_employees
+    rechecks = []
+
+    def employee_recheck(context, *, include_execution_facts=True):
+        rechecks.append(include_execution_facts)
+        # Keep the real catalogue authorization check. Simulate the authority
+        # becoming invalid between projection and the employee lookup.
+        return original(
+            {**context, "tenant_id": str(actor.tenant_id + 1)},
+            include_execution_facts=include_execution_facts,
+        )
+
+    monkeypatch.setattr(capability_catalog, "available_employees", employee_recheck)
+    with pytest.raises(XiaoxBindingError) as denied:
+        assess_task(XiaoxToolBridge, binding, {})
+    assert rechecks == [False]
+    assert denied.value.code == "permission_denied"
+    assert denied.value.before_dispatch is True
+    assert isinstance(denied.value.__cause__, AgentModAuthorizationError)
+    assert binding.run.to_dict() == before

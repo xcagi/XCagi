@@ -87,6 +87,16 @@ def test_router_mounts_expected_path(legacy_app: FastAPI, router_name: str, expe
     )
 
 
+def test_retired_v2_chat_aliases_are_not_mounted(legacy_app: FastAPI):
+    paths = _paths(legacy_app)
+    assert "/api/ai/chat" in paths
+    assert "/api/ai/chat/batch" in paths
+    assert "/api/ai/chat/stream" in paths
+    assert "/api/ai/chat/stream/resume" in paths
+    assert "/api/ai/chat/v2" not in paths
+    assert "/api/ai/chat/v2/batch" not in paths
+
+
 def test_total_mounted_path_count(legacy_app: FastAPI):
     """Sanity: full legacy stack mounts a substantial number of paths."""
     paths = _paths(legacy_app)

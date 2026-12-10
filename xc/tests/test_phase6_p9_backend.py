@@ -672,7 +672,9 @@ def test_resolve_planner_tool_executor_via_mod_enabled() -> None:
         return_value=True,
     ):
         fn = resolve_planner_tool_executor()
-    assert fn is execute_planner_workflow_tool
+    from app.application.tools.workflow import execute_workflow_tool
+
+    assert fn is execute_workflow_tool
 
 
 def test_resolve_planner_tool_executor_via_host_workflow() -> None:
@@ -840,11 +842,11 @@ def test_list_planner_tools_registry_detail_via_mod_enabled_native_off() -> None
         out = list_planner_tools_registry_detail()
     assert out["success"] is True
     assert out["execution_via_mod_facade"] is True
-    assert out["execution_path"] == "mod_facade"
+    assert out["execution_path"] == "host.workflow"
     assert out["mod_id"] == PLANNER_FACADE_MOD_ID
     assert out["employee_planner"] == {}
     assert out["employee_pack_tools"] == []
-    assert "里程碑 B" in out["note"]
+    assert "旧 Mod 门面可用" in out["note"]
 
 
 def test_list_planner_tools_registry_detail_native_enabled() -> None:
@@ -875,8 +877,8 @@ def test_list_planner_tools_registry_detail_native_enabled() -> None:
         ),
     ):
         out = list_planner_tools_registry_detail()
-    assert out["execution_path"] == "mod_facade+native"
-    assert "里程碑 F3" in out["note"]
+    assert out["execution_path"] == "host.workflow"
+    assert "原生专业工具由宿主调度" in out["note"]
     assert out["planner_tools_config"] == {}
 
 
@@ -908,7 +910,7 @@ def test_list_planner_tools_registry_detail_native_only_no_mod_facade() -> None:
         ),
     ):
         out = list_planner_tools_registry_detail()
-    assert out["execution_path"] == "mod_native"
+    assert out["execution_path"] == "host.workflow"
 
 
 # ---------------------------------------------------------------------------

@@ -13,8 +13,8 @@ import { useChatRequest } from './useChatRequest'
 import { useChatResponseAttach } from './useChatResponseAttach'
 
 vi.mock('@/api/chat', () => ({ default: {
-  sendUnifiedChat: vi.fn().mockResolvedValue({ success: true }),
-  sendUnifiedChatBatch: vi.fn().mockResolvedValue({ success: true }),
+  sendChat: vi.fn().mockResolvedValue({ success: true }),
+  sendChatBatch: vi.fn().mockResolvedValue({ success: true }),
   getConversation: vi.fn().mockResolvedValue({ success: true, messages: [] }),
   saveMessage: vi.fn().mockResolvedValue({ success: true, saved: true, durable: true, message_id: 7 }),
 } }))
@@ -77,10 +77,10 @@ describe('runtime continuation through message history and chat requests', () =>
     const { chat, request } = setupChat()
     expect(chat.messages.value.at(-1)?.runtimeContinuation).toEqual(pointer)
     await request.requestChatByMode('客户甲')
-    expect(chatApi.sendUnifiedChat).toHaveBeenCalledWith(expect.objectContaining({
+    expect(chatApi.sendChat).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ agent_runtime_run_id: 'parent-1', conversation_id: 'room-1' }),
     }), expect.any(Object))
-    const context = vi.mocked(chatApi.sendUnifiedChat).mock.calls[0][0].context as Record<string, unknown>
+    const context = vi.mocked(chatApi.sendChat).mock.calls[0][0].context as Record<string, unknown>
     expect(context).not.toHaveProperty('approval_grant')
     expect(context).not.toHaveProperty('approved')
   })
@@ -141,7 +141,7 @@ describe('runtime continuation through message history and chat requests', () =>
     const { chat, request } = setupChat()
     chat.loadMessages([{ role: 'ai', content: 'waiting', time: '', runtimeContinuation: pointer }])
     await request.requestChatByModeBatch(['客户甲', '数量二'])
-    expect(chatApi.sendUnifiedChatBatch).toHaveBeenCalledWith(expect.objectContaining({
+    expect(chatApi.sendChatBatch).toHaveBeenCalledWith(expect.objectContaining({
       context: expect.objectContaining({ agent_runtime_run_id: 'parent-1' }),
     }), expect.any(Object))
   })
@@ -168,7 +168,7 @@ describe('runtime continuation through message history and chat requests', () =>
     chat.loadMessages([{ role: 'ai', content: '请核对原计量回执', time: '', ...extras }])
     expect(pendingRuntimeRunId(chat.messages.value, 'room-1')).toBeUndefined()
     await request.requestChatByMode('解释另一个概念')
-    const context = vi.mocked(chatApi.sendUnifiedChat).mock.calls[0][0].context
+    const context = vi.mocked(chatApi.sendChat).mock.calls[0][0].context
     expect(context).toMatchObject({ conversation_id: 'room-1', turn_id: expect.any(String) })
     expect(context).not.toHaveProperty('agent_runtime_run_id')
     expect(context).not.toHaveProperty('retry_of')

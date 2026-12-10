@@ -345,7 +345,7 @@ def build_redecomposition_context(run: AgentRun) -> dict[str, Any]:
         "limits": limits,
         "cost_budget_units": extract_ai_cost_budget_units(run.metadata),
         "cost_spent_units": run.metadata.get("ai_cost_units_total", 0),
-        "capability_discovery": ["capability_search", "capability_describe"],
+        "capability_discovery": ["capability_search"],
         "evidence_lookup": "task_evidence",
         "decision_owner": "original_native_runtime",
         "constraints": [

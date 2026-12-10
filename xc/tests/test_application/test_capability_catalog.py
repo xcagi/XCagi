@@ -60,10 +60,19 @@ def test_execution_screen_projection_rechecks_live_actor_authority(trusted_actor
     actor = trusted_actor(permissions=["aiopen.ui_snapshot"])
     registry = workflow_registry(actor.context, include_aiopen=True)
     assert set(registry["aiopen"]["actions"]) == {"ui_snapshot"}
+    from app.application.capability_catalog import authorized_tool_specs
+
+    assert {
+        action for tool, action in authorized_tool_specs(actor.context, include_aiopen=True)
+        if tool == "aiopen"
+    } == {"ui_snapshot"}
     assert actor_tool_denial("aiopen", "ui_snapshot", actor.context) is None
     with actor.factory.begin() as db:
         db.query(Role).filter_by(name="user").one().permissions = []
     assert "aiopen" not in workflow_registry(actor.context, include_aiopen=True)
+    assert not any(
+        tool == "aiopen" for tool, _ in authorized_tool_specs(actor.context, include_aiopen=True)
+    )
     assert actor_tool_denial("aiopen", "ui_snapshot", actor.context) is not None
     assert workflow_registry({"user_id": str(actor.user_id)}, include_aiopen=True) == {}
 
@@ -283,3 +292,15 @@ def test_provider_refresh_replaces_old_risk_and_removed_actions():
     assert policy.get_action_spec("mcp__demo", "removed") is None
     with pytest.raises(ValueError, match="Duplicate capability definition"):
         policy.register_actions("customers", actions={"query": {"risk": "high"}})
+
+
+def test_authorized_contract_projection_excludes_non_workflow_aiopen_actions(monkeypatch):
+    from app.application import capability_catalog as catalog
+
+    specs = tool_spec.build_tool_specs_v2()
+    candidates = {key: spec for key, spec in specs.items() if key[0] == "aiopen"}
+    # The shared projection, not a later caller-specific filter, must own this boundary.
+    monkeypatch.setattr(catalog, "_authorized_registry", lambda registry, *a, **kw: registry)
+    projected = catalog.authorized_tool_specs({}, include_aiopen=True, specs=candidates)
+    assert ("aiopen", "ui_snapshot") in projected
+    assert not {("aiopen", action) for action in ("chat", "api_call", "operation_call")} & projected.keys()

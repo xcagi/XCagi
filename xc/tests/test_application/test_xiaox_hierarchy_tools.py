@@ -144,10 +144,12 @@ def test_context_narrowing_retains_authority(bridge_setup):
     assert context["hierarchy_parent_node_id"] == "root" and context["hierarchy_plan_version"] == 1
 
 
-@pytest.mark.parametrize(
-    "name", ["execute_employee", "execute_excel_read", "execute_excel_structure"]
-)
-def test_alias_keeps_goal_identity_out_of_business_params(bridge_setup, monkeypatch, name):
+@pytest.mark.parametrize("tool_id, action", [
+    ("employee", "execute"), ("excel_analysis", "read"), ("excel_analysis", "structure"),
+])
+def test_generic_action_keeps_goal_identity_out_of_business_params(
+    bridge_setup, monkeypatch, tool_id, action,
+):
     setup, captured = bridge_setup, []
 
     def execute(_binding, args):
@@ -157,14 +159,17 @@ def test_alias_keeps_goal_identity_out_of_business_params(bridge_setup, monkeypa
     monkeypatch.setattr(setup.bridge, "_execute", execute)
     setup.bridge.invoke(
         setup.grant.mcp_token,
-        name,
-        {"call_id": "a", "schema_digest": "f" * 64, "goal_node_id": "inspect", "input": {}},
+        "execute_action",
+        {
+            "tool_id": tool_id, "action": action, "call_id": "a", "schema_digest": "f" * 64,
+            "goal_node_id": "inspect", "params": {"input": {}},
+        },
     )
     assert captured[0]["goal_node_id"] == "inspect" and "goal_node_id" not in captured[0]["params"]
 
 
 def test_strict_schema_allows_one_node_and_rejects_authority_flags():
-    tools = {tool.name: tool for tool in mcp_tool_definitions([("customers", "query")])}
+    tools = {tool.name: tool for tool in mcp_tool_definitions()}
     validator = Draft202012Validator(tools["task_plan_revise"].input_schema)
     proposal = {
         "expected_version": 0,

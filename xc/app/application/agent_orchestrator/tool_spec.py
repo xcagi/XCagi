@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal, cast
@@ -603,6 +604,7 @@ def _validate_input_schema_with_references(
     *,
     allow_references_from: set[str] | frozenset[str] | None,
     allow_missing_fields: set[str] | frozenset[str] | None = None,
+    exact_payload: dict[str, Any] | None = None,
 ) -> tuple[bool, str]:
     from app.application.agent_orchestrator.param_references import (
         host_reference_params,
@@ -652,12 +654,32 @@ def _validate_input_schema_with_references(
             validated_quote_request(params)
         except ValueError as exc:
             return False, str(exc)
-    return _validate_input_payload(
+    # For a concrete live call, domain checks and exact execution checks often
+    # refer to the very same JSON payload. Keep both checks when a domain
+    # projection or normalization has changed it, or planning defers fields.
+    same_exact_payload = False
+    if exact_payload is not None and allow_references_from is None and not allow_missing_fields:
+        try:
+            same_exact_payload = params == exact_payload and json.dumps(
+                params, sort_keys=True, allow_nan=False
+            ) == json.dumps(exact_payload, sort_keys=True, allow_nan=False)
+        except (TypeError, ValueError, RecursionError):
+            pass
+    result = _validate_input_payload(
         spec.input_schema or {},
         params,
         allow_references_from=allow_references_from,
         allow_missing_fields=allow_missing_fields,
     )
+    if exact_payload is not None and result[0]:
+        if same_exact_payload:
+            # Carry over the established schema normalizations to the exact
+            # execution copy, without mutating the caller's arguments.
+            exact_payload.clear()
+            exact_payload.update(deepcopy(params))
+        else:
+            return _validate_input_payload(spec.input_schema or {}, exact_payload)
+    return result
 
 
 def validate_tool_result(
@@ -738,6 +760,7 @@ def validate_tool_call(
     allow_references_from: set[str] | frozenset[str] | None = None,
     allow_missing_fields: set[str] | frozenset[str] | None = None,
     resolved_spec: ToolActionSpecV2 | None = None,
+    require_exact_input: bool = False,
 ) -> ToolValidationResult:
     normalized_tool_id = str(tool_id or "").strip()
     if params is not None and not isinstance(params, dict):
@@ -774,14 +797,16 @@ def validate_tool_call(
             message="business_db 不接受任意 SQL，请使用 entity/operation/payload。",
         )
 
+    exact_payload = deepcopy(params or {}) if require_exact_input else None
     ok, message = (
         _validate_input_schema(spec, payload)
-        if allow_references_from is None and not allow_missing_fields
+        if exact_payload is None and allow_references_from is None and not allow_missing_fields
         else _validate_input_schema_with_references(
             spec,
             payload,
             allow_references_from=allow_references_from,
             allow_missing_fields=allow_missing_fields,
+            exact_payload=exact_payload,
         )
     )
     if not ok:
@@ -798,5 +823,5 @@ def validate_tool_call(
         tool_id=normalized_tool_id,
         action=normalized_action,
         spec=spec,
-        normalized_params=payload,
+        normalized_params=exact_payload if exact_payload is not None else payload,
     )

@@ -146,7 +146,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
           } },
         ] })
       }
-      if (['/api/ai/chat/stream', '/api/ai/unified_chat'].includes(url.pathname) && init?.method === 'POST') {
+      if (['/api/ai/chat/stream', '/api/ai/chat'].includes(url.pathname) && init?.method === 'POST') {
         turnId = JSON.parse(String(init.body)).context.turn_id
         const result = { success: false, runtime: 'xiaox', execution_state: 'queued',
           run_id: 'original-run', response: '等待后台执行',
@@ -187,7 +187,7 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reads).toHaveLength(1)
     const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')
     expect(writes).toHaveLength(1)
-    expect(String(writes[0][0])).toContain(transport === 'stream' ? '/api/ai/chat/stream' : '/api/ai/unified_chat')
+    expect(String(writes[0][0])).toContain(transport === 'stream' ? '/api/ai/chat/stream' : '/api/ai/chat')
   })
 
   it('shows the bound persisted run-only reconciliation receipt in the original queued bubble', async () => {

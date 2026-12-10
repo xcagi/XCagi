@@ -5,9 +5,7 @@ XIAOX_TOOL_NAMES = (
     "capability_search",
     "capability_describe",
     "execute_action",
-    "execute_employee",
-    "execute_excel_read",
-    "execute_excel_structure",
+    "execute_read",
     "task_evidence",
     "task_plan_read",
     "task_plan_revise",
@@ -17,8 +15,3 @@ XIAOX_TOOL_NAMES = (
     "revise_task_plan",
     "request_input",
 )
-
-DIRECT_ACTION_TOOLS = {
-    "execute_excel_read": ("excel_analysis", "read"),
-    "execute_excel_structure": ("excel_analysis", "structure"),
-}
