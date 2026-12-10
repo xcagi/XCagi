@@ -7,7 +7,7 @@
 - DB 走同步 ``SessionLocal``（本仓库没有 async session）。方法体是同步逻辑，
   仅以 ``async def`` 满足 ``PersonaProfileRepository`` 端口签名（被 ``await`` 调用）。
 - 缓存走 ``RedisCache``：Redis 可用时用 Redis，不可用时其内部自动降级进程内本地缓存。
-- DB 任何异常（如表尚未建出）都降级为"仅缓存"，保证人格在对话流中始终可用、绝不阻断响应。
+- DB 查询失败向上层原有降级边界传播，不得当作无画像冷启动；保存失败保留原缓存降级。
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
             logger.debug("Persona 缓存删除失败: %s", exc)
 
     async def find_by_user_id(self, user_id: str) -> PersonaProfile | None:
-        """查找画像：缓存优先，DB 回源。"""
+        """查找画像：缓存优先，DB 回源；仅确认不存在时返回 None。"""
         cached = self._cache_get(user_id)
         if cached:
             try:
@@ -101,8 +101,8 @@ class PersonaRepositoryImpl(PersonaProfileRepository):
             finally:
                 session.close()
         except RECOVERABLE_ERRORS as exc:
-            logger.warning("Persona DB 查询失败，返回空画像（将冷启动）: %s", exc)
-            return None
+            logger.warning("Persona DB 查询失败，禁止按不存在冷启动: %s", exc)
+            raise
 
         if row is None:
             return None
