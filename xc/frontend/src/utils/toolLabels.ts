@@ -18,6 +18,8 @@ const HOST_TOOL_LABELS = new Map<string, string>([
   ['execute_employee', '安排员工执行'],
   ['execute_excel_read', '读取表格'],
   ['execute_excel_structure', '检查表格结构'],
+  ['execute_market_overview', '读取市场总览'],
+  ['execute_delivery_overview', '读取客户交付统计'],
   ['task_evidence', '核验任务结果'],
   ['task_plan_read', '查看执行计划'],
   ['task_plan_revise', '调整执行计划'],

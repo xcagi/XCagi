@@ -25,6 +25,7 @@ from app.application.agent_orchestrator.tool_spec import (
     validate_tool_call,
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
+from app.application.capability_search_rank import capability_contract, capability_search_score
 from app.domain.workbook_write_contract import (
     WORKBOOK_READER,
     WORKBOOK_WRITE_REVIEW,
@@ -37,7 +38,11 @@ from app.infrastructure.xiaox.binding import (
     canonical_digest,
 )
 from app.infrastructure.xiaox.receipts import read_call_receipt
-from app.infrastructure.xiaox.tool_names import DIRECT_ACTION_TOOLS, XIAOX_TOOL_NAMES
+from app.infrastructure.xiaox.tool_names import (
+    DIRECT_ACTION_TOOLS,
+    HOST_CONTRACT_READ_TOOLS,
+    XIAOX_TOOL_NAMES,
+)
 from app.infrastructure.xiaox.tool_schemas import (
     action_schema_violation,
 )
@@ -362,10 +367,10 @@ class XiaoxToolBridge:
             for key, spec in build_tool_specs_v2().items():
                 if allowed is not None and f"{key[0]}.{key[1]}" not in allowed:
                     continue
-                if words:
-                    text = f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
-                    if not any(word in text for word in words):
-                        continue
+                if words and not capability_search_score(
+                    " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description
+                ):
+                    continue
                 candidates[key] = spec
             if not candidates:
                 return
@@ -384,8 +389,26 @@ class XiaoxToolBridge:
                 yield spec
 
     def list_tool_definitions(self, token: str) -> list[Tool]:
-        with self._scope(token):
-            return _static_tool_definitions()
+        with self._scope(token) as binding:
+            definitions = _static_tool_definitions()
+            # Only the small first-layer platform-read set is projected at startup.
+            # Do not load the full account/Mod catalog merely to open a session.
+            visible = set()
+            for name, (tool_id, action) in HOST_CONTRACT_READ_TOOLS.items():
+                try:
+                    spec = self.authorized_action_spec(
+                        binding, {"tool_id": tool_id, "action": action}, describe=True
+                    )
+                except XiaoxBindingError as exc:
+                    if exc.code not in {"permission_denied", "capability_not_found", "capability_catalog_unavailable"}:
+                        raise
+                    continue
+                if spec.read_only and spec.idempotent and not spec.approval_required and spec.risk == "low":
+                    visible.add(name)
+            return [
+                tool for tool in definitions
+                if tool.name not in HOST_CONTRACT_READ_TOOLS or tool.name in visible
+            ]
 
     def invoke(self, token: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(arguments, dict):
@@ -417,6 +440,7 @@ class XiaoxToolBridge:
                 binding.run_id, name, arguments, generation=binding.metadata["generation"]
             )
             if name == "execute_employee" or name in DIRECT_ACTION_TOOLS:
+                direct_name = name
                 tool_id, action = (
                     ("employee", "execute")
                     if name == "execute_employee"
@@ -434,6 +458,14 @@ class XiaoxToolBridge:
                         if key not in {"call_id", "schema_digest", "goal_node_id"}
                     },
                 }
+                if direct_name in HOST_CONTRACT_READ_TOOLS:
+                    # Resolve the live, authorized read contract on the host. A
+                    # caller cannot use the alias to bypass write/approval policy.
+                    spec = self.authorized_action_spec(binding, arguments)
+                    if not spec.read_only or not spec.idempotent or spec.approval_required or spec.risk != "low":
+                        raise XiaoxBindingError("schema_changed", "该直达工具不再是低风险只读能力，请重新检索")
+                    if arguments["schema_digest"] is None:
+                        arguments["schema_digest"] = spec.schema_digest
                 name = "execute_action"
             # Execute and observe the same canonical action. Switching between
             # native and generic envelopes cannot disguise unchanged business results.
@@ -478,25 +510,15 @@ class XiaoxToolBridge:
                 raise XiaoxBindingError("invalid_arguments", "能力检索数量必须为 1 至 30")
             if type(offset) is not int or offset < 0:
                 raise XiaoxBindingError("invalid_arguments", "能力检索起点必须为非负整数")
-            matches = [
-                {
-                    "tool_id": spec.tool_id,
-                    "action": spec.action,
-                    "description": spec.description,
-                    "read_only": spec.read_only,
-                }
-                for spec in self.visible_actions(binding, words)
-            ]
+            matches = list(self.visible_actions(binding, words))
             if words:
                 matches.sort(
-                    key=lambda row: (
-                        -sum(
-                            word
-                            in f"{row['tool_id']}.{row['action']} {row['description']}".casefold()
-                            for word in words
+                    key=lambda spec: (
+                        -capability_search_score(
+                            " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description
                         ),
-                        row["tool_id"],
-                        row["action"],
+                        spec.tool_id,
+                        spec.action,
                     )
                 )
             end = offset + limit
@@ -512,7 +534,7 @@ class XiaoxToolBridge:
             ]
             return {
                 "success": True,
-                "capabilities": matches[offset:end],
+                "capabilities": [capability_contract(spec) for spec in matches[offset:end]],
                 "total": len(matches),
                 "next_offset": end if end < len(matches) else None,
                 "desktop_navigation": navigation[offset:end],
@@ -522,21 +544,7 @@ class XiaoxToolBridge:
             spec = self.authorized_action_spec(binding, arguments, describe=True)
             return {
                 "success": True,
-                "capability": {
-                    "tool_id": spec.tool_id,
-                    "action": spec.action,
-                    "description": spec.description,
-                    "input_schema": spec.input_schema,
-                    "output_schema": spec.output_schema,
-                    "schema_digest": spec.schema_digest,
-                    "read_only": spec.read_only,
-                    "read_only_if_unset": spec.read_only_if_unset,
-                    "risk": spec.risk,
-                    "idempotent": spec.idempotent,
-                    "required_params": spec.required_params,
-                    "timeout_seconds": spec.timeout_seconds,
-                    "approval_required": spec.approval_required,
-                },
+                "capability": capability_contract(spec),
             }
         if name == "request_input":
             question = arguments.get("question")
@@ -932,7 +940,7 @@ class XiaoxToolBridge:
         if args.get("schema_digest") != spec.schema_digest:
             raise XiaoxBindingError(
                 "schema_changed",
-                "请先读取 capability_describe 的当前契约和 schema_digest，再提交动作",
+                "能力契约已变化，请重新检索当前契约和 schema_digest 后再提交动作",
             )
 
     @staticmethod

@@ -105,8 +105,10 @@ def _production_server(app: Any):
             if params.name in {"capability_search", "capability_describe"}:
                 result["status"] = "not_started"
                 result["retryable"] = exc.code == "capability_catalog_unavailable"
-                if params.name == "capability_describe" and exc.code in {"permission_denied", "capability_not_found"}:
-                    result["next_call"] = {"name": "capability_search", "arguments": {}}
+                # A permanent denial is not a discovery retry. Do not instruct
+                # the model to repeat a search after a known authorization failure.
+                if params.name == "capability_describe" and exc.code == "capability_not_found":
+                    result["message"] = "能力未注册，本次未执行；如有其他业务能力，可按目标重新检索一次。"
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
             structured_content=result,

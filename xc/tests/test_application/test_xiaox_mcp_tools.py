@@ -168,7 +168,7 @@ def test_official_sdk_mcp_endpoint_rejects_wrong_audience_and_lists_tools(bridge
         )
         assert response.status_code == 200, response.text
         assert {tool["name"] for tool in response.json()["result"]["tools"]} == set(
-            XIAOX_TOOL_NAMES
+            set(XIAOX_TOOL_NAMES) - {"execute_market_overview", "execute_delivery_overview"}
         )
         # MCP SDK v2 removed automatic lowlevel tool-schema validation.
         # Extra model-supplied authority fields must fail before the business bridge.
@@ -296,18 +296,22 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
             for name in ("capability_describe", "execute_action"):
                 assert "customers" in visible[name]["properties"]["tool_id"]["enum"]
                 assert "query" in visible[name]["properties"]["action"]["enum"]
-            assert call("capability_describe", tool_id="customers", action="query")["success"]
+            described = call("capability_describe", tool_id="customers", action="query")
+            assert described["success"]
+            assert found["capabilities"][0] == described["capability"]
+            assert found["capabilities"][0]["input_schema"]
+            assert found["capabilities"][0]["schema_digest"]
         else:
             assert call("capability_describe", tool_id="customers", action="query")[
-                "next_call"
-            ] == {"name": "capability_search", "arguments": {}}
+                "error_code"
+            ] == "permission_denied"
         denied = call("capability_describe", tool_id="customers", action="create")
         unknown = call("capability_describe", tool_id="fixture_missing", action="missing")
         assert denied["error_code"] == "permission_denied"
         assert unknown["error_code"] == "capability_not_found"
         assert denied["status"] == unknown["status"] == "not_started"
-        assert unknown["next_call"] == {"name": "capability_search", "arguments": {}}
-        assert denied["next_call"] == {"name": "capability_search", "arguments": {}}
+        assert "next_call" not in unknown and "next_call" not in denied
+        assert denied["retryable"] is False and unknown["retryable"] is False
     assert setup.store.get(run.run_id).metadata["calls"] == {}
 
 

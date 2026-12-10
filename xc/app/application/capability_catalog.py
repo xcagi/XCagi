@@ -11,6 +11,7 @@ from dataclasses import replace
 from typing import Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, build_tool_specs_v2
+from app.application.capability_search_rank import capability_search_score
 from app.application.workflow.tool_profile import RETIRED_PLANNER_TOOLS
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -551,23 +552,23 @@ def discover_capabilities(
         employees = available_employees(context, include_execution_facts=include_execution_facts)
         term = str(query or "").strip().casefold()
         if term:
-            entries = [
-                entry
+            scored = [
+                (capability_search_score(term, entry["capability_id"], entry["description"]), entry)
                 for entry in entries
-                if term in (entry["capability_id"] + " " + entry["description"]).casefold()
             ]
-            employees = [
-                row
+            entries = [entry for score, entry in sorted(
+                scored, key=lambda item: (-item[0], item[1]["capability_id"])
+            ) if score > 0]
+            staff = [
+                (capability_search_score(
+                    term, str(row["employee_id"]),
+                    str(row.get("label", "")) + " " + str(row.get("description", ""))
+                ), row)
                 for row in employees
-                if term
-                in (
-                    str(row["employee_id"])
-                    + " "
-                    + str(row.get("label", ""))
-                    + " "
-                    + str(row.get("description", ""))
-                ).casefold()
             ]
+            employees = [row for score, row in sorted(
+                staff, key=lambda item: (-item[0], str(item[1]["employee_id"]))
+            ) if score > 0]
         size = min(500, max(1, int(limit)))
         return {
             "success": True,

@@ -7,7 +7,11 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
-from app.infrastructure.xiaox.tool_names import DIRECT_ACTION_TOOLS, XIAOX_TOOL_NAMES
+from app.infrastructure.xiaox.tool_names import (
+    DIRECT_ACTION_TOOLS,
+    HOST_CONTRACT_READ_TOOLS,
+    XIAOX_TOOL_NAMES,
+)
 
 if TYPE_CHECKING:
     from jsonschema import ValidationError
@@ -135,7 +139,7 @@ def mcp_tool_definitions(
     definitions = [
         (
             "capability_search",
-            "检索当前账号获授权的企业工具，以及本轮桌面提供的可见页面和手动操作入口。query 留空可分页浏览。",
+            "检索当前账号获授权的企业工具，直接返回完整输入、输出契约和 schema_digest，可直接提交 execute_action；桌面页面仅供导航。query 留空可分页浏览。",
             {
                 "query": {"type": "string"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 30},
@@ -145,13 +149,13 @@ def mcp_tool_definitions(
         ),
         (
             "capability_describe",
-            "仅使用 capability_search 实际返回的 tool_id 和 action 配对；读取精确参数、结果契约、风险及 schema_digest。静态工具枚举不代表当前账号权限；未找到能力时不要猜测配对或循环重试。",
+            "按需重新读取已知能力的最新完整契约；capability_search 已返回完整契约时无需调用。静态工具枚举不代表当前账号权限，不要猜测配对或循环重试。",
             fields,
             ["tool_id", "action"],
         ),
         (
             "execute_action",
-            "提交企业动作到受控任务链。待审批或未知结果不是完成，不可更换调用标识重复提交。",
+            "使用 capability_search 返回的完整契约提交企业动作到统一受控任务链。待审批或未知结果不是完成，不可更换调用标识重复提交。",
             {
                 **fields,
                 "call_id": {"type": "string"},
@@ -328,7 +332,7 @@ def mcp_tool_definitions(
                     name="execute_employee",
                     description=(
                         "直接执行已授权 AI 员工。参数使用 employee.execute 的原生对象契约；"
-                        "先从 capability_describe 读取 schema_digest。写入仍走原审批与独立质检。"
+                        "使用 capability_search 返回的 schema_digest。写入仍走原审批与独立质检。"
                     ),
                     input_schema=direct_schema,
                 )
@@ -340,6 +344,9 @@ def mcp_tool_definitions(
             continue
         spec = get_tool_action_spec(tool_id, action_name)
         if spec is None:
+            continue
+        host_read = name in HOST_CONTRACT_READ_TOOLS
+        if host_read and (not spec.read_only or not spec.idempotent or spec.approval_required or spec.risk != "low"):
             continue
         generic = next(tool for tool in tools if tool.name == "execute_action")
         generic.input_schema.setdefault("allOf", []).append(
@@ -362,12 +369,16 @@ def mcp_tool_definitions(
         direct_schema["required"] = [
             *direct_schema.get("required", []),
             "call_id",
-            "schema_digest",
+            *([] if host_read else ["schema_digest"]),
         ]
         tools.append(
             Tool(
                 name=name,
-                description=f"执行已授权的 {tool_id}.{action_name}；参数直接使用原能力契约，先读取 schema_digest。",
+                description=(
+                    f"{spec.description} 直接读取权威业务数据，宿主自动核对契约及实时授权；无需先检索或查看详情。"
+                    if host_read else
+                    f"执行已授权的 {tool_id}.{action_name}；使用搜索结果的原能力契约和 schema_digest。"
+                ),
                 input_schema=direct_schema,
             )
         )
