@@ -681,6 +681,13 @@ class LangGraphExecutionMixin:
         results: list[NodeExecutionResult] = []
         for t in traces:
             nid = t.get("node_id", "")
+            stored_retryable = t.get("retryable")
+            retry_evidence_complete = type(stored_retryable) is bool
+            recovery_hint = t.get("recovery_hint", "")
+            if not retry_evidence_complete:
+                recovery_hint = (
+                    f"{recovery_hint}；" if recovery_hint else ""
+                ) + "历史 trace 缺少有效的 retryable 证据，回放按不可重试展示；请先核对原执行回执"
             results.append(
                 NodeExecutionResult(
                     node_id=nid,
@@ -689,7 +696,8 @@ class LangGraphExecutionMixin:
                     action=t.get("action", ""),
                     output=dict(outputs.get(nid) or {}),
                     error=t.get("error", ""),
-                    recovery_hint=t.get("recovery_hint", ""),
+                    retryable=stored_retryable if retry_evidence_complete else False,
+                    recovery_hint=recovery_hint,
                 )
             )
         return results

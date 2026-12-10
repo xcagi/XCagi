@@ -2216,6 +2216,7 @@ def test_legacy_sql_task_read_projection(tmp_path, case, approval, attention):
             run.metadata["runtime_context"]["_mod_authorization"]["mod_id"] = "other-mod"
     elif case == "old_attempt":
         task.attempt = 2
+    queue.enqueue(run, priority=0)
     payload = run.to_dict()
     for key in (*STATE_DIMENSION_FIELDS, "state_protocol"):
         payload.pop(key, None)
@@ -2295,6 +2296,19 @@ def test_legacy_sql_task_read_projection(tmp_path, case, approval, attention):
         assert view["attempt"] == task.attempt
         assert view["unread_count"] == 0
         assert view["metadata"].get("read_at") == task.metadata.get("read_at")
+        if view["execution"] is not None:
+            assert view["execution"]["priority"] == 0
+    if case in {
+        "pending",
+        "partial_dimensions",
+        "current_dimensions",
+        "clarification",
+        "generic_wait",
+        "read",
+        "cancelled",
+    }:
+        # Detail, collection and the SSE snapshot all read the same SQL receipt.
+        assert [view["execution"]["priority"] for view in views] == [0, 0, 0]
     if approval == "unknown":
         for view in views[:2]:
             assert view["active_run"] is None

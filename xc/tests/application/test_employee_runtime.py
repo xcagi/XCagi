@@ -183,10 +183,26 @@ def test_tool_registry_uses_pack_id_as_tool_name(employee_mods_root):
 
 
 @pytest.mark.parametrize(
-    "ambient_tenant, declared_actor, expected_memories", [(None, 41, 1), (2, 41, 0), (1, 42, 0)]
+    ("ambient_tenant", "declared_actor", "capture", "task_capture", "expected_memories"),
+    [
+        (None, 41, "1", True, 1),
+        (2, 41, "1", True, 0),
+        (1, 42, "1", True, 0),
+        (None, 41, "0", True, 0),
+        (None, 41, "1", False, 0),
+        (None, 41, "off", False, 0),
+        (None, 41, "1", None, 1),
+    ],
 )
 def test_execution_memory_uses_trusted_runtime_provenance(
-    employee_mods_root, tmp_path, monkeypatch, ambient_tenant, declared_actor, expected_memories
+    employee_mods_root,
+    tmp_path,
+    monkeypatch,
+    ambient_tenant,
+    declared_actor,
+    capture,
+    task_capture,
+    expected_memories,
 ):
     from app.application import user_memory_vector_app_service as memory_service
     from app.application.employee_runtime.agent import EmployeeAgent
@@ -209,6 +225,16 @@ def test_execution_memory_uses_trusted_runtime_provenance(
     )
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
     monkeypatch.setenv("XCAGI_MEMORY_RAG_MIN_SCORE", "0")
+    short_writes = []
+    from app.domain.shared_services.conversation_service import ConversationService
+
+    monkeypatch.setenv("XCAGI_MEMORY_CAPTURE", capture)
+    monkeypatch.setattr(ConversationService, "get_employee_memory", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        ConversationService,
+        "save_employee_memory",
+        lambda *args, **kwargs: short_writes.append(kwargs),
+    )
     source = tmp_path / "input.csv"
     source.write_text("a,b\n1,2\n")
     store = SQLiteUserMemoryVectorStore(str(tmp_path / "memory.sqlite"))
@@ -222,9 +248,16 @@ def test_execution_memory_uses_trusted_runtime_provenance(
             {"file_path": str(source), "tenant_id": 2, "user_id": 42, "run_id": "untrusted-input"},
             user_id=41,
             workspace_root=str(tmp_path),
-            runtime_context={"tenant_id": 1, "user_id": declared_actor, "employee_run_id": 71},
+            session_id="capture-test",
+            runtime_context={
+                "tenant_id": 1,
+                "user_id": declared_actor,
+                "employee_run_id": 71,
+                "memory_capture_enabled": task_capture,
+            },
         )
     assert result["success"] is True
+    assert len(short_writes) == expected_memories
     manager = EmployeeMemoryManager(MemoryScope(pack_id, tenant_id=1))
     recalled = manager.recall("读取 CSV", user_id=41)
     assert len(recalled.hits) == expected_memories
