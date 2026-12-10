@@ -69,12 +69,13 @@ function setPolicyNumber(
 async function savePolicy() {
   if (!draft.value) return
   formError.value = ''
-  const expiry = expiresAt.value ? new Date(expiresAt.value).getTime() : NaN
-  if (expiresAt.value && (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 31 * 86_400_000)) {
+  const indefinite = draft.value.authorization_indefinite === true
+  const expiry = !indefinite && expiresAt.value ? new Date(expiresAt.value).getTime() : NaN
+  if (!indefinite && expiresAt.value && (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 31 * 86_400_000)) {
     formError.value = '授权到期时间须在未来 31 天内。'
     return
   }
-  if (draft.value.daily_token_limit > 0 && !Number.isFinite(expiry)) {
+  if (!indefinite && (draft.value.daily_token_unlimited || draft.value.daily_token_limit > 0) && !Number.isFinite(expiry)) {
     formError.value = '开启后台模型预算时，请填写授权到期时间。'
     return
   }
@@ -82,6 +83,7 @@ async function savePolicy() {
     {
       policy: {
         ...draft.value,
+        daily_token_limit: draft.value.daily_token_unlimited ? 0 : draft.value.daily_token_limit,
         authorization_expires_at: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null,
       },
     },
@@ -184,7 +186,7 @@ async function promote(goalId: string) {
         <dt>今日 tokens</dt>
         <dd>
           {{ life.state.budget.used_tokens }} 已用 · {{ life.state.budget.reserved_tokens }} 预留 /
-          {{ life.state.policy.daily_token_limit }} 上限（北京时间）
+          {{ life.state.policy.daily_token_unlimited ? '不限额' : `${life.state.policy.daily_token_limit} 上限` }}（北京时间）
         </dd>
         <dt>今日自主轮次</dt>
         <dd>{{ life.state.budget.cycles }} / {{ life.state.policy.daily_cycle_limit }}</dd>
@@ -192,7 +194,7 @@ async function promote(goalId: string) {
         <dd>{{ life.state.budget.exploration_tokens }} tokens · 预算占比 {{ life.state.policy.exploration_percent }}%</dd>
         <dt>授权到期</dt>
         <dd>
-          {{ life.state.policy.authorization_expires_at ? formatTime(life.state.policy.authorization_expires_at) : '未授权后台模型消费' }}
+          {{ life.state.policy.authorization_indefinite ? '长期有效（可随时撤销）' : life.state.policy.authorization_expires_at ? formatTime(life.state.policy.authorization_expires_at) : '未授权后台模型消费' }}
         </dd>
       </dl>
       <ul v-if="life.state.blockers.length" class="life-blockers" aria-label="运行等待原因">
@@ -212,8 +214,12 @@ async function promote(goalId: string) {
         <div v-if="draft" v-bind="{ 'data-xiaoc-control-plane': '' }" @submit.prevent="savePolicy">
           <ElForm class="life-policy" label-position="top">
             <p>
-              由当前管理员授权使用平台额度，思考和探索共用每日总额度；不扣管理员个人钱包。提高等级不会自动开通预算；0 表示停止新增模型消费。
+              由当前管理员授权使用平台额度，思考和探索共用每日总额度；不扣管理员个人钱包。可设置每日 token 上限或明确授权不限额；提高等级不会自动开通预算。未授权不限额时，0 表示停止新增模型消费。
             </p>
+            <label>
+              <input v-model="draft.daily_token_unlimited" type="checkbox" :disabled="life.saving" aria-label="每日 token 不限额" />
+              每日 token 不限额
+            </label>
             <ElFormItem label="每日模型 token 上限">
               <ElInputNumber
                 :model-value="draft.daily_token_limit"
@@ -222,7 +228,7 @@ async function promote(goalId: string) {
                 :max="1000000"
                 :step="1000"
                 :precision="0"
-                :disabled="life.saving"
+                :disabled="life.saving || draft.daily_token_unlimited"
                 v-bind="{ ariaLabel: '每日模型 token 上限' }"
               />
             </ElFormItem>
@@ -271,8 +277,12 @@ async function promote(goalId: string) {
               />
               <p class="xiaoc-muted">有来源的反思将进入这个方案的原审核流程；工程执行继续使用已批准的公司预算。</p>
             </ElFormItem>
+            <label>
+              <input v-model="draft.authorization_indefinite" type="checkbox" :disabled="life.saving" aria-label="授权长期有效" />
+              授权长期有效（可随时撤销）
+            </label>
             <ElFormItem label="授权到期时间（本地时间，最多 31 天）">
-              <input v-model="expiresAt" type="datetime-local" aria-label="授权到期时间" :disabled="life.saving" />
+              <input v-model="expiresAt" type="datetime-local" aria-label="授权到期时间" :disabled="life.saving || draft.authorization_indefinite" />
             </ElFormItem>
             <p v-if="formError || life.error" class="xiaoc-error" role="alert">{{ formError || life.error }}</p>
             <div class="xiaoc-toolbar">

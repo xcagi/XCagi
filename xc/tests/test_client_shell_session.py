@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from starlette.requests import Request
+from starlette.requests import HTTPConnection, Request
 
 from app.infrastructure.auth.client_shell_session import (
     ADMIN_SHELL,
@@ -18,20 +18,29 @@ from app.infrastructure.auth.dependencies import session_id_from_request
 
 def _make_request(
     *,
-    shell: str = "enterprise",
+    shell: str | None = "enterprise",
     cookie_header: str = "",
+    referer: str = "",
+    host: str = "www.xiu-ci.com",
+    scope_type: str = "http",
+    path: str = "/",
 ) -> Request:
-    hdrs: list[tuple[bytes, bytes]] = [(b"x-xcmax-client-shell", shell.encode())]
+    hdrs: list[tuple[bytes, bytes]] = [(b"host", host.encode())]
+    if shell:
+        hdrs.append((b"x-xcmax-client-shell", shell.encode()))
     if cookie_header:
         hdrs.append((b"cookie", cookie_header.encode()))
+    if referer:
+        hdrs.append((b"referer", referer.encode()))
     scope = {
-        "type": "http",
+        "type": scope_type,
+        "query_string": b"",
         "headers": hdrs,
         "method": "GET",
-        "path": "/",
-        "client": ("127.0.0.1", 12345),
+        "path": path,
+        "client": ("8.8.8.8", 12345),
     }
-    return Request(scope)
+    return HTTPConnection(scope) if scope_type == "websocket" else Request(scope)
 
 
 def test_session_cookie_name_by_shell_header() -> None:
@@ -40,6 +49,69 @@ def test_session_cookie_name_by_shell_header() -> None:
     assert session_cookie_name_for_request(admin_req) == "admin_session_id"
     assert session_cookie_name_for_request(ent_req) == "session_id"
     assert client_shell_from_request(admin_req) == ADMIN_SHELL
+
+
+def test_existing_admin_page_websocket_referer_selects_admin_cookie() -> None:
+    request = _make_request(
+        shell=None,
+        scope_type="websocket",
+        path="/api/aiopen/ws",
+        referer="https://www.xiu-ci.com/admin/employees",
+        cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
+    )
+    assert client_shell_from_request(request) == ADMIN_SHELL
+    assert session_id_from_request(request) == "adm-sid"
+
+
+def test_cross_origin_admin_referer_cannot_select_admin_cookie() -> None:
+    request = _make_request(
+        shell=None,
+        scope_type="websocket",
+        path="/api/aiopen/ws",
+        referer="https://evil.example/admin/",
+        cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
+    )
+    assert client_shell_from_request(request) == "enterprise"
+    assert session_id_from_request(request) == "ent-sid"
+
+
+def test_same_origin_websocket_selects_admin_cookie_from_explicit_shell_parameter() -> None:
+    request = _make_request(
+        shell=None,
+        scope_type="websocket",
+        path="/api/aiopen/ws",
+        cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
+    )
+    request.scope["query_string"] = b"client_shell=admin"
+    request.scope["headers"].append((b"origin", b"https://www.xiu-ci.com"))
+    assert client_shell_from_request(request) == ADMIN_SHELL
+    assert session_id_from_request(request) == "adm-sid"
+
+
+def test_cross_origin_websocket_cannot_select_admin_cookie() -> None:
+    request = _make_request(
+        shell=None,
+        scope_type="websocket",
+        path="/api/aiopen/ws",
+        cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
+    )
+    request.scope["query_string"] = b"client_shell=admin"
+    request.scope["headers"].append((b"origin", b"https://evil.example"))
+    assert client_shell_from_request(request) == "enterprise"
+    assert session_id_from_request(request) == "ent-sid"
+
+
+def test_same_origin_admin_parameter_on_other_path_cannot_select_admin_cookie() -> None:
+    request = _make_request(
+        shell=None,
+        scope_type="websocket",
+        path="/ws/im",
+        cookie_header="admin_session_id=adm-sid; session_id=ent-sid",
+    )
+    request.scope["query_string"] = b"client_shell=admin"
+    request.scope["headers"].append((b"origin", b"https://www.xiu-ci.com"))
+    assert client_shell_from_request(request) == "enterprise"
+    assert session_id_from_request(request) == "ent-sid"
 
 
 @pytest.mark.parametrize("resolve", [resolve_session_id_from_request, session_id_from_request])
@@ -76,7 +148,6 @@ def test_attach_session_cookie_writes_separate_names() -> None:
     assert session_cookie_name_for_shell(ADMIN_SHELL) == "admin_session_id"
 
 
-
 def test_password_login_cookie_roundtrip_and_logout_are_shell_isolated(monkeypatch) -> None:
     """Exercise the real route wiring, not just the cookie helper."""
     from unittest.mock import AsyncMock, MagicMock
@@ -95,7 +166,9 @@ def test_password_login_cookie_roundtrip_and_logout_are_shell_isolated(monkeypat
         kind = kwargs["account_kind"]
         return {"success": True, "session_id": f"{kind}-session", "account_kind": kind}, None
 
-    monkeypatch.setattr("app.application.enterprise_login_flow.run_market_first_login", AsyncMock(side_effect=login))
+    monkeypatch.setattr(
+        "app.application.enterprise_login_flow.run_market_first_login", AsyncMock(side_effect=login)
+    )
     service = MagicMock()
     service.logout.return_value = True
     monkeypatch.setattr("app.application.auth_app_service.get_auth_app_service", lambda: service)
