@@ -14,6 +14,12 @@ def pending_question(run):
     return value if isinstance(value, dict) else {}
 
 
+def clarification_event_step_id(event):
+    data = event.data if isinstance(event.data, dict) else {}
+    clarification = data.get("clarification")
+    return clarification.get("step_id") if isinstance(clarification, dict) else None
+
+
 def unexecuted_target(run, step_id):
     step = next((s for s in run.steps if s.step_id == step_id), None)
     if step is None or (step.tool_id, step.action, step.status) != (
@@ -63,7 +69,7 @@ def input_deadline_elapsed(run, now, tenant_id):
         e.event_id == event
         and e.run_id == run.run_id
         and e.event_type == "step.clarification_required"
-        and (e.data.get("clarification") or {}).get("step_id") == step.step_id
+        and clarification_event_step_id(e) == step.step_id
         for e in run.events
     ):
         return None
