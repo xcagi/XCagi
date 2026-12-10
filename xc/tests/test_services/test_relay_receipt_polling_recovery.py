@@ -177,6 +177,7 @@ def test_validation_allows_worker_release_and_observes_new_claim(tmp_path, monke
         "claimed": receipt(last_attempt=1),
         "released": receipt(last_attempt=2),
         "later": receipt(last_attempt=3),
+        "mismatch": receipt(state="receipt_mismatch"),
         "broken": receipt(result={**_SEALED_RESULT, "ct": "invalid"}),
     }
     delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows=rows)
@@ -201,6 +202,7 @@ def test_validation_allows_worker_release_and_observes_new_claim(tmp_path, monke
     monkeypatch.setattr(delivery, "_valid_receipts", validate_snapshot)
     delivery.poll_once()
     assert delivery.ports.update_receipt.call_args.args[1:3] == ("released", rows["released"])
+    assert delivery.ports.update_receipt.call_args.args[3]["last_attempt"] == 1000
     delivery._deliver_receipt.assert_called_once()
     assert delivery._deliver_receipt.call_args.args[1] == "released"
 
