@@ -1,7 +1,7 @@
 {
   "id": "automotive-sales-service-industry",
   "name": "汽车销售与服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "车辆交付核对支持分批确认、差异登记与回执查询。",
   "primary": false,
@@ -104,7 +104,7 @@
     "units": [
       "辆"
     ],
-    "instructions": "按销售交付单号登记应交量。根据车辆移交凭证号分次点收，记录差异原因，查回待确认数量与交接历史。"
+    "instructions": "按销售交付单号登记应交量。根据车辆移交凭证号分次点收，记录差异原因，查回待确认数量与交接历史。应交、验收和差异均按整数辆登记；历史非整数单据先核对原凭证。"
   },
   "backend": {
     "entry": "industry_business"

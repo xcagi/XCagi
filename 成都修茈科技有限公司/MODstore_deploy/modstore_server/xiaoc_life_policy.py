@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 IDENTITY_ID = "xcmax:management:xiaoc"
 MINIMUM_LEVEL = {"enterprise": 4, "exploration": 5, "reflection": 6}
@@ -29,6 +29,8 @@ def parse_time(value: str) -> datetime:
 class LifePolicy(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     daily_token_limit: int = Field(default=0, ge=0, le=1_000_000)
+    daily_token_unlimited: bool = False
+    authorization_indefinite: bool = False
     daily_cycle_limit: int = Field(default=4, ge=1, le=96)
     exploration_percent: int = Field(default=20, ge=0, le=50)
     wake_interval_seconds: int = Field(default=900, ge=60, le=86400)
@@ -37,6 +39,12 @@ class LifePolicy(BaseModel):
     employee_id: str = Field(default="", max_length=128)
     task_input: dict[str, Any] = Field(default_factory=dict)
     retort_template_id: str = Field(default="", max_length=100, pattern=r"^[A-Za-z0-9_.:-]*$")
+
+    @model_validator(mode="after")
+    def explicit_authorization_mode(self) -> "LifePolicy":
+        if self.authorization_indefinite and self.authorization_expires_at is not None:
+            raise ValueError("indefinite authorization cannot also have an expiry")
+        return self
 
     @field_validator("task_input")
     @classmethod
@@ -68,3 +76,12 @@ class LifeUpdate(BaseModel):
     stopped: bool | None = None
     mission: str | None = Field(default=None, min_length=1, max_length=1000)
     policy: dict[str, Any] | None = None
+
+
+def authorized_deadline(policy: dict[str, Any], deadline: datetime) -> datetime:
+    """Keep each execution lease finite under an explicit indefinite grant."""
+    if policy.get("authorization_indefinite") is True and not policy.get(
+        "authorization_expires_at"
+    ):
+        return deadline
+    return min(deadline, parse_time(policy["authorization_expires_at"]))

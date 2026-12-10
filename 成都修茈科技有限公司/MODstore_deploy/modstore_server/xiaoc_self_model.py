@@ -75,7 +75,9 @@ def execution_scope(
     policy = state.get("policy") or {}
     expiry = policy.get("authorization_expires_at")
     try:
-        unexpired = bool(expiry and parse_time(expiry) > (now or utcnow()))
+        unexpired = policy.get("authorization_indefinite") is True or bool(
+            expiry and parse_time(expiry) > (now or utcnow())
+        )
     except (ValueError, TypeError):
         return None
     return _digest(
@@ -223,6 +225,8 @@ def project(state: dict[str, Any]) -> dict[str, Any]:
         "performance_source": state.get("self_metrics_source", "recent_lifecycle_events"),
         "resources": {
             "daily_token_limit": policy.get("daily_token_limit"),
+            "daily_token_unlimited": policy.get("daily_token_unlimited", False),
+            "authorization_indefinite": policy.get("authorization_indefinite", False),
             "used_tokens": budget.get("used_tokens"),
             "reserved_tokens": budget.get("reserved_tokens"),
             "unknown_usage": state.get("unknown_usage"),

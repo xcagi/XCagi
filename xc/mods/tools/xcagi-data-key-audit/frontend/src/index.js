@@ -33,7 +33,7 @@ export function mount(root, sdk) {
   const page = node('section')
   page.style.cssText = 'max-width:900px;margin:auto;padding:24px;display:grid;gap:12px'
   const title = node('h1', '业务数据主键审计')
-  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；结果序号从第一条数据记录开始，不含表头。')
+  const description = node('p', '只读检查 CSV 数据记录的空主键与重复主键。不会修改原文件；选择文件后按原解码文本审计，手工编辑后按文本框内容审计。结果序号从第一条数据记录开始，不含表头。')
   const file = node('input')
   file.type = 'file'
   file.accept = '.csv,text/csv'
@@ -60,12 +60,14 @@ export function mount(root, sdk) {
   let generation = 0
   let fileGeneration = 0
   let filePending = false
+  // A textarea normalizes CRLF/CR. Keep the decoded file intact until an explicit edit.
+  let importedText = null
   let disposed = false
   const active = (token) => !disposed && !sdk.signal.aborted && token === generation
   const activeFile = (token) => !disposed && !sdk.signal.aborted && token === fileGeneration
   const resetOutput = () => { output.textContent = ''; status.textContent = '' }
   const invalidate = () => { generation += 1; resetOutput(); run.disabled = filePending }
-  const cancelFile = () => { fileGeneration += 1; filePending = false }
+  const cancelFile = () => { fileGeneration += 1; filePending = false; importedText = null }
   csv.addEventListener('input', () => { cancelFile(); file.value = ''; invalidate() }, { signal: sdk.signal })
   keys.addEventListener('input', invalidate, { signal: sdk.signal })
   clear.addEventListener('click', () => {
@@ -75,15 +77,16 @@ export function mount(root, sdk) {
     cancelFile(); invalidate()
     const token = fileGeneration
     const selected = file.files?.[0]
-    if (!selected) return
     csv.value = ''
+    if (!selected) return
     if (selected.size > 800000) { status.textContent = '文件过大，请分批审计'; return }
     filePending = true
     run.disabled = true
     try {
-      const contents = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer())
+      const contents = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(await selected.arrayBuffer())
       if (!activeFile(token)) return
       if (contents.length > 200000) throw new Error('CSV 不得超过 200000 字符')
+      importedText = contents
       csv.value = contents
     } catch (error) {
       if (activeFile(token)) { csv.value = ''; status.textContent = '无法读取 CSV，请使用 UTF-8 编码并检查文件大小' }
@@ -93,7 +96,7 @@ export function mount(root, sdk) {
   }, { signal: sdk.signal })
   run.addEventListener('click', async () => {
     if (run.disabled) return
-    const raw = csv.value
+    const raw = importedText ?? csv.value
     const columns = keys.value.split(/\r?\n/).map(value => value.trim()).filter(Boolean)
     const token = ++generation
     resetOutput()

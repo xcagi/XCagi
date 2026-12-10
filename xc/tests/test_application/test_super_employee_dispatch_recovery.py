@@ -274,7 +274,7 @@ def test_process_exit_after_send_recovers_the_pre_send_receipt(tmp_path, monkeyp
     assert effects == ["created"]
 
 
-@pytest.mark.parametrize("error_type", [httpx.ReadTimeout, httpx.ConnectError])
+@pytest.mark.parametrize("error_type", [httpx.ReadTimeout, httpx.WriteError])
 def test_partial_fleet_dispatch_keeps_task_and_device_receipts(tmp_path, monkeypatch, error_type):
     effects = []
 
@@ -475,7 +475,9 @@ def test_ambiguous_webhook_ack_stays_unknown_on_replay(tmp_path, monkeypatch, st
     monkeypatch.setenv("XCMAX_CODEX_SUPER_EMPLOYEE_DISPATCH_MODE", "webhook")
     for _ in range(2):
         result = create()._invoke_native(
-            user_id=7, message="检查登录流程", context={"request_id": "hook-receipt", "mode": "code"}
+            user_id=7,
+            message="检查登录流程",
+            context={"request_id": "hook-receipt", "mode": "code"},
         )
         assert result["dispatch"]["status"] == "dispatch_unknown"
         assert result["dispatch"]["reconciliation_required"] is True
