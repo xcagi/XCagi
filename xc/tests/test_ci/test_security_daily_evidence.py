@@ -16,7 +16,10 @@ WORKFLOW = ROOT / ".github/workflows/fhd-security-metrics-collect.yml"
 
 def test_daily_reports_are_persistent_and_scanner_gate_is_not_weakened():
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    steps = data["jobs"]["collect"]["steps"]
+    collect = data["jobs"]["collect"]
+    steps = collect["steps"]
+    assert collect["if"] == "github.ref == 'refs/heads/main'"
+    assert collect["environment"] == "security-evidence-main"
     # A public Actions artifact expires within 90 days. The restricted
     # 120-day scanner original has a separate acceptance owner (#407).
     triggers = data.get("on", data.get(True))
@@ -47,13 +50,26 @@ def test_daily_reports_are_persistent_and_scanner_gate_is_not_weakened():
         "${{ env.SCAN_DIR }}/public/" + scanner + "-${{ env.SCAN_DATE }}.json"
         for scanner in ("gitleaks", "trivy")
     ]
+    archive = next(s for s in steps if s.get("id") == "archive")
+    assert archive["if"] == "always() && steps.install.outcome == 'success'"
+    assert "private_scan_archive.py" in archive["run"]
+    assert '--reports-dir "$SCAN_DIR/private"' in archive["run"]
+    assert steps.index(archive) < steps.index(upload)
+    assert not archive.get("continue-on-error")
+    secret_names = {
+        "XCAGI_EVIDENCE_SSH_KEY",
+        "XCAGI_EVIDENCE_KNOWN_HOSTS",
+        "XCAGI_EVIDENCE_REST_PASSWORD",
+        "XCAGI_EVIDENCE_REPOSITORY_PASSWORD",
+    }
+    assert set(archive["env"]) == secret_names
+    assert all(not secret_names.intersection(s.get("env", {})) for s in steps if s is not archive)
     guard = next(s for s in steps if s.get("name", "").startswith("Enforce scanner outcomes"))
     assert guard["if"] == (
-        "always() && (steps.gitleaks.outcome != 'success' || steps.trivy.outcome != 'success')"
+        "always() && (steps.gitleaks.outcome != 'success' || steps.trivy.outcome != 'success' || steps.archive.outcome != 'success')"
     )
     assert guard["run"] == "exit 1"
     assert all("git push" not in s.get("run", "") for s in steps)
-
 
 
 def test_retired_daily_scan_is_not_a_second_workflow_source():

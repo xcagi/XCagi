@@ -102,3 +102,68 @@ def test_original_order_after_commit_boundary(
             assert other.query(PurchaseOrder).count() == 0
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "invalid_lines",
+    [
+        [("100000000000000", "0")],
+        [("1", "100000000000000")],
+        [("10000000000000.0001", "1")],
+        [("1", "10000000000000.0001")],
+        [("100000000", "100000000")],
+        [("99999999999999", "99999999999999")],
+        [("100000000", "50000000"), ("100000000", "50000000")],
+    ],
+)
+def test_purchase_numeric_rejection_preserves_original_order(tmp_path, monkeypatch, invalid_lines):
+    engine = create_engine(f"sqlite:///{tmp_path / 'numeric-orders.db'}")
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            Supplier.__table__.insert(), {"id": 1, "tenant_id": 7, "code": "S", "name": "S"}
+        )
+        conn.execute(Product.__table__.insert(), {"id": 1, "tenant_id": 7, "name": "P"})
+    monkeypatch.setattr(sessions, "SessionLocal", lambda: Session(engine))
+    publisher = Mock()
+    publisher.emit_order_created.return_value = True
+    monkeypatch.setattr(order_domain, "get_order_domain", lambda: publisher)
+    invalid_items = [
+        {"product_id": 1, "quantity": q, "unit_price": p} for q, p in invalid_lines
+    ]
+    try:
+        with owned_tenant_scope(7):
+            service = PurchaseService()
+            invalid = service.create_purchase_order(
+                {"order_no": "invalid", "supplier_id": 1, "items": invalid_items}
+            )
+            assert invalid["success"] is False
+            assert "可存储精度" in invalid["message"]
+            publisher.emit_order_created.assert_not_called()
+            with Session(engine) as reader:
+                assert reader.query(PurchaseOrder).count() == 0
+                assert reader.query(PurchaseOrderItem).count() == 0
+            original = service.create_purchase_order(
+                {
+                    "order_no": "original",
+                    "supplier_id": 1,
+                    "items": [{"product_id": 1, "quantity": 2, "unit_price": 4}],
+                }
+            )
+            assert original["success"] is True
+            updated = service.update_purchase_order(
+                original["data"]["id"], {"remark": "must roll back", "items": invalid_items}
+            )
+            assert updated["success"] is False
+            assert "可存储精度" in updated["message"]
+            publisher.emit_order_created.assert_called_once()
+            with Session(engine) as reader:
+                order = reader.query(PurchaseOrder).one()
+                assert order.order_no == "original"
+                assert order.remark is None
+                assert order.total_amount == 8
+                assert len(order.items) == 1
+                assert order.items[0].quantity == 2
+                assert order.items[0].amount == 8
+    finally:
+        engine.dispose()
