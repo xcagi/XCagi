@@ -879,3 +879,58 @@ def test_native_terminal_is_yielded_before_failed_readback(config, fake_runtime,
                 await stream.aclose()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancellation", ["deadline", "caller"])
+def test_native_terminal_survives_optional_readback_deadline(
+    config, fake_runtime, monkeypatch, cancellation
+):
+    binary, log = fake_runtime
+    config = replace(config, codex_bin=str(binary), turn_timeout_seconds=10)
+
+    async def scenario():
+        async with XiaoxTransport(config) as runtime:
+            await runtime.start_thread()
+            original_timeout = asyncio.timeout
+            deadlines = []
+
+            def observe_timeout(delay):
+                deadline = original_timeout(delay)
+                if delay == config.turn_timeout_seconds:
+                    deadlines.append(deadline)
+                return deadline
+
+            async def interrupted_readback(turn_id):
+                assert turn_id == "turn-1"
+                if cancellation == "deadline":
+                    deadlines[0].reschedule(asyncio.get_running_loop().time())
+                else:
+                    asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+                pytest.fail("readback was not interrupted")
+
+            monkeypatch.setattr(asyncio, "timeout", observe_timeout)
+            monkeypatch.setattr(runtime, "_read_terminal_turn", interrupted_readback)
+            stream = runtime.stream_turn("late-message")
+            try:
+                assert (await anext(stream))["method"] == "turn/started"
+                assert (await anext(stream))["method"] == "item/started"
+                terminal = await anext(stream)
+                assert terminal["method"] == "turn/completed"
+                assert terminal["payload"]["turn"]["status"] == "completed"
+                assert terminal["terminal_readback_pending"] is True
+                if cancellation == "deadline":
+                    with pytest.raises(StopAsyncIteration):
+                        await anext(stream)
+                    assert deadlines[0].expired()
+                else:
+                    with pytest.raises(asyncio.CancelledError):
+                        await anext(stream)
+                assert runtime._streaming is False
+                assert runtime.turn_id == ""
+            finally:
+                await stream.aclose()
+
+    asyncio.run(scenario())
+    calls = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len([row for row in calls if row.get("method") == "turn/start"]) == 1
