@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any, cast
 
@@ -249,6 +250,34 @@ from app.infrastructure.document_parsing.request_budget import source_request_bu
 MODULE = "observation.source_sync"
 
 
+class _InvalidSourceLease(ValueError):
+    """A single SQL checkpoint cannot safely authorize a refresh."""
+
+
+def _lease_object(pairs: list[tuple[str, Any]]) -> dict:
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise _InvalidSourceLease("duplicate source lease key")
+    return fields
+
+
+def _lease_state(raw: str) -> dict:
+    try:
+        state = json.loads(raw, object_pairs_hook=_lease_object)
+        if not isinstance(state, dict):
+            raise _InvalidSourceLease("invalid source lease object")
+        for field in ("lease_until", "next_attempt_at", "last_attempt_at", "last_success_at"):
+            value = state.get(field, 0)
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise _InvalidSourceLease("invalid source lease time")
+        failures = state.get("failed_attempts", 0)
+        if type(failures) is not int or failures < 0 or not math.isfinite(failures):
+            raise _InvalidSourceLease("invalid source lease counter")
+    except (ValueError, OverflowError, RecursionError) as exc:
+        raise _InvalidSourceLease("unreadable source lease") from exc
+    return state
+
+
 def _claim(snapshot: dict) -> tuple[dict, dict] | None:
     key = {
         "m": MODULE,
@@ -271,11 +300,8 @@ def _claim(snapshot: dict) -> tuple[dict, dict] | None:
             ),
             key,
         ).scalar_one()
-        state = json.loads(previous)
-        if (
-            max(float(state.get("lease_until") or 0), float(state.get("next_attempt_at") or 0))
-            > now
-        ):
+        state = _lease_state(previous)
+        if max(state.get("lease_until", 0), state.get("next_attempt_at", 0)) > now:
             return None
         state.update(token=uuid.uuid4().hex, lease_until=now + 120, last_attempt_at=now)
         key["body"] = json.dumps(state, sort_keys=True)
@@ -386,7 +412,12 @@ def refresh_authorized_sources(
         if access is None or not document_visible_to(metadata, access):
             totals["blocked"] += 1
             continue
-        claim = _claim(snapshot)
+        try:
+            claim = _claim(snapshot)
+        except _InvalidSourceLease:
+            # Preserve unknown effects and let the next authorized source use the budget.
+            totals["blocked"] += 1
+            continue
         if claim is None:
             totals["deferred"] += 1
             continue

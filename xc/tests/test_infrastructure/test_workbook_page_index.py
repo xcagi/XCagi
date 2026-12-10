@@ -595,28 +595,57 @@ def test_filtered_oversized_cell_is_explicitly_rejected_without_an_empty_continu
 
 
 @pytest.mark.parametrize("selector", ["value", "style"])
-def test_single_posting_page_uses_direct_slice_and_keeps_offset_contract(
-    tmp_path, monkeypatch, selector
-):
-    document = reader.read_workbook_facts(_lookup_workbook(tmp_path), authorization_scope="owned")
-    index = pages.WorkbookPageIndex.build(document, reader.WORKBOOK_PAGE_CACHE_ENTRY_BYTES)
-    assert index is not None
-    cells = document["sheets"][0]["cells"]
-    style = next(cell["style_id"] for cell in cells if cell["address"] == "C1")
-    key, _ = pages.validate_lookup(_match("text", "styled"), None)
-    args = {"value_key": key} if selector == "value" else {"style_id": style}
-    page = dict(view="cells", sheet_name="Data", bounds=None, limit=2, **args)
-    count = pages.project_workbook_page(document, offset=0, **page)["total_items"]
-    assert count > 1
-    scan = Mock(side_effect=AssertionError("single posting must not scan matches"))
-    with monkeypatch.context() as patch:
-        patch.setattr(pages._CellIndex, "matches", scan)
-        for offset in (0, count - 1, count):
-            assert pages.project_workbook_page(index, offset=offset, **page) == (
-                pages.project_workbook_page(document, offset=offset, **page)
-            )
-        with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
-            pages.project_workbook_page(index, offset=count + 1, **page)
-    scan.assert_not_called()
-    page.update(dict.fromkeys(args, "missing"))
-    assert pages.project_workbook_page(index, offset=0, **page)["total_items"] == 0
+def test_single_complete_lookup_pages_skip_linear_scan(tmp_path, monkeypatch, selector):
+    path = _workbook(tmp_path, rows=180, value="分页" * 50)
+    first = _page(path, limit=1)
+    digest = first["source_sha256"]
+    style = first["cells"][0]["style_id"]
+    query = (
+        {"style_id": style} if selector == "style" else {"value_match": _match("text", "分页" * 50)}
+    )
+    total = 540 if selector == "style" else 180
+    original = pages._CellIndex.matches
+
+    def reject_scan(*args, **kwargs):
+        pytest.fail("complete single postings must be sliced, not streamed")
+        yield from original(*args, **kwargs)
+
+    monkeypatch.setattr(pages._CellIndex, "matches", reject_scan)
+    options = {"expected_sha256": digest, "limit": 1000, **query}
+    addresses = []
+    while True:
+        page = _page(path, **options)
+        assert page["total_items"] == total
+        assert page["page_bytes"] <= pages.PAGE_BYTE_BUDGET
+        addresses.extend(cell["address"] for cell in page["cells"])
+        if not page["has_more"]:
+            break
+        assert page["next_offset"] == len(addresses) < total
+        options.update(offset=len(addresses), cursor=page["next_cursor"])
+    columns = "ABC" if selector == "style" else "B"
+    assert addresses == [f"{col}{row}" for row in range(1, 181) for col in columns]
+    assert page["offset"] > 0 and page["next_offset"] is None
+    assert not _page(path, style_id="missing", expected_sha256=digest)["cells"]
+
+
+@pytest.mark.parametrize("selector", ["value", "style"])
+def test_single_posting_terminal_offsets_and_range_fallback(tmp_path, selector):
+    path = _workbook(tmp_path, rows=4)
+    source = reader.read_workbook_facts(path)
+    index = pages.WorkbookPageIndex.build(source, 1_000_000)
+    key, _ = pages.validate_lookup(_match("text", "中文"), None)
+    style = source["sheets"][0]["cells"][0]["style_id"]
+    query = {"style_id": style} if selector == "style" else {"value_key": key}
+    args = {"view": "cells", "sheet_name": "Data", "limit": 2, **query}
+    total = 12 if selector == "style" else 4
+    for offset in (0, 1, total - 1, total):
+        assert pages.project_workbook_page(index, bounds=None, offset=offset, **args) == (
+            pages.project_workbook_page(source, bounds=None, offset=offset, **args)
+        )
+    with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
+        pages.project_workbook_page(index, bounds=None, offset=total + 1, **args)
+    assert not pages.project_workbook_page(index, bounds=(4, 1, 4, 4), offset=0, **args)["cells"]
+    args.update(dict.fromkeys(query, "missing"))
+    assert pages.project_workbook_page(index, bounds=None, offset=0, **args) == (
+        pages.project_workbook_page(source, bounds=None, offset=0, **args)
+    )

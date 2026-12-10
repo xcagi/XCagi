@@ -239,6 +239,30 @@ class _CellIndex:
         flush()
         return index
 
+    def single_posting_page(
+        self,
+        start: int,
+        end: int,
+        value_key: str | None,
+        style_id: str | None,
+        offset: int,
+        limit: int,
+    ) -> tuple[list[int], int] | None:
+        """Return a bounded page and exact total, or defer to the full matcher."""
+        if not self.postings_complete:
+            return None
+        if value_key is not None and style_id is None:
+            posting = self.value_postings.get(value_key)
+        elif style_id is not None and value_key is None:
+            posting = self.style_postings.get(style_id)
+        else:
+            return None
+        if posting is None:
+            return [], 0
+        lo, hi = bisect_left(posting, start), bisect_left(posting, end)
+        first = min(lo + offset, hi)
+        return list(posting[first : min(first + limit, hi)]), hi - lo
+
     def matches(
         self,
         start: int,
@@ -367,7 +391,7 @@ def project_workbook_page(
             raise ValueError("native_cells_require_existing_sheet_name")
         if sheet["status"] == "unsupported":
             raise ValueError("native_sheet_unsupported")
-        direct: array[int] | None = None
+        direct_page = None
         if isinstance(source, WorkbookPageIndex):
             cells = source.sheets[sheet["sheet"]]
             read, size = cells.reader(), cells.sizes.__getitem__
@@ -376,15 +400,11 @@ def project_workbook_page(
             if bounds:
                 start = bisect_left(cells.rows, bounds[1])
                 end = bisect_right(cells.rows, bounds[3])
-            if bounds is None and cells.postings_complete:
-                # Without a column filter the whole sorted posting is the answer.
-                if value_key is not None and style_id is None:
-                    direct = cells.value_postings.get(value_key)
-                elif style_id is not None and value_key is None:
-                    direct = cells.style_postings.get(style_id)
-            matches = (
-                () if direct is not None else cells.matches(start, end, value_key, style_id, read)
-            )
+            else:
+                direct_page = cells.single_posting_page(
+                    start, end, value_key, style_id, offset, limit
+                )
+            matches = cells.matches(start, end, value_key, style_id, read)
         else:
             values = next(item["cells"] for item in source["sheets"] if item["sheet"] == sheet_name)
             read = values.__getitem__
@@ -408,9 +428,8 @@ def project_workbook_page(
                     == value_key
                 )
             )
-        if direct is not None:
-            total = len(direct)
-            positions = list(direct[offset : offset + limit])
+        if direct_page is not None:
+            positions, total = direct_page
         elif bounds or value_key is not None or style_id is not None:
             # Count on compact coordinates; retain only this page's positions.
             # No full list of matching cell objects or decoded JSON is built.
