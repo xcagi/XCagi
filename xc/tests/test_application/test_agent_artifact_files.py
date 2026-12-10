@@ -93,6 +93,72 @@ def test_scoped_spreadsheet_retains_original_owner_and_tenant(tmp_path, monkeypa
     }
 
 
+@pytest.mark.parametrize("size", [16, 64, 128])
+def test_verified_artifact_rejects_expansion_before_read(tmp_path, monkeypatch, size):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    receipt = store_spreadsheet("run-one", b"original")
+    path = artifact_path("run-one", receipt["artifact_id"])
+    with path.open("r+b") as stream:
+        stream.truncate(size * 1024 * 1024)
+    original_fdopen = os.fdopen
+
+    @contextmanager
+    def guarded_fdopen(*args, **kwargs):
+        with original_fdopen(*args, **kwargs) as stream:
+            class NoRead:
+                def fileno(self):
+                    return stream.fileno()
+
+                def read(self, *_args):
+                    pytest.fail("expanded artifact must be rejected before read")
+
+            yield NoRead()
+
+    monkeypatch.setattr(artifact_files.os, "fdopen", guarded_fdopen)
+    with pytest.raises(ValueError, match="checksum"):
+        artifact_files.read_verified_run_file("run-one", receipt)
+
+
+@pytest.mark.parametrize("size", [None, -1, True, "8", 8.0, 2**100])
+def test_verified_artifact_rejects_invalid_size_before_open(tmp_path, monkeypatch, size):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    receipt = store_spreadsheet("run-one", b"original")
+    receipt["metadata"]["size_bytes"] = size
+
+    def no_read(*_args, **_kwargs):
+        pytest.fail("invalid receipt must be rejected before opening")
+
+    monkeypatch.setattr(artifact_files, "_read_artifact", no_read)
+    with pytest.raises(ValueError, match="checksum"):
+        artifact_files.read_verified_run_file("run-one", receipt)
+
+
+def test_verified_artifact_keeps_stricter_caller_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    receipt = store_spreadsheet("run-one", b"original")
+    assert artifact_files.read_verified_run_file("run-one", receipt, max_bytes=8) == b"original"
+    with pytest.raises(ValueError, match="limit"):
+        artifact_files.read_verified_run_file("run-one", receipt, max_bytes=7)
+
+
+def test_verified_artifact_rejects_growth_after_fstat(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    receipt = store_spreadsheet("run-one", b"original")
+    path = artifact_path("run-one", receipt["artifact_id"])
+    original_fstat = os.fstat
+
+    def growing_fstat(fd):
+        result = original_fstat(fd)
+        if result.st_size == len(b"original"):
+            with path.open("ab") as stream:
+                stream.write(b"extra")
+        return result
+
+    monkeypatch.setattr(artifact_files.os, "fstat", growing_fstat)
+    with pytest.raises(ValueError, match="during read"):
+        artifact_files.read_verified_run_file("run-one", receipt)
+
+
 def _crash_during_artifact_publication(data_dir, after_publish):
     os.environ["XCAGI_DATA_DIR"] = data_dir
     original_writer = artifact_files._open_elt_output_under_root

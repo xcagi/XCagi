@@ -196,17 +196,28 @@ def push_outbox(
     pending = db.get_pending_outbox(limit=200)
     sent = failed = 0
     opener, cookie_jar = _direct_cookie_opener()
-    csrf_token = _prime_csrf_cookie(opener, cookie_jar, base_url) if pending else ""
+    csrf_token = (
+        _prime_csrf_cookie(opener, cookie_jar, base_url)
+        if any(isinstance(item.get("payload"), dict) for item in pending)
+        else ""
+    )
     # MODstore /api/xcmax/sync/receive fails closed without the shared node secret.
     sync_token = (os.environ.get("XCMAX_SYNC_SHARED_SECRET") or "").strip()
 
     for item in pending:
         outbox_id = item["id"]
+        if not isinstance(item.get("payload"), dict):
+            # Keep pending so later changes to the same entity cannot overtake it.
+            db.mark_outbox_failed(
+                outbox_id, "invalid outbox payload; requires review", retry=True
+            )
+            failed += 1
+            continue
         payload = {
             "entity_type": item["entity_type"],
             "entity_id": item["entity_id"],
             "operation": item["operation"],
-            "payload": item.get("payload") or {},
+            "payload": item["payload"],
             "origin_node": item.get("delivery_origin") or local_node_id(),
         }
         if item.get("delivery_id"):

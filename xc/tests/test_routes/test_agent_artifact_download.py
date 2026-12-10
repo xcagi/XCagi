@@ -187,3 +187,14 @@ def test_download_rejects_file_replaced_after_original_verification(delivery):
     response = client.get(receipt["uri"], headers={"X-Session-ID": "valid"})
     assert response.status_code == 410
     assert "x-artifact-sha256" not in response.headers
+
+
+def test_download_rejects_expanded_file_without_returning_original_bytes(delivery):
+    client, _repo, run, receipt, content = delivery
+    with artifact_path(run.run_id, receipt["artifact_id"]).open("r+b") as stream:
+        stream.truncate(16 * 1024 * 1024)
+    response = client.get(receipt["uri"], headers={"X-Session-ID": "valid"})
+    assert response.status_code == 410
+    assert response.content != content
+    assert "x-artifact-sha256" not in response.headers
+    assert "x-artifact-size" not in response.headers
