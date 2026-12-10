@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import re
+from threading import Lock
 from typing import Any, cast
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -362,6 +363,7 @@ class AIProductParser:
 import os as _os
 
 _product_parse_cache = None
+_product_parse_cache_lock = Lock()
 
 
 def _get_product_parse_cache():
@@ -373,15 +375,17 @@ def _get_product_parse_cache():
       "20kg 9803 发货单 10 桶"解析 10 次结果完全一样。
     """
     global _product_parse_cache
-    if _product_parse_cache is None:
-        from app.infrastructure.cache.intent_cache import IntentCache
+    with _product_parse_cache_lock:
+        if _product_parse_cache is None:
+            from app.infrastructure.cache.intent_cache import IntentCache, product_parse_scope
 
-        _product_parse_cache = IntentCache(
-            scope="product_parse",
-            version=_os.environ.get("XCAGI_PRODUCT_PARSE_CACHE_VERSION", "1"),
-            default_ttl=int(_os.environ.get("XCAGI_PRODUCT_PARSE_CACHE_TTL", "3600")),
-        )
-    return _product_parse_cache
+            _product_parse_cache = IntentCache(
+                scope="product_parse",
+                reuse_scope=product_parse_scope,
+                version=_os.environ.get("XCAGI_PRODUCT_PARSE_CACHE_VERSION", "1"),
+                default_ttl=int(_os.environ.get("XCAGI_PRODUCT_PARSE_CACHE_TTL", "3600")),
+            )
+        return _product_parse_cache
 
 
 # NEURO-DDD: 为 Services 层类添加 instrumentation

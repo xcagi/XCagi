@@ -1395,3 +1395,57 @@ async def test_real_redis_replacement_rejects_cancelled_original_write(redis_cli
     replay.mark_finished(turn, runner=replacement, **owner)
     assert [r["payload"]["text"] for r in replay.events_after(turn, **owner)] == ["new owner"]
     redis_client.delete(*replay._redis_keys(replay.scope_key(turn, **owner), prefix))
+
+
+async def test_online_preparation_failure_keeps_first_receipt_and_original_turn(monkeypatch):
+    from app.application.ai_chat.compat import entry
+
+    turn = "startup-evidence"
+    scope = {"owner": "7", "tenant": "2"}
+    assert replay.claim_runner(turn, **scope)
+    body = chat_routes.XcagiCompatChatBody(
+        message="read only", mode="online", context={"turn_id": turn}
+    )
+    monkeypatch.setattr(entry, "_prepare_compat_chat_body", lambda request, body: body)
+    monkeypatch.setattr(entry, "assert_p2_elevated_claim_or_raise", lambda request: None)
+    monkeypatch.setattr(entry, "_settle_dialogue_turn", lambda *args: None)
+    monkeypatch.setattr("app.middleware.chat_stream_limit.release_chat_stream_slot", lambda: None)
+    before_failure = []
+
+    async def unavailable(body):
+        before_failure.extend(replay.events_after(turn, **scope))
+        raise RuntimeError("private startup failure")
+
+    monkeypatch.setattr(entry, "_with_attachment_evidence", unavailable)
+    await chat_routes._produce_replay(_http_request(), body, ai_tier="p1", turn_id=turn, **scope)
+    assert len(before_failure) == 1
+    first = before_failure[0]["payload"]
+    assert (first["type"], first["phase"], first["turn_id"]) == ("tool_progress", "accepted", turn)
+    assert "run_id" not in first and "result" not in first
+    tail = replay.events_after(turn, before_failure[0]["seq"], **scope)
+    assert len(tail) == 1
+    failure = tail[0]["payload"]
+    assert (failure["type"], failure["turn_id"]) == ("error", turn)
+    assert failure["requires_reconciliation"] is True
+    assert "private" not in failure["message"]
+    assert replay.finish_status(turn, **scope) == "error"
+
+
+@pytest.mark.parametrize("explicit_error", [False, True])
+async def test_heartbeat_renewal_loss_cancels_original_producer(monkeypatch, explicit_error):
+    from unittest.mock import Mock
+
+    producer = asyncio.create_task(asyncio.Event().wait())
+    runner = Mock()
+    runner.reacquire.return_value = False
+    if explicit_error:
+        runner.reacquire.side_effect = replay.ReplayBackendUnavailable("expired")
+    monkeypatch.setattr(chat_routes.asyncio, "sleep", AsyncMock())
+    try:
+        await asyncio.wait_for(chat_routes._renew_replay_lease(runner, producer), timeout=3)
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(producer), timeout=1)
+        runner.reacquire.assert_called_once_with()
+    finally:
+        producer.cancel()
+        await asyncio.gather(producer, return_exceptions=True)
