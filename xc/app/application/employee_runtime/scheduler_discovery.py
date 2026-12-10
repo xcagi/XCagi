@@ -205,9 +205,16 @@ def _discover_manifest_jobs() -> dict[str, EmployeeCronJob]:
             continue
         if employee_id == "daily-orchestrator":
             continue
-        per_emp_flag = os.environ.get(
-            f"MODSTORE_EMPLOYEE_CRON_{employee_id.upper().replace('-', '_')}_ENABLED"
-        )
+        try:
+            # JSON can decode lone surrogate code points from ASCII escapes.
+            # Reject the invalid identity instead of normalizing it into another one.
+            employee_id.encode("utf-8")
+            per_emp_flag = os.environ.get(
+                f"MODSTORE_EMPLOYEE_CRON_{employee_id.upper().replace('-', '_')}_ENABLED"
+            )
+        except UnicodeError:
+            logger.warning("invalid employee identity skipped pack=%s", child.name)
+            continue
         if per_emp_flag is not None and (not _facade()._truthy(per_emp_flag, default=True)):
             continue
         try:

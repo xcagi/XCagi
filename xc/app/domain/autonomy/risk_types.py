@@ -20,6 +20,13 @@ class MediumRiskPolicy(str, Enum):
     COOLDOWN_60MIN = "cooldown_60min"
 
 
+class HighRiskPolicy(str, Enum):
+    """HIGH 风险的自动放行策略；默认仍需人工确认。"""
+
+    AUTO_APPROVE = "auto_approve"
+    REQUIRE_HUMAN = "require_human"
+
+
 class ProhibitedActionError(PermissionError):
     def __init__(self, action: str, reason: str, *, action_id: str = "") -> None:
         self.action = action
@@ -130,6 +137,7 @@ def aggregate_risk_decisions(
 
 
 __all__ = [
+    "HighRiskPolicy",
     "MediumRiskPolicy",
     "ProhibitedActionError",
     "RiskDecision",

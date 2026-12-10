@@ -69,19 +69,24 @@ class ParaClient:
         if token:
             return token
         cache_key = (api_url, self._p.env_super_prefix)
-        cached = self._token_cache.get(cache_key)
-        if cached and cached[1] > time.time():
-            return cached[0]
+        with _TOKEN_CACHE_LOCK:
+            cached = self._token_cache.get(cache_key)
+            if cached and cached[1] > time.time():
+                return cached[0]
         resp = client.post(f"{api_url}/api/auth/guest", json={})
         body = self._decode(resp)
         if resp.status_code >= 400:
-            self._token_cache.pop(cache_key, None)
+            with _TOKEN_CACHE_LOCK:
+                if self._token_cache.get(cache_key) is cached:
+                    self._token_cache.pop(cache_key, None)
             raise ParaRemoteError(
                 self.error_message(body, f"Para guest 登录失败 ({resp.status_code})")
             )
         token = str(body.get("token") or body.get("access_token") or "").strip()
         if not token:
-            self._token_cache.pop(cache_key, None)
+            with _TOKEN_CACHE_LOCK:
+                if self._token_cache.get(cache_key) is cached:
+                    self._token_cache.pop(cache_key, None)
             raise ParaRemoteError("Para guest 登录未返回 token")
         with _TOKEN_CACHE_LOCK:
             self._token_cache[cache_key] = (token, time.time() + self._token_ttl())

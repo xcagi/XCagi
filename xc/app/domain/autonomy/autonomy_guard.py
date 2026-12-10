@@ -16,6 +16,7 @@ from typing import Any, Iterable
 from app.domain.autonomy.approval_policy import approval_evidence, human_approval_evidence
 from app.domain.autonomy.risk_policy import RiskPolicyCatalog
 from app.domain.autonomy.risk_types import (
+    HighRiskPolicy,
     MediumRiskPolicy,
     ProhibitedActionError,
     RiskDecision,
@@ -49,6 +50,7 @@ class AutonomyGuard:
         self._boundaries = self._policy.boundaries
         self._veto_boundaries = self._policy.veto_boundaries
         self.medium_risk_policy = self._policy.medium_risk_policy
+        self.high_risk_policy = self._policy.high_risk_policy
         self._audit_sink = audit_sink
         self._record_config_state()
 
@@ -212,6 +214,11 @@ class AutonomyGuard:
         risk = parse_risk_level(
             (spec or {}).get("risk"), default=explicit_level or RiskLevel.BLOCKED
         )
+        registry_risk = (
+            parse_risk_level(autonomous_spec.get("risk"), default=risk)
+            if isinstance(autonomous_spec, dict)
+            else None
+        )
         if explicit_level is not None:
             rank = {
                 RiskLevel.LOW: 0,
@@ -296,6 +303,15 @@ class AutonomyGuard:
                         context=ctx,
                     )
                 automatic_reason = "medium_risk_policy=cooldown_60min; first action in window"
+        elif (
+            risk == RiskLevel.HIGH
+            and registry_risk == RiskLevel.HIGH
+            and allow_auto
+            and self.high_risk_policy == HighRiskPolicy.AUTO_APPROVE
+        ):
+            # Explicit caller escalation is not registry authorization. Only a
+            # HIGH action opted in through both flags may use this policy.
+            automatic_reason = "high_risk_policy=auto_approve"
         if automatic_reason:
             return self._decision(
                 action=action_name,
@@ -432,10 +448,17 @@ class AutonomyGuard:
             action=action,
             action_id=action_id,
             rollback_path=rollback_path,
-            policy=self.medium_risk_policy.value if risk == RiskLevel.MEDIUM else "",
+            policy=self._policy_label(risk),
             approver=approver,
             prohibited=decision == "prohibited",
         )
+
+    def _policy_label(self, risk: RiskLevel) -> str:
+        if risk == RiskLevel.MEDIUM:
+            return self.medium_risk_policy.value
+        if risk == RiskLevel.HIGH:
+            return self.high_risk_policy.value
+        return ""
 
     def _audit_decision(
         self,
@@ -466,7 +489,7 @@ class AutonomyGuard:
                 "timestamp": datetime.now(UTC).isoformat(),
                 "outcome": outcome,
                 "event_type": "decision",
-                "policy": self.medium_risk_policy.value if risk == RiskLevel.MEDIUM else None,
+                "policy": self._policy_label(risk) or None,
                 "rollback_path": rollback_path,
                 "source": source,
                 "metadata": safe_metadata,
@@ -478,13 +501,15 @@ _GUARD: AutonomyGuard | None = None
 _GUARD_POLICY_ENV = ""
 
 
-def _medium_policy_env_marker() -> str:
-    return str(os.environ.get("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY") or "").strip().lower()
+def _policy_env_marker() -> str:
+    medium = str(os.environ.get("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY") or "").strip().lower()
+    high = str(os.environ.get("XCAGI_AUTONOMY_HIGH_RISK_POLICY") or "").strip().lower()
+    return f"medium={medium};high={high}"
 
 
 def get_autonomy_guard() -> AutonomyGuard:
     global _GUARD, _GUARD_POLICY_ENV
-    marker = _medium_policy_env_marker()
+    marker = _policy_env_marker()
     if _GUARD is None or marker != _GUARD_POLICY_ENV:
         _GUARD = AutonomyGuard()
         _GUARD_POLICY_ENV = marker
@@ -494,7 +519,7 @@ def get_autonomy_guard() -> AutonomyGuard:
 def reload_autonomy_guard() -> AutonomyGuard:
     global _GUARD, _GUARD_POLICY_ENV
     _GUARD = AutonomyGuard()
-    _GUARD_POLICY_ENV = _medium_policy_env_marker()
+    _GUARD_POLICY_ENV = _policy_env_marker()
     return _GUARD
 
 
