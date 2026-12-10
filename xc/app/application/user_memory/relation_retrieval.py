@@ -55,10 +55,21 @@ def _entity_identity(identity: Any, name: str) -> str:
     return "name:" + name
 
 
+_WORD_CHARS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_")
+
+
 def _mentions(query: str, name: str) -> bool:
-    if re.fullmatch(r"[a-z0-9 _.-]+", name):
-        return re.search(r"(?<![a-z0-9_])" + re.escape(name) + r"(?![a-z0-9_])", query) is not None
-    return name in query
+    if not re.fullmatch(r"[a-z0-9 _.-]+", name):
+        return name in query
+    start = 0
+    while (pos := query.find(name, start)) != -1:
+        end = pos + len(name)
+        if (pos == 0 or query[pos - 1] not in _WORD_CHARS) and (
+            end == len(query) or query[end] not in _WORD_CHARS
+        ):
+            return True
+        start = pos + 1
+    return False
 
 
 def relation_paths(

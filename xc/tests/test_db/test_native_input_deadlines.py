@@ -1,5 +1,6 @@
 """The original question's answer and expiry contend on real, independent SQL sessions."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from threading import Barrier
@@ -165,3 +166,92 @@ def test_original_read_question_settles_once(
         assert settled.final_output["error_code"] == "input_expired"
         assert settled.steps[1].status == "pending"
         assert queue.get(run.run_id).state in {"unknown", "blocked"}
+
+
+@pytest.mark.parametrize("bad_clarification", ["bad", ["bad"], 1, True])
+def test_malformed_event_clarification_does_not_starve_healthy_deadlines(
+    isolated_business_engine, monkeypatch, trusted_actor, bad_clarification
+):
+    from app.db.models.agent import AgentRunRecord
+
+    monkeypatch.setenv("XCAGI_NATIVE_READ_CLARIFICATION_DEADLINES", "1")
+    factory = sessionmaker(bind=isolated_business_engine)
+    repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=factory)
+    runs = []
+    for tenant, user in ((7, "7"), (8, "8")):
+        actor = trusted_actor(user_id=int(user), tenant_id=tenant, role="admin")
+        host = AgentOrchestrator(repository=repo)
+        clarify = build_clarify_node(
+            "请提供原文",
+            ambient={
+                "target_node_id": "read",
+                "clarification": {"reason": "missing_required", "missing_fields": ["text"]},
+            },
+        )
+        run = host.start_run_from_plan(
+            user_id=user,
+            message="提取原文",
+            runtime_context=actor.context,
+            auto_execute=False,
+            execution_queue=queue,
+            plan=PlanGraph(
+                plan_id=f"read-{tenant}",
+                intent="read",
+                nodes=[clarify, WorkflowNode("read", "ocr", "extract", {})],
+            ),
+        )
+        run.status = "running"
+        repo.save(run)
+        assert pause_for_clarification(run, run.steps[0])
+        repo.save(run)
+        assert queue.transition(run.run_id, "waiting_input", expected_run=run).state == "waiting_input"
+        runs.append(repo.get(run.run_id))
+
+    runs.sort(key=lambda item: item.run_id)
+    bad, healthy = runs
+    deadline = datetime.fromisoformat(healthy.final_output["clarification"]["input_deadline"]["at"])
+    monkeypatch.setattr(clarification_deadlines, "utc_now_iso", lambda: deadline.isoformat())
+
+    with factory.begin() as db:
+        record = db.get(AgentRunRecord, bad.run_id)
+        payload = json.loads(record.payload_json)
+        event = next(
+            event for event in payload["events"] if event["event_type"] == "step.clarification_required"
+        )
+        event["data"]["clarification"] = bad_clarification
+        record.payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        bad_payload = record.payload_json
+
+    durable = SQLAlchemyAgentRunRepository(session_factory=factory)
+    cursor = {}
+    assert (
+        clarification_deadlines.reconcile_input_deadlines(
+            repository=durable, stopped=lambda: False, cursor=cursor
+        )
+        == 1
+    )
+    assert cursor["after"] == healthy.run_id
+    assert durable.get(healthy.run_id).status == "blocked"
+    unchanged = durable.get(bad.run_id)
+    assert unchanged.status == "waiting_user"
+    with factory.begin() as db:
+        assert db.get(AgentRunRecord, bad.run_id).payload_json == bad_payload
+    assert (
+        clarification_deadlines.reconcile_input_deadlines(
+            repository=durable, stopped=lambda: False, cursor=cursor
+        )
+        == 0
+    )
+    assert cursor == {}
+    assert (
+        clarification_deadlines.reconcile_input_deadlines(
+            repository=durable, stopped=lambda: False, cursor=cursor
+        )
+        == 0
+    )
+    assert durable.get(bad.run_id).status == "waiting_user"
+    current = durable.get(bad.run_id)
+    previous = durable.get(bad.run_id)
+    clarification_deadlines.publish_deadline(None, current, previous)
+    assert current.status == "waiting_user"
