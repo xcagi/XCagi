@@ -10,6 +10,7 @@ import os
 import stat
 import struct
 import tempfile
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -19,6 +20,8 @@ from app.utils.logging.audit_events import audit_log_path
 
 _INDEX_RECORD = struct.Struct("=QQ32s")
 _INDEX_RECORD_SIZE = _INDEX_RECORD.size
+# Limit retained raw data to 100 KiB for JSON pages, 1000 KiB for a full CSV.
+_INLINE_LINE_BYTES = 512
 
 
 class AuditSourceUnavailable(RuntimeError):
@@ -120,6 +123,13 @@ def _scan_source(
                 return "unavailable", [], 0
             scan_version = _file_version(opened_info)
 
+            # For the latest page only, earlier rows cannot re-enter the result.
+            # Keep large lines as fixed-size digests, never as unbounded raw bytes.
+            latest: deque[tuple[int, bytes] | bytes] | None = (
+                deque(maxlen=limit)
+                if index is not None and limit is not None and offset == 0
+                else None
+            )
             total = 0
             scanned_size = 0
             for line in fh:
@@ -131,13 +141,23 @@ def _scan_source(
                 if not line.strip():
                     continue
                 try:
-                    obj = json.loads(line)
+                    # The sink emits UTF-8 JSON objects. Keep the standard byte
+                    # decoder for BOMs, alternate encodings and non-object lines.
+                    obj = json.loads(
+                        line.decode("utf-8", "surrogatepass") if line[:2] == b'{"' else line
+                    )
                     if not isinstance(obj, dict):
                         incomplete = True
                         continue
-                    if index is not None:
+                    if latest is not None and len(line) <= _INLINE_LINE_BYTES:
+                        latest.append((start, line))
+                    elif index is not None:
                         digest = hashlib.sha256(line).digest()
-                        index.write(_INDEX_RECORD.pack(start, len(line), digest))
+                        packed = _INDEX_RECORD.pack(start, len(line), digest)
+                        if latest is None:
+                            index.write(packed)
+                        else:
+                            latest.append(packed)
                     if visit is not None:
                         visit(obj)
                     total += 1
@@ -148,14 +168,24 @@ def _scan_source(
                 raise _AuditSourceChanged("audit source changed during full scan")
             status = "partial" if incomplete else "ready"
             if limit is None:
+                _verify_readback_snapshot(target, fh, scan_version)
                 return status, [], total
             if index is None:
                 raise RuntimeError("paginated audit reads require an offset index")
+            if latest is not None:
+                for entry in latest:
+                    if isinstance(entry, bytes):
+                        index.write(entry)
+                    else:
+                        start, raw = entry
+                        index.write(
+                            _INDEX_RECORD.pack(start, len(raw), hashlib.sha256(raw).digest())
+                        )
             records = _read_indexed_page(
                 fh,
                 index,
                 target,
-                total=total,
+                total=len(latest) if latest is not None else total,
                 offset=offset,
                 limit=limit,
                 source_version=scan_version,
