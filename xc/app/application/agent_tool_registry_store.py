@@ -448,8 +448,48 @@ def _ensure_principal(conn: sqlite3.Connection, actor: Actor) -> None:
         raise ToolLifecycleError("forged_employee", "员工不存在", 404)
 
 
-def _runtime_spec(conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
-    version = _version_row(conn, row["id"], row["current_version_id"])
+def _discovery_effects(
+    conn: sqlite3.Connection, actor: Actor, rows: list[sqlite3.Row]
+) -> set[tuple[str, str, str, str]]:
+    marks = ",".join("?" for _ in rows)
+    return {
+        (r[0], r[1], r[2], r[3])
+        for r in conn.execute(
+            f"""SELECT tool_id, subject_type, subject_id, effect FROM permissions
+                WHERE tool_id IN ({marks}) AND tenant_id = ? AND revoked_at IS NULL
+                AND ((subject_type = 'role' AND subject_id = 'employee')
+                  OR (subject_type = 'employee' AND subject_id = ?))
+                AND effect IN ('grant', 'deny')""",
+            (*[row["id"] for row in rows], actor.tenant_id, actor.employee_id),
+        )
+    }
+
+
+def _discovery_specs(
+    conn: sqlite3.Connection, actor: Actor, rows: list[sqlite3.Row]
+) -> Iterator[dict[str, Any]]:
+    """Only fetch definitions selected by the authorized tools in this snapshot."""
+    if not rows:
+        return
+    marks = ",".join("?" for _ in rows)
+    versions = {
+        version["tool_id"]: version
+        for version in conn.execute(
+            f"""SELECT v.tool_id, v.id, v.description, v.schema_json
+                FROM tools AS t JOIN versions AS v
+                ON v.id = t.current_version_id AND v.tool_id = t.id AND v.tenant_id = t.tenant_id
+                WHERE t.tenant_id = ? AND t.id IN ({marks})""",
+            (actor.tenant_id, *[row["id"] for row in rows]),
+        )
+    }
+    for row in rows:
+        version = versions.get(row["id"])
+        if version is None:
+            raise ToolLifecycleError("unknown_version", "工具版本不存在", 404)
+        yield _runtime_spec(row, version)
+
+
+def _runtime_spec(row: sqlite3.Row, version: sqlite3.Row) -> dict[str, Any]:
     schema = json.loads(version["schema_json"])
     spec = function_spec(row["tool_key"], version["description"], schema)
     spec["tool_id"] = row["id"]
