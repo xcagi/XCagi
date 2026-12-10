@@ -124,11 +124,19 @@ def backfill_missing_embeddings(
     for chunk in state.chunks:
         meta = chunk.metadata if isinstance(chunk.metadata, dict) else {}
         existing = meta.get("_embedding")
-        if isinstance(existing, list) and existing:
+        invalid_existing = isinstance(existing, list) and bool(existing) and (
+            document_embedding_count([meta], 1) != 1
+        )
+        if isinstance(existing, list) and existing and not invalid_existing:
             same_model = not fingerprint or meta.get("_embedding_fingerprint") == fingerprint
             if same_model and (not expected_dim or len(existing) == expected_dim):
                 continue
         extra = _embedding_metadata(embedder, chunk.text) if allow_model_io else {}
+        # Keep malformed historical metadata until a compatible replacement exists.
+        if invalid_existing and (
+            not extra or (expected_dim and len(extra["_embedding"]) != expected_dim)
+        ):
+            continue
         updated = {
             key: value
             for key, value in meta.items()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.application.dataset_rag.models import _DatasetState
 from app.application.dataset_rag.vector_index import backfill_missing_embeddings
 from app.infrastructure.llm.embedding_service import EmbeddingService
@@ -51,3 +53,44 @@ def test_backfill_keeps_matching_dimension() -> None:
 
     assert backfill_missing_embeddings(lambda text: [0.9, 0.1], state) is False
     assert chunk.metadata["_embedding"] == [0.1, 0.2]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [["NaN", 1], ["Infinity", 1], ["-Infinity", 1], [10**400, 1], ["bad", 1], ["1e400", 1]],
+)
+def test_backfill_repairs_invalid_matching_vector(bad) -> None:
+    state = _DatasetState("ds")
+    original = {"_embedding": bad, "_embedding_fingerprint": "model", "tenant_id": "t1"}
+    chunk = RetrievedChunk(text="sample", score=0.0, metadata=original)
+    state.chunks = [chunk]
+
+    def embed(_text):
+        return [0.3, 0.4]
+
+    embed.embedding_fingerprint = "model"
+    assert backfill_missing_embeddings(embed, state) is True
+    assert chunk.metadata == {
+        "_embedding": [0.3, 0.4], "_embedding_fingerprint": "model", "tenant_id": "t1",
+    }
+    assert original["_embedding"] == bad
+
+
+@pytest.mark.parametrize("mode", ["no_io", "unavailable", "bad_dimension"])
+def test_backfill_preserves_invalid_vector_without_compatible_replacement(mode) -> None:
+    state = _DatasetState("ds")
+    original = {"_embedding": ["NaN", 1], "_embedding_fingerprint": "model", "tenant_id": "t1"}
+    chunk = RetrievedChunk(text="sample", score=0.0, metadata=original)
+    state.chunks = [chunk]
+    calls = []
+
+    def embed(text):
+        calls.append(text)
+        if text == "_dim_probe_":
+            return [0.3, 0.4]
+        return [] if mode == "unavailable" else [0.3]
+
+    embed.embedding_fingerprint = "model"
+    assert backfill_missing_embeddings(embed, state, allow_model_io=mode != "no_io") is False
+    assert chunk.metadata == original
+    assert calls == ([] if mode == "no_io" else ["_dim_probe_", "sample"])
