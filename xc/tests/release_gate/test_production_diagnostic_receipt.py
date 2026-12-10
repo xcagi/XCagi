@@ -66,3 +66,65 @@ def test_wrong_sha_and_untrusted_types():
     assert result["health"] == result["runtime"] == "unknown"
     assert result["dispatcher"] == "unknown"
     assert "PRIVATE" not in json.dumps(result)
+
+
+def test_lite_snapshot_distinguishes_optional_and_required_failures(monkeypatch):
+    from fastapi import FastAPI
+
+    from app.runtime_integrity import record_runtime_component, runtime_integrity_snapshot
+
+    monkeypatch.setattr("app.runtime_integrity._active_process_issues", lambda: {})
+    app = FastAPI()
+    for name in ("industry_mod:PRIVATE", "industry_mod:PRIVATE2", "ai_action_audit"):
+        record_runtime_component(app, name, ok=False, detail="PRIVATE")
+    record_runtime_component(app, "employee_scheduler", ok=True)
+
+    def read():
+        raw = json.dumps({"runtime": runtime_integrity_snapshot(app)}).encode()
+        result = receipt(raw, SHA, "verified")
+        assert "PRIVATE" not in json.dumps(result)
+        return result
+
+    degraded = read()
+    assert degraded["runtime"] == "degraded"
+    assert degraded["failure_groups"] == {"required": [], "optional": ["audit", "mods"]}
+    record_runtime_component(app, "employee_runtime", ok=False, required=True, detail="PRIVATE")
+    blocked = read()
+    assert blocked["runtime"] == "unhealthy"
+    assert blocked["failure_groups"]["required"] == ["employee"]
+    assert blocked["required_blockers_present"] is True
+
+
+@pytest.mark.parametrize(
+    "failures",
+    [
+        None,
+        {},
+        [None],
+        [{}],
+        [{"component": "PRIVATE", "required": 0, "ok": False}],
+        [{"component": "PRIVATE", "required": False, "ok": 0}],
+        [{"component": [], "required": True, "ok": False}],
+    ],
+)
+def test_missing_or_malformed_failure_evidence_is_unknown(failures):
+    raw = json.dumps({"runtime": {"status": "degraded", "failures": failures}}).encode()
+    assert receipt(raw, SHA, "verified")["failure_groups"] is None
+    assert receipt(b"", SHA, "apply_failed")["failure_groups"] is None
+
+
+def test_groups_are_bounded_and_never_echo_dynamic_details():
+    def read(names):
+        failures = [
+            {"component": name, "ok": False, "required": False, "detail": "PRIVATE"}
+            for name in names
+        ]
+        return receipt(json.dumps({"runtime": {"failures": failures}}).encode(), SHA, "verified")
+
+    assert read([])["failure_groups"] == {"required": [], "optional": []}
+    result = read(
+        ["route:PRIVATE", "employee_memory.short_recall", "deferred_relay"]
+        + [f"PRIVATE_{i}" for i in range(500)]
+    )
+    assert result["failure_groups"]["optional"] == ["memory", "other", "relay", "routes"]
+    assert "PRIVATE" not in json.dumps(result)

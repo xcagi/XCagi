@@ -26,6 +26,45 @@ def component_status(components, name):
     return "ready" if ok is True else "not_ready" if ok is False else "unknown"
 
 
+def failure_group(name):
+    # Dynamic names include module identifiers and route paths. Never emit them.
+    if name.startswith("industry_mod:") or name in {"mods_background", "deferred_mods"}:
+        return "mods"
+    if name.startswith(("route:", "business_route:")) or name == "deferred_routes":
+        return "routes"
+    if name.startswith("employee_memory."):
+        return "memory"
+    return {
+        "ai_action_audit": "audit",
+        "agent_task_dispatcher": "dispatcher",
+        "employee_runtime": "employee",
+        "deferred_employee": "employee",
+        "employee_scheduler": "scheduler",
+        "deferred_schedulers": "scheduler",
+        "deferred_relay": "relay",
+        "deferred_performance": "performance",
+        "deferred_neuro": "neuro",
+        "deferred_startup": "startup",
+    }.get(name, "other")
+
+
+def failure_groups(failures):
+    """Preserve unknown vs observed empty. Output only bounded, fixed labels."""
+    if not isinstance(failures, list):
+        return None
+    groups = {"required": set(), "optional": set()}
+    for row in failures:
+        item = obj(row)
+        name = item.get("component")
+        required = item.get("required")
+        if not isinstance(name, str) or not name or not isinstance(required, bool):
+            return None
+        if item.get("ok") is not False:
+            return None
+        groups["required" if required else "optional"].add(failure_group(name))
+    return {key: sorted(values) for key, values in groups.items()}
+
+
 def receipt(raw, expected, phase):
     payload = {}
     probe = "unavailable"
@@ -54,6 +93,7 @@ def receipt(raw, expected, phase):
         "health": status(payload.get("status")),
         "runtime": status(runtime.get("status")),
         "required_blockers_present": bool(blockers) if isinstance(blockers, list) else None,
+        "failure_groups": failure_groups(runtime.get("failures")),
         "dispatcher": component_status(components, "agent_task_dispatcher"),
         "scheduler": component_status(components, "employee_scheduler"),
         "database": "not_observed",
