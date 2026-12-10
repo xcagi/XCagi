@@ -5,6 +5,7 @@ import logging
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from app.db.models import PurchaseInbound
+from app.domain.shared_services.accounting_values import valid_journal_amount
 from app.domain.shared_services.purchase_event_delivery import purchase_event_receipts
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -32,6 +33,31 @@ def _line_values(item):
 def _line_amount(quantity: Decimal, price: Decimal) -> Decimal:
     """Per-line currency amount matches persisted NUMERIC(18, 2) and journal totals."""
     return (quantity * price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _purchase_write_line(item):
+    """Validate the existing NUMERIC(18,4) columns and numeric receipt before writing."""
+    quantity, price = _line_values(item)
+    scale = Decimal("0.0001")
+    for value in (quantity, price):
+        if value >= Decimal("100000000000000"):
+            raise ValueError("采购数量或单价超出可存储精度")
+        encoded = float(value)
+        if Decimal(str(encoded)) != value or Decimal.from_float(encoded).quantize(scale) != value:
+            raise ValueError("采购数量或单价超出可存储精度")
+    try:
+        amount = _line_amount(quantity, price)
+    except InvalidOperation as exc:
+        raise ValueError("采购明细金额超出可存储精度") from exc
+    if not valid_journal_amount(amount):
+        raise ValueError("采购明细金额超出可存储精度")
+    return quantity, price, amount
+
+
+def _purchase_write_total(total: Decimal) -> Decimal:
+    if not valid_journal_amount(total):
+        raise ValueError("采购单据总金额超出可存储精度")
+    return total
 
 
 def purchase_execution_number(action: str, run_id: str, step_id: str, tenant_id: str) -> str:

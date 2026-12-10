@@ -103,7 +103,13 @@ def main() -> None:
         name = "XCAGI-Enterprise-1.0.0.4-mac-arm64.zip"
         digest = "5514e649ac4add504144595adfaba7d5cf7417283db821b9c69d2472908f7ba8"
         archive = args.out / name
-        prepare_archive(archive, digest, f"https://xiu-ci.com/releases/stable/enterprise/{name}")
+        # Byte-identical mirror of the original public xiu-ci.com archive.
+        # This transport tag is not the binary's source identity below.
+        prepare_archive(
+            archive,
+            digest,
+            f"https://github.com/xcagi/XCagi/releases/download/archive-macos-recovery-5514e649/{name}",
+        )
         entries.append(
             {
                 "filename": name,

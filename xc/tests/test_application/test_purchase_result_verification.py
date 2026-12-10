@@ -90,6 +90,35 @@ def test_inbound_cannot_consume_unapproved_order(procurement):
     assert _receive(procurement)["success"] is False
 
 
+@pytest.mark.parametrize(
+    "invalid_lines",
+    [
+        [("100000000000000", "0")],
+        [("1", "100000000000000")],
+        [("10000000000000.0001", "1")],
+        [("100000000", "100000000")],
+        [("100000000", "50000000"), ("100000000", "50000000")],
+    ],
+)
+def test_invalid_numeric_inbound_rolls_back_prior_line(procurement, invalid_lines):
+    from app.db.models import InventoryTransaction, JournalEntry, PurchaseInbound, PurchaseOrderItem
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
+    result = _receive(
+        procurement,
+        order_id=None,
+        items=[{"product_id": 1, "quantity": 1, "unit_price": 10}]
+        + [{"product_id": 1, "quantity": q, "unit_price": p} for q, p in invalid_lines],
+    )
+    assert result["success"] is False
+    assert "精度" in result["message"]
+    with owned_tenant_scope(procurement.tenant_id), procurement.factory() as db:
+        assert db.query(InventoryTransaction).count() == 0
+        assert db.query(PurchaseInbound).count() == 0
+        assert db.query(JournalEntry).count() == 0
+        assert db.get(PurchaseOrderItem, 1).received_quantity == 0
+
+
 def test_inbound_cannot_exceed_approved_amount_or_quantity(procurement):
     assert _approve(procurement)["success"]
     result = _receive(
@@ -474,6 +503,7 @@ def test_approved_http_order_returns_committed_document_despite_event_failure(
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
     from app.application.agent_orchestrator import AgentOrchestrator, InMemoryAgentRunRepository
     from app.db.models import PurchaseOrder
     from app.domain.shared_services.purchase_service import purchase_execution_number

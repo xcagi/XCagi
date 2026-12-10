@@ -29,14 +29,21 @@ def normalize_qa_pairs(raw: Any, *, strict: bool = False) -> list[dict[str, str]
     """把列表、JSON 文本或 CSV/TSV 文本归一化为问答对列表。
 
     非法输入抛 ``ValueError``；空列表表示清空，不视为错误。
-    写入使用 strict，拒绝缺字段、非显式空批次及超容量，避免部分导入覆盖原数据。
+    写入使用 strict，拒绝缺字段、非显式空批次、超长字段及超容量，避免部分导入覆盖原数据。
     """
     rows = _coerce_rows(raw, strict=strict)
     pairs: list[dict[str, str]] = []
     seen: set[tuple[str, str]] = set()
     for question, answer in rows:
-        question = str(question or "").strip()[:MAX_QUESTION_CHARS]
-        answer = str(answer or "").strip()[:MAX_ANSWER_CHARS]
+        question = str(question or "").strip()
+        answer = str(answer or "").strip()
+        if strict and len(question) > MAX_QUESTION_CHARS:
+            raise ValueError(f"QA question exceeds {MAX_QUESTION_CHARS} characters")
+        if strict and len(answer) > MAX_ANSWER_CHARS:
+            raise ValueError(f"QA answer exceeds {MAX_ANSWER_CHARS} characters")
+        if not strict:
+            question = question[:MAX_QUESTION_CHARS]
+            answer = answer[:MAX_ANSWER_CHARS]
         if not question or not answer:
             if strict:
                 raise ValueError("qa pairs require both question and answer")
