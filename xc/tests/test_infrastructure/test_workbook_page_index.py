@@ -592,3 +592,34 @@ def test_filtered_oversized_cell_is_explicitly_rejected_without_an_empty_continu
     assert partial["cells"] == first["cells"] and partial["has_more"] is True
     with pytest.raises(ValueError, match="native_fact_exceeds_page_byte_budget"):
         _page(path, **args, offset=partial["next_offset"], cursor=partial["next_cursor"])
+
+
+@pytest.mark.parametrize("by_style", [True, False])
+def test_single_posting_pages_skip_full_scan_and_keep_budget(tmp_path, monkeypatch, by_style):
+    document = reader.read_workbook_facts(_workbook(tmp_path), authorization_scope="owned")
+    indexed = pages.WorkbookPageIndex.build(document, reader.WORKBOOK_PAGE_CACHE_ENTRY_BYTES)
+    assert indexed and indexed.sheets["Data"].postings_complete
+    cells = document["sheets"][0]["cells"]
+    selector = (
+        {"style_id": cells[1]["style_id"]}
+        if by_style
+        else {"value_key": pages.validate_lookup(_match("text", "中文"), None)[0]}
+    )
+
+    def page(source, offset):
+        return pages.project_workbook_page(
+            source, view="cells", sheet_name="Data", bounds=None, offset=offset, limit=10, **selector
+        )
+
+    monkeypatch.setattr(pages._CellIndex, "matches", Mock(side_effect=AssertionError("full scan")))
+    monkeypatch.setattr(pages, "PAGE_BYTE_BUDGET", 2 + max(len(pages._encode(c)) for c in cells))
+    first = page(indexed, 0)
+    assert first == page(document, 0)
+    assert first["returned_items"] == first["next_offset"] == 1
+    total = first["total_items"]
+    for offset in [1, total - 1, total]:
+        assert page(indexed, offset) == page(document, offset)
+    with pytest.raises(ValueError, match="native_lookup_offset_out_of_range"):
+        page(indexed, total + 1)
+    selector = {"style_id": "missing"} if by_style else {"value_key": "missing"}
+    assert page(indexed, 0) == page(document, 0)

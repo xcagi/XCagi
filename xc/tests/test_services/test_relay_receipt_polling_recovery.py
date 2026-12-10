@@ -163,10 +163,51 @@ def test_expired_receipts_stop_in_one_batch_before_poll(tmp_path, monkeypatch):
 
     def persist_before_poll(_, changes):
         assert not posts
-        assert changes == {key: (old, stopped) for key in rows}
+        assert changes == dict.fromkeys(rows, (old, stopped))
         return set(changes)
 
     delivery.ports.update_receipts.side_effect = persist_before_poll
     delivery.poll_once()
     delivery.ports.update_receipts.assert_called_once()
     assert len(posts) == 1
+
+
+def test_validation_allows_worker_release_and_observes_new_claim(tmp_path, monkeypatch):
+    rows = {
+        "claimed": receipt(last_attempt=1),
+        "released": receipt(last_attempt=2),
+        "later": receipt(last_attempt=3),
+        "broken": receipt(result={**_SEALED_RESULT, "ct": "invalid"}),
+    }
+    delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows=rows)
+    lock = delivery.ports.inflight_lock()
+    inflight = delivery.ports.inflight()
+    inflight.add("released")
+    validate = delivery._valid_receipts
+
+    def validate_snapshot(snapshot):
+        assert not lock.locked()
+        if snapshot:
+            delivery._release("released")
+            with lock:
+                inflight.add("claimed")
+        return validate(snapshot)
+
+    def live_inflight():
+        assert lock.locked()
+        return inflight
+
+    delivery.ports.inflight.side_effect = live_inflight
+    monkeypatch.setattr(delivery, "_valid_receipts", validate_snapshot)
+    delivery.poll_once()
+    assert delivery.ports.update_receipt.call_args.args[1:3] == ("released", rows["released"])
+    delivery._deliver_receipt.assert_called_once()
+    assert delivery._deliver_receipt.call_args.args[1] == "released"
+
+
+def test_changed_receipt_rejected_by_cas_is_never_delivered(tmp_path, monkeypatch):
+    delivery, _, _ = delivery_for(tmp_path, monkeypatch, {}, updated_rows={"changed": receipt()})
+    delivery.ports.update_receipt.return_value = False
+    delivery.poll_once()
+    delivery.ports.update_receipt.assert_called_once()
+    delivery._deliver_receipt.assert_not_called()

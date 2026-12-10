@@ -260,10 +260,14 @@ class RelayTaskDelivery:
             and desktop.get("relay_id") == binding.relay_id
         ):
             return
+        # Validate the refreshed configuration snapshot without blocking worker
+        # release. Only the live in-flight set needs this lock; the CAS below
+        # still prevents a stale snapshot from overwriting a changed receipt.
+        valid = self._valid_receipts(receipts)
         with self.ports.inflight_lock():
             pending = [
                 (key, row)
-                for key, row in self._valid_receipts(receipts).items()
+                for key, row in valid.items()
                 if row.get("state") == "pending" and key not in self.ports.inflight()
             ]
         # Limit recovery to one network timeout per heartbeat. Rotate past an

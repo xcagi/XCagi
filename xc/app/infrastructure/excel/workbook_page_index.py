@@ -367,6 +367,7 @@ def project_workbook_page(
             raise ValueError("native_cells_require_existing_sheet_name")
         if sheet["status"] == "unsupported":
             raise ValueError("native_sheet_unsupported")
+        single: array[int] | None = None
         if isinstance(source, WorkbookPageIndex):
             cells = source.sheets[sheet["sheet"]]
             read, size = cells.reader(), cells.sizes.__getitem__
@@ -375,7 +376,15 @@ def project_workbook_page(
             if bounds:
                 start = bisect_left(cells.rows, bounds[1])
                 end = bisect_right(cells.rows, bounds[3])
-            matches = cells.matches(start, end, value_key, style_id, read)
+            elif cells.postings_complete:
+                # Without row/column bounds the complete posting already spans
+                # the sheet, so its length is the exact total even for deep pages.
+                if value_key is not None and style_id is None:
+                    single = cells.value_postings.get(value_key, array("I"))
+                elif style_id is not None and value_key is None:
+                    single = cells.style_postings.get(style_id, array("I"))
+            if single is None:
+                matches = cells.matches(start, end, value_key, style_id, read)
         else:
             values = next(item["cells"] for item in source["sheets"] if item["sheet"] == sheet_name)
             read = values.__getitem__
@@ -399,7 +408,10 @@ def project_workbook_page(
                     == value_key
                 )
             )
-        if bounds or value_key is not None or style_id is not None:
+        if single is not None:
+            total = len(single)
+            positions = list(single[offset : offset + limit])
+        elif bounds or value_key is not None or style_id is not None:
             # Count on compact coordinates; retain only this page's positions.
             # No full list of matching cell objects or decoded JSON is built.
             positions, total = [], 0
