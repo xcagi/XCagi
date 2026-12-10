@@ -474,6 +474,7 @@ jobs:
           tests/test_application/test_super_employee_canonical_para.py
           tests/test_application/test_super_employee_canonical.py
           tests/test_application/test_para_lost_ack_verification.py
+          tests/test_application/test_super_employee_components.py::test_late_guest_login_failure_retains_new_token
       - name: Verify compatibility chat timeout contracts
         run: >-
           uv run --no-sync pytest -q

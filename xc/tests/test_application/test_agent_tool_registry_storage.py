@@ -123,3 +123,131 @@ def test_active_permission_index_upgrades_existing_registry_and_tracks_revocatio
             conn.close()
     finally:
         store.reset_for_tests(None)
+
+
+def test_large_discovery_batches_only_authorized_current_versions(tmp_path, monkeypatch):
+    import pytest
+
+    actor = Actor("e", "employee", "e", 11)
+    store.reset_for_tests(str(tmp_path / "discovery.sqlite"))
+    conn = store._connect()
+    try:
+        conn.execute("INSERT INTO principals VALUES (11, 'e', 'employee')")
+        conn.execute("INSERT INTO principals VALUES (11, 'r', 'readonly')")
+        with conn:
+            conn.execute("BEGIN")
+            for i in range(505):
+                key = f"tool{i:04}"
+                conn.execute(
+                    "INSERT INTO tools VALUES (?,11,?,?,?,'published',?,?,?,1,'t','t')",
+                    (
+                        key,
+                        key,
+                        key,
+                        key,
+                        "employee" if i >= 503 else "tenant",
+                        "e" if i == 503 else "other",
+                        f"v{i}",
+                    ),
+                )
+                # Inaccessible tools deliberately have no valid version.
+                if i < 500 or i == 503:
+                    conn.execute(
+                        """INSERT INTO versions VALUES (?, ?, 11, 1, 'n', 'd', '{}',
+                           'stable', 'a', 't', 't')""",
+                        (f"v{i}", key),
+                    )
+                conn.execute(
+                    """INSERT INTO permissions VALUES (?, ?, ?, ?, ?, 'grant',
+                       'a', 't', 't', NULL, NULL)""",
+                    (
+                        key,
+                        22 if i == 502 else 11,
+                        key,
+                        "employee" if i >= 503 else "role",
+                        "e" if i >= 503 else "employee",
+                    ),
+                )
+            conn.executemany(
+                """INSERT INTO permissions VALUES (?,11,?,?,?,'deny','a','t','t',?,NULL)""",
+                [
+                    ("a", "tool0500", "employee", "e", None),
+                    ("b", "tool0501", "role", "employee", None),
+                    ("c", "tool0000", "employee", "e", "t"),
+                ],
+            )
+        queries = []
+
+        def traced():
+            db = store._connect()
+            db.set_trace_callback(queries.append)
+            return db
+
+        monkeypatch.setattr(service, "_connect", traced)
+        expected = [f"tool{i:04}" for i in range(500)] + ["tool0503"]
+        for _ in range(2):
+            queries.clear()
+            tools = service.discovery(actor)["tools"]
+            assert [item["tool_id"] for item in tools] == expected
+            assert all(item["kind"] == "definition" and not item["executable"] for item in tools)
+            selects = [sql for sql in queries if sql.strip().upper().startswith("SELECT")]
+            assert 1 < len(selects) <= 20
+            versions = [sql for sql in selects if "versions" in sql]
+            assert versions and all(
+                "tool0500" not in sql and "tool0502" not in sql for sql in versions
+            )
+        assert service.discovery(Actor("r", "readonly", "r", 11)) == {"tools": []}
+        with pytest.raises(service.ToolLifecycleError, match="员工不存在"):
+            service.discovery(Actor("x", "employee", "x", 11))
+        with pytest.raises(service.ToolLifecycleError) as missing:
+            service.discovery(Actor("a", "admin", None, 11))
+        assert missing.value.code == "unknown_version"
+        conn.execute("UPDATE versions SET tenant_id=22 WHERE id='v0'")
+        with pytest.raises(service.ToolLifecycleError) as foreign:
+            service.discovery(actor)
+        assert foreign.value.code == "unknown_version"
+    finally:
+        conn.close()
+        store.reset_for_tests(None)
+
+
+def test_discovery_snapshot_cannot_repopulate_cache_after_rollback_or_revocation(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    admin = Actor("a", "admin", None, 11)
+    actor = Actor("e", "employee", "e", 11)
+    store.reset_for_tests(str(tmp_path / "snapshot.sqlite"))
+    try:
+        service.register_principal(admin, {"principal_id": "e", "role": "employee"})
+        first = service.create_tool(admin, _base_body("sample"))
+        tool = first["id"]
+        service.publish_tool(admin, tool, {"scope": "tenant"})
+        latest = service.update_tool(admin, tool, {"expected_version": 1, "description": "v2"})
+        with sqlite3.connect(store.db_path()) as db:
+            grant = db.execute("SELECT id FROM permissions WHERE tool_id=?", (tool,)).fetchone()[0]
+        db.close()
+
+        def change_after_permissions(conn, viewer, rows):
+            # Commit on independent connections while discovery holds its WAL snapshot.
+            service.rollback_tool(admin, tool, {"version_id": first["current_version_id"]})
+            service.revoke_permission(admin, grant)
+            return store._discovery_specs(conn, viewer, rows)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(service, "_discovery_specs", change_after_permissions)
+            snapshot = service.discovery(actor)
+        assert snapshot["tools"][0]["version_id"] == latest["current_version_id"]
+        assert not store._CACHE
+        assert service.discovery(actor) == {"tools": []}
+        assert service.discovery(admin)["tools"][0]["version_id"] == first["current_version_id"]
+        with pytest.raises(service.ToolLifecycleError) as denied:
+            service.invoke_tool(actor, tool, {"arguments": {"name": "fresh"}})
+        assert denied.value.code == "invoke_forbidden"
+        service.register_principal(admin, {"principal_id": "e", "role": "readonly"})
+        with pytest.raises(service.ToolLifecycleError) as changed:
+            service.discovery(actor)
+        assert changed.value.code == "forged_employee"
+    finally:
+        store.reset_for_tests(None)
