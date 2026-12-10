@@ -243,7 +243,9 @@ async def custom_delivery_statistics(
     The total is the complete SQL count; a sample must never be called complete.
     No ticket contents, customer identifiers, or artifact credentials are returned.
     """
-    query = db.query(CustomerServiceTicket).filter(CustomerServiceTicket.intent == "custom_delivery")
+    query = db.query(CustomerServiceTicket).filter(
+        CustomerServiceTicket.intent == "custom_delivery"
+    )
     total = query.count()
     rows = (
         query.order_by(CustomerServiceTicket.updated_at.desc(), CustomerServiceTicket.id.desc())
@@ -254,7 +256,15 @@ async def custom_delivery_statistics(
     for row in rows:
         payload = await _custom_delivery_payload(row)
         stage = str((payload.get("custom_delivery") or {}).get("stage") or "unknown")
-        if stage not in {"commerce", "queued", "production", "acceptance", "rework", "delivering", "delivered"}:
+        if stage not in {
+            "commerce",
+            "queued",
+            "production",
+            "acceptance",
+            "rework",
+            "delivering",
+            "delivered",
+        }:
             stage = "unknown"
         stages[stage] = stages.get(stage, 0) + 1
     return {"total": total, "sampled": len(rows), "stage_counts": stages}
