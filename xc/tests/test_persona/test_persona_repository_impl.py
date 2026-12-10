@@ -173,12 +173,20 @@ class TestPersonaRepositoryRoundtrip:
             ("axes", "structure", float("nan")),
             ("rapport", "score", float("nan")),
             ("rapport", "business_depth", float("nan")),
+            ("business_domain_counts", "retail", "7"),
+            ("business_domain_counts", "retail", None),
+            ("business_domain_counts", "retail", []),
+            ("business_domain_counts", "retail", {}),
+            ("business_domain_counts", "retail", True),
+            ("business_domain_counts", "retail", 1.5),
+            ("business_domain_counts", "retail", -1),
+            ("business_domain_counts", None, [[1, 2]]),
         ],
     )
     async def test_same_account_corrupt_cache_recovers(self, repo, session_factory, section, key, bad):
         original = PersonaProfile.create("existing", "零售业").update_rapport(
             RapportScore(score=0.55, interaction_count=42)
-        )
+        ).increment_domain("retail")
         await repo.save(original)
         cached = original.to_dict()
         if key is None:
@@ -195,11 +203,13 @@ class TestPersonaRepositoryRoundtrip:
         assert loaded.identity == original.identity
         assert loaded.axes == original.axes
         assert loaded.rapport == original.rapport
+        assert loaded.business_domain_counts == original.business_domain_counts
         redis.set.assert_called_once()
         assert redis.set.call_args.args[1]["rapport"]["interaction_count"] == 42
         persisted = await repo.find_by_user_id("existing")
         assert persisted is not None
         assert persisted.rapport == original.rapport
+        assert persisted.business_domain_counts == original.business_domain_counts
 
         def broken_factory():
             raise OperationalError(None, None, sqlite3.OperationalError("DB down"))

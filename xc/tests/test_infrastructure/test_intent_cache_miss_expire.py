@@ -76,3 +76,101 @@ class TestIntentCache:
         out = cache.get_or_compute(text="hi", mod_id="m1", compute_fn=compute)
         assert out == {"intent": "computed"}
         compute.assert_called_once()
+
+
+def test_product_cold_miss_rechecks_cache_without_serializing_other_keys():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event, Lock
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    ready = Barrier(16)
+    gate = Event()
+    entered = Event()
+    calls = []
+    mutex = Lock()
+
+    def model():
+        with mutex:
+            calls.append(1)
+        entered.set()
+        assert gate.wait(5)
+        return {"product_code": "ABC", "confidence": 1}
+
+    def parse():
+        ready.wait(5)
+        return cache.get_or_compute("ABC", model, "tenant-a", should_cache=bool)
+
+    with ThreadPoolExecutor(16) as workers:
+        results = [workers.submit(parse) for _ in range(16)]
+        try:
+            assert entered.wait(5)
+            for text, tenant in (("abc", "tenant-a"), ("ABC", "tenant-b")):
+                assert cache.get_or_compute(text, lambda: 42, tenant, should_cache=bool) == 42
+        finally:
+            gate.set()
+        values = [job.result(timeout=5) for job in results]
+    assert len(calls) == 1
+    assert all(value == {"product_code": "ABC", "confidence": 1} for value in values)
+    values[0]["product_code"] = "changed"
+    assert values[1]["product_code"] == "ABC"
+    assert cache.get("ABC", "tenant-a")["product_code"] == "ABC"
+    assert not cache._product_locks
+
+
+def test_product_scope_and_failures_are_checked_again_before_publishing():
+    from app.utils.performance.redis_cache import RedisCache
+
+    current = ["tenant/actor/model-a"]
+    cache = IntentCache(
+        scope="product_parse", backend=RedisCache(), enabled=True, reuse_scope=lambda: current[0]
+    )
+    miss = MagicMock(return_value=None)
+    for _ in range(2):
+        assert cache.get_or_compute("ABC", miss, "m", should_cache=bool) is None
+    assert miss.call_count == 2
+    assert not cache._product_locks
+
+    def revoked():
+        current[0] = None
+        return {"product_code": "revoked"}
+
+    assert cache.get_or_compute("ABC", revoked, "m", should_cache=bool) is None
+    current[0] = "tenant/actor/model-a"
+    assert cache.get("ABC", "m") is None
+    assert cache.get_or_compute("ABC", lambda: 1, "m", should_cache=bool) == 1
+    for scope in ("tenant/actor/model-b", "tenant/b/model-a", "other/actor/model-a"):
+        current[0] = scope
+        assert cache.get("ABC", "m") is None
+    assert not cache._product_locks
+
+
+def test_product_reuse_excludes_unknown_private_and_separately_billed_calls(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.domain.context.current_request import tenant_scope
+    from app.infrastructure.cache.intent_cache import product_parse_scope
+    from app.infrastructure.llm.client import llm_client_scope
+    from app.infrastructure.llm.model_admission import (
+        model_billing_run_scope,
+        model_rate_limit_scope,
+    )
+    from app.infrastructure.llm.providers import registry
+
+    provider = SimpleNamespace(provider_id="mock", model="alpha")
+    monkeypatch.setattr(registry, "get_active_provider", lambda **kwargs: provider)
+    with tenant_scope(42):
+        assert product_parse_scope() is None
+        with model_rate_limit_scope({"tenant_id": 42, "local_user_id": 1}):
+            scope = product_parse_scope()
+            assert scope
+            with model_billing_run_scope("separate"):
+                assert product_parse_scope() is None
+            with llm_client_scope(object(), "private"):
+                assert product_parse_scope() is None
+            provider.model = "beta"
+            assert product_parse_scope() != scope
+            provider.model = "alpha"
+        with model_rate_limit_scope({"tenant_id": 42, "local_user_id": 2}):
+            assert product_parse_scope() != scope
