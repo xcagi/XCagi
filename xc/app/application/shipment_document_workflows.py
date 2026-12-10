@@ -564,11 +564,24 @@ class ShipmentDocumentWorkflowMixin:
                     raw_text=str(raw_text or ""),
                 )
                 record_id = (record_result or {}).get("record_id")
-                if record_id:
+                if record_id and (record_result or {}).get("success") is not False:
                     # 向前兼容：历史前端把 order_id 当作 shipment_records 主键使用。
                     result["record_id"] = record_id
                     result["order_id"] = record_id
+                    result["record_persistence"] = {"status": "completed", "record_id": record_id}
+                else:
+                    result["record_persistence"] = {
+                        "status": "failed"
+                        if (record_result or {}).get("success") is False
+                        else "unknown",
+                        "error_code": (record_result or {}).get("error_code")
+                        or "record_not_confirmed",
+                    }
             except RECOVERABLE_ERRORS:
-                # 记录写入失败不影响文档生成返回
-                pass
+                # Preserve the generated document while exposing that its business
+                # record was not confirmed. A lost post-commit receipt is unknown.
+                result["record_persistence"] = {
+                    "status": "unknown",
+                    "error_code": "record_persistence_unavailable",
+                }
         return cast("dict[str, Any]", result)

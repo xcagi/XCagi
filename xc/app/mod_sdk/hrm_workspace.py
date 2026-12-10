@@ -9,6 +9,7 @@ from fastapi import HTTPException
 
 from app.application.tenant_rbac_policy import owner_permission_for_user
 from app.infrastructure.auth.dependencies import get_logged_in_user
+from app.mod_sdk.attendance_account_binding import resolve_attendance_owner
 from app.mod_sdk.attendance_owner_schema import migrate_owner_column
 from app.mod_sdk.attendance_roster import ensure_roster_schema
 from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
@@ -28,7 +29,7 @@ class HrmActor:
 def hrm_actor(request, *, write=False) -> HrmActor:
     user = get_logged_in_user(request)
     authorized_install(request, "xcagi-hrm")
-    username = str(user.username or "").strip()
+    username = resolve_attendance_owner(resolve_mod_private_sqlite_path("taiyangniao_pro.db"), user)
     if not username or not user.tenant_id or not user.id:
         raise HTTPException(403, "请使用已绑定企业的账号访问人事档案")
     actor = HrmActor(username, user.id, owner_permission_for_user(user))

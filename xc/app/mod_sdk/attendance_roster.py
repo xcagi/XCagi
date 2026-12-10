@@ -100,10 +100,13 @@ def attendance_roster_state(request=None) -> tuple[bool, list[tuple[str, str, st
     """Use the current main roster with explicit ownership, then an isolated private seed."""
     if request is not None:
         from app.infrastructure.auth.dependencies import get_logged_in_user
+        from app.mod_sdk.attendance_account_binding import resolve_attendance_owner
         from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
 
-        username = str(get_logged_in_user(request).username or "").strip()
         shared = resolve_mod_private_sqlite_path("taiyangniao_pro.db")
+        username = resolve_attendance_owner(shared, get_logged_in_user(request))
+        if shared.is_file() and not username:
+            return True, []
         if username and shared.is_file():
             with closing(sqlite3.connect(f"{shared.as_uri()}?mode=ro", uri=True)) as conn:
                 columns = {

@@ -8,7 +8,6 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.user_memory.relation_retrieval import parse_as_of, relation_write_conflicts
 from app.application.user_memory.retrieve import (
     build_memory_context as build_memory_context,
@@ -18,6 +17,7 @@ from app.application.user_memory.write import (
     normalize_memory_text as normalize_memory_text,
 )
 from app.application.user_memory.write import remember as remember
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 
 def get_user_memory_service() -> Any:
@@ -73,6 +73,7 @@ def _memory_snapshot(backend, path):
         _open_directory_under_root,
         _windows_open_relative,
     )
+    from app.infrastructure.user_memory.json_storage import MemorySnapshotCapacityError
 
     try:
         directory = _open_directory_under_root(Path(path.anchor), path.parent, create=False)
@@ -95,13 +96,11 @@ def _memory_snapshot(backend, path):
             return {}
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_nlink != 1
-                or not 0 < info.st_size <= 32 * 1024 * 1024
-            ):
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size <= 0:
                 raise ValueError("memory snapshot is not a bounded regular file")
-            content = stream.read(32 * 1024 * 1024 + 1)
+            if info.st_size > backend.MAX_SNAPSHOT_BYTES:
+                raise MemorySnapshotCapacityError("memory_snapshot_capacity_exceeded")
+            content = stream.read(backend.MAX_SNAPSHOT_BYTES + 1)
             if len(content) != info.st_size:
                 raise ValueError("memory snapshot changed while reading")
             return backend.decode_snapshot(json.loads(content.decode("utf-8")))
@@ -282,6 +281,7 @@ def _memory_mutation_matches(policy, step, before: dict[str, Any], record) -> bo
 
 def capture_memory_baseline(step, context) -> dict[str, Any]:
     """Freeze the server's original store and record before the existing writer runs."""
+    from app.infrastructure.user_memory.json_storage import MemorySnapshotCapacityError
     from app.utils.operational_errors import RECOVERABLE_ERRORS
 
     try:
@@ -319,6 +319,12 @@ def capture_memory_baseline(step, context) -> dict[str, Any]:
             if conflicts is not None
             else None,
         }
+    except MemorySnapshotCapacityError:
+        return {
+            "store_sha256": source,
+            "owner_sha256": canonical_hash(owner),
+            "unavailable_reason": "result_memory_capacity_unavailable",
+        }
     except (PermissionError, OSError) + RECOVERABLE_ERRORS:
         return {}
 
@@ -331,6 +337,7 @@ def verify_memory_mutation(step, call, output, context) -> dict[str, Any]:
         idempotency_scope_key,
     )
     from app.application.agent_orchestrator.verification_readback import _report
+    from app.infrastructure.user_memory.json_storage import MemorySnapshotCapacityError
 
     source = "memory_json"
     try:
@@ -356,10 +363,15 @@ def verify_memory_mutation(step, call, output, context) -> dict[str, Any]:
         owner
     ):
         return _report("failed", "result_memory_source_mismatch", source)
+    if baseline.get("unavailable_reason") == "result_memory_capacity_unavailable":
+        return _report("inconclusive", "result_memory_capacity_unavailable", source)
     returned = output.get("candidate" if step.action == "propose_candidate" else "memory")
     if not isinstance(returned, dict) or not returned.get("memory_id"):
         return _report("failed", "result_memory_identity_mismatch", source)
-    memory = _memory_snapshot(backend, path).get(owner)
+    try:
+        memory = _memory_snapshot(backend, path).get(owner)
+    except MemorySnapshotCapacityError:
+        return _report("inconclusive", "result_memory_capacity_unavailable", source)
     if memory is None or memory.user_id != owner:
         return _report("inconclusive", "result_memory_owner_unavailable", source)
     matches = [

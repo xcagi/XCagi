@@ -50,11 +50,12 @@ def test_only_an_unsettled_attempt_may_run_again(db):
     ledger.finish(db, again, None)
     again.updated_at = datetime.now(UTC) - timedelta(days=1)
     db.commit()
-    # The read-only diagnostic is missing evidence, never a confirmed failure.
-    # An already-dispatched call may have been billed upstream.
+    # A missing wallet draft cannot prove that an already dispatched attempt
+    # had no effect. Expiration must not authorize another charged attempt.
     assert ledger.lookup(db, 7, KEY, 90) == "receipt_missing"
-    assert ledger.existing_state(db, 7, KEY, "d1") == "settling"
     assert ledger.begin(db, 7, KEY, "d1", 90) == ("processing", None)
+    db.refresh(again)
+    assert again.state == "settling" and again.attempts == 2
 
 
 def test_completed_receipt_is_bound_to_user_key_and_digest(db):

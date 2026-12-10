@@ -226,6 +226,12 @@ export interface TruthLogRotationOptions {
 export const DEFAULT_TRUTH_LOG_MAX_BYTES = 2 * 1024 * 1024 // 2 MiB per active file
 export const DEFAULT_TRUTH_LOG_MAX_BACKUPS = 3 // up to 4 files (~8 MiB total)
 
+function boundedLogOption(value: number | undefined, fallback: number, minimum: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= minimum
+    ? Math.min(Math.floor(value), fallback)
+    : fallback
+}
+
 function rotateTruthLogIfNeeded(
   logPath: string,
   incomingBytes: number,
@@ -270,9 +276,12 @@ export function appendTruthLog(
     fs.mkdirSync(logDir, { recursive: true })
     const logPath = path.join(logDir, 'truth.jsonl')
     const line = `${JSON.stringify(truth)}\n`
-    const maxBytes = options?.maxBytes ?? DEFAULT_TRUTH_LOG_MAX_BYTES
-    const maxBackups = options?.maxBackups ?? DEFAULT_TRUTH_LOG_MAX_BACKUPS
-    rotateTruthLogIfNeeded(logPath, Buffer.byteLength(line, 'utf8'), maxBytes, maxBackups)
+    const maxBytes = boundedLogOption(options?.maxBytes, DEFAULT_TRUTH_LOG_MAX_BYTES, 1)
+    const maxBackups = boundedLogOption(options?.maxBackups, DEFAULT_TRUTH_LOG_MAX_BACKUPS, 0)
+    const bytes = Buffer.byteLength(line, 'utf8')
+    // Keep optional diagnostics bounded even when an invalid snapshot is oversized.
+    if (bytes > maxBytes) return
+    rotateTruthLogIfNeeded(logPath, bytes, maxBytes, maxBackups)
     fs.appendFileSync(logPath, line, 'utf8')
   } catch {
     // 日志失败不影响主流程

@@ -56,6 +56,22 @@ def enrolled(host):
     return factory
 
 
+@pytest.mark.parametrize("fault", ["missing", "wrong-expression"])
+def test_host_cron_index_must_match_its_canonical_expression(host, fault):
+    from app.db.cron_discovery_index import INDEX
+    from app.db.schema_migrations.owned_source_host import validate_owned_host_runtime_schema
+
+    with host.engine.connect() as db:
+        validate_owned_host_runtime_schema(db)
+        db.exec_driver_sql(f"DROP INDEX {INDEX}")
+        if fault == "wrong-expression":
+            db.exec_driver_sql(f"CREATE INDEX {INDEX} ON agent_runs (run_id)")
+        before = db.exec_driver_sql("SELECT type,name,sql FROM sqlite_master").fetchall()
+        with pytest.raises(RuntimeError, match="schema differs: agent_runs"):
+            validate_owned_host_runtime_schema(db)
+        assert db.exec_driver_sql("SELECT type,name,sql FROM sqlite_master").fetchall() == before
+
+
 def test_private_models_leave_host_base_and_default_bootstrap_unchanged(tmp_path):
     from app.db.db_base import Base
     from app.db.models.owned_source import OwnedSourceBase

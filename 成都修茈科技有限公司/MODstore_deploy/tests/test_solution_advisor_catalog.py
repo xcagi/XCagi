@@ -1,6 +1,5 @@
 """Public catalog pricing is tied to a live SQL listing and the exact public archive."""
 
-import asyncio
 import hashlib
 import json
 import re
@@ -882,6 +881,13 @@ def test_budget_fallback_uses_business_facts_and_catalog_prices(separator, amoun
         "库存预算5000人民币—6000人民币",
         "库存 3000—5000 元预算",
         "库存预算5000元—6000元，考勤预算5000元",
+        "库存预算5000元到约6000元",
+        "库存预算5000元到大概6000元",
+        "库存预算5000元或6000元",
+        "库存预算5000元/6000元",
+        "库存5000元到约6000元预算",
+        "库存5000元或者大约￥6000元预算",
+        "库存5,000人民币 / 6,000人民币预算",
         "库存 -5000 元预算",
         "库存预算5000美元",
         "库存预算5万元",
@@ -909,6 +915,8 @@ def test_budget_fallback_does_not_guess_ambiguous_or_nonbusiness_amounts(questio
         "库存预算5000元，员工10-15人",
         "库存预算5000元，员工10至15人",
         "员工10–15人，库存预算5000元",
+        "库存预算5000元，员工10或15人",
+        "员工10/15人，库存预算5000元",
         "库存5000元预算",
         "库存 5000 元预算",
         "库存 5000预算",

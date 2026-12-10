@@ -1,0 +1,19 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-8.4.2, pluggy-1.7.0
+rootdir: /workspace/scratch/618825eae4c1/data-closure/xc
+configfile: pyproject.toml
+plugins: mock-3.17.0, langsmith-0.16.10, cov-7.1.0, asyncio-1.2.0, anyio-4.14.2
+asyncio: mode=Mode.AUTO, debug=False, asyncio_default_fixture_loop_scope=function, asyncio_default_test_loop_scope=function
+collected 188 items
+
+xc/tests/test_application/test_approval_flow_key_conflict.py ...         [  1%]
+xc/tests/test_application/test_document_chunks.py ...............        [  9%]
+xc/tests/test_application/test_local_duty_graph_health.py .............. [ 17%]
+........................................................                 [ 46%]
+xc/tests/test_infrastructure/test_intent_cache_branch_cov.py ........... [ 52%]
+......................................................                   [ 81%]
+xc/tests/test_application/test_conversation_idempotency_index.py ..      [ 82%]
+xc/tests/test_application/test_task_conversation_store.py .............. [ 89%]
+...................                                                      [100%]
+
+============================= 188 passed in 8.26s ==============================

@@ -1,0 +1,265 @@
+{
+  "schema": "xcagi.targeted_test_evidence/v1",
+  "date": "2026-12-10",
+  "report_timezone": "Asia/Shanghai",
+  "note": "Original successful test outputs preserved byte-for-byte, including timestamps, time-zone offsets and EOF. Twenty-one outputs span separate execution batches; they are not one CI run at the final commit. XML node IDs can be exactly deduplicated; logs permit file-scope accounting but do not enumerate every node. This evidence is not production, external authorization, long-duration autonomy or release evidence.",
+  "entries": [
+    {
+      "file": "memory-routes.xml",
+      "sha256": "0aca585a4889fe385b8d9fb7c514bb6888e633418eebdb428bf34c6f873fbd57",
+      "bytes": 18209,
+      "tests": 112,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "memory-32mib.xml",
+      "sha256": "9515128069a87edf64a20a62d41feadfeb604b4938185271cba9dbb19e71e1ff",
+      "bytes": 756,
+      "tests": 3,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "runtime-receipts.xml",
+      "sha256": "97f62f6d479c992873fb65cb35073c31dcc2f242b0768ad0029898ea97d4c8eb",
+      "bytes": 27487,
+      "tests": 151,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "covered_by": "runtime-final.xml"
+    },
+    {
+      "file": "billing-advisor.xml",
+      "sha256": "d546cd7d50c5bbb443b5f6d2b3f916bf3e9e3cbc5f4e19343a465ab936d2d421",
+      "bytes": 38669,
+      "tests": 224,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "covered_by": "store-final.xml"
+    },
+    {
+      "file": "mcp-regression.xml",
+      "sha256": "66ac2c37859a769e5dd914fcd422860c3ba3d431811d04b4e073dd9a589b29f6",
+      "bytes": 31293,
+      "tests": 196,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "price-schema.xml",
+      "sha256": "95926544b8e83bef73e1477cb3a5a8d9fe216e2423b81c85e4881cfb52c4f486",
+      "bytes": 16233,
+      "tests": 92,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "frontend-rag-contract.xml",
+      "sha256": "77bca5a4c768064d82d4137d5e1b4d0ccf040a37a58ef25792c33d6faf8ba24a",
+      "bytes": 7166,
+      "tests": 42,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "attendance-regression.xml",
+      "sha256": "fd83b0ccebfbcc974fb108496989d5b3ca4797d8acca72f5967f1ad1b03587bf",
+      "bytes": 43963,
+      "tests": 242,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "mcp-policy-sessions.xml",
+      "sha256": "4156a32d8269b8a616f686ecbfa955c09e76cbae46a5c4f24bf922feed841870",
+      "bytes": 4271,
+      "tests": 25,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "request-claims.xml",
+      "sha256": "3f792aae482acb7bc96827cdcdd181cfca703275ae246d6a637dd64d90863ac1",
+      "bytes": 2130,
+      "tests": 13,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "covered_by": "store-final.xml"
+    },
+    {
+      "file": "market-regression.xml",
+      "sha256": "f75e86685846e8897df8a8b942aac4d82e8086c23b9d814089bcc2fdca8d6f71",
+      "bytes": 27768,
+      "tests": 198,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "data-regression.log",
+      "sha256": "07f6234ecb851f6b491795422af85259ad88a0087baaa9da78449811e5534dd9",
+      "bytes": 1253,
+      "passed": 188,
+      "test_files": [
+        "xc/tests/test_application/test_approval_flow_key_conflict.py",
+        "xc/tests/test_application/test_document_chunks.py",
+        "xc/tests/test_application/test_local_duty_graph_health.py",
+        "xc/tests/test_infrastructure/test_intent_cache_branch_cov.py",
+        "xc/tests/test_application/test_conversation_idempotency_index.py",
+        "xc/tests/test_application/test_task_conversation_store.py"
+      ]
+    },
+    {
+      "file": "offline-speech.log",
+      "sha256": "3a49b9df7b2286a04eb53d0db7f08af08364b510008ae861d761bc6fb5205b1b",
+      "bytes": 235,
+      "passed": 103,
+      "test_files": [
+        "xc/frontend/src/utils/offlineTts.functions.test.ts",
+        "xc/frontend/src/utils/offlineTts.test.ts",
+        "xc/frontend/src/utils/tts.speak.test.ts"
+      ],
+      "scope_source": "Original three-file execution scope; raw Vitest summary does not enumerate individual files or test names."
+    },
+    {
+      "file": "shipment-concurrency.log",
+      "sha256": "9dcf5e01a6449f632e8cd7e21f783208f9f2f4871c6ee86171970616478e7e31",
+      "bytes": 1253,
+      "passed": 128,
+      "test_files": [
+        "xc/tests/test_infrastructure/test_shipment_customer_concurrency.py",
+        "xc/tests/test_infrastructure/test_shipment_record_store_integrity.py",
+        "xc/tests/test_infrastructure/test_shipment_record_store_impl.py",
+        "xc/tests/test_application/test_shipment_app_service.py",
+        "xc/tests/test_application/test_customer_cascade_authority.py"
+      ]
+    },
+    {
+      "file": "skills-admission.log",
+      "sha256": "73fe9282cc3bf043dff971e3b6f8a7beaa94d47c7cf501fc6e61760d8de53df0",
+      "bytes": 802,
+      "passed": 44,
+      "test_files": [
+        "xc/tests/test_application/test_skill_registry.py",
+        "xc/tests/test_application/test_xiaox_goal_admission.py"
+      ],
+      "deselected": 18
+    },
+    {
+      "file": "overlapping-pr-regression.log",
+      "sha256": "b9dd6a9e450d76833715c2ecec1a2c03ae9d5fe291972e5ad4b5d2e6eecbfb8e",
+      "bytes": 772,
+      "passed": 45,
+      "test_files": [
+        "xc/tests/test_application/test_memory_v2_snapshot_bounds.py",
+        "xc/tests/test_application/test_model_original_receipt_reconciliation.py"
+      ],
+      "covered_by_runtime_final": 41,
+      "independent_snapshot_tests": 4
+    },
+    {
+      "file": "attendance-adapter.xml",
+      "sha256": "11ae1376cef5992e19dc3423a95cec5c4f65ae991bf0497f7d9f93a2819a353e",
+      "bytes": 648,
+      "tests": 3,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "runtime-final.xml",
+      "sha256": "094c20fb7df9697a9f346c09af8299769e3e8017a81fc52bc044869001018917",
+      "bytes": 29639,
+      "tests": 163,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "store-final.xml",
+      "sha256": "750089ebb5a19189802426a5460bcad04cd3423ccbad1b185ee6771c4c75b7d8",
+      "bytes": 40550,
+      "tests": 237,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "snapshot-scope-2192.xml",
+      "sha256": "45e38fafe4d60a5921cc6c563b20ff5ed7ee7c13eca828db33ad0030263bfdc6",
+      "bytes": 13717,
+      "tests": 88,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0
+    },
+    {
+      "file": "hotel-2194.xml",
+      "sha256": "2de57f7082a8df0a62205c1679d922c6b33e14149c6696c81ab1275f623d924e",
+      "bytes": 1955,
+      "tests": 11,
+      "errors": 0,
+      "failures": 0,
+      "skipped": 0,
+      "source_pr": 2194,
+      "source_head": "76cf51f50fd71d695e49d17ce62ea4da6cd4d02c",
+      "integration_status_at_evidence_commit": "Reviewed and passed; pending local integration."
+    }
+  ],
+  "accounting": {
+    "original_outputs_preserved": 17,
+    "new_xml_outputs": 4,
+    "total_outputs": 21,
+    "xml_outputs": 16,
+    "log_outputs": 5,
+    "xml_identity": [
+      "classname",
+      "name"
+    ],
+    "xml_pass_records": 1800,
+    "xml_unique_test_nodes": 1389,
+    "xml_nonempty_pair_intersections": [
+      {
+        "left": "runtime-receipts.xml",
+        "right": "runtime-final.xml",
+        "shared_nodes": 151
+      },
+      {
+        "left": "billing-advisor.xml",
+        "right": "store-final.xml",
+        "shared_nodes": 224
+      },
+      {
+        "left": "mcp-regression.xml",
+        "right": "mcp-policy-sessions.xml",
+        "shared_nodes": 23
+      },
+      {
+        "left": "request-claims.xml",
+        "right": "store-final.xml",
+        "shared_nodes": 13
+      }
+    ],
+    "all_other_xml_pair_intersections": 0,
+    "log_pass_records": 508,
+    "log_records_already_in_runtime_final": 41,
+    "log_file_scope_additional_coverage": 467,
+    "combined_xml_nodes_and_log_file_scope_coverage": 1856,
+    "combined_count_basis": "1389 exact XML nodes + 188 data + 103 offline speech + 128 shipment + 44 skills + 4 memory snapshot boundary cases. Log-file scopes are disjoint from the XML file scopes except the 41 receipt cases explicitly removed. This is coverage accounting across separate batches, not a complete 1856-node inventory or a final-commit CI result.",
+    "not_in_archive_count": {
+      "desktop_truth_terminal_only": 42
+    },
+    "provenance_note": "The original 151 host nodes, 224 store nodes and 13 claims nodes are retained as original evidence but fully covered by the newer 163/237 XML. MCP 196 and 25 share 23 nodes (union 198). The 45-case overlap log is 41 receipt cases included in runtime-final plus 4 distinct memory snapshot cases. Earlier failing runs, manually transcribed issue probes and repeated file-subset executions are not additional successes."
+  }
+}

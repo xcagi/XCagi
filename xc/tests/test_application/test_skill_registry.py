@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -11,8 +12,8 @@ from app.application.skills.skill_registry import (
     SkillSelectionError,
     load_skills,
     match_skills,
-    skill_rules,
     skill_rule_selection,
+    skill_rules,
 )
 
 
@@ -105,7 +106,6 @@ def test_skill_symlink_cannot_load_outside_configured_root(tmp_path):
     assert load_skills([root]) == []
 
 
-
 def test_case_insensitive_duplicate_skill_names_keep_configured_priority(tmp_path):
     first, second = tmp_path / "first", tmp_path / "second"
     write_skill(first, "inventory", "name: Inventory\ntriggers: 库存", "first")
@@ -118,11 +118,15 @@ def test_malformed_false_trigger_is_not_treated_as_missing(tmp_path):
     assert load_skills([tmp_path]) == []
 
 
-
 def test_named_skill_and_manual_only_mode(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
     write_skill(tmp_path, "named", "name: named", "named guidance")
-    write_skill(tmp_path, "manual", "name: manual\nmanual_only: true\ntriggers: inventory", "manual guidance")
+    write_skill(
+        tmp_path,
+        "manual",
+        "name: manual\nmanual_only: true\ntriggers: inventory",
+        "manual guidance",
+    )
     write_skill(tmp_path, "automatic", "name: automatic\ntriggers: inventory", "automatic guidance")
     skills = load_skills([tmp_path])
     assert skill_rules("/skill NAMED inventory", skills) == ["技能「named」：named guidance"]
@@ -164,7 +168,8 @@ def test_explicit_skill_never_silently_truncates_body(tmp_path, monkeypatch, man
     monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
     body = "字" * (size - 1) + "终"
     write_skill(
-        tmp_path, "named",
+        tmp_path,
+        "named",
         f"name: named\nmanual_only: {str(manual_only).lower()}\ntriggers: inventory",
         body,
     )
@@ -187,8 +192,12 @@ def test_oversized_explicit_skill_does_not_fall_back_to_automatic_match(monkeypa
 
 
 @pytest.mark.parametrize("quote", ["'", '"'])
-def test_registered_manual_skill_with_spaces_is_reachable_without_matching_other_triggers(tmp_path, quote):
-    write_skill(tmp_path, "manual", "name: inventory check\nmanual_only: true\ntriggers: stock", "manual")
+def test_registered_manual_skill_with_spaces_is_reachable_without_matching_other_triggers(
+    tmp_path, quote
+):
+    write_skill(
+        tmp_path, "manual", "name: inventory check\nmanual_only: true\ntriggers: stock", "manual"
+    )
     write_skill(tmp_path, "short", "name: inventory\ntriggers: stock", "automatic")
     skills = load_skills([tmp_path])
     assert skill_rules(f"/skill {quote}Inventory Check{quote} stock user's question", skills) == [
@@ -212,3 +221,75 @@ def test_selection_reports_each_complete_truncated_and_omitted_rule_at_its_actua
 def test_literal_quoted_registered_name_keeps_its_previous_meaning():
     skills = [Skill("x", "", (), "plain"), Skill("'x'", "", (), "literal")]
     assert skill_rules("/skill 'x'", skills) == ["技能「'x'」：literal"]
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_incomplete_literal_prefix_cannot_intercept_quoted_skill(quote):
+    skills = [
+        Skill(f"{quote}inventory", "", (), "wrong prefix"),
+        Skill("inventory check", "", (), "expected"),
+    ]
+    assert skill_rules(f"/skill {quote}inventory check{quote}", skills) == [
+        "技能「inventory check」：expected"
+    ]
+    with pytest.raises(SkillSelectionError):
+        skill_rules(f"/skill {quote}inventory check", skills)
+
+
+def test_host_overrides_only_narrow_selection_and_preserve_source_priority(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_skill(first, "old", "name: old\ntriggers: stock", "first")
+    write_skill(second, "old", "name: OLD\ntriggers: stock", "fallback")
+    write_skill(first, "manual", "name: manual\ntriggers: stock", "manual")
+    write_skill(first, "current", "name: current\ntriggers: stock", "current")
+    monkeypatch.setenv("XCAGI_AGENT_SKILL_OVERRIDES", '{" OLD ":"disabled","manual":"manual_only"}')
+    skills = load_skills([first, second])
+    assert skill_rules("stock", skills) == ["技能「current」：current"]
+    with pytest.raises(SkillSelectionError, match="已被宿主配置停用"):
+        skill_rules("/skill old", skills)
+    assert skill_rules("/skill MANUAL stock", skills) == ["技能「manual」：manual"]
+    assert skill_rules("stock", load_skills([first, second])) == ["技能「current」：current"]
+    assert next(skill for skill in skills if skill.name == "old").content == "first"
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "0")
+    assert skill_rules("stock", skills) == []
+    with pytest.raises(SkillSelectionError, match="已停用"):
+        skill_rules("/skill manual", skills)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '["disabled"]',
+        '{"a":"enabled"}',
+        '{"a":false}',
+        '{"A":"disabled","a":"manual_only"}',
+        "{bad",
+    ],
+)
+def test_invalid_host_override_cannot_enable_any_skill(config, monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILL_OVERRIDES", config)
+    with pytest.raises(SkillSelectionError, match="覆盖配置无效"):
+        skill_rules("stock", [Skill("a", "", ("stock",), "guidance")])
+
+
+@pytest.mark.parametrize("quote", ["'", '"'])
+def test_literal_empty_quoted_name_keeps_registered_identity(quote, monkeypatch):
+    name = quote * 2
+    skills = [Skill(name, "", (), "literal guidance")]
+    assert skill_rules(f"/skill {name}", skills) == [f"技能「{name}」：literal guidance"]
+    monkeypatch.setenv("XCAGI_AGENT_SKILL_OVERRIDES", json.dumps({name: "disabled"}))
+    with pytest.raises(SkillSelectionError, match="已被宿主配置停用"):
+        skill_rules(f"/skill {name}", skills)
+
+
+def test_override_name_limit_matches_registered_unicode_name(tmp_path, monkeypatch):
+    # Case folding may expand valid names; it must not shrink the registry's
+    # existing 80-character name limit or make a loaded skill unconfigurable.
+    name = "ß" * 80
+    write_skill(tmp_path, "unicode", f"name: {name}\ntriggers: stock", "guidance")
+    skills = load_skills([tmp_path])
+    assert len(skills) == 1
+    monkeypatch.setenv("XCAGI_AGENT_SKILL_OVERRIDES", json.dumps({name: "disabled"}))
+    assert skill_rules("stock", skills) == []
+    with pytest.raises(SkillSelectionError, match="已被宿主配置停用"):
+        skill_rules(f"/skill {name}", skills)

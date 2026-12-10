@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
-from app.application.elt.errors import EltConflict
+from app.application.elt.errors import EltConflict, EltError
 from app.application.elt.operation_owner import recover_stale_owner
 from app.application.elt.preview_confirmation import REVIEW_KEY, preview_revision
 from app.application.elt.service_support import (
@@ -20,6 +21,8 @@ from app.application.elt.service_support import (
 from app.application.elt.service_uploads import discard_stored_upload
 from app.db.models.elt import EltRun, EltRunRow, EltUpload
 from app.utils.path_io.path_utils import get_app_data_dir
+
+logger = logging.getLogger(__name__)
 
 
 class HistoryServiceMixin:
@@ -36,6 +39,13 @@ class HistoryServiceMixin:
             note_interrupted(db, run)
             db.commit()
         upload = self._owned_upload_record(db, run.upload_id, owner_user_id)
+        if run.target_type == "attendance" and run.status == "outcome_unknown":
+            from app.application.elt.attendance_reconciliation import reconcile_original_receipt
+
+            try:
+                reconcile_original_receipt(db, run, upload)
+            except EltError:
+                logger.info("Attendance receipt remains unresolved for run %s", run.id)
         return self.run_dict(
             run,
             file_name=upload.file_name,

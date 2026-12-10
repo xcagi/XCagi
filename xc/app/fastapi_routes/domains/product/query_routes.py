@@ -129,9 +129,17 @@ class ProductQueryRoutes:
             """Stable host alias for desktop clients with independently updated private Mods."""
             from app.domain.app_pure.attendance_reference_data import attendance_unit_names
             from app.infrastructure.auth.dependencies import resolve_session_user
+            from app.mod_sdk.attendance_account_binding import resolve_attendance_owner
+            from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
 
             user = resolve_session_user(request)
-            owner = str(user.username or "").strip() if user and user.is_active else ""
+            owner = (
+                resolve_attendance_owner(
+                    resolve_mod_private_sqlite_path("taiyangniao_pro.db"), user
+                )
+                if user and user.is_active
+                else ""
+            )
             units = attendance_unit_names(product_units(), owner_username=owner)
             return {"success": True, "data": units, "units": units, "source": "host_compat"}
 

@@ -83,6 +83,7 @@ def test_ingest_receipt_invalid_vector_preserves_committed_document(
     service = _service(tmp_path)
     kwargs = {
         "dataset_id": "kb",
+        "document_id": "receipt-overflow-document",
         "source": "receipt.md",
         "text": "receipt overflow",
         "tenant_id": "t1",

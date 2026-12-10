@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from app.mod_sdk.attendance_account_binding import resolve_owner_in_connection
 from app.mod_sdk.attendance_owner_schema import LEGACY_OWNER_USERNAME
 from app.mod_sdk.private_sqlite import resolve_mod_private_sqlite_path
 
@@ -39,6 +40,7 @@ class BusinessActorIdentity:
     display_name: str = ""
     trusted_client_user_id: str = ""
     workspace_scope: str = ""
+    tenant_id: int | None = None
 
 
 _ATTENDANCE_ENTITY_RE = re.compile(
@@ -276,6 +278,7 @@ def _resolve_actor_identity(
             username=str(getattr(user, "username", "") or "").strip(),
             display_name=str(getattr(user, "display_name", "") or "").strip(),
             workspace_scope=resolve_workspace_owner_id(request, user) or "",
+            tenant_id=getattr(user, "tenant_id", None),
         )
 
     if request is not None:
@@ -296,6 +299,7 @@ def _resolve_actor_identity(
             username=username,
             display_name=display_name,
             workspace_scope=scope,
+            tenant_id=int(raw_tenant) if raw_tenant.isdecimal() and int(raw_tenant) > 0 else None,
         )
 
     candidate = str(client_user_id or "").strip()
@@ -329,8 +333,16 @@ def _row_scope(
     if "owner_user_id" in columns:
         if not actor.authenticated or not actor.username:
             raise UnverifiedAttendanceOwner
+        owner = resolve_owner_in_connection(
+            conn,
+            account=int(actor.local_user_id) if actor.local_user_id.isdecimal() else None,
+            tenant=actor.tenant_id,
+            username=actor.username,
+        )
+        if not owner:
+            raise UnverifiedAttendanceOwner
         conditions.append("owner_user_id=?")
-        values.append(actor.username)
+        values.append(owner)
     else:
         # Match the canonical migration without writing the legacy DB on a read.
         if not actor.authenticated or actor.username != LEGACY_OWNER_USERNAME:

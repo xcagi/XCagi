@@ -55,9 +55,16 @@ class SnapshotBudgetBlocked(OSError):
         self.receipt = {"snapshot_status": "blocked", "snapshot_reason": reason, **usage}
 
 
+def _snapshot_scope_is_linked(root: Path) -> bool:
+    return root.is_symlink() or root.parent.is_symlink()
+
+
 def snapshot_write_lock(target: Path, context: dict[str, Any]) -> FileLock:
     """Serialize file writes/undo across all actor scopes sharing the same target."""
-    lock_root = snapshot_root(target, context).parent / "locks"
+    root = snapshot_root(target, context)
+    lock_root = root.parent / "locks"
+    if _snapshot_scope_is_linked(root) or lock_root.is_symlink():
+        raise SnapshotBudgetBlocked("unverifiable_snapshot_scope")
     lock_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     identity = hashlib.sha256(os.fsencode(target.resolve())).hexdigest()
     return FileLock(lock_root / (identity + ".lock"), timeout=0)
@@ -146,7 +153,7 @@ def _snapshot_usage(root: Path, limits: dict[str, int], *, now: datetime) -> dic
     count = size = overdue = pending = 0
     candidates: dict[str, set[str]] = {}
     try:
-        if root.is_symlink() or root.parent.is_symlink():
+        if _snapshot_scope_is_linked(root):
             raise ValueError
         for path in root.iterdir():
             match = re.fullmatch(r"([0-9a-f]{32})\.(json|bak)", path.name)
@@ -314,6 +321,8 @@ def save_snapshot(
     """Persist the pre-write content; returns metadata including ``snapshot_id``."""
     single_link_stat(target)
     root = snapshot_root(target, context)
+    if _snapshot_scope_is_linked(root):
+        raise SnapshotBudgetBlocked("unverifiable_snapshot_scope")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     snapshot_id = uuid.uuid4().hex
     meta = {
@@ -366,8 +375,7 @@ def _snapshot_pair(
     meta_path = root / f"{snapshot_id}.json"
     try:
         if (
-            root.is_symlink()
-            or root.parent.is_symlink()
+            _snapshot_scope_is_linked(root)
             or not stat.S_ISREG(meta_path.lstat().st_mode)
         ):
             return None
