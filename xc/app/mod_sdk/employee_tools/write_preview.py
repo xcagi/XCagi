@@ -486,7 +486,9 @@ def _published_target_matches(target: Path, after: bytes | None, meta: dict[str,
         return info is None and after is None
     if meta.get("mode_policy") == "posix_rwx" and stat.S_IMODE(info.st_mode) != meta["after_mode"]:
         return False
-    with target.open("rb") as stream:
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(target, flags), "rb") as stream:
         require_same_target(info, os.fstat(stream.fileno()))
         matches = stream.read(len(after) + 1) == after
         require_same_target(info, os.fstat(stream.fileno()))

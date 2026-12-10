@@ -635,7 +635,7 @@ def test_final_snapshot_publication_failure_retains_committed_write(
     named_temp, dump, replace = preview.tempfile.NamedTemporaryFile, json.dump, os.replace
 
     def fail_temp(*args, **kwargs):
-        if Path(kwargs["dir"]) == root and failure == "temp":
+        if kwargs.get("dir") == root and failure == "temp":
             raise OSError("snapshot temp failure")
         return named_temp(*args, **kwargs)
 
@@ -645,7 +645,7 @@ def test_final_snapshot_publication_failure_retains_committed_write(
         return dump(*args, **kwargs)
 
     def fail_replace(source, destination):
-        if destination.parent == root and failure == "replace":
+        if Path(destination).parent == root and failure == "replace":
             raise OSError("snapshot replace failure")
         return replace(source, destination)
 
@@ -655,7 +655,11 @@ def test_final_snapshot_publication_failure_retains_committed_write(
 
     async def git_run(args, *, cwd, timeout, env=None):
         result = subprocess.run(
-            args, cwd=cwd, capture_output=True, text=True, timeout=timeout,
+            args,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
             env={**os.environ, **(env or {})},
         )
         return {"ok": result.returncode == 0, "stdout": result.stdout, "stderr": result.stderr}
@@ -685,17 +689,19 @@ def test_final_snapshot_publication_failure_retains_committed_write(
         assert target.read_bytes() == b"new\n"
 
 
-@pytest.mark.parametrize("mutation", ["changed", "removed", "replaced", "unreadable"])
+@pytest.mark.parametrize("mutation", ["changed", "removed", "replaced", "unreadable", "fifo_race"])
 def test_publication_failure_without_target_evidence_is_unknown(tmp_path, monkeypatch, mutation):
     target = tmp_path / "note"
     target.write_bytes(b"old")
     ctx = {"workspace_root": str(tmp_path)}
     root = preview.snapshot_root(target, ctx)
     replace = os.replace
-    original_open = Path.open
+    original_open = os.open
+    if mutation == "fifo_race" and not hasattr(os, "mkfifo"):
+        pytest.skip("requires POSIX FIFO")
 
     def fail_replace(source, destination):
-        if destination.parent != root:
+        if Path(destination).parent != root:
             return replace(source, destination)
         if mutation == "changed":
             target.write_bytes(b"other")
@@ -705,13 +711,24 @@ def test_publication_failure_without_target_evidence_is_unknown(tmp_path, monkey
             replacement = tmp_path / "replacement"
             replacement.write_bytes(b"new")
             replace(replacement, target)
-        else:
+        elif mutation == "unreadable":
+
             def fail_read(path, *args, **kwargs):
                 if path == target:
                     raise OSError("target read failure")
                 return original_open(path, *args, **kwargs)
 
-            monkeypatch.setattr(Path, "open", fail_read)
+            monkeypatch.setattr(os, "open", fail_read)
+        else:
+
+            def race_open(path, flags, *args, **kwargs):
+                if path == target:
+                    assert flags & os.O_NONBLOCK
+                    target.unlink()
+                    os.mkfifo(target)
+                return original_open(path, flags, *args, **kwargs)
+
+            monkeypatch.setattr(os, "open", race_open)
         raise OSError("snapshot publication failed")
 
     monkeypatch.setattr(preview.os, "replace", fail_replace)
