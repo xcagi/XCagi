@@ -179,8 +179,10 @@ def _replay_line(row: dict) -> bytes:
     return b"id: " + seq + b"\ndata: " + json.dumps(payload, ensure_ascii=False).encode() + b"\n\n"
 
 
-def _replay_error_line(code: str, message: str) -> bytes:
-    payload = {"type": "error", "code": code, "message": message}
+def _replay_error_line(code: str, message: str, *, unknown: bool = False) -> bytes:
+    payload: dict[str, Any] = {"type": "error", "code": code, "message": message}
+    if unknown:
+        payload.update(execution_outcome="unknown", requires_reconciliation=True)
     return b"data: " + json.dumps(payload, ensure_ascii=False).encode() + b"\n\n"
 
 
@@ -198,6 +200,7 @@ async def _follow_replay(
     started = time.monotonic()
     deadline = started + idle_timeout
     idle_ticks = 0
+    saw_terminal = False
     revoked = _replay_error_line("STREAM_ACCESS_REVOKED", "会话或授权已变化，已停止接收回复。")
     while True:
         if not await authorize():
@@ -215,11 +218,14 @@ async def _follow_replay(
                 if seq and seq != cursor:
                     cursor = seq
                     deadline = time.monotonic() + idle_timeout
-                if (row.get("payload") or {}).get("type") != "stream_scope":
+                event_type = (row.get("payload") or {}).get("type")
+                if event_type != "stream_scope":
+                    saw_terminal |= event_type in {"done", "error", "requires_token"}
                     yield _replay_line(row)
-            if await run_in_threadpool(
+            finish = await run_in_threadpool(
                 chat_stream_replay.finish_status, turn_id, owner=owner, tenant=tenant
-            ):
+            )
+            if finish:
                 for row in await run_in_threadpool(
                     chat_stream_replay.events_after, turn_id, cursor, owner=owner, tenant=tenant
                 ):
@@ -227,8 +233,16 @@ async def _follow_replay(
                         yield revoked
                         return
                     cursor = row.get("seq") or cursor
-                    if (row.get("payload") or {}).get("type") != "stream_scope":
+                    event_type = (row.get("payload") or {}).get("type")
+                    if event_type != "stream_scope":
+                        saw_terminal |= event_type in {"done", "error", "requires_token"}
                         yield _replay_line(row)
+                if finish in {"incomplete", "aborted"} and not saw_terminal:
+                    yield _replay_error_line(
+                        "STREAM_INTERRUPTED",
+                        "本轮回复未取得终态，请核对原任务，勿重复提交。",
+                        unknown=True,
+                    )
                 return
             # 租约消失且无终态：生产端已失联，明确落中断事件而不是空等到超时。
             if (
@@ -237,7 +251,11 @@ async def _follow_replay(
                     chat_stream_replay.lease_alive, turn_id, owner=owner, tenant=tenant
                 )
             ):
-                yield _replay_error_line("STREAM_INTERRUPTED", "对话流已中断，请重试。")
+                yield _replay_error_line(
+                    "STREAM_INTERRUPTED",
+                    "对话流已中断，执行结果待核对，请勿重复提交。",
+                    unknown=True,
+                )
                 return
         except chat_stream_replay.ReplayBackendUnavailable:
             yield _replay_error_line("REPLAY_UNAVAILABLE", "断线续传服务暂不可用，请稍后重试。")
@@ -429,7 +447,7 @@ async def _produce_replay(
 ) -> None:
     """后台消费真实事件流并写入回放缓冲；与 HTTP 连接生命周期无关。"""
     from app.middleware.chat_stream_limit import release_chat_stream_slot
-    from app.utils.operational_errors import RECOVERABLE_ERRORS
+    from app.utils.operational_errors import BOUNDARY_ERRORS
 
     producer = asyncio.current_task()
     heartbeat = (
@@ -437,10 +455,15 @@ async def _produce_replay(
         if runner is not None and producer is not None
         else None
     )
-    status = "done"
+    # A closed iterator is not evidence of a completed reply. Only a recorded
+    # terminal event can move this observation out of the incomplete state.
+    status = "incomplete"
+    terminal_recorded = False
+    failure_code = "CHAT_STREAM_PRODUCER_FAILED"
     # Only the authenticated producer installs this shared receipt; the gateway
     # publishes a run_id after durable admission, never from client input.
-    receipt_token = observed_chat_run.set({"turn_id": turn_id})
+    receipt = {"turn_id": turn_id}
+    receipt_token = observed_chat_run.set(receipt)
     try:
         async with aclosing(compat_chat_stream_async(request, body, ai_tier=ai_tier)) as stream:
             async for chunk in stream:
@@ -449,29 +472,64 @@ async def _produce_replay(
                         chat_stream_replay.append, turn_id, payload, owner=owner, tenant=tenant, runner=runner,
                         skip_before_start=True
                     )
+                    event_type = payload.get("type")
+                    if event_type in {"done", "error", "requires_token"}:
+                        terminal_recorded = True
+                        status = "error" if event_type == "error" else "done"
+        if not terminal_recorded:
+            failure_code = "CHAT_STREAM_TERMINAL_MISSING"
+            raise RuntimeError("chat producer ended without a terminal SSE event")
     except chat_stream_replay.ReplayBackendUnavailable:
-        # 回放后端不可用：停止生产，租约过期后跟随方会收到中断事件。
-        status = "error"
-        logger.warning("chat stream replay backend unavailable", exc_info=True)
+        # Preserve an already recorded terminal. Otherwise the follower must
+        # report an incomplete observation instead of an empty successful EOF.
+        logger.warning("chat stream replay backend unavailable turn=%r", turn_id, exc_info=True)
     except asyncio.CancelledError:
-        status = "aborted"
+        if not terminal_recorded:
+            status = "aborted"
         raise
-    except RECOVERABLE_ERRORS as exc:
-        status = "error"
-        from app.application.agent_runtime.runtime_error_surface import chat_database_exception_message
-
-        message = chat_database_exception_message(exc)
-        try:
-            await _replay_write(
-                chat_stream_replay.append, turn_id, {"type": "error", "message": message},
-                skip_before_start=True,
-                owner=owner,
-                tenant=tenant,
-                runner=runner,
+    except BOUNDARY_ERRORS as exc:
+        # Detached task boundary: exceptions cannot reach the original HTTP
+        # error middleware after the response has been opened.
+        logger.exception(
+            "chat stream producer failed turn=%r run=%r code=%s",
+            turn_id,
+            receipt.get("run_id"),
+            failure_code,
+        )
+        if not terminal_recorded:
+            from app.application.agent_runtime.runtime_error_surface import (
+                chat_database_exception_message,
             )
-        except chat_stream_replay.ReplayBackendUnavailable:
-            pass
-        logger.warning("chat stream producer failed", exc_info=True)
+
+            message = (
+                "本轮事件流未返回终态，执行结果待核对，请勿重复提交。"
+                if failure_code == "CHAT_STREAM_TERMINAL_MISSING"
+                else chat_database_exception_message(exc) + " 请核对原任务，勿重复提交。"
+            )
+            failure: dict[str, Any] = {
+                "type": "error",
+                "code": failure_code,
+                "status_code": 500,
+                "turn_id": turn_id,
+                "message": message,
+                "execution_outcome": "unknown",
+                "requires_reconciliation": True,
+            }
+            if receipt.get("run_id"):
+                failure["run_id"] = receipt["run_id"]
+            try:
+                await _replay_write(
+                    chat_stream_replay.append,
+                    turn_id,
+                    failure,
+                    skip_before_start=True,
+                    owner=owner,
+                    tenant=tenant,
+                    runner=runner,
+                )
+                status = "error"
+            except chat_stream_replay.ReplayBackendUnavailable:
+                logger.warning("chat stream failure receipt unavailable turn=%r", turn_id)
     finally:
         try:
             if heartbeat is not None:
