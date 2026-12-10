@@ -25,7 +25,7 @@ from app.application.agent_orchestrator.tool_spec import (
     validate_tool_call,
 )
 from app.application.agent_orchestrator.unified_task import create_unified_task
-from app.application.capability_search_rank import capability_contract, capability_search_score
+from app.application.capability_search_rank import capability_contract, capability_search_scores
 from app.domain.workbook_write_contract import (
     WORKBOOK_READER,
     WORKBOOK_WRITE_REVIEW,
@@ -436,6 +436,7 @@ class XiaoxToolBridge:
 
         allowed_actions = binding.metadata.get("allowed_actions")
         candidates = None
+        scores: dict[str, int] = {}
         if allowed_actions is not None or words:
             from app.application.agent_orchestrator.tool_spec import build_tool_specs_v2
 
@@ -449,12 +450,19 @@ class XiaoxToolBridge:
                     continue
                 if inline_only and not inline_contract_supported(spec):
                     continue
-                if words and not capability_search_score(
-                    " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description,
-                    domain=spec.owner_mod_id,
-                ):
-                    continue
                 candidates[key] = spec
+            if words:
+                scores = capability_search_scores(
+                    " ".join(words),
+                    (
+                        (f"{key[0]}.{key[1]}", spec.description, spec.owner_mod_id or "")
+                        for key, spec in candidates.items()
+                    ),
+                )
+                candidates = {
+                    key: spec for key, spec in candidates.items()
+                    if scores.get(f"{key[0]}.{key[1]}", 0) > 0
+                }
             if not candidates:
                 return
         from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
@@ -462,10 +470,7 @@ class XiaoxToolBridge:
         def rank(item):
             key, spec = item
             return (
-                -capability_search_score(
-                    " ".join(words), f"{key[0]}.{key[1]}", spec.description,
-                    domain=spec.owner_mod_id,
-                ),
+                -scores.get(f"{key[0]}.{key[1]}", 0),
                 key,
             )
 
@@ -510,18 +515,8 @@ class XiaoxToolBridge:
         words = query.split()
         # Examine ranked batches until enough live, embeddable contracts remain.
         # The full catalog remains reachable through capability_search.
-        specs = cls.visible_actions(binding, words, candidate_limit=24, inline_only=True)
-        return sorted(
-            (spec for spec in specs if inline_contract_supported(spec)),
-            key=lambda spec: (
-                -capability_search_score(
-                    query, f"{spec.tool_id}.{spec.action}", spec.description,
-                    domain=spec.owner_mod_id,
-                ),
-                spec.tool_id,
-                spec.action,
-            ),
-        )[:8]
+        # The live candidate iterator already uses the shared hybrid score.
+        return list(cls.visible_actions(binding, words, candidate_limit=8, inline_only=True))
 
     def _discover_employees(
         self, binding: XiaoxBinding, query: str,
@@ -772,17 +767,6 @@ class XiaoxToolBridge:
             if type(offset) is not int or offset < 0:
                 raise XiaoxBindingError("invalid_arguments", "能力检索起点必须为非负整数")
             matches = list(self.visible_actions(binding, words))
-            if words:
-                matches.sort(
-                    key=lambda spec: (
-                        -capability_search_score(
-                            " ".join(words), f"{spec.tool_id}.{spec.action}", spec.description,
-                            domain=spec.owner_mod_id,
-                        ),
-                        spec.tool_id,
-                        spec.action,
-                    )
-                )
             employees, employee_spec = self._discover_employees(binding, " ".join(words))
             end = offset + limit
             # These are display-only rows from this run's renderer. Describe and
