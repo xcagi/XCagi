@@ -119,3 +119,13 @@ def test_employee_history_breaks_only_relevance_ties():
     assert [row["employee_id"] for row in rank_available_employees("库存", rows)] == [
         "b", "c", "a",
     ]
+
+
+def test_semantic_domain_matches_bilingual_paraphrases():
+    assert capability_search_score(
+        "仓里还有多少货", "inventory.balance", "stock on hand"
+    ) > capability_search_score(
+        "仓里还有多少货", "payroll.count", "salary total"
+    )
+    assert capability_search_score("迟到记录", "attendance.list", "timekeeping entries") > 0
+    assert capability_search_score("看看", "inventory.read", "stock on hand") == 0

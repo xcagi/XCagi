@@ -30,6 +30,65 @@ _GENERIC = frozenset({"查询", "统计", "查看", "请问", "一下", "多少"
 _QUERY_WRAPPERS = re.compile(r"请问|麻烦|帮我|给我|查一下|看一下|查询一下|查看一下|有多少|有几个|有几家|是多少")
 
 
+# Business concepts are search vocabulary, not registered actions or permissions.
+_DOMAIN_CONCEPTS = (
+    ("库存", "存货", "仓里", "仓储", "仓库", "余量", "现货", "缺货", "inventory", "stock", "warehouse"),
+    ("商品", "产品", "货品", "物料", "sku", "product", "goods", "material"),
+    ("采购", "进货", "采买", "补货", "purchase", "procurement", "replenishment"),
+    ("销售", "卖出", "销货", "sales", "sell"),
+    ("交付", "履约", "客户上线", "客户实施", "delivery", "fulfillment", "onboarding"),
+    ("出货", "发货", "寄出", "运单", "物流", "shipment", "shipping", "logistics"),
+    ("客户", "客商", "买家", "customer", "client"),
+    ("供应商", "供货商", "vendor", "supplier"),
+    ("考勤", "出勤", "缺勤", "迟到", "打卡", "attendance", "timekeeping"),
+    ("薪资", "工资", "薪酬", "payroll", "salary", "wage"),
+    ("排班", "班次", "轮班", "shift", "roster", "schedule"),
+    ("对账", "账单", "账务核对", "reconciliation", "statement"),
+    ("发票", "开票", "票据", "invoice", "billing"),
+    ("售后", "维修工单", "客诉", "after-sales", "support_ticket"),
+    ("市场", "商店", "商城", "上架", "market", "marketplace", "store"),
+    ("员工", "同事", "人员", "岗位", "employee", "staff", "personnel"),
+    ("文档", "文件", "报告", "document", "report", "file"),
+    ("表格", "工作簿", "电子表格", "excel", "spreadsheet", "workbook"),
+    ("预订", "预约", "订房", "booking", "reservation"),
+)
+_ACTION_CONCEPTS = (
+    ("查询", "查看", "查找", "读取", "看看", "检索", "read", "query", "get", "list", "search"),
+    ("统计", "总览", "汇总", "合计", "多少", "几个", "几件", "overview", "count", "total", "aggregate"),
+    ("新建", "新增", "创建", "录入", "登记", "create", "add", "register"),
+    ("修改", "更新", "调整", "更正", "update", "edit", "correct"),
+    ("导出", "下载", "export", "download"),
+    ("导入", "上传", "import", "upload"),
+    ("核验", "核对", "校验", "复核", "verify", "validate", "check"),
+)
+
+
+def _concept_ids(text: str, groups: tuple[tuple[str, ...], ...]) -> set[int]:
+    words = set(re.findall(r"[a-z0-9]+", text))
+    return {
+        index
+        for index, aliases in enumerate(groups)
+        if any(
+            alias in words if alias.isascii() and alias.isalnum() else alias in text
+            for alias in aliases
+        )
+    }
+
+
+def historical_success_rate(history: dict) -> float:
+    """Neutral for missing evidence; smooth small observed samples."""
+    completed = history.get("verified_completed")
+    failed = history.get("failed")
+    if (
+        history.get("status") == "observed"
+        and type(completed) is int and completed >= 0
+        and type(failed) is int and failed >= 0
+        and completed + failed > 0
+    ):
+        return (completed + 1) / (completed + failed + 2)
+    return 0.5
+
+
 def _normalize(value: str) -> str:
     text = unicodedata.normalize("NFKC", value).casefold()
     for source, target in _ALIASES:
@@ -50,7 +109,7 @@ def _terms(value: str) -> set[str]:
 def capability_search_score(
     query: str, identity: str, description: str, *, domain: str = ""
 ) -> int:
-    """Exact identity/phrase first, then normalized lexical coverage.
+    """Exact identity/phrase first, then domain concepts and lexical coverage.
 
     No embedding/model call, no authorization caching, no popularity override.
     A nonpositive result is not a candidate for a nonempty query.
@@ -67,9 +126,15 @@ def capability_search_score(
     content = _QUERY_WRAPPERS.sub(" ", query)
     terms = _terms(content) or _terms(query)
     matches = {term for term in terms if term in text}
-    if not matches:
+    domains = _concept_ids(query, _DOMAIN_CONCEPTS) & _concept_ids(text, _DOMAIN_CONCEPTS)
+    if not matches and not domains:
         return 0
-    return 10 * len(matches) + sum(len(term) for term in matches)
+    actions = _concept_ids(query, _ACTION_CONCEPTS) & _concept_ids(text, _ACTION_CONCEPTS)
+    # Action concepts alone cannot turn an unrelated domain into a match.
+    return min(
+        99, 10 * len(matches) + sum(len(term) for term in matches)
+        + 24 * len(domains) + 6 * len(actions),
+    )
 
 
 def capability_contract(spec) -> dict:
