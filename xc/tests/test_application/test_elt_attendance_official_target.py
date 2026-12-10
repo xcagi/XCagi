@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -353,3 +354,113 @@ def test_unknown_batch_stays_unknown_when_original_proof_does_not_match(
     before = hashlib.sha256(store.attendance_db.read_bytes()).hexdigest()
     assert snapshot(store, store.run_id)["status"] == "outcome_unknown"
     assert hashlib.sha256(store.attendance_db.read_bytes()).hexdigest() == before
+
+
+def _elt_run_client(store, monkeypatch):
+    from app.db.session import get_db_dependency
+    from app.fastapi_routes import elt
+    from app.infrastructure.auth import dependencies
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    user = SimpleNamespace(id=7, tenant_id=1, username="owner", is_active=True)
+    monkeypatch.setenv("FHD_ELT_CENTER_ENABLED", "1")
+    monkeypatch.setattr(elt, "resolve_product_sku", lambda: "enterprise")
+    monkeypatch.setattr(dependencies, "resolve_session_user", lambda _request: user)
+    monkeypatch.setattr(
+        "app.application.facades.session_facade.get_auth_service",
+        lambda: SimpleNamespace(has_permission=lambda _user, _code: True),
+    )
+    app = FastAPI()
+
+    @app.middleware("http")
+    async def request_tenant(request, call_next):
+        with tenant_scope(1):
+            return await call_next(request)
+
+    def isolated_db():
+        with store.factory() as db:
+            yield db
+            db.commit()
+
+    app.dependency_overrides[get_db_dependency] = isolated_db
+    app.include_router(elt.router)
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _rewrite_original_receipt(store, change):
+    with sqlite3.connect(store.attendance_db) as conn:
+        raw = conn.execute(
+            "SELECT receipt_json FROM attendance_elt_receipts WHERE run_id=?", (store.run_id,)
+        ).fetchone()[0]
+        receipt = json.loads(raw)
+        if change == "empty_rows":
+            receipt["row_receipts"] = []
+        elif change == "empty_entities":
+            for proof in receipt["row_receipts"]:
+                proof["entities"] = []
+        elif change == "missing_employee":
+            for proof in receipt["row_receipts"]:
+                proof["entities"] = [
+                    item for item in proof["entities"] if item["table"] != "attendance_employees"
+                ]
+        else:
+            raise AssertionError(change)
+        conn.execute(
+            "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?",
+            (json.dumps(receipt, ensure_ascii=False, sort_keys=True), store.run_id),
+        )
+        conn.commit()
+
+
+@pytest.mark.parametrize("change", ["empty_rows", "empty_entities", "missing_employee"])
+def test_http_get_run_keeps_unknown_for_incomplete_row_proofs(
+    attendance_store, monkeypatch, change
+):
+    store = attendance_store
+    _interrupt_after_target_commit(store, monkeypatch)
+    _rewrite_original_receipt(store, change)
+    before = store.attendance_db.read_bytes()
+    client = _elt_run_client(store, monkeypatch)
+    try:
+        response = client.get(f"/api/elt/runs/{store.run_id}")
+    finally:
+        client.close()
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["status"] == "outcome_unknown"
+    assert store.attendance_db.read_bytes() == before
+
+
+def test_http_get_run_maps_second_read_lock_then_recovers_without_replay(
+    attendance_store, monkeypatch
+):
+    from app.application.elt import service_history
+
+    store = attendance_store
+    _interrupt_after_target_commit(store, monkeypatch)
+    before = store.attendance_db.read_bytes()
+    original_finish = service_history.finish_output
+    lock = sqlite3.connect(store.attendance_db, timeout=0, check_same_thread=False)
+
+    def locked_finish(receipt, rows, context):
+        lock.execute("BEGIN EXCLUSIVE")
+        try:
+            return original_finish(receipt, rows, context)
+        finally:
+            lock.rollback()
+
+    monkeypatch.setattr(service_history, "finish_output", locked_finish)
+    client = _elt_run_client(store, monkeypatch)
+    try:
+        response = client.get(f"/api/elt/runs/{store.run_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["data"]["status"] == "outcome_unknown"
+        assert store.attendance_db.read_bytes() == before
+
+        monkeypatch.setattr(service_history, "finish_output", original_finish)
+        recovered = client.get(f"/api/elt/runs/{store.run_id}")
+        assert recovered.status_code == 200, recovered.text
+        assert recovered.json()["data"]["status"] == "completed"
+        assert store.attendance_db.read_bytes() == before
+    finally:
+        client.close()
+        lock.close()

@@ -234,6 +234,14 @@ def _schema(conn) -> None:
 def _verify_rows(conn, receipt: dict) -> None:
     target = receipt["target_binding"]
     owner = target["owner_key"]
+    proofs = receipt.get("row_receipts")
+    if (
+        not isinstance(proofs, list)
+        or not proofs
+        or type(receipt.get("executed")) is not int
+        or receipt["executed"] != len(proofs)
+    ):
+        raise _conflict()
     binding = conn.execute(
         "SELECT owner_key FROM attendance_account_bindings WHERE tenant_id=? AND account_id=?",
         (target["tenant_id"], target["owner_user_id"]),
@@ -245,11 +253,38 @@ def _verify_rows(conn, receipt: dict) -> None:
         != receipt["batch_sha256"]
     ):
         raise _conflict()
-    for row in receipt["row_receipts"]:
-        for item in row["entities"]:
+    for proof in proofs:
+        if not isinstance(proof, dict) or not isinstance(proof.get("entities"), list):
+            raise _conflict()
+        entities = proof["entities"]
+        if any(not isinstance(item, dict) for item in entities):
+            raise _conflict()
+        employees = sum(item.get("table") == "attendance_employees" for item in entities)
+        if employees != 1:
+            # Every approved attendance row needs exactly one employee proof.
+            raise _conflict()
+        for item in entities:
             image = _image(conn, item["table"], item["id"])
             if image.get("owner_user_id") != owner or _digest(image) != item["sha256"]:
                 raise _conflict()
+
+
+def _receipt_unavailable() -> EltConflict:
+    return EltConflict(
+        "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE", "原考勤目标库暂不可读，保持未知状态，未重复写入或删除"
+    )
+
+
+def _parse_receipt_json(raw: object) -> dict:
+    if not isinstance(raw, (str, bytes, bytearray)):
+        raise _conflict()
+    try:
+        receipt = json.loads(raw)
+    except (ValueError, TypeError) as exc:
+        raise _conflict() from exc
+    if not isinstance(receipt, dict):
+        raise _conflict()
+    return receipt
 
 
 def _existing(conn, context: dict, target: dict, rows_sha256: str | None = None) -> dict | None:
@@ -267,7 +302,7 @@ def _existing(conn, context: dict, target: dict, rows_sha256: str | None = None)
         return None
     if row[:2] != (target["tenant_id"], target["owner_user_id"]) or row[4]:
         raise _conflict()
-    receipt = json.loads(row[3])
+    receipt = _parse_receipt_json(row[3])
     if (
         receipt.get("target_binding") != target
         or receipt.get("run_id") != context["run_id"]
@@ -276,7 +311,10 @@ def _existing(conn, context: dict, target: dict, rows_sha256: str | None = None)
         or (rows_sha256 is not None and row[2] != rows_sha256)
     ):
         raise _conflict()
-    _verify_rows(conn, receipt)
+    try:
+        _verify_rows(conn, receipt)
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise _conflict() from exc
     return receipt
 
 
@@ -285,9 +323,12 @@ def read_original_receipt(context: dict) -> dict | None:
     path = Path(target["db_path"])
     if not path.is_file():
         return None
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.execute("BEGIN")
-        return _existing(conn, context, target)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            return _existing(conn, context, target)
+    except (sqlite3.Error, OSError) as exc:
+        raise _receipt_unavailable() from exc
 
 
 def read_rollback_receipt(context: dict) -> dict | None:
@@ -296,55 +337,61 @@ def read_rollback_receipt(context: dict) -> dict | None:
     path = Path(target["db_path"])
     if not path.is_file():
         return None
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.execute("BEGIN")
-        if not conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='attendance_elt_receipts'"
-        ).fetchone():
-            return None
-        row = conn.execute(
-            "SELECT tenant_id,owner_user_id,receipt_json,rolled_back FROM attendance_elt_receipts WHERE run_id=?",
-            (context["run_id"],),
-        ).fetchone()
-        if not row or row[3] != 1:
-            return None
-        receipt = json.loads(row[2])
-        if (
-            row[:2] != (target["tenant_id"], target["owner_user_id"])
-            or receipt.get("target_binding") != target
-            or receipt.get("run_id") != context["run_id"]
-            or receipt.get("file_sha256") != context["file_sha256"]
-            or conn.execute(
-                "SELECT owner_key FROM attendance_account_bindings WHERE tenant_id=? AND account_id=?",
-                (target["tenant_id"], target["owner_user_id"]),
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='attendance_elt_receipts'"
+            ).fetchone():
+                return None
+            row = conn.execute(
+                "SELECT tenant_id,owner_user_id,receipt_json,rolled_back FROM attendance_elt_receipts WHERE run_id=?",
+                (context["run_id"],),
             ).fetchone()
-            != (target["owner_key"],)
-        ):
-            raise _conflict()
-        created = {
-            (item["table"], item["id"])
-            for proof in receipt["row_receipts"]
-            for item in proof["entities"]
-            if item["created"]
-        }
-        for table, row_id in created:
+            if not row or row[3] != 1:
+                return None
+            receipt = _parse_receipt_json(row[2])
             if (
-                table not in TABLES
-                or type(row_id) is not int
-                or conn.execute(TABLE_SQL[table]["exists"], (row_id,)).fetchone()
+                row[:2] != (target["tenant_id"], target["owner_user_id"])
+                or receipt.get("target_binding") != target
+                or receipt.get("run_id") != context["run_id"]
+                or receipt.get("file_sha256") != context["file_sha256"]
+                or conn.execute(
+                    "SELECT owner_key FROM attendance_account_bindings WHERE tenant_id=? AND account_id=?",
+                    (target["tenant_id"], target["owner_user_id"]),
+                ).fetchone()
+                != (target["owner_key"],)
             ):
                 raise _conflict()
-        if conn.execute(
-            "SELECT 1 FROM attendance_import_batches WHERE id=?", (receipt["batch_id"],)
-        ).fetchone():
-            raise _conflict()
-        for proof in receipt["row_receipts"]:
-            for item in proof["entities"]:
-                if (item["table"], item["id"]) not in created and _digest(
-                    _image(conn, item["table"], item["id"])
-                ) != item["sha256"]:
+            try:
+                created = {
+                    (item["table"], item["id"])
+                    for proof in receipt["row_receipts"]
+                    for item in proof["entities"]
+                    if item["created"]
+                }
+                for table, row_id in created:
+                    if (
+                        table not in TABLES
+                        or type(row_id) is not int
+                        or conn.execute(TABLE_SQL[table]["exists"], (row_id,)).fetchone()
+                    ):
+                        raise _conflict()
+                if conn.execute(
+                    "SELECT 1 FROM attendance_import_batches WHERE id=?", (receipt["batch_id"],)
+                ).fetchone():
                     raise _conflict()
-        return receipt
+                for proof in receipt["row_receipts"]:
+                    for item in proof["entities"]:
+                        if (item["table"], item["id"]) not in created and _digest(
+                            _image(conn, item["table"], item["id"])
+                        ) != item["sha256"]:
+                            raise _conflict()
+            except (KeyError, TypeError, AttributeError) as exc:
+                raise _conflict() from exc
+            return receipt
+    except (sqlite3.Error, OSError) as exc:
+        raise _receipt_unavailable() from exc
 
 
 def recorded_business_ids(context: dict, *, verified: bool = False) -> set[str]:
@@ -651,36 +698,39 @@ def finish_output(receipt: dict, rows: list[dict], context: dict) -> dict:
 
     target = receipt["target_binding"]
     path = Path(target["db_path"])
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.execute("BEGIN")
-        original = _existing(conn, context, target, _digest(rows))
-        if original != receipt:
-            raise _conflict()
-        materialized = []
-        for row, proof in zip(rows, receipt["row_receipts"], strict=True):
-            employee = next(
-                item for item in proof["entities"] if item["table"] == "attendance_employees"
-            )
-            image = _image(conn, "attendance_employees", employee["id"])
-            materialized.append(
-                {
-                    **row,
-                    **{
-                        key: image[key]
-                        for key in (
-                            "employee_name",
-                            "employee_no",
-                            "department",
-                            "main_department",
-                            "attendance_group",
-                            "position",
-                            "user_id",
-                        )
-                    },
-                    "business_id": scoped_business_id(target, str(row["business_id"])),
-                }
-            )
-        output_rows = _committed_rows(path, materialized, connection=conn)
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            original = _existing(conn, context, target, _digest(rows))
+            if original != receipt or len(rows) != receipt["executed"]:
+                raise _conflict()
+            materialized = []
+            for row, proof in zip(rows, receipt["row_receipts"], strict=True):
+                employee = next(
+                    item for item in proof["entities"] if item["table"] == "attendance_employees"
+                )
+                image = _image(conn, "attendance_employees", employee["id"])
+                materialized.append(
+                    {
+                        **row,
+                        **{
+                            key: image[key]
+                            for key in (
+                                "employee_name",
+                                "employee_no",
+                                "department",
+                                "main_department",
+                                "attendance_group",
+                                "position",
+                                "user_id",
+                            )
+                        },
+                        "business_id": scoped_business_id(target, str(row["business_id"])),
+                    }
+                )
+            output_rows = _committed_rows(path, materialized, connection=conn)
+    except (sqlite3.Error, OSError) as exc:
+        raise _receipt_unavailable() from exc
     output = _write_output(context["run_id"], output_rows, unique=True)
     return {
         **receipt,
