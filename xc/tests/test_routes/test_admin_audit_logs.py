@@ -763,3 +763,60 @@ def test_admin_sql_audit_read_uses_exact_host_source(tmp_path, monkeypatch):
             db.execute(text("DROP TABLE ai_action_audit"))
         assert reader.get(path).status_code == 503
     engine.dispose()
+
+
+def test_audit_first_page_indexes_only_its_window_and_preserves_large_rows(tmp_path, monkeypatch):
+    from app.domain.app_pure import audit_log_reader as reader
+
+    path = tmp_path / "audit.jsonl"
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    rows = [{"audit_id": i, "detail": "货" * (2048 if i == 99 else 2)} for i in range(100)]
+    path.write_bytes(
+        b"not-json\n"
+        + b"".join((json.dumps(item, ensure_ascii=False) + "\n").encode() for item in rows)
+    )
+    real_file = tempfile.TemporaryFile
+    sizes = []
+
+    class MeasuredIndex:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self.file
+
+        def __exit__(self, *exc):
+            self.file.seek(0, os.SEEK_END)
+            sizes.append(self.file.tell())
+            self.file.close()
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", lambda **kw: MeasuredIndex(real_file(**kw)))
+    result = reader.list_audit_log_entries(limit=5)
+    assert result["total"] == 100 and result["source_status"] == "partial"
+    assert result["items"] == rows[-5:][::-1]
+    assert sizes == [5 * reader._INDEX_RECORD_SIZE]
+    assert reader.list_audit_log_entries(limit=5, offset=90)["items"] == rows[5:10][::-1]
+    with pytest.raises(reader.AuditSourceUnavailable, match="partial"):
+        reader.export_audit_log_csv()
+
+
+def test_audit_receipt_rejects_rotated_parent_directory(tmp_path, monkeypatch):
+    from app.domain.app_pure import audit_log_reader as reader
+
+    directory = tmp_path / "current"
+    directory.mkdir()
+    path = directory / "audit.jsonl"
+    path.write_bytes(b'{"audit_id":1}\n')
+    monkeypatch.setenv("AUDIT_LOG_PATH", str(path))
+    loads = json.loads
+
+    def rotate(line):
+        record = loads(line)
+        directory.rename(tmp_path / "previous")
+        directory.mkdir()
+        path.write_bytes(b'{"audit_id":2}\n')
+        return record
+
+    monkeypatch.setattr(reader.json, "loads", rotate)
+    with pytest.raises(reader.AuditSourceUnavailable, match="unavailable"):
+        reader.read_audit_receipt(1)
