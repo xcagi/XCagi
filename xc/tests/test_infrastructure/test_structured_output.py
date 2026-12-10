@@ -100,6 +100,45 @@ class TestExtractJson:
         assert so.extract_json('{"a": 1}\n备注：{不是 JSON') == {"a": 1}
 
 
+@pytest.mark.parametrize("form", ["root", "prose", "wrapper", "fence", "later"])
+def test_excessive_json_nesting_returns_no_candidate(form):
+    deep = '{"a":' + "[" * 10_000 + "0" + "]" * 10_000 + "}"
+    raw = {
+        "root": deep,
+        "prose": "说明：" + deep,
+        "wrapper": deep[:-1],
+        "fence": "```json\n" + deep + "\n```",
+        "later": '{"a":1}\n更正：' + deep,
+    }[form]
+    assert so.extract_json(raw) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("max_repairs", [0, 1])
+async def test_excessive_later_candidate_obeys_existing_repair_budget(max_repairs):
+    deep = '{"slots":' + "[" * 10_000 + "0" + "]" * 10_000 + "}"
+    responses = [
+        _llm_payload('{"intent":"A"}\n更正：' + deep),
+        _llm_payload('{"intent":"B"}'),
+    ]
+    for response in responses:
+        response["choices"][0]["finish_reason"] = "stop"
+    with patch.object(
+        so.invoke, "chat_completion_openai_format", AsyncMock(side_effect=responses)
+    ) as call:
+        if max_repairs:
+            result = await so.complete_structured([], schema=SCHEMA, max_repairs=max_repairs)
+            assert result.data == {"intent": "B"}
+            assert result.attempts == 2 and result.repaired
+            assert "歧义" in call.await_args_list[1].args[0][-1]["content"]
+        else:
+            with pytest.raises(so.StructuredOutputError) as caught:
+                await so.complete_structured([], schema=SCHEMA, max_repairs=0)
+            assert caught.value.attempts == 1
+            assert any("歧义" in error for error in caught.value.last_errors)
+        assert call.await_count == 1 + max_repairs
+
+
 @pytest.mark.asyncio
 class TestCompleteStructured:
     async def test_valid_first_try(self):
