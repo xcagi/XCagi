@@ -142,10 +142,16 @@ class PersonaProfile:
 
     @classmethod
     def from_dict(cls, d: dict) -> PersonaProfile:
+        counts = dict(d.get("business_domain_counts", {}))
+        if any(
+            not isinstance(domain, str) or type(count) is not int or count < 0
+            for domain, count in counts.items()
+        ):
+            raise ValueError("business_domain_counts 必须为字符串到非负整数的映射")
         return cls(
             user_id=d["user_id"],
             identity=PersonaIdentity.from_dict(d["identity"]),
             axes=PersonaAxes.from_dict(d["axes"]),
             rapport=RapportScore.from_dict(d["rapport"]),
-            business_domain_counts=dict(d.get("business_domain_counts", {})),
+            business_domain_counts=counts,
         )
