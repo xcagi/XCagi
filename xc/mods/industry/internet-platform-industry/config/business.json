@@ -87,7 +87,8 @@
           }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "reviewed"
     },
     {
       "id": "transactions",
@@ -123,9 +124,18 @@
               "verified"
             ]
           }
+        ],
+        "reviewed": [
+          {
+            "reference": "buyer_id",
+            "states": [
+              "verified"
+            ]
+          }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "reviewed"
     },
     {
       "id": "operations",

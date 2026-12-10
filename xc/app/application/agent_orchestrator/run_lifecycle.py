@@ -37,6 +37,7 @@ def reconcile_cancelled_subtasks(
 
     from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
     from app.db.models.agent import AgentTaskCommandRecord as Command
     from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -58,22 +59,42 @@ def reconcile_cancelled_subtasks(
         else:
             return 0
         newer = aliased(Command)
-        query = db.query(Command).filter(
-            Command.action == "cancel",
-            Command.status.in_(("requested", "applied")),
-            func.coalesce(state, "") != "complete",
-            ~db.query(newer.command_id)
+        query = (
+            db.query(Command)
+            .join(AgentRunRecord, AgentRunRecord.run_id == Command.run_id)
+            .filter(
+                Command.action == "cancel",
+                Command.status.in_(("requested", "applied")),
+                func.coalesce(state, "") != "complete",
+            )
+        )
+        newer_than_command = or_(
+            newer.created_at > Command.created_at,
+            and_(
+                newer.created_at == Command.created_at,
+                newer.command_id > Command.command_id,
+            ),
+        )
+        newer_any = (
+            db.query(newer.command_id)
+            .filter(newer.run_id == Command.run_id, newer_than_command)
+            .exists()
+        )
+        newer_cancel = (
+            db.query(newer.command_id)
             .filter(
                 newer.run_id == Command.run_id,
-                or_(
-                    newer.created_at > Command.created_at,
-                    and_(
-                        newer.created_at == Command.created_at,
-                        newer.command_id > Command.command_id,
-                    ),
-                ),
+                newer.action == "cancel",
+                newer.status.in_(("requested", "applied")),
+                newer_than_command,
             )
-            .exists(),
+            .exists()
+        )
+        query = query.filter(
+            case(
+                (AgentRunRecord.status == "cancelled", ~newer_cancel),
+                else_=~newer_any,
+            )
         )
         if cursor.get("created_at") and cursor.get("command_id"):
             query = query.filter(
@@ -622,7 +643,10 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             SQLAlchemyAgentRunRepository,
         )
 
-        command = self._repo.latest_task_control(run_id)
+        control_reader = getattr(
+            self._repo, "latest_cancel_propagation_control", self._repo.latest_task_control
+        )
+        command = control_reader(run_id)
         if (
             command is None
             or command.action != "cancel"
@@ -695,7 +719,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
         for _ in range(batch):
             if not stack:
                 break
-            latest = self._repo.latest_task_control(run_id)
+            latest = control_reader(run_id)
             if (
                 latest is None
                 or latest.command_id != command.command_id
@@ -730,6 +754,7 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
             db.query(AgentRunRecord).filter_by(run_id=command.run_id).update(
                 {AgentRunRecord.status: AgentRunRecord.status}, synchronize_session=False
             )
+            run_record = db.get(AgentRunRecord, command.run_id)
             latest = (
                 db.query(AgentTaskCommandRecord)
                 .filter_by(run_id=command.run_id)
@@ -739,6 +764,17 @@ class RunLifecycleMixin(DurableExecutionLeaseMixin):
                 )
                 .first()
             )
+            if run_record is not None and run_record.status == "cancelled":
+                latest = (
+                    db.query(AgentTaskCommandRecord)
+                    .filter_by(run_id=command.run_id, action="cancel")
+                    .filter(AgentTaskCommandRecord.status.in_(("requested", "applied")))
+                    .order_by(
+                        AgentTaskCommandRecord.created_at.desc(),
+                        AgentTaskCommandRecord.command_id.desc(),
+                    )
+                    .first()
+                )
             if (
                 latest is None
                 or latest.command_id != command.command_id

@@ -220,7 +220,7 @@ class TestPushOutbox:
         monkeypatch.setenv("XCMAX_SYNC_SHARED_SECRET", "node-secret")
         mock_db = MagicMock()
         mock_db.get_pending_outbox.return_value = [
-            {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"},
+            {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert", "payload": {}},
         ]
         mock_resp = MagicMock()
         mock_resp.read.return_value = b'{"success":true,"received":1}'
@@ -696,7 +696,7 @@ def test_push_transient_http_status_keeps_original_outbox_pending(status):
 
     db = MagicMock()
     db.get_pending_outbox.return_value = [
-        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"}
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert", "payload": {}}
     ]
     opener = _mock_http_opener(side_effect=urllib.error.HTTPError("url", status, "retry", {}, None))
     with _shared_scope_push_0(opener, db):
@@ -758,8 +758,8 @@ def test_record_specific_rejection_does_not_stop_other_entities():
 
     db = MagicMock()
     db.get_pending_outbox.return_value = [
-        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"},
-        {"id": 2, "entity_type": "department", "entity_id": "2", "operation": "insert"},
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert", "payload": {}},
+        {"id": 2, "entity_type": "department", "entity_id": "2", "operation": "insert", "payload": {}},
     ]
     response = MagicMock()
     response.read.return_value = b'{"success": true, "received": 1}'
@@ -779,7 +779,7 @@ def test_record_specific_rejection_does_not_stop_other_entities():
 def test_push_rejects_missing_durable_acknowledgement(body):
     db = MagicMock()
     db.get_pending_outbox.return_value = [
-        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert"}
+        {"id": 1, "entity_type": "personnel", "entity_id": "1", "operation": "insert", "payload": {}}
     ]
     response = MagicMock()
     response.read.return_value = body
@@ -920,3 +920,51 @@ def test_ecosystem_non_lock_failure_remains_conflict(tmp_path, monkeypatch, orig
         writer.assert_not_called()
     else:
         writer.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["{bad", "[]", "null", "false", "0", '""', "", "[1]", '"text"', "[" * 1100 + "]" * 1100],
+)
+def test_invalid_outbox_payload_preserves_original_and_entity_order(tmp_path, monkeypatch, raw):
+    from app.db.xcmax_sync import SyncDb
+
+    path = tmp_path / "sync.db"
+    monkeypatch.setattr("app.db.xcmax_sync._db_path", path)
+    db = SyncDb()
+    db.append_change("personnel", "blocked", "insert", {"v": 1})
+    db.append_change("personnel", "blocked", "update", {"v": 2})
+    db.append_change("department", "healthy", "insert", {})
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("UPDATE sync_outbox SET payload_json=? WHERE id=1", (raw,))
+        conn.commit()
+
+    blocked = next(item for item in db.get_pending_outbox() if item["id"] == 1)
+    assert blocked["payload"] is None
+    response = MagicMock()
+    response.read.return_value = b'{"success": true, "received": 1}'
+    response.__enter__.return_value = response
+    opener = _mock_http_opener(response)
+    with _shared_scope_push_0(opener, db):
+        assert push_outbox("127.0.0.1", 9999) == {
+            "sent": 1,
+            "failed": 1,
+            "total_pending": 2,
+        }
+        assert push_outbox("127.0.0.1", 9999) == {
+            "sent": 0,
+            "failed": 1,
+            "total_pending": 1,
+        }
+    opener.open.assert_called_once()
+    body = json.loads(opener.open.call_args.args[0].data)
+    assert body["entity_id"] == "healthy"
+    assert body["payload"] == {}
+    assert db.get_pending_outbox()[0]["delivery_id"] == blocked["delivery_id"]
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        assert conn.execute(
+            "SELECT payload_json,status,retry_count,last_error FROM sync_outbox WHERE id=1"
+        ).fetchone() == (raw, "pending", 2, "invalid outbox payload; requires review")
+        assert conn.execute(
+            "SELECT status FROM sync_outbox ORDER BY id"
+        ).fetchall() == [("pending",), ("pending",), ("sent",)]

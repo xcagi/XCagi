@@ -1,7 +1,7 @@
 {
   "id": "ai-data-industry",
   "name": "人工智能与数据服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "模型、算力、数据、任务、成本核算的业务登记与状态核验。",
   "primary": false,
