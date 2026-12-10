@@ -107,6 +107,15 @@ def send_to_user_devices(
     }
 
 
+def encode_notification_payload(payload: dict[str, Any]) -> str:
+    """Validate the original notification object against the HTTP JSON contract."""
+    if not isinstance(payload, dict):
+        raise ValueError("notification payload must be an object")
+    encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False)
+    encoded.encode("utf-8")
+    return encoded
+
+
 def enqueue_outbox(
     user_id: int, title: str, body: str, data: Optional[Dict[str, Any]] = None
 ) -> bool:
@@ -118,7 +127,12 @@ def enqueue_outbox(
     from app.db.models.user import User
     from app.db.session import get_db, get_host_db
 
-    payload = data or {}
+    payload = {} if data is None else data
+    try:
+        data_json = encode_notification_payload(payload)
+    except (ValueError, TypeError, RecursionError):
+        logger.warning("enqueue_outbox rejected invalid notification payload")
+        return False
     try:
         with get_host_db() as host_db:
             recipient = host_db.get(User, int(user_id))
@@ -139,7 +153,7 @@ def enqueue_outbox(
                     body=body or "",
                     route=str(payload.get("route") or "")[:300],
                     channel=str(payload.get("channel") or "")[:64],
-                    data_json=json.dumps(payload, ensure_ascii=False),
+                    data_json=data_json,
                 )
             )
         return True
