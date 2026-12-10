@@ -491,6 +491,39 @@ def test_inventory_invalid_category_never_reports_missing(bad):
     assert report["inventory"][0]["status"] == "unknown"
 
 
+@pytest.mark.parametrize("artifact,expected_category", [
+    ("mod", "mod_asset"), ("employee_pack", "ai_employee"),
+])
+@pytest.mark.parametrize("category", ["mod_asset", "ai_employee"])
+@pytest.mark.parametrize("version", ["1.0.0", "0.9.0"])
+@pytest.mark.parametrize("partial", [False, True])
+def test_inventory_checks_product_category_in_both_directions(
+    artifact, expected_category, category, version, partial
+):
+    from urllib.parse import parse_qs, urlsplit
+
+    from scripts.dev.publish_modstore import PublishError
+
+    def read(url):
+        current = parse_qs(urlsplit(url).query)["material_category"][0]
+        if current != category:
+            if partial:
+                raise PublishError("unavailable")
+            return {"total": 0, "items": []}
+        return {"total": 1, "items": [_catalog_row("audit", 3, version, category)]}
+
+    source = [{"id": "audit", "artifact": artifact, "source": "xc/mods/audit", "version": "1.0.0"}]
+    report = plan.reconcile_public_inventory(source, "https://example.invalid", read)
+    if category != expected_category:
+        expected = "category_mismatch"
+    elif version != "1.0.0":
+        expected = "different_version"
+    else:
+        expected = "observed_exact" if partial else "listed_exact"
+    assert report["complete"] is (not partial)
+    assert report["inventory"][0]["status"] == expected
+
+
 def test_inventory_cross_category_duplicate_is_unknown():
     def read(url):
         category = "ai_employee" if "material_category=ai_employee" in url else "mod_asset"
