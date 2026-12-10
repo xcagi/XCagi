@@ -24,10 +24,10 @@ def contract_root() -> Path:
 # checkout and public advisor). The modman package has its own independent pin.
 STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
-    # 2026-12-10 integration: read-only delivery statistics (#2237),
-    # confirmed upstream billing rejection (#2217), unified model pool (#2218).
-    # Exact Git tree, checked against the eight reviewed changed source paths.
-    "modstore_server": "691aebe02c4937432553bb49651c008dab951748",
+    # 2026-12-10 integration: delivery statistics (#2237), billing (#2217),
+    # model pool (#2218), signed commerce alignment (#998), public chat budget
+    # (#1180), and pinned-Black formatting restoration.
+    "modstore_server": "b94ba8bfc3ea80ff27cb5f5d4d4428b62eff7620",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
