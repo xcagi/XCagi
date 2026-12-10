@@ -78,6 +78,61 @@ class TestIntentCache:
         compute.assert_called_once()
 
 
+def test_product_wait_respects_shorter_invocation_deadline():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    lock.acquire.return_value = False
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 0.25):
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    assert 0 < lock.acquire.call_args.kwargs["timeout"] <= 0.25
+    lock.release.assert_not_called()
+    compute.assert_not_called()
+
+
+def test_product_invocation_expired_during_wait_does_not_dispatch():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 5) as budget:
+
+        def expire(**kwargs):
+            budget.deadline = time.monotonic() - 1
+            return True
+
+        lock.acquire.side_effect = expire
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    lock.release.assert_called_once()
+    compute.assert_not_called()
+
+
+def test_product_cancel_releases_local_slot_and_does_not_cache():
+    from asyncio import CancelledError
+
+    import pytest
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    with pytest.raises(CancelledError):
+        cache.get_or_compute("sku", MagicMock(side_effect=CancelledError), "mod-a")
+    assert not cache._product_locks
+    assert cache.get("sku", "mod-a") is None
+    assert cache.get_or_compute("sku", lambda: 1, "mod-a") == 1
+
+
 def test_product_cold_miss_rechecks_cache_without_serializing_other_keys():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event, Lock
