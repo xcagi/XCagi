@@ -943,8 +943,8 @@ async def _semantic_solution_requirements(
     try:
         provider, model, api_key, base_url = _facade()._resolve_corp_credentials(db)
         async with _public_model_budget():
-            for budget in (4096, 8192):
-                if budget == 8192:
+            for attempt in range(2):
+                if attempt:
                     _require_public_model_retry_budget()
                 raw = await _public_model_attempt(
                     provider,
@@ -952,7 +952,7 @@ async def _semantic_solution_requirements(
                     base_url=base_url,
                     model=model,
                     messages=messages,
-                    max_tokens=budget,
+                    max_tokens=8192,
                     response_format={"type": "json_object"},
                     on_delta=None,
                     read_plan=read_step if preview is not None else None,
