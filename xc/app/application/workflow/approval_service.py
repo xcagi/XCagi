@@ -367,7 +367,7 @@ def get_approval_service() -> ApprovalService:
 
 def process_approval_timeouts() -> dict[str, Any]:
     """
-    扫描 DB 中超时的审批请求并自动处理（超时动作：auto_reject / auto_approve / escalate）。
+    扫描 DB 中超时的审批请求；仅执行 auto_reject / auto_approve，其他配置按原策略拒绝。
 
     供定时任务或 /api/approval/process-timeouts 端点调用。
     """
@@ -407,15 +407,22 @@ def process_approval_timeouts() -> dict[str, Any]:
                         timeout_action = getattr(node, "timeout_action", None) or "auto_reject"
 
                 if timeout_action == "auto_approve":
+                    action = "auto_approve"
                     req.status = ApprovalStatus.APPROVED
                     note = "超时自动通过"
                 else:
+                    action = "auto_reject"
                     req.status = ApprovalStatus.REJECTED
                     note = "超时自动拒绝"
 
-                results.append({"request_id": req.id, "action": timeout_action, "note": note})
+                receipt = {"request_id": req.id, "action": action, "note": note}
+                if timeout_action != action:
+                    receipt["configured_action"] = timeout_action
+                    receipt["fallback_reason"] = "unsupported_timeout_action"
+                    receipt["note"] = "配置的超时动作未实现，按原安全策略自动拒绝"
+                results.append(receipt)
                 event_identities.append(approval_event_identity(req, include_run=True))
-                logger.info("审批超时处理: request_id=%s, action=%s", req.id, timeout_action)
+                logger.info("审批超时处理: request_id=%s, action=%s", req.id, action)
 
             if results:
                 db.commit()
