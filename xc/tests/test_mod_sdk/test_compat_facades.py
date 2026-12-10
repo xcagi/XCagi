@@ -99,13 +99,42 @@ class TestPlannerCompat:
     async def test_chat_delegates_execute(self) -> None:
         req = _http_request()
         with patch(
-            "app.mod_sdk.planner_compat.execute_compat_chat",
+            "app.fastapi_routes.domains.conversation.chat_routes.ai_chat_unified_compat",
             new_callable=AsyncMock,
             return_value={"success": True, "response": "ok"},
         ) as mock_exec:
             out = await planner_compat.chat(req, {"message": "你好"})
         mock_exec.assert_awaited_once()
         assert out["success"] is True
+
+    @pytest.mark.asyncio
+    async def test_stream_preserves_host_response_and_request(self) -> None:
+        from fastapi.responses import JSONResponse
+
+        req = _http_request()
+        response = JSONResponse({"code": "REPLAY_UNAVAILABLE"}, status_code=503)
+        with patch(
+            "app.fastapi_routes.domains.conversation.chat_routes.ai_unified_chat_stream",
+            new_callable=AsyncMock,
+            return_value=response,
+        ) as host:
+            result = await planner_compat.chat_stream(req, {"message": "查询市场"})
+        assert result is response
+        host.assert_awaited_once()
+        assert host.call_args.args[0] is req
+        assert host.call_args.args[1].message == "查询市场"
+
+    @pytest.mark.asyncio
+    async def test_batch_delegates_host(self) -> None:
+        req = _http_request()
+        with patch(
+            "app.fastapi_routes.domains.conversation.chat_routes.ai_chat_batch_compat",
+            new_callable=AsyncMock,
+            return_value={"success": True},
+        ) as host:
+            assert (await planner_compat.chat_batch(req, {"messages": ["查询市场"]}))["success"]
+        host.assert_awaited_once()
+        assert host.call_args.args[0] is req
 
     def test_intent_test_empty_message(self) -> None:
         out = planner_compat.intent_test({"message": "  "})

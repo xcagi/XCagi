@@ -23,22 +23,24 @@ PLANNER_FACADE_MOD_ID = "xcagi-planner-bridge"
 
 async def chat(request: Request, body: dict[str, Any] | None) -> dict[str, Any]:
     model = XcagiCompatChatBody.model_validate(body or {})
-    return await execute_compat_chat(request, model)
+    from app.fastapi_routes.domains.conversation.chat_routes import ai_chat_unified_compat
+
+    return await ai_chat_unified_compat(request, model)
 
 
 async def chat_batch(request: Request, body: dict[str, Any] | None) -> dict[str, Any]:
     model = XcagiCompatChatBatchBody.model_validate(body or {})
-    return await execute_compat_chat_batch(request, model)
+    from app.fastapi_routes.domains.conversation.chat_routes import ai_chat_batch_compat
+
+    return await ai_chat_batch_compat(request, model)
 
 
 async def chat_stream(request: Request, body: dict[str, Any] | None):
-    from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
+    """Compatibility HTTP adapter; admission, replay and receipts belong to the host."""
+    from app.fastapi_routes.domains.conversation.chat_routes import ai_unified_chat_stream
 
-    assert_p2_elevated_claim_or_raise(request)
-    tier = resolve_ai_tier(request)
     model = XcagiCompatChatBody.model_validate(body or {})
-    async for chunk in compat_chat_stream_async(request, model, ai_tier=tier):
-        yield chunk
+    return await ai_unified_chat_stream(request, model)
 
 
 def resolve_ai_tier_for_request(request: Request) -> str:

@@ -5,7 +5,6 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Body, Request
-from fastapi.responses import StreamingResponse
 
 from app.mod_sdk.errors import BOUNDARY_ERRORS
 
@@ -48,20 +47,9 @@ def register_fastapi_routes(app, mod_id: str) -> None:
 
     @router.post("/chat/stream")
     async def mod_chat_stream(request: Request, body: dict | None = Body(default=None)):
-        from app.mod_sdk.planner_compat import chat_stream, resolve_ai_tier_for_request
+        from app.mod_sdk.planner_compat import chat_stream
 
-        tier = resolve_ai_tier_for_request(request)
-        return StreamingResponse(
-            chat_stream(request, body),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-                "X-Planner-Facade-Mod": mod_id,
-                "X-AI-Tier": tier,
-            },
-        )
+        return await chat_stream(request, body)
 
     @router.post("/chat/batch")
     async def mod_chat_batch(request: Request, body: dict | None = Body(default=None)):

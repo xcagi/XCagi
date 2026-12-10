@@ -6,6 +6,7 @@ import {
   resolvePlannerChatStreamPath,
   resolvePlannerChatBatchPath,
   resolvePlannerUnifiedChatPath,
+  resolvePlannerUnifiedChatBatchPath,
   resolvePlannerIntentTestPath,
 } from './plannerChatPaths'
 
@@ -17,6 +18,7 @@ describe('plannerChatPaths', () => {
   afterEach(() => {
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
   })
 
   it('uses host paths when facade off', () => {
@@ -24,18 +26,20 @@ describe('plannerChatPaths', () => {
     expect(resolvePlannerChatPath()).toBe('/api/ai/chat')
     expect(resolvePlannerChatStreamPath()).toBe('/api/ai/chat/stream')
     expect(resolvePlannerChatBatchPath()).toBe('/api/ai/chat/batch')
-    expect(resolvePlannerUnifiedChatPath()).toBe('/api/ai/unified_chat')
+    expect(resolvePlannerUnifiedChatPath()).toBe('/api/ai/chat')
+    expect(resolvePlannerUnifiedChatBatchPath()).toBe('/api/ai/chat/batch')
     expect(resolvePlannerIntentTestPath()).toBe('/api/ai/intent/test')
   })
 
-  it('uses mod paths when facade on', () => {
+  it('keeps the host execution path when a Planner Mod is installed', () => {
     const store: Record<string, string> = { [LS_PLANNER_MOD_FACADE_ENABLED]: '1' }
     vi.stubGlobal('localStorage', { getItem: (k: string) => store[k] ?? null })
-    expect(resolvePlannerChatPath()).toBe('/api/mod/xcagi-planner-bridge/chat')
-    expect(resolvePlannerChatStreamPath()).toBe('/api/mod/xcagi-planner-bridge/chat/stream')
-    expect(resolvePlannerChatBatchPath()).toBe('/api/mod/xcagi-planner-bridge/chat/batch')
-    expect(resolvePlannerUnifiedChatPath()).toBe('/api/mod/xcagi-planner-bridge/unified_chat')
-    expect(resolvePlannerIntentTestPath()).toBe('/api/mod/xcagi-planner-bridge/intent/test')
+    expect(resolvePlannerChatPath()).toBe('/api/ai/chat')
+    expect(resolvePlannerChatStreamPath()).toBe('/api/ai/chat/stream')
+    expect(resolvePlannerChatBatchPath()).toBe('/api/ai/chat/batch')
+    expect(resolvePlannerUnifiedChatPath()).toBe('/api/ai/chat')
+    expect(resolvePlannerUnifiedChatBatchPath()).toBe('/api/ai/chat/batch')
+    expect(resolvePlannerIntentTestPath()).toBe('/api/ai/intent/test')
   })
 
   it('respects VITE_CHAT_STREAM_PATH when facade off', () => {
