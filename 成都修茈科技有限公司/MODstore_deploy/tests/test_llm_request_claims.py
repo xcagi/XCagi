@@ -50,11 +50,10 @@ def test_only_an_unsettled_attempt_may_run_again(db):
     ledger.finish(db, again, None)
     again.updated_at = datetime.now(UTC) - timedelta(days=1)
     db.commit()
-    # A settling row without a wallet draft can never be recovered, so after the
-    # bound it is failed and the same key may run again instead of blocking forever.
+    # The bound reports the orphan as failed, but the original key is never
+    # replayed: an already-dispatched call may have been billed upstream.
     assert ledger.lookup(db, 7, KEY, 90) == "failed"
-    outcome, fresh = ledger.begin(db, 7, KEY, "d1", 90)
-    assert outcome == "run" and fresh.attempts == 3
+    assert ledger.begin(db, 7, KEY, "d1", 90) == ("processing", None)
 
 
 def test_completed_receipt_is_bound_to_user_key_and_digest(db):
