@@ -441,9 +441,10 @@ class TestClearSessionMarketToken:
 
 
 class TestSessionMarketToken:
-    def test_returns_from_memory(self) -> None:
-        ma._MARKET_SESSION_TOKENS["sess1"] = "tok1"
-        assert ma.session_market_token("sess1") == "tok1"
+    def test_returns_from_sql_authority(self) -> None:
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "tok1"
+            assert ma.session_market_token("sess1") == "tok1"
 
     def test_empty_sid_returns_empty(self) -> None:
         assert ma.session_market_token("") == ""
@@ -467,9 +468,10 @@ class TestSessionMarketToken:
 
 
 class TestSessionMarketRefreshToken:
-    def test_returns_from_memory(self) -> None:
-        ma._MARKET_SESSION_REFRESH_TOKENS["sess1"] = "rt1"
-        assert ma.session_market_refresh_token("sess1") == "rt1"
+    def test_returns_from_sql_authority(self) -> None:
+        with patch.object(ma, "_session_tokens") as tokens:
+            tokens.return_value.read.return_value = "rt1"
+            assert ma.session_market_refresh_token("sess1") == "rt1"
 
     def test_empty_sid_returns_empty(self) -> None:
         assert ma.session_market_refresh_token("") == ""

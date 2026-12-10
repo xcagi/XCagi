@@ -112,15 +112,14 @@ class SessionTokens:
         if not sid:
             return ""
         cache = self.access_tokens if kind == "access" else self.refresh_tokens
-        cached = cache.get(sid, "").strip()
-        if cached:
-            return cached
         operation = "session_market_token" if kind == "access" else "session_market_refresh_token"
         try:
             token = self.repository.read(sid, kind)
             if token:
                 cache[sid] = token
-                return token
+            else:
+                cache.pop(sid, None)
+            return token
         except RECOVERABLE_ERRORS as exc:
             self.logger.warning("%s: DB read failed: %s", operation, type(exc).__name__)
         return ""
