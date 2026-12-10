@@ -536,18 +536,39 @@ class XiaoxToolBridge:
                 name = "execute_action"
             # Execute and observe the same canonical action. Switching between
             # native and generic envelopes cannot disguise unchanged business results.
-            try:
-                if direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS:
+            host_read = direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS
+            if host_read:
+                try:
                     arguments = self._prepare_host_read(
                         binding, arguments, task_projection=direct_name == "execute_read"
                     )
+                except XiaoxBindingError as exc:
+                    # No business child has been claimed or dispatched here.
+                    if exc.code not in {
+                        "capability_not_found", "capability_not_projected",
+                        "permission_denied", "capability_catalog_unavailable", "schema_changed",
+                    }:
+                        raise
+                    result = {
+                        "success": False,
+                        "verified": False,
+                        "status": "not_started",
+                        "error_code": exc.code,
+                        "message": str(exc),
+                        "retryable": exc.code == "capability_catalog_unavailable",
+                    }
+                    self.store.observe_tool_result(
+                        binding.run_id, name, arguments, result,
+                        generation=binding.metadata["generation"],
+                    )
+                    return result
+            try:
                 result = self._invoke_bound(binding, name, arguments)
             except XiaoxBindingError as exc:
-                # Discovery failures are observations too. Keep the original error
-                # contract, but charge repeated non-progress to the existing task
-                # loop detector instead of silently repeating failed descriptions.
-                if name in {"capability_search", "capability_describe", "execute_action"} and exc.code in {
-                    "capability_not_found", "capability_not_projected", "permission_denied", "capability_catalog_unavailable",
+                # Discovery cannot dispatch business work; execution can fail
+                # after dispatch. Never fabricate not_started for the latter.
+                if name in {"capability_search", "capability_describe"} and exc.code in {
+                    "capability_not_found", "permission_denied", "capability_catalog_unavailable",
                 }:
                     self.store.observe_tool_result(
                         binding.run_id, name, arguments,
@@ -565,7 +586,7 @@ class XiaoxToolBridge:
             from app.application.agent_runtime.task_complexity import observe_complexity
 
             observed = observe_complexity(self, binding, name, result)
-            if direct_name == "execute_read" or direct_name in HOST_CONTRACT_READ_TOOLS:
+            if host_read:
                 return {**observed, "call_id": arguments["call_id"]}
             return observed
 

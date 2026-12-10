@@ -949,3 +949,34 @@ def test_revoke_after_child_is_saved_prevents_dispatch(bridge_setup, monkeypatch
     assert dispatched == []
     call = setup.store.get(setup.run.run_id).metadata["calls"]["read"]
     assert setup.store.repository.get(call["child_run_id"]).status == "cancelled"
+
+
+def test_projected_customer_read_returns_original_business_receipt(trusted_actor, monkeypatch, tmp_path):
+    setup = _make_bridge(
+        trusted_actor, monkeypatch, tmp_path, kind="read",
+        customer_names=("fixture-customer",), message="查询客户档案",
+    )
+    tools = {tool.name: tool for tool in setup.bridge.list_tool_definitions(setup.grant.mcp_token)}
+    assert "execute_read" in tools
+    arguments = {"tool_id": "customers", "action": "query", "params": {"keyword": "fixture-customer"}}
+    first = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
+    assert first["verified"] is True, first
+    assert first["call_id"].startswith("read_")
+    second = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", arguments)
+    assert second["call_id"] == first["call_id"]
+    assert second["run_id"] == first["run_id"]
+    parent = setup.store.get(setup.run.run_id)
+    assert len(parent.metadata["calls"]) == 1
+    assert parent.run.metadata.get("reserved_cost_units", 0) == 0
+
+
+def test_unprojected_action_is_not_started_and_creates_no_child(bridge_setup):
+    setup = bridge_setup
+    result = setup.bridge.invoke(
+        setup.grant.mcp_token, "execute_read",
+        {"tool_id": "customers", "action": "create", "params": {"unit_name": "fixture"}},
+    )
+    assert result["status"] == "not_started"
+    assert result["error_code"] == "capability_not_projected"
+    assert result["retryable"] is False
+    assert setup.store.get(setup.run.run_id).metadata["calls"] == {}
