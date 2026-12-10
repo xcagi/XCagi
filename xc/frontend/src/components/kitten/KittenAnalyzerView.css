@@ -529,3 +529,19 @@
     justify-self: center;
   }
 }
+.search-domains {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 13px;
+}
+.search-domains input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--el-border-color);
+  border-radius: 6px;
+}

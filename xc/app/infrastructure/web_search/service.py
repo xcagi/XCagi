@@ -5,7 +5,11 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
+import idna
+
+from app.domain.browser_policy import canonical_origin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -45,7 +49,29 @@ def _truncate(s: str, n: int) -> str:
     return s[: n - 1] + "…"
 
 
-async def _tavily_search(query: str, api_key: str, max_results: int) -> list[WebSearchHit]:
+def _domain(value: object) -> str:
+    """Normalize a DNS name only, not a URL, port, wildcard or numeric address."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 254:
+        raise ValueError("invalid domain")
+    host = idna.encode(value.removesuffix("."), uts46=True, std3_rules=True).decode("ascii")
+    if "." not in host or host.endswith(".") or host.rsplit(".", 1)[1].isdigit():
+        raise ValueError("expected fully qualified domain")
+    return host.lower()
+
+
+def _result_host(url: str) -> str:
+    try:
+        origin = urlsplit(canonical_origin(url))
+        if origin.port == 0 or urlsplit(url).netloc.endswith(":"):
+            return ""
+        return _domain(origin.hostname)
+    except (ValueError, UnicodeError):
+        return ""
+
+
+async def _tavily_search(
+    query: str, api_key: str, max_results: int, *, include_domains: tuple[str, ...] = ()
+) -> list[WebSearchHit]:
     import httpx
 
     payload = {
@@ -55,6 +81,8 @@ async def _tavily_search(query: str, api_key: str, max_results: int) -> list[Web
         "max_results": max_results,
         "include_answer": False,
     }
+    if include_domains:
+        payload.update(include_domains=list(include_domains), include_domains_mode="restrict")
     async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SEC) as client:
         r = await client.post("https://api.tavily.com/search", json=payload)
         r.raise_for_status()
@@ -68,6 +96,10 @@ async def _tavily_search(query: str, api_key: str, max_results: int) -> list[Web
         content = str(item.get("content") or item.get("raw_content") or "").strip()
         if not url:
             continue
+        if include_domains:
+            host = _result_host(url)
+            if not any(host == d or host.endswith("." + d) for d in include_domains):
+                continue
         out.append(WebSearchHit(title=title or url, url=url, snippet=_truncate(content, 480)))
         if len(out) >= max_results:
             break
@@ -102,11 +134,15 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
     return out
 
 
+_UNSET = object()
+
+
 async def kitten_web_search(
     query: str,
     *,
     user_key: str = "anonymous",
     max_results: int | None = None,
+    include_domains: object = _UNSET,
 ) -> dict[str, Any]:
     """
     Run web search when KITTEN_WEB_SEARCH / provider keys are configured.
@@ -114,6 +150,37 @@ async def kitten_web_search(
     Returns:
         {"success": bool, "hits": [...], "provider": str|None, "message": str?}
     """
+    domains: tuple[str, ...] = ()
+    if include_domains is not _UNSET:
+        try:
+            if not isinstance(include_domains, list) or not 1 <= len(include_domains) <= 5:
+                raise ValueError("expected one to five domains")
+            domains = tuple(dict.fromkeys(_domain(name) for name in include_domains))
+        except (UnicodeError, ValueError):
+            return {
+                "success": False,
+                "hits": [],
+                "provider": None,
+                "scope": {"status": "invalid", "requested": [], "used": []},
+                "message": "请填写 1 至 5 个域名，不含网址、端口或通配符。",
+            }
+    result = await _search(query, user_key, max_results, domains)
+    if domains:
+        hits = result["hits"]
+        status = "matched" if hits else "no_match"
+        if not result["success"]:
+            status = result.pop("scope_status", "unavailable")
+        result["scope"] = {
+            "status": status,
+            "requested": list(domains),
+            "used": list(dict.fromkeys(_result_host(hit["url"]) for hit in hits)),
+        }
+    return result
+
+
+async def _search(
+    query: str, user_key: str, max_results: int | None, domains: tuple[str, ...]
+) -> dict[str, Any]:
     q = (query or "").strip()
     if len(q) > _MAX_QUERY_LEN:
         q = q[:_MAX_QUERY_LEN]
@@ -148,8 +215,17 @@ async def kitten_web_search(
     tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
     serp_key = (os.environ.get("SERPAPI_API_KEY") or "").strip()
 
+    if domains and not (provider == "tavily" or (provider == "auto" and tavily_key)):
+        return {
+            "success": False,
+            "hits": [],
+            "provider": provider,
+            "scope_status": "unsupported",
+            "message": "当前搜索服务不支持限定来源，未执行联网检索。",
+        }
     try:
-        if provider == "tavily":
+        if provider == "tavily" or (provider == "auto" and tavily_key):
+            provider = "tavily"
             if not tavily_key:
                 return {
                     "success": False,
@@ -157,7 +233,11 @@ async def kitten_web_search(
                     "provider": "tavily",
                     "message": "缺少 TAVILY_API_KEY",
                 }
-            hits = await _tavily_search(q, tavily_key, mr)
+            hits = (
+                await _tavily_search(q, tavily_key, mr, include_domains=domains)
+                if domains
+                else await _tavily_search(q, tavily_key, mr)
+            )
         elif provider in ("serpapi", "serp"):
             if not serp_key:
                 return {
@@ -168,10 +248,7 @@ async def kitten_web_search(
                 }
             hits = await _serpapi_search(q, serp_key, mr)
         elif provider == "auto":
-            if tavily_key:
-                hits = await _tavily_search(q, tavily_key, mr)
-                provider = "tavily"
-            elif serp_key:
+            if serp_key:
                 hits = await _serpapi_search(q, serp_key, mr)
                 provider = "serpapi"
             else:

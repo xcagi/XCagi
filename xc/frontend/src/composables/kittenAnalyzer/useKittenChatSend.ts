@@ -41,6 +41,8 @@ export interface KittenChatSendDeps {
   kittenSessionUserId: Ref<string>
   kittenIncludeBusinessDb: Ref<boolean>
   kittenIncludeWebSearch: Ref<boolean>
+  kittenSearchDomains: Ref<string>
+  kittenSourceNote: Ref<string>
   datasetSummary: Ref<KittenDatasetSummary | null>
   lastWebSearchHits: Ref<Array<{ title: string; url: string; snippet: string }>>
   addMessage: (role: 'user' | 'ai', content: string) => void
@@ -59,6 +61,8 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
     kittenSessionUserId,
     kittenIncludeBusinessDb,
     kittenIncludeWebSearch,
+    kittenSearchDomains,
+    kittenSourceNote,
     datasetSummary,
     lastWebSearchHits,
     addMessage,
@@ -79,6 +83,14 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       status: 'running',
       reason: '',
     }
+    const rawDomains = kittenIncludeWebSearch.value ? kittenSearchDomains.value.trim() : ''
+    const domains = rawDomains ? rawDomains.split(/[，,\s]+/).filter(Boolean) : []
+    if (rawDomains && (!domains.length || domains.length > 5 || domains.some((name) => /[/:@*?#]/.test(name)))) {
+      kittenSourceNote.value = '请填写 1 至 5 个域名，不含网址、端口或通配符。'
+      return
+    }
+    kittenSourceNote.value = ''
+    lastWebSearchHits.value = []
     const ds = datasetSummary.value
     const fields = Array.isArray(ds?.fieldNames) ? ds.fieldNames.map(String) : []
     // Construct once before the assistant placeholder, including a detached dataset/history snapshot.
@@ -96,6 +108,7 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
         task_id: receipt.task_id,
         kitten_include_business_db: kittenIncludeBusinessDb.value,
         kitten_web_search: kittenIncludeWebSearch.value,
+        ...(domains.length ? { kitten_search_domains: domains } : {}),
         has_dataset: Boolean(ds),
         kitten_dataset: ds
           ? {
@@ -125,7 +138,16 @@ export function useKittenChatSend(deps: KittenChatSendDeps) {
       remember(envelope)
       if (streamMessage) streamMessage.content = textToHtml(text)
       else addMessage('ai', textToHtml(text))
-      lastWebSearchHits.value = extractWebSearchHits(envelope.result || envelope)
+      const reply = asRecord(envelope.result || envelope)
+      const data = asRecord(reply.data)
+      const scope = asRecord(asRecord(data.web_search_meta).scope)
+      const confirmed = scope.status === 'matched' && Array.isArray(scope.used) && scope.used.length > 0
+      lastWebSearchHits.value = !domains.length || confirmed ? extractWebSearchHits(reply) : []
+      if (domains.length) {
+        const used = Array.isArray(scope.used) ? scope.used.join('、') : ''
+        const outcome = confirmed ? '匹配来源 ' + used : asString(data.web_search_error) || '未取得限定来源的检索回执'
+        kittenSourceNote.value = '本轮限定 ' + domains.join('、') + '。' + outcome
+      }
       const failed = phase === KITTEN_PHASE.error
       currentResult.value = {
         id: Date.now(),
