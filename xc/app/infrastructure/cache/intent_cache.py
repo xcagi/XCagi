@@ -129,7 +129,8 @@ class IntentCache:
             if not scope:
                 raise ValueError("product cache reuse scope unavailable")
             digest = hashlib.sha256(json.dumps([scope, text]).encode()).hexdigest()
-            return f"{self._scope}:v{self._version}:{tenant}:{digest}"
+            # Co-locate the value and its lease for atomic Redis Cluster operations.
+            return f"{self._scope}:v{self._version}:{tenant}:{{{digest}}}"
         norm = _normalize_text(text)
         return f"{self._scope}:v{self._version}:{tenant}:{_digest(norm)}"
 
@@ -175,20 +176,23 @@ class IntentCache:
         if (
             self._scope == "product_parse"
             and isinstance(backend, RedisCache)
-            and backend.is_available
+            and backend.has_remote_client
         ):
             # A local copy could outlive Redis TTL or a different worker's invalidation.
             return backend.get(key, use_local=False)
         return backend.get(key)
 
     @contextmanager
-    def _product_slot(self, key: str, backend: RedisCache) -> Iterator[bool]:
+    def _product_slot(self, key: str, backend: RedisCache) -> Iterator[tuple[bool, str | None]]:
+        from app.application.tool_execution_deadline import remaining_invocation_seconds
+
         # A caller only keeps a local lock alive while waiting or computing.
         with self._backend_lock:
             lock = self._product_locks.setdefault(key, Lock())
-        deadline = time.monotonic() + 15
-        if not lock.acquire(timeout=15):
-            yield False
+        wait = remaining_invocation_seconds(15.0)
+        deadline = time.monotonic() + wait
+        if wait <= 0 or not lock.acquire(timeout=wait):
+            yield False, None
             return
         token = None
         try:
@@ -197,15 +201,15 @@ class IntentCache:
             if isinstance(backend, RedisCache) and backend.is_available:
                 delay = 0.005
                 while backend.get(key, use_local=False) is None:
-                    token = backend.acquire_lock(key, ttl=120)
+                    if time.monotonic() >= deadline:
+                        yield False, None
+                        return
+                    token = backend.acquire_lock(key, ttl=120, remember=False)
                     if token is not None or not backend.is_available:
                         break
-                    if time.monotonic() >= deadline:
-                        yield False
-                        return
-                    time.sleep(delay)
+                    time.sleep(min(delay, max(0.0, deadline - time.monotonic())))
                     delay = min(0.05, delay * 2)
-            yield True
+            yield time.monotonic() < deadline and remaining_invocation_seconds(15.0) > 0, token
         finally:
             lock.release()
             if token is not None:
@@ -253,7 +257,7 @@ class IntentCache:
                 _observe_error(self._scope, "lookup")
 
         if key is not None and backend is not None and self._scope == "product_parse":
-            with self._product_slot(key, backend) as acquired:
+            with self._product_slot(key, backend) as (acquired, token):
                 if not acquired:
                     # Product parsing already falls back to rules on timeout.
                     return None
@@ -271,7 +275,9 @@ class IntentCache:
                 except RECOVERABLE_ERRORS:
                     _observe_error(self._scope, "lookup")
                     key = None
-                return self._compute(text, mod_id, compute_fn, should_cache, backend, key, ttl)
+                return self._compute(
+                    text, mod_id, compute_fn, should_cache, backend, key, ttl, token
+                )
 
         return self._compute(text, mod_id, compute_fn, should_cache, backend, key, ttl)
 
@@ -290,7 +296,13 @@ class IntentCache:
         backend: RedisCache | None,
         key: str | None,
         ttl: int | None,
+        token: str | None = None,
     ) -> Any:
+        if self._scope == "product_parse":
+            from app.application.tool_execution_deadline import remaining_invocation_seconds
+
+            if remaining_invocation_seconds(15.0) <= 0:
+                return None
         start = time.perf_counter()
         result = compute_fn()
         elapsed = time.perf_counter() - start
@@ -304,10 +316,11 @@ class IntentCache:
                     if self._scope == "product_parse":
                         if not self._scope_is_current(text, mod_id, key):
                             return None
-                        options = {}
-                        if isinstance(backend, RedisCache) and backend.is_available:
-                            options["use_local"] = False
-                        backend.set(key, deepcopy(result), ttl=ttl or self._default_ttl, **options)
+                        if isinstance(backend, RedisCache) and backend.has_remote_client:
+                            if token:
+                                backend.publish_locked(key, token, result, ttl or self._default_ttl)
+                        else:
+                            backend.set(key, deepcopy(result), ttl=ttl or self._default_ttl)
                     else:
                         backend.set(key, result, ttl=ttl or self._default_ttl)
             except RECOVERABLE_ERRORS as e:
@@ -321,7 +334,11 @@ class IntentCache:
         if backend is None or not text:
             return
         try:
-            backend.delete(self.make_key(text, mod_id))
+            key = self.make_key(text, mod_id)
+            if self._scope == "product_parse" and isinstance(backend, RedisCache):
+                backend.delete(f"lock:{key}", key)
+            else:
+                backend.delete(key)
         except RECOVERABLE_ERRORS as e:
             logger.debug("IntentCache.invalidate failed: %s", e)
 

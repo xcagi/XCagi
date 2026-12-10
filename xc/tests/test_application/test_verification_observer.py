@@ -35,11 +35,11 @@ from tests.fixtures.kellai_credentials import kellai_keyring as kellai_keyring
 from tests.test_application.test_kellai_verification_readback import delivery as delivery
 from tests.test_application.test_verification_recovery import _run, _verified
 from tests.test_application.verification_observer_fixtures import (
+    MALFORMED_STATES,
     _another,
-    _invalid_states,
     _persist,
-    pending_receipt as pending_receipt,
 )
+from tests.test_application.verification_observer_fixtures import pending_receipt as pending_receipt
 
 KEY = VERIFICATION_RECOVERY_KEY
 
@@ -399,7 +399,7 @@ def test_sql_due_filter_skips_unrelated_delayed_and_malformed_rows_before_limit(
 def test_malformed_observation_state_cannot_fill_due_limit(pending_receipt):
     runtime = pending_receipt
     bad_ids = []
-    for state in _invalid_states():
+    for state in MALFORMED_STATES:
         run = _another(runtime)
         _persist(runtime, run)
         run = runtime.repo.get(run.run_id)

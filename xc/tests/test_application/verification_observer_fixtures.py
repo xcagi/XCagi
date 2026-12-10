@@ -20,6 +20,39 @@ from app.application.agent_orchestrator.task_execution_sql_repository import (
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2
 from tests.test_application.test_verification_recovery import _add_failed_read, _run, _verified
 
+MALFORMED_STATES = [
+    "bad",
+    ["bad"],
+    7,
+    True,
+    {"status": []},
+    {"status": {}},
+    "",
+    [],
+    0,
+    False,
+    {"lease_until": -1},
+    {"lease_until": False},
+    {"lease_until": "bad"},
+    {"next_attempt_at": True},
+    {"next_attempt_at": []},
+    {"next_attempt_at": -1},
+    {"attempt": "one"},
+    {"attempt": {}},
+    {"attempt": 1.5},
+    {"attempt": None},
+    {"attempt": False},
+    {"attempt": -1},
+    {"attempt": []},
+    {"attempt": 10**400},
+    {"attempt": 2**63 - 1},
+    {"attempt": 2**63},
+    {"lease_until": 10**400},
+    {"next_attempt_at": 10**400},
+    {"next_attempt_at": "invalid"},
+    {"lease_until": []},
+]
+
 
 @pytest.fixture
 def pending_receipt(trusted_actor, monkeypatch):
@@ -113,11 +146,3 @@ def _another(runtime, *, unknown=False, failed_read=False):
     if failed_read:
         _add_failed_read(run)
     return run
-
-
-def _invalid_states():
-    yield from ["bad", ["bad"], 7, True, {"status": []}, {"status": {}}, "", [], 0, False]
-    for key in ("lease_until", "next_attempt_at", "attempt"):
-        for value in ("bad", [], {}, False, -1, 10**400):
-            yield {key: value}
-    yield {"attempt": 0.5}

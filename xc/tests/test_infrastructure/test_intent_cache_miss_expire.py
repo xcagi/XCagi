@@ -78,6 +78,90 @@ class TestIntentCache:
         compute.assert_called_once()
 
 
+def test_product_wait_respects_shorter_invocation_deadline():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    lock.acquire.return_value = False
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 0.25):
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    assert 0 < lock.acquire.call_args.kwargs["timeout"] <= 0.25
+    lock.release.assert_not_called()
+    compute.assert_not_called()
+
+
+def test_product_invocation_expired_during_wait_does_not_dispatch():
+    import time
+
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    compute = MagicMock(return_value=1)
+    lock = MagicMock()
+    cache._product_locks[cache.make_key("sku", "mod-a")] = lock
+    with invocation_deadline(time.monotonic() + 5) as budget:
+
+        def expire(**kwargs):
+            budget.deadline = time.monotonic() - 1
+            return True
+
+        lock.acquire.side_effect = expire
+        assert cache.get_or_compute("sku", compute, "mod-a") is None
+    lock.release.assert_called_once()
+    compute.assert_not_called()
+
+
+def test_product_cancel_releases_local_slot_and_does_not_cache():
+    from asyncio import CancelledError
+
+    import pytest
+
+    from app.utils.performance.redis_cache import RedisCache
+
+    cache = IntentCache(scope="product_parse", backend=RedisCache(), enabled=True)
+    with pytest.raises(CancelledError):
+        cache.get_or_compute("sku", MagicMock(side_effect=CancelledError), "mod-a")
+    assert not cache._product_locks
+    assert cache.get("sku", "mod-a") is None
+    assert cache.get_or_compute("sku", lambda: 1, "mod-a") == 1
+
+
+def test_product_invalidated_or_expired_lease_cannot_publish_to_redis():
+    from app.utils.performance.redis_cache import RedisCache
+
+    redis = MagicMock()
+    redis.ping.return_value = True
+    redis.get.return_value = None
+    redis.set.return_value = True
+    redis.delete.return_value = 1
+    redis.eval.return_value = 0  # no longer the lease owner
+    backend = RedisCache(redis, prefix="isolated:")
+    cache = IntentCache(scope="product_parse", backend=backend, enabled=True)
+    key = cache.make_key("ABC", "mod")
+    lock = backend._make_key(f"lock:{key}")
+    value = backend._make_key(key)
+
+    def model():
+        cache.invalidate("ABC", "mod")
+        return {"product_code": "ABC"}
+
+    assert cache.get_or_compute("ABC", model, "mod", should_cache=bool) == {"product_code": "ABC"}
+    redis.delete.assert_called_once_with(lock, value)
+    assert all(call.args[0] == lock for call in redis.set.call_args_list)
+    publish, release = redis.eval.call_args_list
+    assert publish.args[1:4] == (2, lock, value)
+    assert release.args[1:3] == (1, lock)
+    assert publish.args[4] == release.args[3] == redis.set.call_args.args[1]
+    assert not backend._lock_tokens and not backend._local_cache
+
+
 def test_product_cold_miss_rechecks_cache_without_serializing_other_keys():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event, Lock

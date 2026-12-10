@@ -1,4 +1,5 @@
 """Select due SQL runs for verification recovery using the same eligibility in both engines."""
+
 from __future__ import annotations
 
 from typing import Any
@@ -7,7 +8,7 @@ from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgen
 
 VERIFICATION_RECOVERY_KEY = "verification_recovery"
 _KEY = VERIFICATION_RECOVERY_KEY
-_MAX_ATTEMPT = 2**63 - 2
+_MAX_ATTEMPT = 2**63 - 2  # The next observation increments the persisted counter.
 _DONE = {"queued", "observed", "not_recoverable"}
 _OBSERVABLE_RUN_STATES = ("blocked", "failed", "running", "unknown")
 
@@ -23,13 +24,13 @@ def _eligible(run, now: float) -> bool:
     status = state.get("status")
     if status is not None and not isinstance(status, str):
         return False
-    for key in ("lease_until", "next_attempt_at"):
-        clock = state.get(key, 0)
-        if type(clock) not in (int, float) or not 0 <= clock <= now:
-            return False
     attempt = state.get("attempt", 0)
     if type(attempt) is not int or not 0 <= attempt <= _MAX_ATTEMPT:
         return False
+    for key in ("next_attempt_at", "lease_until"):
+        value = state.get(key, 0)
+        if type(value) not in (int, float) or not 0 <= value <= now:
+            return False
     return bool(
         run.status in _OBSERVABLE_RUN_STATES
         and (run.metadata.get("verification") or {}).get("protocol") == PROTOCOL
@@ -96,23 +97,26 @@ def _candidates(repository, now: float, limit: int):
         else:
             return []
 
-        def valid_number(key: str, *, integer: bool = False):
-            path = ("metadata", _KEY, key)
-            kind, raw = field_type(*path), field(*path)
+        def number(name):
+            path = ("metadata", _KEY, name)
+            kind, value = field_type(*path), field(*path)
+            counter = name == "attempt"
+            # Only absent fields default to zero. Malformed fields remain SQL NULL
+            # and fail the range predicate before they can consume the batch.
             if dialect == "postgresql":
-                # Apply the cast inside CASE. PostgreSQL can reorder WHERE predicates.
                 valid = and_(
                     kind == "number",
-                    func.pg_input_is_valid(raw, "bigint" if integer else "double precision"),
+                    func.pg_input_is_valid(value, "bigint" if counter else "float8"),
                 )
-                value = cast(raw, BigInteger if integer else Float)
+                # A WHERE condition alone cannot guarantee evaluation before a cast.
+                value = cast(value, BigInteger if counter else Float)
             else:
-                valid = kind == "integer" if integer else kind.in_(("integer", "real"))
-                value = raw
-            # Only absent legacy fields have a zero default. Invalid fields stay unknown.
-            return case((kind.is_(None), 0), (valid, value)).between(
-                0, _MAX_ATTEMPT if integer else now
-            )
+                valid = (
+                    and_(kind == "integer", func.typeof(value) == "integer")
+                    if counter
+                    else kind.in_(("integer", "real"))
+                )
+            return case((kind.is_(None), 0), (valid, value))
 
         rows = (
             db.query(Run)
@@ -159,9 +163,9 @@ def _candidates(repository, now: float, limit: int):
                         field("metadata", "runtime_context", "source") == "super_employee",
                     ),
                 ),
-                valid_number("next_attempt_at"),
-                valid_number("lease_until"),
-                valid_number("attempt", integer=True),
+                number("attempt").between(0, _MAX_ATTEMPT),
+                number("next_attempt_at").between(0, now),
+                number("lease_until").between(0, now),
             )
             .order_by(Run.updated_at.asc(), Run.run_id.asc())
             .limit(limit)

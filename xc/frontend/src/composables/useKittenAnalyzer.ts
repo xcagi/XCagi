@@ -62,6 +62,8 @@ export function useKittenAnalyzer() {
   const recommendedCharts = computed(() => buildRecommendedCharts(fieldProfiles.value))
   const kittenIncludeBusinessDb = ref(false)
   const kittenIncludeWebSearch = ref(true)
+  const kittenSearchDomains = ref('')
+  const kittenSourceNote = ref('')
   const lastWebSearchHits = ref<Array<{ title: string; url: string; snippet: string }>>([])
   const kittenSessionUserId = ref(makeKittenUserId())
 
@@ -137,6 +139,8 @@ export function useKittenAnalyzer() {
     kittenSessionUserId,
     kittenIncludeBusinessDb,
     kittenIncludeWebSearch,
+    kittenSearchDomains,
+    kittenSourceNote,
     datasetSummary,
     lastWebSearchHits,
     addMessage,
@@ -183,6 +187,8 @@ export function useKittenAnalyzer() {
     chartConfig.value = emptyChartConfig()
     kittenIncludeBusinessDb.value = false
     kittenIncludeWebSearch.value = false
+    kittenSearchDomains.value = ''
+    kittenSourceNote.value = ''
     snapshot.resetKittenSnapshotCache()
     lastWebSearchHits.value = []
     scrollChatToBottom()
@@ -214,6 +220,8 @@ export function useKittenAnalyzer() {
     recommendedCharts,
     kittenIncludeBusinessDb,
     kittenIncludeWebSearch,
+    kittenSearchDomains,
+    kittenSourceNote,
     kittenDbStatsHint: snapshot.kittenDbStatsHint,
     lastWebSearchHits,
     kittenQuickActions,

@@ -145,3 +145,26 @@ async def test_duplicate_plan_resets_preview_and_only_retries_once(
         assert events.count("reset") == (1 if recover else 2)
         if not recover:
             assert events[-1] == "reset"
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        ',"steps":[]}',
+        ',"summary_steps":[99]}',
+        ',"context_sources":[1]}',
+        r',"\u0073teps":[]}',
+        ',"unexpected":0}',
+        ',"steps"',
+        '}{}',
+    ],
+)
+def test_preview_checks_entire_frame_after_last_step(tail):
+    from modstore_server.solution_manifest import streaming_workflow_intro
+
+    questions = ["请核对库存。"]
+    step = _semantic_fixture(questions)["steps"][0]
+    partial = '{"summary_steps":[1],"context_sources":[1],"steps":[' + json.dumps(step)
+    for ending in ("", "]", "] \n } "):
+        assert step["action"] in streaming_workflow_intro(questions, partial + ending)
+    assert streaming_workflow_intro(questions, partial + "]" + tail) == ""

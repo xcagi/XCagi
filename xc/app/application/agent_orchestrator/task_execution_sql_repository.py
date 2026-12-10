@@ -425,6 +425,29 @@ class SQLAlchemyTaskExecutionRepository:
             )
             return {str(record.run_id): self._to_model(record) for record in records}
 
+    def cron_run_ids(
+        self, *, task_id: str, user_id: str, tenant_id: str, before: str = ""
+    ) -> tuple[list[str], str]:
+        """Page only original admissions. Creation order is a cursor, never a time slot."""
+        from app.db.models.agent import AgentTaskExecutionRecord as Row
+
+        with self._session_scope(read_only=True) as db:
+            query = db.query(Row.run_id, Row.created_at).filter_by(
+                task_id=task_id, user_id=user_id, tenant_id=tenant_id
+            )
+            if before:
+                cursor = query.filter(Row.run_id == before).one_or_none()
+                if cursor is None:
+                    return [], ""
+                query = query.filter(
+                    or_(
+                        Row.created_at < cursor.created_at,
+                        and_(Row.created_at == cursor.created_at, Row.run_id < before),
+                    )
+                )
+            rows = query.order_by(Row.created_at.desc(), Row.run_id.desc()).limit(21).all()
+            return [row.run_id for row in rows[:20]], rows[19].run_id if len(rows) > 20 else ""
+
     def enqueue_waiting_approval(
         self,
         run: AgentRun,
