@@ -75,6 +75,11 @@ def unique_object(pairs):
     return result
 
 
+def reject_constant(_value):
+    """Reject non-JSON constants even in fields omitted from the receipt."""
+    raise ValueError("non-JSON diagnostic constant")
+
+
 def receipt(raw, expected, phase):
     payload = {}
     probe = "unavailable"
@@ -82,7 +87,7 @@ def receipt(raw, expected, phase):
         probe = "invalid_payload"
         if len(raw) <= MAX_PAYLOAD:
             try:
-                decoded = json.loads(raw, object_pairs_hook=unique_object)
+                decoded = json.loads(raw, object_pairs_hook=unique_object, parse_constant=reject_constant)
                 if isinstance(decoded, dict):
                     payload, probe = decoded, "received"
             except (ValueError, RecursionError):

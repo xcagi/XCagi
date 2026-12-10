@@ -133,6 +133,9 @@ def test_groups_are_bounded_and_never_echo_dynamic_details():
 @pytest.mark.parametrize(
     "raw",
     [
+        b'{"status":"healthy","ignored":NaN}',
+        b'{"status":"healthy","runtime":{"blockers":[Infinity]}}',
+        b'{"status":"healthy","runtime":{"components":{"employee_scheduler":{"ok":true,"extra":-Infinity}}}}',
         b'{"status":"unhealthy","status":"healthy"}',
         b'{"runtime":{"status":"unhealthy","status":"healthy"}}',
         b'{"runtime":{"components":{"employee_scheduler":{"ok":false,"ok":true}}}}',
