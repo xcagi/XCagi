@@ -68,12 +68,12 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
         settings = client.get(path, headers=owner).json()["workflow"]
         assert settings == mf["quantity_handover"]
         payload = dispatch(settings["units"][0])
-        vehicle = mid == "automotive-sales-service-industry"
-        if vehicle:
+        whole = mid in {"automotive-sales-service-industry", "coating-industry"}
+        if whole:
             payload["expected"] = "10"
         expected_total = payload["expected"]
-        partial_amount = "4" if vehicle else "4.015"
-        final_accepted = "9" if vehicle else "9.015"
+        partial_amount = "4" if whole else "4.015"
+        final_accepted = "9" if whole else "9.015"
         assert client.post(path, headers=employee, json=payload).status_code == 403
         assert client.get(path).status_code in {401, 403}
         for _ in range(2):
@@ -91,7 +91,7 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
             partial = client.post(target, headers=owner, json=received).json()
             assert (partial["status"], partial["outstanding"], partial["revision"]) == ("partial", "6", 2)
         assert client.post(target, headers=owner, json={**received, "code": "duplicate-proof"}).status_code == 409
-        assert client.post(target, headers=owner, json=receipt("R2", "7" if vehicle else "6.001", "0", 2, reason())).status_code == 409
+        assert client.post(target, headers=owner, json=receipt("R2", "7" if whole else "6.001", "0", 2, reason())).status_code == 409
         assert client.post(target, headers=owner, json=receipt("R2", "5", "1", 2)).status_code == 422
         final = receipt("R2", "5", "1", 2, reason("包装破损，单独复核"))
         assert client.post(target, headers=owner, json=final).json()["status"] == "closed_with_discrepancy"
@@ -345,3 +345,67 @@ def test_vehicle_legacy_fractional_rows_replay_without_new_writes(accounts, tmp_
         assert restarted.get(item, headers=owner).json() == before
     with closing(sqlite3.connect(db_path)) as conn:
         assert conn.execute("SELECT * FROM receipt").fetchall() == original
+
+
+
+@pytest.mark.parametrize("unit,expected,accepted,rejected", [
+    ("桶", "2", "1", "1"),
+    ("千克", "2.015", "1.005", "1.010"),
+])
+def test_coating_packaging_and_weight_use_distinct_quantity_rules(accounts, unit, expected, accepted, rejected):
+    owner, other, employee = accounts
+    mid = "coating-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    target = item + "/receipts"
+    with client_for(mid) as client:
+        payload = {**dispatch(unit), "expected": expected}
+        if unit == "桶":
+            assert client.post(path, headers=owner, json={**payload, "expected": "2.5"}).status_code == 422
+        assert client.post(path, headers=owner, json=payload).status_code == 201
+        if unit == "桶":
+            for a, r in [("0.5", "0.5"), ("1", "0.5"), ("0.5", "1")]:
+                assert client.post(target, headers=owner,
+                                   json=receipt("BAD", a, r, 1, "待核对")).status_code == 422
+        valid = receipt("R1", accepted, rejected, 1, "包装差异")
+        assert client.post(target, headers=employee, json=valid).status_code == 403
+        assert client.post(target, headers=other, json=valid).status_code == 404
+        assert client.get(item, headers=owner).json()["receipts"] == []
+        for _ in range(2):
+            result = client.post(target, headers=owner, json=valid)
+            assert result.status_code == 201, result.text
+            assert result.json()["revision"] == 2
+            assert result.json()["outstanding"] == "0"
+    with client_for(mid) as reopened:
+        detail = reopened.get(item, headers=owner).json()
+        assert len(detail["receipts"]) == 1
+        assert detail["unresolved_receipts"] == 1
+        assert reopened.get(path, headers=other).json()["records"] == []
+        assert detail["status"] == "closed_with_discrepancy"
+
+
+def test_coating_legacy_fractional_receipts_cannot_hide_in_integral_total(accounts, tmp_path):
+    owner, _, _ = accounts
+    mid = "coating-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    target = item + "/receipts"
+    payload = {**dispatch("桶"), "expected": "2"}
+    with client_for(mid) as client:
+        assert client.post(path, headers=owner, json=payload).status_code == 201
+    db_path, = tmp_path.rglob("handovers.db")
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES(?,?,?,?,?,?)",
+            [("LOT-42", "OLD1", "POD-OLD1", 500, 0, ""),
+             ("LOT-42", "OLD2", "POD-OLD2", 500, 0, "")],
+        )
+        original = conn.execute("SELECT * FROM receipt ORDER BY rowid").fetchall()
+    with client_for(mid) as reopened:
+        before = reopened.get(item, headers=owner).json()
+        assert (before["accepted"], before["outstanding"], before["revision"]) == ("1", "1", 3)
+        assert reopened.post(target, headers=owner, json=receipt("OLD1", "0.5", "0", 1)).status_code == 201
+        assert reopened.post(target, headers=owner, json=receipt("NEW", "1", "0", 3)).status_code == 409
+        assert reopened.get(item, headers=owner).json() == before
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT * FROM receipt ORDER BY rowid").fetchall() == original
