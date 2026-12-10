@@ -144,7 +144,9 @@ class SessionBook:
             if strict:
                 raise TaskLifecycleError("审批原始回执无效，需核对原始记录") from exc
             raise
-        if strict and not isinstance(loaded, dict):
+        if strict and (
+            not isinstance(loaded, dict) or not isinstance(loaded.get("history", []), list)
+        ):
             raise TaskLifecycleError("审批原始回执无效，需核对原始记录")
         return loaded if isinstance(loaded, dict) else empty_body()
 
