@@ -426,6 +426,17 @@ def _assert_same_slot_input(original: AgentRun, candidate: AgentRun) -> bool:
     return same_slot
 
 
+def _legacy_daily_run(run: AgentRun, job: EmployeeCronJob) -> bool:
+    """Never infer daily opt-in from a historical monthly occurrence."""
+    daily = (1, 2, 3, 4, 5, 6, 7)
+    return (
+        not job.monthdays and job.weekdays == daily
+        and "cron_monthdays" not in run.metadata
+        and "cron_monthly_rule" not in run.metadata
+        and weekdays_match(run.metadata.get("cron_weekdays", list(daily)), daily)
+    )
+
+
 def _publish_occurrence(
     job: EmployeeCronJob,
     context: dict[str, Any],
@@ -495,10 +506,8 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
-            if automatic and registration is None and not weekdays_match(
-                original.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays,
-            ):
-                raise UnifiedTaskConflictError("星期范围已变更，需要账号重新登记")
+            if automatic and registration is None and not _legacy_daily_run(original, job):
+                raise UnifiedTaskConflictError("星期或月内日期范围已变更，需要账号重新登记")
             if automatic and (
                 original.metadata["cron_occurrence"]["scheduled_for"]
                 == candidate.metadata["cron_occurrence"]["scheduled_for"]
@@ -829,10 +838,7 @@ def registered_contexts(
                 job.job_id, job.employee_id,
             ):
                 context = run.metadata["runtime_context"]
-                if (
-                    not job.monthdays and job.weekdays == (1, 2, 3, 4, 5, 6, 7)
-                    and weekdays_match(run.metadata.get("cron_weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays)
-                ):
+                if _legacy_daily_run(run, job):
                     owner = _REGISTRATION_PREFIX + task_id(job, context)
                     if owner not in registrations:
                         legacy.append((owner, context))

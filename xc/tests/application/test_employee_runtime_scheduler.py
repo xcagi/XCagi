@@ -1723,3 +1723,24 @@ def test_monthdays_explicit_registration_recovery_generation_and_original_run(ca
     assert registered_contexts(job, case.repository)[0]["_cron_registration_generation"] != generation
     assert register(job.job_id, enabled=False, runtime_context=context)["success"]
     assert registered_contexts(job, case.repository) == []
+
+
+def test_monthdays_enrollment_rejects_stale_rule_and_legacy_monthly_run():
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from app.application.employee_runtime.scheduler_canonical import _legacy_daily_run
+    from app.domain.employee.registration_window import registered_schedule_matches
+
+    job = scheduler.EmployeeCronJob("job", "job", "task", "monthly", 9, 0, "UTC", True,
+                                    weekdays=(), monthdays=(1, 15))
+    record = {"weekdays": [], "monthdays": [1, 15], "monthly_rule": job.monthly_rule}
+    assert registered_schedule_matches(record, job)
+    for changed in (replace(job, hour=7), replace(job, task="changed"), replace(job, timezone="Asia/Shanghai")):
+        assert not registered_schedule_matches(record, changed)
+    assert not registered_schedule_matches({**record, "monthdays": [True, 15]}, job)
+    daily = replace(job, schedule="daily", monthdays=(), weekdays=scheduler.DAILY_WEEKDAYS)
+    assert not registered_schedule_matches(record, daily)
+    assert _legacy_daily_run(SimpleNamespace(metadata={}), daily)
+    for key in ("cron_monthdays", "cron_monthly_rule"):
+        assert not _legacy_daily_run(SimpleNamespace(metadata={key: None}), daily)
