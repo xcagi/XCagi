@@ -128,6 +128,8 @@ class LocalEmployees:
                 {"success": False, "message": "有效期仅适用于启用定时登记"}, status_code=400
             )
         registration = body.get("schedule_enabled")
+        if "monthly_plan" in body and (registration is not True or not isinstance(body["monthly_plan"], str)):
+            return JSONResponse({"success": False, "message": "月度计划须在启用登记时确认"}, status_code=400)
         notice = body.get("notify_on_execution_failure")
         if "notify_on_execution_failure" in body and (
             registration is not True or type(notice) is not bool
@@ -152,6 +154,7 @@ class LocalEmployees:
                     job_id,
                     enabled=registration,
                     **({"window": window} if window else {}),
+                    **({"monthly_plan": body["monthly_plan"]} if "monthly_plan" in body else {}),
                     **({"notify_on_execution_failure": notice} if notice is not None else {}),
                     runtime_context=_trusted_context(request, int(user.id), tenant_id),
                 )

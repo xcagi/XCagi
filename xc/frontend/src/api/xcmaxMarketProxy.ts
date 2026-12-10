@@ -162,7 +162,7 @@ const xcmaxMarketProxy = {
     })
   },
   localEmployeeCronJobs: () => api.get(`${LOCAL_PREFIX}/employee-cron/jobs`) as Promise<unknown>,
-  localSetEmployeeCronRegistration: (jobId: string, enabled: boolean, window?: { effective_start?: string | null; effective_end?: string | null }) =>
+  localSetEmployeeCronRegistration: (jobId: string, enabled: boolean, window?: { effective_start?: string | null; effective_end?: string | null; monthly_plan?: string }) =>
     api.post(`${LOCAL_PREFIX}/employee-cron/jobs/${encodeURIComponent(jobId)}/run`, { schedule_enabled: enabled, ...window }) as Promise<unknown>,
   localRunEmployeeCronJob: (jobId: string, payload?: { task?: string; input_data?: unknown }) =>
     api.post(`${LOCAL_PREFIX}/employee-cron/jobs/${encodeURIComponent(jobId)}/run`, payload ?? {}) as Promise<unknown>,

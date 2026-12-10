@@ -129,7 +129,7 @@ def _job_from_manifest(
     minute = int(schedule.get("minute", 0) if schedule.get("minute") is not None else 0)
     hour = max(0, min(23, hour))
     minute = max(0, min(59, minute))
-    task = str(schedule.get("task") or manifest.get("description") or f"每日定时执行 {employee_id}")
+    task = str(schedule.get("task") or manifest.get("description") or (f"每月定时执行 {employee_id}" if "monthdays" in schedule else f"每日定时执行 {employee_id}"))
     max_retries = max(0, min(5, int(schedule.get("max_retries") or 0)))
     depends_on_raw = manifest.get("depends_on")
     depends_on = (
@@ -143,7 +143,16 @@ def _job_from_manifest(
     ):
         raise ValueError("invalid scheduled employee dependencies")
     if "monthdays" in schedule:
-        raise ValueError("employee schedule monthdays is not supported")
+        days = schedule["monthdays"]
+        if (
+            "weekdays" in schedule or not isinstance(days, list) or not 1 <= len(days) <= 31
+            or any(type(day) is not int or not 1 <= day <= 31 for day in days)
+            or len(set(days)) != len(days)
+        ):
+            raise ValueError("invalid employee schedule monthdays")
+        monthdays = tuple(sorted(days))
+    else:
+        monthdays = ()
     weekdays = schedule.get("weekdays", list(_facade().DAILY_WEEKDAYS))
     if (
         not isinstance(weekdays, list)
@@ -157,7 +166,7 @@ def _job_from_manifest(
         job_id=employee_id,
         employee_id=employee_id,
         task=task,
-        schedule="daily",
+        schedule="monthly" if monthdays else "daily",
         hour=hour,
         minute=minute,
         timezone=str(tz.key),
@@ -167,8 +176,9 @@ def _job_from_manifest(
         depends_on=depends_on,
         schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
         weekdays=tuple(sorted(weekdays)),
+        monthdays=monthdays,
     )
-    job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays)
+    job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays, job.monthdays)
     return cast("EmployeeCronJob", job)
 
 

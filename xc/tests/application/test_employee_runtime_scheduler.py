@@ -1521,7 +1521,7 @@ def test_manifest_rejects_invalid_weekdays(weekdays):
         scheduler._job_from_manifest("weekday-test", manifest, ZoneInfo("UTC"))
 
 
-@pytest.mark.parametrize("monthdays", [[1, 15], [31], [], None, [True], [1, 1], [32], "1", 1])
+@pytest.mark.parametrize("monthdays", [[0], ["1"], [], None, [True], [1, 1], [32], "1", 1])
 def test_manifest_does_not_silently_downgrade_monthdays(monthdays):
     from zoneinfo import ZoneInfo
 
@@ -1540,6 +1540,107 @@ def test_manifest_rejects_monthdays_with_weekdays():
     }}}}
     with pytest.raises(ValueError, match="monthdays"):
         scheduler._job_from_manifest("monthday-test", manifest, ZoneInfo("UTC"))
+
+
+def test_monthdays_manifest_and_slot_calculation():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.application.employee_runtime.scheduler_execution import _latest_due_slot
+
+    tz = ZoneInfo("Asia/Shanghai")
+    manifest = {"employee_config_v2": {"metadata": {"schedule": {
+        "enabled": True, "hour": 9, "minute": 0, "monthdays": [15, 1],
+    }}}}
+    job = scheduler._job_from_manifest("monthly", manifest, tz)
+    assert job.to_dict()["monthdays"] == [1, 15]
+    assert job.to_dict()["schedule"] == "monthly"
+    assert job.monthly_plan and job.to_dict()["monthly_plan"] == job.monthly_plan
+    args = (9, 0, job.weekdays, job.monthdays)
+    first = datetime(2026, 12, 1, 9, tzinfo=tz)
+    middle = datetime(2026, 12, 15, 9, tzinfo=tz)
+    between = datetime(2026, 12, 14, 10, tzinfo=tz)
+    assert scheduler._next_daily_run(first, *args) == middle
+    assert scheduler._next_daily_run(middle, *args) == datetime(2027, 1, 1, 9, tzinfo=tz)
+    assert scheduler._initial_scheduled_run(between, *args) == middle
+    assert _latest_due_slot(job, between) == first
+    assert job.matches_slot(first) and not job.matches_slot(first.replace(hour=8))
+    job.next_run_at = middle
+    scheduler._restore_today_due_slot(job, between)
+    assert job.next_run_at == middle
+    assert scheduler._manual_daily_slot(job, between) == first
+    scheduler._restore_today_due_slot(job, first)
+    assert job.next_run_at == first
+
+
+@pytest.mark.parametrize("year,day,month", [(2027, 29, 3), (2028, 29, 2), (2028, 30, 3), (2027, 31, 3)])
+def test_monthdays_skip_nonexistent_dates(year, day, month):
+    from datetime import UTC, datetime
+
+    args = (9, 0, scheduler.DAILY_WEEKDAYS, (day,))
+    start = datetime(year, 1, day, 9, tzinfo=UTC)
+    expected = datetime(year, month, day, 9, tzinfo=UTC)
+    assert scheduler._next_daily_run(start, *args) == expected
+    assert scheduler._latest_daily_run(expected.replace(hour=8), *args) == start
+
+
+def test_monthdays_keep_dst_gap_and_fold_semantics():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("America/New_York")
+    gap = scheduler._initial_scheduled_run(datetime(2026, 3, 8, tzinfo=tz), 2, 30, monthdays=(8,))
+    assert (gap.hour, gap.minute) == (3, 30)
+    fold = scheduler._initial_scheduled_run(datetime(2026, 11, 1, tzinfo=tz), 1, 30, monthdays=(1,))
+    assert fold.fold == 0
+    assert scheduler._next_daily_run(fold, 1, 30, monthdays=(1,)).month == 12
+
+
+def test_monthdays_enrollment_never_inherits_daily_or_changed_scope():
+    from dataclasses import replace
+    from app.domain.employee.registration_window import registered_weekdays_match
+
+    job = scheduler.EmployeeCronJob("job", "job", "task", "monthly", 9, 0, "UTC", True, monthdays=(1, 15))
+    record = {"weekdays": list(job.weekdays), "monthdays": [1, 15], "monthly_plan": job.monthly_plan}
+    assert registered_weekdays_match(record, job.weekdays, job.monthdays, job.monthly_plan)
+    assert not registered_weekdays_match(record, job.weekdays)
+    assert not registered_weekdays_match({}, job.weekdays, job.monthdays, job.monthly_plan)
+    assert not registered_weekdays_match({**record, "monthdays": [True, 15]}, job.weekdays, job.monthdays, job.monthly_plan)
+    for other in (replace(job, hour=7), replace(job, task="changed"), replace(job, monthdays=(1,))):
+        assert not registered_weekdays_match(record, other.weekdays, other.monthdays, other.monthly_plan)
+
+
+def test_monthdays_registration_requires_new_generation(canonical_cron):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from app.application.employee_runtime.scheduler_canonical import (
+        registered_contexts, registration_enabled, set_registration, submit_occurrence,
+    )
+    from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    local = datetime.now(ZoneInfo(job.timezone))
+    job.monthdays = (1, 15)
+    job.next_run_at = scheduler._next_daily_run(local, job.hour, job.minute, job.weekdays, job.monthdays)
+    context = case.actor.context
+    set_registration(job, context, repository=case.repository, enabled=True)
+    old = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    job.monthdays = (5, 20)
+    job.next_run_at = scheduler._next_daily_run(local, job.hour, job.minute, job.weekdays, job.monthdays)
+    assert not registration_enabled(job, context, case.repository)
+    assert not registered_contexts(job, case.repository)
+    set_registration(job, context, repository=case.repository, enabled=True)
+    new = registered_contexts(job, case.repository)[0]["_cron_registration_generation"]
+    assert new != old
+    kwargs = dict(task=job.task, payload={}, context=context, scheduled_for=job.next_run_at,
+                  repository=case.repository, queue=case.queue, automatic=True)
+    with pytest.raises(UnifiedTaskConflictError):
+        submit_occurrence(job, registration_generation=old, **kwargs)
+    first = submit_occurrence(job, registration_generation=new, **kwargs)
+    replay = submit_occurrence(job, registration_generation=new, **kwargs)
+    assert first["run_id"] == replay["run_id"]
+    job.monthdays = ()
+    assert not registered_contexts(job, case.repository)
 
 
 def test_weekday_manifest_and_slot_calculation():

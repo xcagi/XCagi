@@ -54,5 +54,16 @@ def weekdays_match(value: Any, expected: tuple[int, ...]) -> bool:
     )
 
 
-def registered_weekdays_match(record: dict[str, Any], expected: tuple[int, ...]) -> bool:
-    return weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), expected)
+def registered_weekdays_match(
+    record: dict[str, Any], expected: tuple[int, ...], monthdays: tuple[int, ...] = (),
+    monthly_plan: str | None = None,
+) -> bool:
+    if not weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), expected):
+        return False
+    if not monthdays:
+        return "monthdays" not in record and "monthly_plan" not in record
+    return (
+        bool(monthly_plan)
+        and record.get("monthly_plan") == monthly_plan
+        and weekdays_match(record.get("monthdays"), monthdays)
+    )

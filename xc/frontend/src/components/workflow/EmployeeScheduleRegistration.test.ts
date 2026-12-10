@@ -8,6 +8,21 @@ vi.mock('@/api/xcmaxMarketProxy', () => ({
 }))
 
 describe('employee schedule window', () => {
+  it('confirms the original monthly plan without converting short months to daily work', async () => {
+    const job = { job_id: 'ledger', employee_id: 'mine', task: '对账',
+      monthdays: [1, 15, 31], monthly_plan: 'frozen', hour: 9, minute: 0, timezone: 'Asia/Shanghai' }
+    vi.mocked(market.localEmployeeCronJobs).mockResolvedValue({ jobs: [job] })
+    vi.mocked(market.localSetEmployeeCronRegistration).mockResolvedValue({})
+    const wrapper = mount(EmployeeScheduleRegistration, { props: { employeeId: 'mine' } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('每月 1、15、31 日')
+    expect(wrapper.text()).toContain('09:00')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(market.localSetEmployeeCronRegistration).toHaveBeenCalledWith('ledger', true,
+      { effective_start: null, effective_end: null, monthly_plan: 'frozen' })
+  })
+
   it('shows the authoritative status and edits the selected employee without running work', async () => {
     const job = { job_id: 'daily', employee_id: 'mine', task: '月末盘点',
       registration_enabled: true, registration_status: 'expired', effective_start: null, effective_end: '2027-01-10T00:00:00Z' }
