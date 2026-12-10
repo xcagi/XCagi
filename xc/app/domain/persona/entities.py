@@ -65,6 +65,11 @@ class PersonaProfile:
     industry: str = ""
 
     def __post_init__(self):
+        if not isinstance(self.business_domain_counts, dict) or any(
+            not isinstance(domain, str) or type(count) is not int or count < 0
+            for domain, count in self.business_domain_counts.items()
+        ):
+            raise ValueError("business_domain_counts 必须为字符串到非负整数的映射")
         if not self.user_id or not self.user_id.strip():
             raise ValueError("user_id 不能为空")
         # 冷启动：identity 为空时从 industry 解析
@@ -143,11 +148,6 @@ class PersonaProfile:
     @classmethod
     def from_dict(cls, d: dict) -> PersonaProfile:
         counts = dict(d.get("business_domain_counts", {}))
-        if any(
-            not isinstance(domain, str) or type(count) is not int or count < 0
-            for domain, count in counts.items()
-        ):
-            raise ValueError("business_domain_counts 必须为字符串到非负整数的映射")
         return cls(
             user_id=d["user_id"],
             identity=PersonaIdentity.from_dict(d["identity"]),
