@@ -60,7 +60,7 @@ def test_root_neurobus_workflow_requires_an_executed_same_commit_receipt(tmp_pat
     steps = {step.get("name"): step for step in job["steps"]}
     gate = steps["Verify NeuroBus delivery and recovery on Redis"]
     assert gate["env"]["XCAGI_NEUROBUS_TEST_REDIS_URL"].endswith(
-        "${{ job.services.redis.ports[6379] }}/15"
+        "${{ job.services.redis.ports['6379'] }}/15"
     )
     assert not gate.get("continue-on-error") and not gate.get("if")
     report = tmp_path / "neurobus-redis-results.xml"
