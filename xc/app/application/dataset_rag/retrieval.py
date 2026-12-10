@@ -17,12 +17,14 @@ from app.application.dataset_rag.access_policy import (
     DATASET_WRITE_PERMISSION,
     _coerce_access_context,
     _ensure_dataset_permission,
+    _ensure_tenant_allowed,
     _resolve_tenant_for_access,
 )
 from app.application.dataset_rag.chunk_context import expanded_context, section_context
 from app.application.dataset_rag.document_acl import (
     document_acl,
     document_read_filter,
+    document_visible_to,
     filter_chunks_by_acl,
 )
 from app.application.dataset_rag.knowledge_graph import _build_knowledge_graph_payload
@@ -685,8 +687,9 @@ class DatasetRetrieval:
         """Replace the dataset synonym groups (empty mapping clears them)."""
         dataset_key = _clean_key(dataset_id, default="default")
         context = _coerce_access_context(access_context)
-        denied = _ensure_dataset_permission(
-            context, DATASET_WRITE_PERMISSION, dataset_id=dataset_key
+        tenant_key, denied = _resolve_tenant_for_access(
+            context, "", required_permission=DATASET_WRITE_PERMISSION,
+            default_without_context="", dataset_id=dataset_key,
         )
         if denied is not None:
             return denied
@@ -695,7 +698,28 @@ class DatasetRetrieval:
         except ValueError as exc:
             return {"success": False, "dataset_id": dataset_key, "message": str(exc)}
         with self._repository.lock:
-            state = self._repository.datasets.setdefault(dataset_key, _DatasetState(dataset_key))
+            state = self._repository.datasets.get(dataset_key)
+            shared_denied = _ensure_tenant_allowed(
+                context, "", dataset_id=dataset_key, operation="shared synonyms edit"
+            )
+            if state is not None and shared_denied is not None and (
+                any(
+                    doc.tenant_id != tenant_key or not document_visible_to(doc.metadata, context)
+                    for doc in state.documents.values()
+                )
+                or any(
+                    (chunk.metadata or {}).get("tenant_id") != tenant_key
+                    or not document_visible_to(chunk.metadata, context)
+                    for chunk in state.chunks
+                )
+                or any(
+                    pair.get("tenant_id") != tenant_key
+                    for pair in state.index.get("qa_pairs", [])
+                )
+            ):
+                return shared_denied
+            if state is None:
+                state = self._repository.datasets.setdefault(dataset_key, _DatasetState(dataset_key))
             state.index["synonyms"] = cleaned
             self._repository._persist_locked()
         return {
