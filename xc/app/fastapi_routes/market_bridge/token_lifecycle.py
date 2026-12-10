@@ -30,6 +30,7 @@ def invalidate_fast_token_validation(session_id: str) -> None:
 class TokenLifecycle:
     access_token: Callable[[str], str]
     refresh_token: Callable[[str], str]
+    confirm_credentials: Callable[[str], None]
     latest_token: LatestToken
     user_id: Callable[[str], int | None]
     normalize: Callable[[str], str]
@@ -92,6 +93,11 @@ class TokenLifecycle:
             )
 
         before = identity()
+        try:
+            self.confirm_credentials(session_id)
+        except RECOVERABLE_ERRORS:
+            self.logger.warning("market session probe deferred: credential store unavailable")
+            return self.access_token(session_id)
 
         def save(session_id: str, token: str, refresh_token: str | None = None) -> None:
             if identity() == before:
@@ -117,8 +123,14 @@ class TokenLifecycle:
             self.logger.warning("market session probe deferred: transport unavailable")
             return self.access_token(session_id)
         if not token and identity() == before:
-            invalidate_fast_token_validation(session_id)
-            clear(session_id)
+            try:
+                self.confirm_credentials(session_id)
+            except RECOVERABLE_ERRORS:
+                self.logger.warning("market session clear deferred: credential store unavailable")
+                return self.access_token(session_id)
+            if identity() == before:
+                invalidate_fast_token_validation(session_id)
+                clear(session_id)
         return token if identity() == before else self.access_token(session_id)
 
     async def resolve(

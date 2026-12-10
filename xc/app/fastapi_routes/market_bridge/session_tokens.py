@@ -107,19 +107,23 @@ class SessionTokens:
         except RECOVERABLE_ERRORS as exc:
             self.logger.warning("Could not clear market token: %s", type(exc).__name__)
 
-    def read(self, session_id: str, kind: TokenKind) -> str:
+    def read_confirmed(self, session_id: str, kind: TokenKind) -> str:
+        """Read authoritative state or raise when revocation cannot be confirmed."""
         sid = (session_id or "").strip()
         if not sid:
             return ""
+        token = self.repository.read(sid, kind)
         cache = self.access_tokens if kind == "access" else self.refresh_tokens
+        if token:
+            cache[sid] = token
+        else:
+            cache.pop(sid, None)
+        return token
+
+    def read(self, session_id: str, kind: TokenKind) -> str:
         operation = "session_market_token" if kind == "access" else "session_market_refresh_token"
         try:
-            token = self.repository.read(sid, kind)
-            if token:
-                cache[sid] = token
-            else:
-                cache.pop(sid, None)
-            return token
+            return self.read_confirmed(session_id, kind)
         except RECOVERABLE_ERRORS as exc:
             self.logger.warning("%s: DB read failed: %s", operation, type(exc).__name__)
         return ""

@@ -377,6 +377,22 @@ class TestCrossWorkerMarketCredentialAuthority:
         with patch.object(worker.repository, "read", side_effect=OSError("database unavailable")):
             assert worker.read("shared-sid", "access") == ""
 
+    @pytest.mark.asyncio
+    async def test_probe_read_failure_never_clears_sql_credentials(self, sql_tokens, monkeypatch):
+        worker = sql_tokens()
+        monkeypatch.setattr(ma, "_session_tokens", lambda: worker)
+        remote = AsyncMock(return_value={"__proxy_error__": True, "status_code": 401})
+        monkeypatch.setattr(ma, "_proxy_json", remote)
+        with (
+            patch.object(worker.repository, "read", side_effect=OSError("database unavailable")),
+            patch.object(worker, "clear", wraps=worker.clear) as clear,
+        ):
+            await ma.resolve_valid_market_access_token_fast("shared-sid")
+        clear.assert_not_called()
+        remote.assert_not_awaited()
+        assert worker.read("shared-sid", "access") == "old-access"
+        assert worker.read("shared-sid", "refresh") == "old-refresh"
+
 
 class TestSessionMarketRefreshToken:
     def test_empty_sid_returns_empty(self):

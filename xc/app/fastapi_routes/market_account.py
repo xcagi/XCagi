@@ -141,6 +141,7 @@ def _token_lifecycle() -> TokenLifecycle:
     return TokenLifecycle(
         access_token=session_market_token,
         refresh_token=session_market_refresh_token,
+        confirm_credentials=confirm_market_session_credentials,
         latest_token=latest_session_market_token,
         user_id=_user_id_from_session,
         normalize=_normalize_bearer_token,
@@ -296,6 +297,12 @@ def session_market_token(session_id: str) -> str:
 
 def session_market_refresh_token(session_id: str) -> str:
     return _session_tokens().read(session_id, "refresh")
+
+
+def confirm_market_session_credentials(session_id: str) -> None:
+    tokens = _session_tokens()
+    tokens.read_confirmed(session_id, "access")
+    tokens.read_confirmed(session_id, "refresh")
 
 
 def latest_session_market_refresh_token() -> str:

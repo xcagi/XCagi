@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager as _shared_scope_contextmanager
+from types import SimpleNamespace
 
 
 @_shared_scope_contextmanager
@@ -766,17 +767,33 @@ class TestMarketLooksLikeVerificationRequired:
 class TestMarketAuthorizationFromRequest:
     """Cover ``_authorization_from_request``."""
 
-    @pytest.mark.parametrize("session_id", ["sid1", "unknown-session"])
-    def test_from_session_token(self, market_host_session, session_id) -> None:
+    def test_from_session_token(self, market_host_session) -> None:
         req = MagicMock()
-        req.cookies = {"session_id": session_id}
+        req.cookies = {"session_id": "sid1"}
         req.headers = {}
         body: dict[str, Any] = {}
-        expected = "Bearer tok1" if session_id == "sid1" else ""
-        with patch.object(
-            ma, "session_market_token", return_value="tok1" if session_id == "sid1" else ""
-        ):
-            assert ma._authorization_from_request(req, body) == expected
+        with patch.object(ma, "session_market_token", return_value="tok1"), patch.object(
+            ma, "latest_session_market_token"
+        ) as latest:
+            assert ma._authorization_from_request(req, body) == "Bearer tok1"
+        latest.assert_not_called()
+
+    def test_unowned_session_token_is_never_used_or_borrowed_across_users(
+        self, market_host_session
+    ) -> None:
+        req = MagicMock()
+        req.cookies = {"session_id": "unknown-session"}
+        req.headers = {}
+        body: dict[str, Any] = {}
+        with patch(
+            "app.infrastructure.auth.dependencies.resolve_session_user",
+            return_value=SimpleNamespace(id=17, is_active=True),
+        ), patch.object(ma, "session_market_token", return_value="victim-token") as stored, patch.object(
+            ma, "latest_session_market_token", return_value=""
+        ) as latest:
+            assert ma._authorization_from_request(req, body) == ""
+        stored.assert_not_called()
+        latest.assert_called_once_with(user_id=17)
 
     def test_no_session_does_not_use_latest_token(self) -> None:
         with patch.object(ma, "latest_session_market_token", return_value="latest-tok"):
