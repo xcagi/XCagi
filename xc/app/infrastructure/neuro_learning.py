@@ -8,26 +8,27 @@ or marked successful here. Only the application readback can attest a sample.
 from __future__ import annotations
 
 import hashlib
+import heapq
 import json
 import logging
 import math
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 from typing import cast as type_cast
 
-from sqlalchemy import JSON, Float, and_, case, cast, func, select, update
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
-from sqlalchemy.sql import ColumnElement
 from sqlalchemy.sql.dml import Insert
 
 from app.db.models.neuro_event_log import NeuroEventLog
 from app.db.models.task_lifecycle import TaskLifecycleIdempotency, TaskLifecycleRecord
+from app.infrastructure.learning_checkpoint import InvalidLearningCheckpoint, load_checkpoint
 
 EVENT_TYPE = "learning.routing_feedback.v1"
 MODULE = "neuro.learning.v1"
@@ -714,64 +715,65 @@ class LearningStore:
                 "withdrawn_observations": int(counts.get("learning_source_revoked", 0)),
             }
 
-    def scopes(self, *, limit: int = 5) -> list[str]:
-        with self.transaction() as db:
-            body = TaskLifecycleRecord.body_json
-            last_observed: ColumnElement[Any]
-            lease_until: ColumnElement[Any]
-            offset: ColumnElement[Any]
-            if db.get_bind().dialect.name == "sqlite":
-                last_observed = func.json_extract(body, "$.last_observed")
-                lease_until = func.json_extract(body, "$.lease_until")
-                offset = func.json_extract(body, "$.offset")
-            else:
-                last_observed = cast(
-                    func.json_extract_path_text(cast(body, JSON), "last_observed"), Float
-                )
-                lease_until = cast(
-                    func.json_extract_path_text(cast(body, JSON), "lease_until"), Float
-                )
-                offset = cast(func.json_extract_path_text(cast(body, JSON), "offset"), Float)
-            # Oldest durable observation wins even when other scopes have backlog.
-            # Pending sources only break ties, so historical evidence gets reviewed.
-            latest = func.max(NeuroEventLog.id)
-            return list(
-                db.scalars(
-                    select(NeuroEventLog.source)
-                    .outerjoin(
-                        TaskLifecycleRecord,
-                        and_(
-                            TaskLifecycleRecord.module == STATE_MODULE,
-                            TaskLifecycleRecord.tenant_id == NeuroEventLog.source,
-                            TaskLifecycleRecord.task_id == "routing",
-                        ),
+    def scopes(self, *, limit: int = 5, invalid: list[str] | None = None) -> list[str]:
+        # Reduce event history in SQL first. Casting untrusted checkpoint text in the
+        # query can abort a whole PostgreSQL transaction before the first row arrives.
+        cap = max(1, min(limit, 100))
+        latest = (
+            select(NeuroEventLog.source.label("scope"), func.max(NeuroEventLog.id).label("last_id"))
+            .where(
+                NeuroEventLog.event_type == EVENT_TYPE,
+                NeuroEventLog.source != "unscoped",
+                NeuroEventLog.side_effect.in_(
+                    (
+                        "learning_sample",
+                        "learning_replanning_experience",
+                        "learning_replanning_decision",
                     )
-                    .where(
-                        NeuroEventLog.event_type == EVENT_TYPE,
-                        NeuroEventLog.source != "unscoped",
-                        NeuroEventLog.side_effect.in_(
-                            (
-                                "learning_sample",
-                                "learning_replanning_experience",
-                                "learning_replanning_decision",
-                            )
-                        ),
-                        func.coalesce(lease_until, 0) <= time.time(),
-                    )
-                    .group_by(NeuroEventLog.source, body)
-                    .order_by(
-                        func.coalesce(last_observed, 0),
-                        case((latest > func.coalesce(offset, 0), 0), else_=1),
-                        NeuroEventLog.source,
-                    )
-                    .limit(max(1, min(limit, 100)))
-                )
+                ),
             )
+            .group_by(NeuroEventLog.source)
+            .subquery()
+        )
+        query = (
+            select(latest.c.scope, latest.c.last_id, TaskLifecycleRecord.body_json)
+            .select_from(latest)
+            .outerjoin(
+                TaskLifecycleRecord,
+                and_(
+                    TaskLifecycleRecord.module == STATE_MODULE,
+                    TaskLifecycleRecord.tenant_id == latest.c.scope,
+                    TaskLifecycleRecord.task_id == "routing",
+                ),
+            )
+            .execution_options(yield_per=8)
+        )
+        now = time.time()
+        with self.transaction() as db:
+
+            def eligible() -> Iterator[tuple[float, bool, str]]:
+                for scope, last_id, raw in db.execute(query):
+                    try:
+                        # Only absence of a joined row denotes a new scope.
+                        state = {} if raw is None else load_checkpoint(raw)
+                    except InvalidLearningCheckpoint:
+                        if invalid is not None and len(invalid) < cap:
+                            invalid.append(scope)
+                        continue
+                    if state.get("lease_until", 0) <= now:
+                        yield (
+                            state.get("last_observed", 0),
+                            last_id <= state.get("offset", 0),
+                            scope,
+                        )
+
+            # Keep only ordering keys in the heap. Bad rows never occupy a working slot.
+            return [key[2] for key in heapq.nsmallest(cap, eligible())]
 
     def state(self, scope: str) -> dict[str, Any]:
         with self.transaction() as db:
             record = db.get(TaskLifecycleRecord, (STATE_MODULE, scope, "routing"))
-            return json.loads(record.body_json) if record else {}
+            return load_checkpoint(record.body_json) if record else {}
 
     def claim(self, scope: str, *, lease_seconds: float = 300) -> tuple[str, dict[str, Any]] | None:
         now = time.time()
@@ -790,7 +792,7 @@ class LearningStore:
             if record is None:
                 return None
             previous = record.body_json
-            state = json.loads(previous)
+            state = load_checkpoint(previous)
             if float(state.get("lease_until") or 0) > now:
                 return None
             token = uuid.uuid4().hex
@@ -815,7 +817,7 @@ class LearningStore:
             if record is None:
                 raise ValueError("learning checkpoint missing")
             previous = record.body_json
-            current = json.loads(previous)
+            current = load_checkpoint(previous)
             if (
                 current.get("lease_token") != token
                 or float(current.get("lease_until") or 0) <= time.time()
