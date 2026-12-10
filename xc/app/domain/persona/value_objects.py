@@ -36,7 +36,7 @@ class PersonaAxes:
                 raise ValueError(f"{name} 不能为 None")
             if not isinstance(value, (int, float)):
                 raise ValueError(f"{name} 必须是数值，实际: {type(value)}")
-            if value < 0.0 or value > 1.0:
+            if not 0.0 <= value <= 1.0:
                 raise ValueError(f"{name} 必须在 [0, 1] 区间，实际: {value}")
 
     def to_dict(self) -> dict[str, float]:
@@ -91,6 +91,10 @@ class PersonaIdentity:
 
     @classmethod
     def from_dict(cls, d: dict[str, str]) -> PersonaIdentity:
+        if not isinstance(d, dict):
+            raise ValueError("identity 必须为对象")
+        if not isinstance(d.get("name"), str) or not isinstance(d.get("business_domain"), str):
+            raise ValueError("name 和 business_domain 必须为字符串")
         return cls(
             name=d["name"],
             brief=d.get("brief", ""),
@@ -109,9 +113,9 @@ class RapportScore:
     emotion_signal_count: int = 0
 
     def __post_init__(self):
-        if self.score < 0.0 or self.score > 1.0:
+        if not 0.0 <= self.score <= 1.0:
             raise ValueError(f"score 必须在 [0, 1] 区间，实际: {self.score}")
-        if self.business_depth < 0.0 or self.business_depth > 1.0:
+        if not 0.0 <= self.business_depth <= 1.0:
             raise ValueError(f"business_depth 必须在 [0, 1] 区间，实际: {self.business_depth}")
         if self.interaction_count < 0:
             raise ValueError(f"interaction_count 不能为负，实际: {self.interaction_count}")
@@ -136,9 +140,14 @@ class RapportScore:
 
     @classmethod
     def from_dict(cls, d: dict[str, float | int]) -> RapportScore:
-        return cls(
-            score=float(d.get("score", 0.3)),
-            interaction_count=int(d.get("interaction_count", 0)),
-            business_depth=float(d.get("business_depth", 0.0)),
-            emotion_signal_count=int(d.get("emotion_signal_count", 0)),
-        )
+        if not isinstance(d, dict):
+            raise ValueError("rapport 必须为对象")
+        try:
+            return cls(
+                score=float(d.get("score", 0.3)),
+                interaction_count=int(d.get("interaction_count", 0)),
+                business_depth=float(d.get("business_depth", 0.0)),
+                emotion_signal_count=int(d.get("emotion_signal_count", 0)),
+            )
+        except OverflowError as exc:
+            raise ValueError("rapport 数值溢出") from exc
