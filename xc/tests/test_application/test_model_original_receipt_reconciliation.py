@@ -219,6 +219,73 @@ def test_original_market_receipt_reconciles_once_without_model_or_tool_replay(
     assert ledger.get_model_wallet("71")["balance_units"] == 100
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_reconciled_execution_context_preserves_original_observation(
+    market_gateway, monkeypatch, existing
+):
+    from dataclasses import replace
+
+    from app.application.market_llm.protocols import Connection
+    from app.domain.task_lifecycle.native_context import request_context_capacity
+    from app.infrastructure.xiaox.receipt_projection import reconcile_model_receipts
+
+    client, store, calls, response, app, control = market_gateway
+    route = replace(app.state.xiaox_model_route, context_window=32000)
+    app.state.xiaox_model_route = route
+    store.binding.metadata["runtime_config"] = route.runtime_identity()
+    response["usage"] = {"input_tokens": 128, "output_tokens": 16, "total_tokens": 144}
+    control["status"] = 503
+    assert post(client, model="enterprise/local-agent", input="test").status_code == 502
+    key, original = next(iter(store.binding.metadata["model_requests"].items()))
+    store.run.status = "blocked"
+    assert original["purpose"] == "execution"
+    prior = {"basis": "responses.usage.input_tokens", "count": 128, "observed_at": 2}
+    if existing:
+        original["_context_input_receipt"] = prior.copy()
+    else:
+        assert "_context_input_receipt" not in original
+    payload = {**response, "xcagi": _original_billing_receipt(key, response["usage"])}
+    reads = []
+
+    def read(request):
+        reads.append(request)
+        assert request.method == "GET" and request.url.path.endswith("/" + key)
+        return httpx.Response(
+            200,
+            json={
+                "state": "completed",
+                "client_request_id": key,
+                "response": payload,
+                "headers": {
+                    "X-XCMax-Upstream-Attempts": "1",
+                    "X-XCMax-Upstream-Fallbacks": "0",
+                },
+            },
+        )
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "app.application.agent_runtime.configuration._account_connection",
+        lambda owner: Connection("http://127.0.0.1:9876", "original-account-session", None, 5),
+    )
+    monkeypatch.setattr(
+        httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(read), **kw)
+    )
+    reconcile_model_receipts(store, store.run)
+    actual = request_context_capacity(key, original)
+    assert actual["status"] == "observed" and actual["recent_input"] == 128
+    assert actual["window_capacity"] == 32000 and actual["recent_input_ratio"] == 0.004
+    assert actual["current_remaining"] is None
+    if existing:
+        assert original["_context_input_receipt"] == prior
+    else:
+        assert actual["observed_at"] > 2
+    reconcile_model_receipts(store, store.run)
+    assert request_context_capacity(key, original) == actual
+    assert len(reads) == len(calls) == len(store.run.llm_calls) == 1
+    assert not store.run.tool_calls
+
+
 @pytest.mark.parametrize("historical", [None, "matching", "changed"])
 def test_interrupted_goal_inventory_consumes_original_response_once(
     market_gateway, monkeypatch, historical

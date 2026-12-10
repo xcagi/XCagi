@@ -157,6 +157,17 @@ def response_usage(response: dict[str, Any]) -> dict[str, int] | None:
     return {"prompt_tokens": prompt, "completion_tokens": output, "total_tokens": total}
 
 
+def _record_context_input_receipt(call: dict[str, Any], usage: dict[str, int]) -> None:
+    call.setdefault(
+        "_context_input_receipt",
+        {
+            "basis": "responses.usage.input_tokens",
+            "count": usage["prompt_tokens"],
+            "observed_at": time.time(),
+        },
+    )
+
+
 def _prepare_body(body: Any, route: ModelRoute) -> dict[str, Any]:
     from openai.types.responses.response_create_params import ResponseCreateParamsBase
 
@@ -660,6 +671,13 @@ def _finish(
                     termination_reason=termination_reason(reconciled_response),
                     provider_response_digest=canonical_digest(reconciled_response),
                 )
+                if (
+                    not terminal
+                    and state == "completed"
+                    and market_route is not None
+                    and expected_request is not None
+                ):
+                    _record_context_input_receipt(call, usage)
                 response_id = reconciled_response.get("id")
                 if (
                     isinstance(response_id, str)
@@ -1272,14 +1290,7 @@ async def forward_responses(request: Request):
                     call["termination_reason"] = termination_reason(response)
                     measured = response_usage(response)
                     if matches and measured is not None:
-                        call.setdefault(
-                            "_context_input_receipt",
-                            {
-                                "basis": "responses.usage.input_tokens",
-                                "count": measured["prompt_tokens"],
-                                "observed_at": time.time(),
-                            },
-                        )
+                        _record_context_input_receipt(call, measured)
                 call["duration_ms"] = round((time.monotonic() - attempt_started) * 1000, 1)
 
             await anyio.to_thread.run_sync(lambda: store.update(binding.run_id, record))
