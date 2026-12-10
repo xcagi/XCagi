@@ -205,9 +205,42 @@ def test_delegation_remains_closed_when_admission_fails(employee_account, reason
         with pytest.raises(XiaoxBindingError) as denied:
             assess_task(XiaoxToolBridge, binding, {})
         assert denied.value.code == "permission_denied"
+        assert denied.value.before_dispatch is True
         assert isinstance(denied.value.__cause__, AgentModAuthorizationError)
         assert binding.run.to_dict() == before
         return
 
     result = assess_task(XiaoxToolBridge, binding, {})
     assert result["success"] and result["host_facts"]["can_delegate"] is False
+
+
+def test_assessment_denied_if_employee_catalogue_recheck_loses_authority(
+    employee_account, monkeypatch
+):
+    from copy import deepcopy
+
+    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
+
+    actor = employee_account.actor
+    binding = _binding(actor)
+    before = deepcopy(binding.run.to_dict())
+    original = capability_catalog.available_employees
+    rechecks = []
+
+    def employee_recheck(context, *, include_execution_facts=True):
+        rechecks.append(include_execution_facts)
+        # Keep the real catalogue authorization check. Simulate the authority
+        # becoming invalid between projection and the employee lookup.
+        return original(
+            {**context, "tenant_id": str(actor.tenant_id + 1)},
+            include_execution_facts=include_execution_facts,
+        )
+
+    monkeypatch.setattr(capability_catalog, "available_employees", employee_recheck)
+    with pytest.raises(XiaoxBindingError) as denied:
+        assess_task(XiaoxToolBridge, binding, {})
+    assert rechecks == [False]
+    assert denied.value.code == "permission_denied"
+    assert denied.value.before_dispatch is True
+    assert isinstance(denied.value.__cause__, AgentModAuthorizationError)
+    assert binding.run.to_dict() == before
