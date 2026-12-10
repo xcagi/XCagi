@@ -882,3 +882,81 @@ def test_expiry_snapshot_cannot_overwrite_a_concurrent_approval_and_claim(tmp_pa
         assert queue.lifecycle(run.run_id) == approved_history
     finally:
         engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "key,bad",
+    [
+        ("runtime_goal_verification_task", value)
+        for value in (
+            "bad", [1], 1, True, {"state": []}, {"state": {}}, False, 0, [], {"generation": 1}
+        )
+    ]
+    + [
+        ("runtime_goal_inventory_task", "bad"),
+        ("runtime_goal_inventory_task", {"state": []}),
+    ]
+    + [(None, value) for value in (False, 0, [], "", True, 1, ["bad"], "bad")],
+)
+def test_startup_isolates_malformed_goal_checkpoint(tmp_path, monkeypatch, key, bad):
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+
+    monkeypatch.delenv("XCAGI_DESKTOP_MODE", raising=False)
+    engine, factory, repo = _make_repo(tmp_path, "malformed-checkpoint.db")
+    try:
+        corrupt = AgentRun(user_id="owner-a", message="original evidence", status="running")
+        healthy = AgentRun(user_id="owner-b", message="healthy review", status="running")
+        ordinary = AgentRun(user_id="owner-c", message="ordinary task", status="running")
+        for run in (corrupt, healthy, ordinary):
+            run.metadata["runtime_context"] = {"tenant_id": run.user_id}
+            repo.save(run)
+            _backdate_run(factory, run.run_id, status="running", updated_at=_iso(-300))
+        with factory.begin() as db:
+            for run, metadata in (
+                (corrupt, bad if key is None else {key: bad}),
+                (
+                    healthy,
+                    {
+                        "runtime_goal_verification_task": {"state": "pending", "generation": 1},
+                        "runtime_type": "xiaox",
+                        "xiaox_runtime": {
+                            "generation": 1,
+                            "coordinator_active": True,
+                            "expires_at": datetime.now(UTC).timestamp() + 300,
+                        },
+                    },
+                ),
+            ):
+                record = db.get(AgentRunRecord, run.run_id)
+                payload = json.loads(record.payload_json)
+                payload["intent"] = record.intent = "xiaox.runtime"
+                if run is corrupt and key is None:
+                    payload["metadata"] = metadata
+                else:
+                    payload["metadata"].update(metadata)
+                record.payload_json = json.dumps(payload)
+            original = db.get(AgentRunRecord, corrupt.run_id).payload_json
+
+        parked = reconciler._parked_xiaox_parent
+
+        def guarded_parked(payload, execution):
+            assert payload["run_id"] != corrupt.run_id
+            return parked(payload, execution)
+
+        monkeypatch.setattr(reconciler, "_parked_xiaox_parent", guarded_parked)
+        observed = []
+        monkeypatch.setattr(
+            "app.infrastructure.xiaox.queued_runtime.recover_abandoned_goal_verification",
+            lambda store, run_id, **kwargs: observed.append(run_id) or False,
+        )
+        assert reconciler.reconcile_stale_running_runs(repository=repo, now=_iso()) == 1
+        assert observed == [healthy.run_id]
+        with factory() as db:
+            record = db.get(AgentRunRecord, corrupt.run_id)
+            assert record.payload_json == original
+            assert record.status == "running"
+            assert db.get(AgentTaskExecutionRecord, corrupt.run_id) is None
+        assert repo.get(ordinary.run_id).status == "failed"
+        assert repo.get(healthy.run_id).status == "running"
+    finally:
+        engine.dispose()

@@ -613,7 +613,9 @@ def reconcile_stale_running_runs(
         for record in direct_records:
             if db.get(AgentTaskExecutionRecord, record.run_id) is not None:
                 continue
-            metadata = _load_payload(record.payload_json).get("metadata") or {}
+            metadata = _load_payload(record.payload_json).get("metadata")
+            if metadata is None:
+                metadata = {}
             if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
                 continue
             verification = metadata.get(JOB_KEY) or {}
@@ -661,12 +663,19 @@ def reconcile_stale_running_runs(
             if stopped is not None and stopped():
                 break
             execution = db.get(AgentTaskExecutionRecord, record.run_id)
+            payload = _load_payload(record.payload_json)
+            metadata = payload.get("metadata")
+            if metadata is None:
+                metadata = {}
+            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
+                logger.warning("startup skipped malformed goal checkpoint (run_id=%s)", record.run_id)
+                continue
             if (
                 retry_handoff is not None
                 and _handoff_retry_witness(record, execution) != retry_handoff[1]
             ):
                 continue
-            if _parked_xiaox_parent(_load_payload(record.payload_json), execution):
+            if _parked_xiaox_parent(payload, execution):
                 # The coordinator has exited intentionally; receipt reconciliation
                 # owns the next transition, independently of this process restart.
                 continue
@@ -679,11 +688,6 @@ def reconcile_stale_running_runs(
                 if retry_handoff is not None and deferred_handoffs is not None:
                     deferred_handoffs[record.run_id] = retry_handoff[1]
                 # 服务端租约仍有效：交由既有重认领机制处理，启动对账不越权改写。
-                continue
-            payload = _load_payload(record.payload_json)
-            metadata = payload.get("metadata") or {}
-            if _malformed_goal_checkpoint(metadata, JOB_KEY, INVENTORY_KEY):
-                logger.warning("startup skipped malformed goal checkpoint (run_id=%s)", record.run_id)
                 continue
             if execution is None and _awaiting_employee_receipt(payload, current_time):
                 # A second process can start while the original caller or child
