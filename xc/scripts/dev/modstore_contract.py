@@ -28,7 +28,7 @@ PINNED_STORE_TREES = {
     # model pool (#2218), signed commerce alignment (#998), public chat budget
     # (#1180), planner output budget (#2312), equivalent reference shapes (#2318),
     # and pinned-Black formatting restoration.
-    "modstore_server": "07c511a71342dcc87f85b0894a44d464925e3396",
+    "modstore_server": "0a908867c2cc43072ccc8a4de18dd034f5ef45d8",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
