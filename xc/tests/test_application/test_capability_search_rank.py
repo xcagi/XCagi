@@ -57,3 +57,65 @@ def test_natural_market_question_ignores_conversational_wrappers():
 
 def test_exact_identity_retains_priority():
     assert capability_search_score("MARKET.OVERVIEW", "market.overview", "市场总览") == 1000
+
+
+def test_registered_domain_and_business_synonyms_are_searchable():
+    assert capability_search_score(
+        "查询存货", "industry_warehouse.report", "月度明细", domain="库存"
+    ) > capability_search_score(
+        "查询存货", "customer.report", "月度明细", domain="客户"
+    )
+    assert capability_search_score("采购单", "purchase.query", "采购订单")
+
+
+def test_denied_candidates_do_not_consume_projection_budget(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.application.agent_orchestrator import tool_spec
+    from app.application import capability_catalog
+    from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+    specs = {
+        (f"fixture_{i:02d}", "query"): tool_spec.ToolActionSpecV2(
+            tool_id=f"fixture_{i:02d}", action="query", description="库存查询",
+            input_schema={"type": "object", "properties": {}},
+        )
+        for i in range(30)
+    }
+    permitted = ("fixture_29", "query")
+    monkeypatch.setattr(tool_spec, "build_tool_specs_v2", lambda **kwargs: specs)
+    monkeypatch.setattr(
+        capability_catalog, "authorized_tool_specs",
+        lambda context, **kwargs: {
+            key: value for key, value in kwargs["specs"].items() if key == permitted
+        },
+    )
+    monkeypatch.setattr(XiaoxToolBridge, "_allowed", classmethod(lambda cls, *a, **kw: True))
+    binding = SimpleNamespace(metadata={}, context={})
+    found = list(XiaoxToolBridge.visible_actions(
+        binding, ["库存查询"], candidate_limit=8, inline_only=True,
+    ))
+    assert [(spec.tool_id, spec.action) for spec in found] == [permitted]
+
+
+def test_employee_history_breaks_only_relevance_ties():
+    from app.application.capability_catalog import rank_available_employees
+
+    def employee(identity, label, completed, failed, status="observed"):
+        return {
+            "employee_id": identity,
+            "label": label,
+            "execution_facts": {"history": {
+                "status": status, "verified_completed": completed, "failed": failed,
+            }},
+        }
+
+    rows = [
+        employee("a", "库存", 1, 4),
+        employee("b", "库存", 8, 1),
+        employee("c", "库存", 1000, 0, status="unknown"),
+        employee("unrelated", "客服", 100, 0),
+    ]
+    assert [row["employee_id"] for row in rank_available_employees("库存", rows)] == [
+        "b", "c", "a",
+    ]
