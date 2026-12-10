@@ -116,6 +116,12 @@ jobs:
           tests/test_ci/test_private_scan_archive.py
           tests/test_ci/test_security_daily_evidence.py
           tests/test_application/test_agent_tool_registry_storage.py
+          tests/test_services/test_purchase_order_commit_receipt.py
+          tests/test_application/test_knowledge_qa_pairs.py
+          tests/test_routes/test_mobile_notification_inbox.py
+          tests/test_application/test_purchase_result_verification.py
+          tests/test_scripts/test_macos_legacy_recovery_download.py
+          tests/release_gate/test_production_diagnostic_receipt.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
