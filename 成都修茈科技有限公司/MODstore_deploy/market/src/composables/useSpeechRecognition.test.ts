@@ -86,6 +86,16 @@ describe('useSpeechRecognition', () => {
     )
   })
 
+  it('public visitor starts browser recognition without touching authenticated FunASR', async () => {
+    const asr = useSpeechRecognition()
+    await asr.startListening(() => {}, () => {}, undefined, { skipAuthenticatedBackend: true })
+    expect(funasrStart).not.toHaveBeenCalled()
+    expect(webspeechStart).toHaveBeenCalledTimes(1)
+    expect(asr.activeBackendId.value).toBe('webspeech')
+    expect(asr.sessionReady.value).toBe(true)
+    asr.abort()
+  })
+
   it('continuous mode does not fall back to webspeech when funasr fails', async () => {
     vi.useFakeTimers()
     const { startListening, activeBackendId, error } = useSpeechRecognition()
