@@ -102,8 +102,11 @@ def _production_server(app: Any):
                 "error_code": exc.code,
                 "message": str(exc),
             }
-            if params.name == "capability_describe" and exc.code == "permission_denied":
-                result["next_call"] = {"name": "capability_search", "arguments": {}}
+            if params.name in {"capability_search", "capability_describe"}:
+                result["status"] = "not_started"
+                result["retryable"] = exc.code == "capability_catalog_unavailable"
+                if params.name == "capability_describe" and exc.code in {"permission_denied", "capability_not_found"}:
+                    result["next_call"] = {"name": "capability_search", "arguments": {}}
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(result, ensure_ascii=False))],
             structured_content=result,

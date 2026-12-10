@@ -303,7 +303,10 @@ def test_mcp_advertises_only_live_run_actions_and_uniform_discovery(bridge_setup
             ] == {"name": "capability_search", "arguments": {}}
         denied = call("capability_describe", tool_id="customers", action="create")
         unknown = call("capability_describe", tool_id="fixture_missing", action="missing")
-        assert denied == unknown
+        assert denied["error_code"] == "permission_denied"
+        assert unknown["error_code"] == "capability_not_found"
+        assert denied["status"] == unknown["status"] == "not_started"
+        assert unknown["next_call"] == {"name": "capability_search", "arguments": {}}
         assert denied["next_call"] == {"name": "capability_search", "arguments": {}}
     assert setup.store.get(run.run_id).metadata["calls"] == {}
 

@@ -200,6 +200,7 @@ def authorized_tool_specs(
     *,
     include_aiopen: bool = False,
     specs: dict[tuple[str, str], ToolActionSpecV2] | None = None,
+    raise_on_unavailable: bool = False,
 ) -> dict[tuple[str, str], ToolActionSpecV2]:
     """Use the same live authority projection for Codex discovery and dispatch.
 
@@ -214,6 +215,8 @@ def authorized_tool_specs(
             _project_registry(include_aiopen=include_aiopen, specs=specs), context, specs=specs
         )
     except RECOVERABLE_ERRORS:
+        if raise_on_unavailable:
+            raise
         return {}
     return {
         (tool_id, action): replace(
