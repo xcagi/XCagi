@@ -347,7 +347,10 @@ def test_delivery_response_totals_are_not_limited_to_first_page():
     from modstore_server.standard_delivery_api import _delivery_response
 
     rows = [
-        {"status": status, "install": {"customer_installed_devices": 0, "internal_devices_excluded": 0}}
+        {
+            "status": status,
+            "install": {"customer_installed_devices": 0, "internal_devices_excluded": 0},
+        }
         for status in ("pending_install", "pending_first_login", "completed")
     ]
     result = _delivery_response(rows, 1, "active_permanent_user_plan")

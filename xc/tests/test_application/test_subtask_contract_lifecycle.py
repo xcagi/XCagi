@@ -6,6 +6,7 @@ Fixtures are synthetic SQLite business records, not production acceptance.
 from __future__ import annotations
 
 import copy
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -287,6 +288,92 @@ def test_cancel_traversal_resumes_bounded_batches_without_restarting_the_tree(le
     assert reopened.latest_task_control(parent.run_id).command_id == original_command.command_id
     with ledger.factory() as db:
         assert db.query(AgentTaskCommandRecord).count() == len(all_runs)
+
+
+def test_late_pause_cannot_publish_after_cancelled_run(ledger):
+    from app.application.agent_orchestrator.task_execution_models import (
+        ExecutionControlConflict,
+    )
+    from app.db.models.agent import AgentTaskCommandRecord
+
+    parent = _run("cancel-root")
+    child = _run("waiting-child", parent=parent)
+    _publish(ledger, parent, [child])
+    service = Lifecycle(ledger.runs)
+    service._cancel_run_only(parent.run_id, requested_by="7")
+    original = ledger.runs.latest_task_control(parent.run_id)
+
+    with pytest.raises(ExecutionControlConflict):
+        ledger.runs.request_task_control(parent.run_id, "pause", requested_by="7")
+
+    latest = ledger.runs.latest_task_control(parent.run_id)
+    assert latest.command_id == original.command_id
+    assert latest.action == "cancel"
+    with ledger.factory() as db:
+        assert db.query(AgentTaskCommandRecord).filter_by(run_id=parent.run_id).count() == 1
+
+
+def test_cancel_sweep_ignores_later_invalid_pause_only_after_root_cancelled(ledger):
+    from app.application.agent_orchestrator.run_lifecycle import (
+        _CANCEL_PROPAGATION_KEY,
+    )
+    from app.db.models.agent import AgentTaskCommandRecord
+
+    parent = _run("cancel-root")
+    child = _run("waiting-child", parent=parent)
+    _publish(ledger, parent, [child])
+    service = Lifecycle(ledger.runs)
+    service._cancel_run_only(parent.run_id, requested_by="7")
+    cancel = ledger.runs.latest_task_control(parent.run_id)
+    assert service._save_cancel_progress(
+        cancel, [{"run_id": parent.run_id, "after": ""}]
+    )
+    with ledger.factory() as db:
+        db.add(
+            AgentTaskCommandRecord(
+                command_id="zz-late-invalid-pause",
+                task_id=cancel.task_id,
+                run_id=parent.run_id,
+                action="pause",
+                status="rejected",
+                requested_by="7",
+                metadata_json="{}",
+                created_at=cancel.created_at,
+                applied_at=cancel.created_at,
+            )
+        )
+        db.commit()
+
+    reopened = SQLAlchemyAgentRunRepository(session_factory=ledger.factory)
+    assert reconcile_cancelled_subtasks(repository=reopened, limit=1) == 1
+    assert reopened.get(child.run_id).status == "cancelled"
+    latest_cancel = reopened.latest_task_control(parent.run_id)
+    # The rejected pause remains the latest arbitrary audit row, but cannot hide
+    # the cancelled root's authoritative cancel for propagation.
+    assert latest_cancel.command_id == "zz-late-invalid-pause"
+    with ledger.factory() as db:
+        from app.db.models.agent import AgentTaskCommandRecord as Command
+
+        original = db.get(Command, cancel.command_id)
+        progress = json.loads(original.metadata_json)[_CANCEL_PROPAGATION_KEY]
+        assert progress["state"] == "complete"
+        assert db.get(Command, "zz-late-invalid-pause").status == "rejected"
+
+
+def test_cancel_sweep_still_yields_to_a_later_valid_cancel(ledger):
+    parent = _run("cancel-root")
+    child = _run("waiting-child", parent=parent)
+    _publish(ledger, parent, [child])
+    service = Lifecycle(ledger.runs)
+    service._cancel_run_only(parent.run_id, requested_by="7")
+    first = ledger.runs.latest_task_control(parent.run_id)
+    assert service._save_cancel_progress(first, [{"run_id": parent.run_id, "after": ""}])
+    second = ledger.runs.request_task_control(parent.run_id, "cancel", requested_by="7")
+
+    assert reconcile_cancelled_subtasks(repository=ledger.runs) == 1
+    assert ledger.runs.get(child.run_id).status == "cancelled"
+    assert ledger.runs.latest_cancel_propagation_control(parent.run_id).command_id == second.command_id
+    assert ledger.runs.latest_task_control(parent.run_id).command_id == second.command_id
 
 
 def test_superseded_cancel_cannot_apply_or_continue_against_new_control(ledger):

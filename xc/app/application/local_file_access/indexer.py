@@ -598,8 +598,8 @@ def _purge_grant(grant_id: int, owner_id: int, tenant: int) -> None:
     service = get_dataset_rag_app_service()
     access = _access_context(owner_id, tenant)
     with tenant_scope(tenant), get_db() as db:
-        rows = (
-            db.query(LocalFileDocument)
+        targets = (
+            db.query(LocalFileDocument.id, LocalFileDocument.document_id)
             .filter(
                 LocalFileDocument.grant_id == int(grant_id),
                 LocalFileDocument.owner_user_id == int(owner_id),
@@ -607,7 +607,6 @@ def _purge_grant(grant_id: int, owner_id: int, tenant: int) -> None:
             )
             .all()
         )
-        targets = [(row.id, row.document_id) for row in rows]
     for pk, document_id in targets:
         grant = _load_grant(grant_id, owner_id, tenant)
         if grant is None or grant.is_active or not _on_current_device(grant):

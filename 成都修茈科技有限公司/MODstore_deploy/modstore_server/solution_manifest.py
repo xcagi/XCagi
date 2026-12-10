@@ -67,8 +67,6 @@ _TECHNICAL_HANDOFF = re.compile(
     re.I,
 )
 
-# Break only at explicit process boundaries. A new customer's rule for an
-# otherwise standard step remains visible to the reviewer.
 _BOUNDARIES = re.compile(
     r"\r?\n|[；;。！？?!，,、]|(?:[-=]>|→)|然后|随后|接下来|并且|最后|再(?=按|将|用|核对|生成|导[入出]|审批|登记|提交)"
 )
@@ -119,8 +117,6 @@ def workflow_actions(requirements: str) -> list[str]:
     return steps
 
 
-# Draft operational steps only for recognizable business goals. The original
-# wording remains in the plan so constraints such as frequency are reviewable.
 _WORKFLOWS = (
     (
         re.compile(
@@ -229,6 +225,9 @@ def semantic_planning_messages(
                 "包括规模、预算和既有系统等约束。所有原需求编号必须被steps.sources或context_sources覆盖，"
                 "不能将需要完成的业务目标仅放进约束。行业、店铺数、员工数、仓库数、预算等是背景约束，绝不是实施步骤。"
                 "每个action必须是具体的业务操作或实施动作，不得将客户原话分段复述、把企业背景作为交付缺口。编号从1开始。"
+                "sources、requires、context_sources和summary_steps的数组元素只能是整数，"
+                "例如sources:[1]、requires:[1,2]、context_sources:[1]、summary_steps:[1,2,8]；"
+                '禁止输出{"id":1}、{"requirement_id":1}、{"step":1}或"1.说明"等对象或字符串。'
                 "各文字字段使用单行短句，每个字段不超过80字，关键词2至32字。"
                 "如客户只说想要方案但尚未说明行业或业务目标，先返回仅含clarifying_question的JSON，"
                 "提出一个关于客户业务事实的必要问题（例如正在使用的软件、业务输入或预期结果）；"
@@ -255,7 +254,30 @@ def semantic_planning_messages(
     ]
 
 
-def _plan_ids(value, upper: int, *, required: bool = False) -> list[int]:
+def _plan_reference_id(item, keys: tuple[str, ...] = ("id",)):
+    if not isinstance(item, dict):
+        return item
+    identifiers = [key for key in keys if key in item]
+    if len(identifiers) != 1 or set(item) - set(keys) - {
+        "reason",
+        "description",
+        "text",
+        "action",
+        "acceptance",
+    }:
+        return item
+    return item[identifiers[0]]
+
+
+def _plan_ids(
+    value,
+    upper: int,
+    *,
+    required: bool = False,
+    keys: tuple[str, ...] = ("id", "requirement_id"),
+) -> list[int]:
+    if isinstance(value, list):
+        value = [_plan_reference_id(item, keys) for item in value]
     if (
         not isinstance(value, list)
         or (required and not value)
@@ -314,7 +336,10 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
             raise ValueError("规划步骤字段不完整")
         refs = _plan_ids(step["sources"], len(sources), required=True)
         covered.update(refs)
-        requires = _plan_ids(step["requires"], index - 1)
+        requires = _plan_ids(step["requires"], index, keys=("id", "step"))
+        if index in requires and len(requires) > 1:
+            requires = [dependency for dependency in requires if dependency != index]
+        requires = _plan_ids(requires, index - 1, keys=("id", "step"))
         terms = step["search_terms"]
         if not isinstance(terms, list) or not 1 <= len(terms) <= 8:
             raise ValueError("规划缺少能力检索词")
@@ -356,6 +381,15 @@ def parse_semantic_plan(questions: list[str], answer: str) -> tuple[str, tuple[i
     if len(result) > 24000:
         raise WorkflowTooLarge("完整方案超出需求表容量，请分阶段核对。")
     summary = data.get("summary_steps")
+    if isinstance(summary, list):
+        normalized_summary = []
+        for item in summary:
+            item = _plan_reference_id(item, ("step",))
+            if isinstance(item, str):
+                match = re.match(r"^\s*(\d{1,2})\s*[.、:：]\s*\S+", item)
+                item = int(match.group(1)) if match else item
+            normalized_summary.append(item)
+        summary = normalized_summary
     if (
         not isinstance(summary, list)
         or not 1 <= len(summary) <= 3
@@ -453,8 +487,6 @@ def build_manifest(
             )
             if terms:
                 fields = (CatalogItem.pkg_id, CatalogItem.name, CatalogItem.description)
-                # Search each semantic capability independently so a popular product
-                # cannot consume the entire candidate window for unrelated capabilities.
                 term_groups = [[term] for term in terms] if semantic else [terms]
                 candidate_rows = {}
                 for group in term_groups:
@@ -467,8 +499,6 @@ def build_manifest(
                     if semantic:
                         from sqlalchemy import func, or_
 
-                        # Exact semantic selections must not be displaced by
-                        # unrelated high-ranked substring matches.
                         exact_query = query.filter(
                             or_(
                                 func.lower(CatalogItem.pkg_id).in_(lookup),
@@ -543,10 +573,8 @@ def build_manifest(
             chosen = []
             uncovered = []
             if semantic:
-                # The model maps business requirements to the supplied capability
-                # candidates. Exact ID/name lookup here verifies that selection;
-                # it is not a second lexical planning engine. Keep every chosen
-                # package, including multiple system Mods in the same step.
+                # Verify model-selected candidates by exact ID/name; retain every
+                # chosen package, including multiple system Mods in one step.
                 for term in terms:
                     exact = [item for _, item in matches if item["package_id"].casefold() == term]
                     if not exact:
@@ -594,12 +622,10 @@ def build_manifest(
                 item["kind"] == "custom" for item in chosen
             )
             if not chosen or uncovered or semantic_gap or special_gap:
-                # Keep the existing pending_custom delivery contract. It is a
-                # proposed capability to validate/configure/extend, never a pin.
+                # pending_custom remains a proposal, never an installable pin.
                 gap = "、".join(uncovered) if uncovered else action
                 if standard and not chosen and not uncovered and not special_gap:
-                    # A v1 step requires an item. Keep standard work as a
-                    # non-installable note for existing workspace clients.
+                    # Keep standard work as a non-installable v1 client note.
                     gap = (
                         "复用标准版轻量 ERP（" + "、".join(dict.fromkeys(standard.values())) + "）"
                     )
@@ -624,8 +650,6 @@ def _customer_step(action: str) -> tuple[str, list[tuple[str, str]]]:
     if not match:
         return action, []
     work, inputs, output, acceptance, requires = match.groups()
-    # A planner may copy a catalog slug into its business prose. Only mask IDs
-    # it actually used for lookup, so a customer's own batch numbers survive.
     for term in _semantic_terms(action):
         if re.fullmatch(r"[a-z][a-z0-9]*(?:[-_.][a-z0-9]+)+", term):
             token = re.compile(r"(?<![a-z0-9._-])" + re.escape(term) + r"(?![a-z0-9._-])", re.I)
@@ -746,8 +770,6 @@ def workflow_reply(
         "小X会核实现有软件能做哪些事，并列清交付范围和费用，供您决定是否授权实施。"
     )
 
-    # The same read-only configuration is displayed in the website's dedicated
-    # dialog and remains readable in plain-text clients. The v1 handoff is unchanged.
     lines.extend(configuration)
     # The official chat folds this final section. Plain-text clients still receive the complete plan.
     lines.extend(["", "## 实施明细", ""])

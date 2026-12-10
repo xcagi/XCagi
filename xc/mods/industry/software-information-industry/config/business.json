@@ -104,6 +104,15 @@
         "reviewed"
       ],
       "guards": {
+        "in_progress": [
+          {
+            "reference": "requirement_id",
+            "states": [
+              "approved",
+              "implemented"
+            ]
+          }
+        ],
         "reviewed": [
           {
             "reference": "requirement_id",
@@ -152,6 +161,15 @@
         "verified"
       ],
       "guards": {
+        "executed": [
+          {
+            "reference": "development_id",
+            "states": [
+              "in_progress",
+              "reviewed"
+            ]
+          }
+        ],
         "verified": [
           {
             "reference": "development_id",

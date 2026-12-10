@@ -533,6 +533,86 @@ def test_revoked_purge_preserves_failure_and_recovers(tmp_path, monkeypatch, fai
     assert service.get_grant(owner_id=7, tenant=1, grant_id=grant["id"]).is_active
 
 
+def test_revoked_purge_projects_all_scoped_targets(tmp_path, monkeypatch):
+    from sqlalchemy import event
+
+    from app.db.models.local_file import LocalFileDocument
+    from app.db.session import get_db
+
+    monkeypatch.setattr(indexer, "request_purge", lambda *_args: True)
+    monkeypatch.setattr(indexer, "_on_current_device", lambda _grant: True)
+    calls = []
+
+    class Dataset:
+        def delete_document(self, dataset_id, document_id, **kwargs):
+            calls.append((dataset_id, document_id, kwargs["expected_metadata"]))
+            return {"success": True}
+
+    monkeypatch.setattr(
+        "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
+        lambda: Dataset(),
+    )
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    with tenant_scope(1):
+        grant_id = service.create_grant(
+            owner_id=7, tenant=1, mode="folder", root_path=str(tmp_path)
+        )["id"]
+        other_id = service.create_grant(
+            owner_id=7, tenant=1, mode="folder", root_path=str(other_root)
+        )["id"]
+        with get_db() as db:
+            engine = db.get_bind()
+            for tenant, owner, grant, key, status in (
+                (1, 7, grant_id, "indexed", "indexed"),
+                (1, 7, grant_id, "deleted", "deleted"),
+                (1, 7, grant_id, "", "error"),
+                (1, 7, other_id, "other-grant", "indexed"),
+                (1, 8, grant_id, "other-owner", "indexed"),
+                (2, 7, grant_id, "other-tenant", "indexed"),
+            ):
+                db.add(
+                    LocalFileDocument(
+                        tenant_id=tenant,
+                        owner_user_id=owner,
+                        grant_id=grant,
+                        path=str(tmp_path / (key or "empty")),
+                        document_id=key,
+                        status=status,
+                    )
+                )
+            db.commit()
+    service.revoke_grant(owner_id=7, tenant=1, grant_id=grant_id)
+    statements = []
+
+    def trace(_conn, _cursor, statement, _parameters, _context, _many):
+        if statement.lstrip().upper().startswith("SELECT") and "local_file_documents" in statement:
+            statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", trace)
+    try:
+        indexer._purge_grant(grant_id, 7, 1)
+    finally:
+        event.remove(engine, "before_cursor_execute", trace)
+    projection = statements[0].split("FROM", 1)[0]
+    assert "local_file_documents.id" in projection
+    assert "local_file_documents.document_id" in projection
+    for column in ("path", "sha256", "last_error", "status", "owner_user_id", "tenant_id"):
+        assert f"local_file_documents.{column}" not in projection
+    assert sorted(document for _, document, _ in calls) == ["deleted", "indexed"]
+    assert all(
+        dataset == indexer.DATASET_ID and metadata == {"local_file": True, "grant_id": grant_id}
+        for dataset, _, metadata in calls
+    )
+    assert indexer.status_snapshot(grant_id, 7, 1)["scan_status"] == "revoked"
+    with tenant_scope(1), get_db() as db:
+        assert db.query(LocalFileDocument).filter_by(grant_id=grant_id, owner_user_id=7).count() == 0
+        assert db.query(LocalFileDocument).filter_by(grant_id=grant_id, owner_user_id=8).count() == 1
+        assert db.query(LocalFileDocument).filter_by(grant_id=other_id).count() == 1
+    with tenant_scope(2), get_db() as db:
+        assert db.query(LocalFileDocument).filter_by(grant_id=grant_id, owner_user_id=7).count() == 1
+
+
 def test_periodic_purge_discovery_recovers_only_bound_inactive_grants(tmp_path, monkeypatch):
     from app.db.models.local_file import LocalFileDocument, LocalFileGrant
     from app.db.models.user import User

@@ -73,9 +73,14 @@ def input_deadline_elapsed(run, now, tenant_id):
         for e in run.events
     ):
         return None
-    if receipt != step.output.get("input_deadline") or receipt.get("binding") != input_wait_binding(
-        run, step, target, event, at, tenant_id
-    ):
+    if receipt != step.output.get("input_deadline"):
+        return None
+    try:
+        binding = input_wait_binding(run, step, target, event, at, tenant_id)
+    except (TypeError, ValueError, RecursionError):
+        # Persisted parameters may not be representable as strict canonical JSON.
+        return None
+    if receipt.get("binding") != binding:
         return None
     try:
         return datetime.fromisoformat(now) >= datetime.fromisoformat(at)

@@ -20,6 +20,10 @@ TokenKind = Literal["access", "refresh"]
 class SessionTokenRepository(Protocol):
     def save(self, sid: str, access: str, refresh: str) -> None: ...
     def clear(self, sid: str) -> None: ...
+    def save_if_matches(
+        self, sid: str, access: str, refresh: str, owner: int | None,
+        new_access: str, new_refresh: str,
+    ) -> bool: ...
     def clear_if_matches(
         self, sid: str, access: str, refresh: str, owner: int | None
     ) -> bool: ...
@@ -59,7 +63,10 @@ class SQLSessionTokens:
         normalized = func.trim(func.coalesce(column, ""))
         return normalized == expected if expected else or_(column.is_(None), normalized == "")
 
-    def clear_if_matches(self, sid: str, access: str, refresh: str, owner: int | None) -> bool:
+    def _update_if_matches(
+        self, sid: str, access: str, refresh: str, owner: int | None,
+        values: dict[str, str | None],
+    ) -> bool:
         model = self.session_model()
         owner_match = model.user_id.is_(None) if owner is None else model.user_id == owner
         conditions = [
@@ -68,13 +75,27 @@ class SQLSessionTokens:
             self._matches_token(model.market_access_token, access),
             self._matches_token(model.market_refresh_token, refresh),
         ]
-        values = {"market_access_token": None, "market_refresh_token": None}
         with self.database() as db:
             changed = db.query(model).filter(*conditions).update(
                 values, synchronize_session=False
             )
             db.commit()
         return changed == 1
+
+    def clear_if_matches(self, sid: str, access: str, refresh: str, owner: int | None) -> bool:
+        return self._update_if_matches(
+            sid, access, refresh, owner,
+            {"market_access_token": None, "market_refresh_token": None},
+        )
+
+    def save_if_matches(
+        self, sid: str, access: str, refresh: str, owner: int | None,
+        new_access: str, new_refresh: str,
+    ) -> bool:
+        return self._update_if_matches(
+            sid, access, refresh, owner,
+            {"market_access_token": new_access, "market_refresh_token": new_refresh},
+        )
 
     def read(self, sid: str, kind: TokenKind) -> str:
         model = self.session_model()
@@ -152,6 +173,20 @@ class SessionTokens:
                 if tokens.get(sid) == expected:
                     tokens.pop(sid, None)
         return changed
+
+    def save_if_matches(
+        self, session_id: str, token: str, refresh_token: str,
+        expected: tuple[str, str, int | None],
+    ) -> bool:
+        sid, access = (session_id or "").strip(), (token or "").strip()
+        refresh = (refresh_token or "").strip()
+        if not sid or not access or not refresh:
+            return False
+        try:
+            return self.repository.save_if_matches(sid, *expected, access, refresh)
+        except RECOVERABLE_ERRORS as exc:
+            self.logger.warning("Could not conditionally save market token: %s", type(exc).__name__)
+            return False
 
     def read_confirmed(self, session_id: str, kind: TokenKind) -> str:
         """Read authoritative state or raise when revocation cannot be confirmed."""

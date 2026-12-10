@@ -1,7 +1,7 @@
 {
   "id": "social-work-service-industry",
   "name": "社会工作与服务行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "社会工作与服务独立行业配置；复用通用 ERP。专属模块需完成真实业务实现及独立验收后启用。",
   "primary": false,
@@ -354,7 +354,9 @@
         ],
         "unique_fields": [
           "enrollment"
-        ]
+        ],
+        "verify_parent_started": "enrollment",
+        "allow_cancel_booking": true
       }
     ]
   }

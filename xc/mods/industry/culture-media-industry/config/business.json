@@ -125,6 +125,15 @@
               "reviewed"
             ]
           }
+        ],
+        "produced": [
+          {
+            "reference": "content_id",
+            "states": [
+              "created",
+              "reviewed"
+            ]
+          }
         ]
       },
       "metrics": {}
@@ -226,7 +235,8 @@
           }
         ]
       },
-      "metrics": {}
+      "metrics": {},
+      "record_verification_at": "released"
     }
   ],
   "delivery_status": "workspace_candidate",

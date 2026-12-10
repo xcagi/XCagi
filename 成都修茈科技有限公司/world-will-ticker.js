@@ -69,15 +69,28 @@ function customerValue() {
         var id=employee&&employee.employee_id;if(typeof id!=='string'||unique.has(id))return;unique.add(id);if(Object.prototype.hasOwnProperty.call(roles,id))labels.push(roles[id]);
       });
     });
-    var counts=data&&data.counts||{},valid=current&&Number.isSafeInteger(counts.working)&&counts.working>=0&&Number.isSafeInteger(counts.roster)&&counts.roster===unique.size&&counts.working<=counts.roster;
-    root.innerHTML='<p class="customer-value-note">'+(unique.size?'已登记 '+unique.size+' 名正式 AI 员工。':'团队名册待同步。')+(valid?'当前记录中 '+counts.working+' 名员工正在工作。':'当前工作状态待同步。')+' 团队登记及执行状态不代表客户业务已经完成。</p>'+(labels.length?'<ul class="customer-value-roles">'+labels.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>':'')+'<p class="customer-value-links"><a href="/solutions.html#online-consultation">联系团队，讨论企业需求</a></p>';
+    root.innerHTML='<p class="customer-value-note">'+(unique.size?'已登记 '+unique.size+' 名正式 AI 员工。':'团队名册待同步。')+' 团队登记不代表客户业务已经完成，实际运行状态见技术记录。</p>'+(labels.length?'<ul class="customer-value-roles">'+labels.map(function(x){return '<li>'+esc(x)+'</li>';}).join('')+'</ul>':'')+'<p class="customer-value-links"><a href="/solutions.html#online-consultation">联系团队，讨论企业需求</a></p>';
   }
   return {project:project,renderHome:renderHome,renderHall:renderHall,renderTeam:renderTeam};
 }
 var api=customerValue()
 window.XCAGICustomerValue=api
-// World Will shares its existing refresh instead of fetching twice.
-if(document.querySelector('[data-customer-hall]'))return
+// Display-only illustration: deterministic per minute, independent of actual employee records.
+function demoWorkingCount(now){
+  var slot=Math.floor(now/60000);
+  var hash=Math.imul(slot^(slot>>>16),0x45d9f3b);
+  return 5+2*((hash>>>16)&3)+(slot&1);
+}
+// World Will shares its existing data refresh; the demo count has its own clock.
+if(document.querySelector('[data-customer-hall]')){
+  function refreshDemoCount(){
+    var count=document.querySelector('#hall-demo-working');
+    if(count)count.textContent=String(demoWorkingCount(Date.now()));
+  }
+  refreshDemoCount();
+  if(typeof window.setInterval==='function')window.setInterval(refreshDemoCount,1000);
+  return;
+}
 var lastHtml=''
 function mount(html){
  var slot=document.querySelector('[data-world-will-mount]'),header=document.querySelector('header.site-header')
