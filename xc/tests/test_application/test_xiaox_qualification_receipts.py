@@ -165,6 +165,12 @@ def test_receipt_read_failure_exposes_only_safe_diagnostic(
         configuration, "httpx_sync_client",
         lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
     )
+    from app.application.agent_runtime import receipt_reconciliation
+
+    monkeypatch.setattr(
+        receipt_reconciliation, "httpx_sync_client",
+        lambda **kwargs: httpx.Client(transport=httpx.MockTransport(respond), **kwargs),
+    )
     diagnostic = {}
     assert configuration._check_qualification_receipt(
         settings.route, previous, diagnostic=diagnostic
@@ -231,3 +237,96 @@ def test_explicit_retry_does_not_reprobe_reconciled_quota_exhaustion(account, un
     assert error.value.code == "runtime_model_quota_exhausted"
     assert len(account.attempts) == 1
     assert json.loads(attempt.read_text())["pending_request_id"] is None
+
+
+def _expire_receipt_deadline(attempt):
+    record = json.loads(attempt.read_text())
+    record["pending_receipt_until"] = 1.0
+    attempt.write_text(json.dumps(record))
+
+
+@pytest.mark.parametrize("state", ["failed", "not_found", "receipt_missing", "settling", "unknown", None, []])
+def test_expired_unverified_receipt_retains_original_key_even_on_retry(
+    account, unresolved_receipt, state
+):
+    _, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    account.receipt = {"client_request_id": "a" * 32, "state": state}
+    account.succeeds = True
+    for retry in (False, True):
+        with pytest.raises(configuration.RuntimeSetupError) as error:
+            configuration.get_account_runtime_settings("41", retry=retry)
+        assert error.value.code == "runtime_qualification_receipt_unknown"
+    assert json.loads(attempt.read_text())["pending_request_id"] == "a" * 32
+    assert len(account.attempts) == 1
+
+
+def test_expired_verified_terminal_automatically_qualifies_once_and_archives_original(
+    account, unresolved_receipt
+):
+    _, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    account.receipt["rejection"]["code"] = "CODEX_UPSTREAM_CONTEXT_LIMIT"
+    account.succeeds = True
+    account.pending_request_id = None
+    settings = configuration.get_account_runtime_settings("41")
+    assert settings.require_qualified() == settings.route
+    assert len(account.attempts) == 2
+    assert json.loads(attempt.read_text())["state"] == "passed"
+    archived = json.loads(attempt.with_name("attempt-reconciled-" + "a" * 32 + ".json").read_text())
+    assert archived["reconciled_request_id"] == "a" * 32
+
+
+def test_automatic_requalification_is_not_repeated_after_a_second_failure(
+    account, unresolved_receipt
+):
+    _, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    record = json.loads(attempt.read_text())
+    record["automatic_receipt_retry_used"] = True
+    attempt.write_text(json.dumps(record))
+    account.receipt["rejection"]["code"] = "CODEX_UPSTREAM_CONTEXT_LIMIT"
+    account.succeeds = True
+    with pytest.raises(configuration.RuntimeSetupError) as error:
+        configuration.get_account_runtime_settings("41")
+    assert error.value.code == "runtime_qualification_receipt_unavailable"
+    assert len(account.attempts) == 1
+
+
+def test_expired_verified_quota_rejection_does_not_automatically_retry(account, unresolved_receipt):
+    _, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    account.succeeds = True
+    with pytest.raises(configuration.RuntimeSetupError) as error:
+        configuration.get_account_runtime_settings("41")
+    assert error.value.code == "runtime_model_quota_exhausted"
+    assert len(account.attempts) == 1
+
+
+def test_unexpired_terminal_receipt_keeps_waiting_for_its_deadline(account, unresolved_receipt):
+    _, attempt = unresolved_receipt
+    account.receipt = {"client_request_id": "a" * 32, "state": "failed"}
+    with pytest.raises(configuration.RuntimeSetupError) as error:
+        configuration.get_account_runtime_settings("41")
+    assert error.value.code == "runtime_qualification_receipt_pending"
+    assert len(account.attempts) == 1
+    assert json.loads(attempt.read_text())["pending_request_id"] == "a" * 32
+
+
+def test_expired_receipt_http_404_does_not_release_original(account, unresolved_receipt, monkeypatch):
+    from app.application.agent_runtime import receipt_reconciliation
+
+    settings, attempt = unresolved_receipt
+    _expire_receipt_deadline(attempt)
+    previous = json.loads(attempt.read_text())
+    monkeypatch.setattr(
+        receipt_reconciliation, "httpx_sync_client",
+        lambda **kwargs: httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404)), **kwargs
+        ),
+    )
+    diagnostic = {}
+    current = configuration._check_qualification_receipt(settings.route, previous, diagnostic=diagnostic)
+    assert current["pending_request_id"] == previous["pending_request_id"]
+    assert current["error_code"] == "runtime_qualification_receipt_unknown"
+    assert diagnostic == {"reason": "not_found"}

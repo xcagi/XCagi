@@ -46,6 +46,7 @@ _RECEIPT_PROBLEMS = {
     "identity_mismatch": "原请求或模型身份未匹配。",
     "processing": "原验收请求仍在处理。",
     "settling": "原验收请求仍在结算。",
+    "receipt_missing": "原结算已超出正常恢复时限且缺少回执，仍需独立核对账务，不能自动重复执行。",
     "terminal_unverified": "原验收请求缺少已核实终态。",
     "proof_unverified": "原验收回执缺少有效的模型、用量或计费证据。",
 }
