@@ -25,6 +25,7 @@ class TestPersonaIntegration:
     def mock_repo(self):
         repo = MagicMock()
         repo.find_by_user_id = AsyncMock(return_value=None)
+        repo.create_if_absent = AsyncMock(side_effect=lambda profile: profile)
         repo.save = AsyncMock()
         repo.append_event = AsyncMock()
         return repo
