@@ -108,6 +108,45 @@ def test_ingest_receipt_invalid_vector_preserves_committed_document(
     assert restored["document_embedding_count"] > 0
 
 
+
+@pytest.mark.parametrize(
+    "invalid_vector",
+    [
+        [10**400],
+        ["NaN"],
+        ["Infinity"],
+        ["-Infinity"],
+        ["1e400"],
+        [1.0, "NaN"],
+        [float("nan")],
+        [float("inf")],
+    ],
+    ids=[
+        "overflow",
+        "nan",
+        "positive-inf",
+        "negative-inf",
+        "float-overflow",
+        "mixed",
+        "native-nan",
+        "native-inf",
+    ],
+)
+def test_generated_invalid_embedding_is_not_stored_as_metadata(invalid_vector) -> None:
+    from app.application.dataset_rag.vector_index import _embedding_metadata
+
+    assert _embedding_metadata(lambda _: invalid_vector, "sample") == {}
+
+
+@pytest.mark.parametrize("vector", [[0.0, 1.0], [2], ["0.5", "-2.0"]])
+def test_generated_finite_embedding_preserves_numeric_values(vector) -> None:
+    from app.application.dataset_rag.vector_index import _embedding_metadata
+
+    assert _embedding_metadata(lambda _: vector, "sample")["_embedding"] == [
+        float(value) for value in vector
+    ]
+
+
 def test_chunks_are_paginated_in_document_order(tmp_path) -> None:
     service = _service(tmp_path)
     document_id = _ingest(service)

@@ -86,3 +86,12 @@ export function hasChatDatabaseFailure(raw: string): boolean {
 export function safeChatFailureBody(raw: string): string {
   return hasChatDatabaseFailure(raw) ? CHAT_DATABASE_ERROR_TEXT : raw
 }
+
+/** Format the fixed, host-authored qualification hint, including older history.
+ * Do not infer or transform arbitrary shell commands in model/user text. */
+export function formatChatFailureMarkdown(raw: string): string {
+  return safeChatFailureBody(raw).replace(
+    '修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。',
+    '修复后可在模型设置中重新运行验收，或使用：\n\n```bash\nxcagi-brain --timeout 600 runtime-check --retry\n```\n',
+  )
+}

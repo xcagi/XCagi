@@ -448,6 +448,7 @@ def _route_setup_unavailable(settings: RuntimeSettings, attempt: dict[str, Any])
         and attempt.get("error_code")
         in {
             "runtime_model_quota_exhausted",
+            "runtime_model_account_overdue",
             "runtime_model_request_conflict",
             "runtime_model_rate_limited",
             "runtime_model_gateway_unavailable",
