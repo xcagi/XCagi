@@ -698,7 +698,9 @@ async def test_account_overdue_releases_original_request(
             "retry_safe": True,
         }
     assert await _request_state(db) == {
-        "client_request_id": KEY, "state": "failed", "retry_safe": True,
+        "client_request_id": KEY,
+        "state": "failed",
+        "retry_safe": True,
     }
     assert await _request_state(db, uid=8) == {"client_request_id": KEY, "state": "not_found"}
     assert len(billed["requests"]) == 1 and db.query(LlmCallLog).count() == 0
