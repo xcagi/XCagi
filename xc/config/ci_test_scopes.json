@@ -1195,6 +1195,7 @@
         "xc/tests/test_mod_sdk/test_employee_tool_component_boundaries.py",
         "xc/tests/test_application/test_write_approval_flow.py",
         "xc/tests/test_application/test_write_preview.py",
+        "xc/tests/test_application/test_write_preview_publication.py",
         "xc/tests/test_application/test_reviewed_query_executor_boundary.py",
         "xc/tests/test_application/test_enterprise_acceptance.py",
         "xc/tests/test_application/test_xiaox_plan_revision*.py"
