@@ -221,8 +221,10 @@ class AttendanceAdapter(TargetAdapter):
 
         target = (context or {}).get("attendance_target")
         if isinstance(target, dict):
-            from app.application.elt.attendance_target import scoped_business_id
-            from app.application.elt.attendance_target_store import recorded_business_ids
+            from app.application.elt.attendance_target_store import (
+                recorded_business_ids,
+                scoped_business_id,
+            )
 
             cache = context.setdefault("_preview_cache", {})
             if "recorded_attendance_ids" not in cache:
@@ -258,8 +260,11 @@ class AttendanceAdapter(TargetAdapter):
     def execute_batch(
         self, rows: Iterable[dict[str, Any]], context: dict[str, Any]
     ) -> dict[str, Any]:
-        from app.application.elt.attendance_target import require_context_target
-        from app.application.elt.attendance_target_store import finish_output, persist_rows
+        from app.application.elt.attendance_target_store import (
+            finish_output,
+            persist_rows,
+            require_context_target,
+        )
 
         source_path = Path(str(context["upload_path"]))
         if source_path.suffix.lower() not in {".xlsx", ".xlsm"}:
