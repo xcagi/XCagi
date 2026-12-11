@@ -8,6 +8,7 @@ is deliberately not presented as completion of the parent's original goal.
 from __future__ import annotations
 
 import copy
+import logging
 import math
 from datetime import datetime
 from typing import Any
@@ -44,6 +45,7 @@ _SUCCESS_SCOPE = "verified_selected_revision_effects"
 _COST_SCOPE = "selected_revision_tool_calls"
 _DURATION_SCOPE = "selected_revision_call_makespan"
 _MAX_HISTORY = 32
+logger = logging.getLogger(__name__)
 
 
 class SelectionFeedbackBlocked(ValueError):
@@ -581,7 +583,9 @@ def selection_learning_metadata(run: AgentRun) -> dict[str, Any]:
     }
 
 
-def propose_selection_learning(repository: Any, run: AgentRun) -> None:
+def propose_selection_learning(
+    repository: Any, run: AgentRun, *, retry_unconfirmed: bool = False
+) -> None:
     """Called after original terminal commit; bus retry never executes a plan."""
     if not run.metadata.get("plan_selection"):
         return
@@ -602,7 +606,11 @@ def propose_selection_learning(repository: Any, run: AgentRun) -> None:
         }
         return
     previous = run.metadata.get("selection_learning") or {}
-    if previous.get("candidate_id") == candidate["candidate_id"] and previous.get("queued") is True:
+    if (
+        previous.get("candidate_id") == candidate["candidate_id"]
+        and previous.get("queued") is True
+        and not retry_unconfirmed
+    ):
         return
     from app.mod_sdk.neuro_bus_runtime import publish_neuro_event_runtime
 
@@ -626,3 +634,152 @@ def propose_selection_learning(repository: Any, run: AgentRun) -> None:
         "queued": bool(queued),
         "delivery_status": "queued" if queued else "neurobus_unavailable",
     }
+
+
+def _authorized_selection(run: AgentRun) -> dict[str, Any]:
+    from app.infrastructure.auth.agent_mod_scope import validate_actor_context
+
+    context = run.metadata.get("runtime_context")
+    if not isinstance(context, dict):
+        raise SelectionFeedbackBlocked("selection_authorization_unavailable")
+    try:
+        candidate = selection_learning_candidate(run)
+    except SelectionFeedbackBlocked:
+        raise
+    except (ValueError, TypeError, KeyError) as exc:
+        raise SelectionFeedbackBlocked("selection_evidence_invalid") from exc
+    if not candidate:
+        raise SelectionFeedbackBlocked("selection_evidence_missing")
+    if (
+        str(context.get("user_id") or "") != str(run.user_id)
+        or validate_actor_context(context, raise_on_unavailable=True) is not None
+    ):
+        raise SelectionFeedbackBlocked("selection_authorization_unavailable")
+    return candidate
+
+
+def receive_selection_learning(payload: dict[str, Any]) -> Any:
+    """Recheck the original SQL and live scope before a durable, deduplicated ACK."""
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.domain.neuro.evolution.self_reflection import get_self_reflection_engine
+
+    proposal = payload.get("proposal")
+    source = proposal.get("source") if isinstance(proposal, dict) else None
+    if not isinstance(source, dict) or not isinstance(source.get("run_id"), str):
+        raise SelectionFeedbackBlocked("selection_source_missing")
+    run = SQLAlchemyAgentRunRepository().get(source["run_id"])
+    if run is None:
+        raise SelectionFeedbackBlocked("selection_source_uncommitted")
+    candidate = _authorized_selection(run)
+    if (
+        payload.get("action") != "propose"
+        or payload.get("target") != "soft_constraints"
+        or payload.get("deduplication_key") != candidate["candidate_id"]
+        or proposal != candidate
+        or payload.get("evidence") != candidate["source"]
+    ):
+        raise SelectionFeedbackBlocked("selection_source_changed")
+    return get_self_reflection_engine().propose_selection_once(
+        candidate_id=candidate["candidate_id"], proposal=candidate, evidence=candidate["source"]
+    )
+
+
+def reconcile_selection_learning(
+    *, repository: Any, cursor: dict[str, str], stopped, limit=30
+) -> int:
+    """Retry explicit unconfirmed observations on the existing bounded dispatcher."""
+    from sqlalchemy import case, cast, func, or_
+    from sqlalchemy.dialects.postgresql import JSONB
+
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.agent import AgentRunRecord
+    from app.domain.neuro.evolution.self_reflection import get_self_reflection_engine
+
+    if stopped() or not isinstance(repository, SQLAlchemyAgentRunRepository):
+        return 0
+    page_size = max(1, min(limit, 100))
+    with repository.transaction(read_only=True) as db:
+        payload = AgentRunRecord.payload_json
+        dialect = db.get_bind().dialect.name
+        if dialect == "sqlite":
+            valid = func.json_valid(payload) == 1
+            safe = case((valid, payload), else_="{}")
+            delivery = func.json_extract(safe, "$.metadata.selection_learning.delivery_status")
+        elif dialect == "postgresql":
+            valid = func.pg_input_is_valid(payload, "jsonb")
+            safe = cast(case((valid, payload), else_="{}"), JSONB)
+            delivery = safe["metadata"]["selection_learning"]["delivery_status"].astext
+        else:
+            return 0
+        rows = (
+            db.query(AgentRunRecord.run_id)
+            .filter(
+                AgentRunRecord.status.in_(("completed", "failed")),
+                AgentRunRecord.run_id > cursor.get("after", ""),
+                or_(
+                    delivery.in_(("queued", "neurobus_unavailable")),
+                    ~valid
+                    & payload.contains('"selection_learning"')
+                    & payload.contains('"delivery_status"'),
+                ),
+            )
+            .order_by(AgentRunRecord.run_id)
+            .limit(page_size)
+            .all()
+        )
+    updated = 0
+    for (run_id,) in rows:
+        if stopped():
+            return updated
+        cursor["after"] = run_id
+        original = repository.get(run_id)
+        if original is None:
+            continue
+        receipt = original.metadata.get("selection_learning")
+        if (
+            not isinstance(receipt, dict)
+            or receipt.get("delivery_status") not in {"queued", "neurobus_unavailable"}
+            or type(receipt.get("queued")) is not bool
+        ):
+            continue
+        run = copy.deepcopy(original)
+        try:
+            candidate = _authorized_selection(original)
+            if any(receipt.get(key) != value for key, value in candidate.items()):
+                raise SelectionFeedbackBlocked("selection_source_changed")
+            patch = get_self_reflection_engine().get_patch(
+                "selection-" + candidate["candidate_id"], strict=True
+            )
+            if patch is not None:
+                if (
+                    patch.target != "soft_constraints"
+                    or patch.proposal != candidate
+                    or any(patch.evidence.get(k) != v for k, v in candidate["source"].items())
+                ):
+                    raise SelectionFeedbackBlocked("selection_receipt_changed")
+                run.metadata["selection_learning"] = {
+                    **receipt,
+                    "queued": True,
+                    "delivery_status": "received",
+                    "reflection_patch_id": patch.patch_id,
+                }
+            else:
+                propose_selection_learning(repository, run, retry_unconfirmed=True)
+        except SelectionFeedbackBlocked as exc:
+            run.metadata["selection_learning"] = {
+                **receipt,
+                "queued": False,
+                "delivery_status": "blocked",
+                "acceptance": "BLOCKED",
+                "blocked_reason": exc.code,
+            }
+        except RECOVERABLE_ERRORS:
+            logger.warning("selection learning receipt remains pending", exc_info=True)
+            continue
+        if run.metadata.get("selection_learning") != receipt and repository.save_if_unchanged(
+            run, original
+        ):
+            updated += 1
+    if len(rows) < page_size:
+        cursor.pop("after", None)
+    return updated

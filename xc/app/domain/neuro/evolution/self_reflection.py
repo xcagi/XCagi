@@ -108,11 +108,58 @@ class SelfReflectionEngine:
         proposal: dict[str, Any] | None = None,
         evidence: dict[str, Any] | None = None,
     ) -> ReflectionPatch:
+        return self._propose(
+            patch_id=uuid.uuid4().hex[:12],
+            target=target,
+            critique=critique,
+            proposal=proposal,
+            evidence=evidence,
+        )
+
+    def propose_selection_once(
+        self, *, candidate_id: str, proposal: dict[str, Any], evidence: dict[str, Any]
+    ) -> ReflectionPatch:
+        """Persist one original selection observation; this grants no promotion."""
+        if (
+            len(candidate_id) != 64
+            or any(c not in "0123456789abcdef" for c in candidate_id)
+            or proposal.get("candidate_id") != candidate_id
+        ):
+            raise ValueError("invalid selection observation identity")
+        patch_id = "selection-" + candidate_id
+        ledger = _ledger_path()
+        with exclusive_file_lock(ledger.with_name(ledger.name + ".lock"), blocking=True):
+            existing = self.get_patch(patch_id, strict=True)
+            if existing is not None:
+                if (
+                    existing.target != "soft_constraints"
+                    or existing.proposal != proposal
+                    or any(existing.evidence.get(k) != v for k, v in evidence.items())
+                ):
+                    raise ValueError("selection observation receipt changed")
+                return existing
+            return self._propose(
+                patch_id=patch_id,
+                target="soft_constraints",
+                critique="原 SQL 候选选优结果待独立留出、影子和灰度复验；没有发布授权",
+                proposal=proposal,
+                evidence=evidence,
+            )
+
+    def _propose(
+        self,
+        *,
+        patch_id: str,
+        target: str,
+        critique: str,
+        proposal: dict[str, Any] | None,
+        evidence: dict[str, Any] | None,
+    ) -> ReflectionPatch:
         now = _utc_now()
         target_key = str(target or "").strip()
         if target_key in REFLECT_DENYLIST or not is_reflectable(target_key):
             patch = ReflectionPatch(
-                patch_id=uuid.uuid4().hex[:12],
+                patch_id=patch_id,
                 target=target_key,
                 critique=str(critique or "")[:500],
                 proposal={
@@ -130,7 +177,7 @@ class SelfReflectionEngine:
             return patch
 
         patch = ReflectionPatch(
-            patch_id=uuid.uuid4().hex[:12],
+            patch_id=patch_id,
             target=target_key,
             critique=str(critique or "")[:500],
             proposal=dict(proposal or {}),
@@ -221,7 +268,7 @@ class SelfReflectionEngine:
             evidence=dict(metrics or {}),
         )
 
-    def get_patch(self, patch_id: str) -> ReflectionPatch | None:
+    def get_patch(self, patch_id: str, *, strict: bool = False) -> ReflectionPatch | None:
         path = _ledger_path()
         if not path.is_file():
             return None
@@ -230,7 +277,11 @@ class SelfReflectionEngine:
             with path.open("r", encoding="utf-8") as fh:
                 for line in fh:
                     if not line.endswith("\n"):
-                        logger.warning("reflection ledger contains an incomplete record; advancement blocked")
+                        if strict:
+                            raise ValueError("reflection ledger contains an incomplete record")
+                        logger.warning(
+                            "reflection ledger contains an incomplete record; advancement blocked"
+                        )
                         return None
                     line = line.strip()
                     if not line:
@@ -238,10 +289,24 @@ class SelfReflectionEngine:
                     try:
                         rec = json.loads(line)
                     except json.JSONDecodeError:
-                        logger.warning("reflection ledger contains an unreadable record; advancement blocked")
+                        if strict:
+                            raise ValueError(
+                                "reflection ledger contains an unreadable record"
+                            ) from None
+                        logger.warning(
+                            "reflection ledger contains an unreadable record; advancement blocked"
+                        )
                         return None
-                    if not isinstance(rec, dict) or not isinstance(rec.get("patch_id"), str) or not rec["patch_id"]:
-                        logger.warning("reflection ledger contains an invalid record; advancement blocked")
+                    if (
+                        not isinstance(rec, dict)
+                        or not isinstance(rec.get("patch_id"), str)
+                        or not rec["patch_id"]
+                    ):
+                        if strict:
+                            raise ValueError("reflection ledger contains an invalid record")
+                        logger.warning(
+                            "reflection ledger contains an invalid record; advancement blocked"
+                        )
                         return None
                     if rec.get("patch_id") != patch_id:
                         continue
@@ -257,6 +322,8 @@ class SelfReflectionEngine:
                         policy_write_state=str(rec.get("policy_write_state") or ""),
                     )
         except RECOVERABLE_ERRORS:
+            if strict:
+                raise
             logger.debug("get_patch failed", exc_info=True)
             return None
         return latest

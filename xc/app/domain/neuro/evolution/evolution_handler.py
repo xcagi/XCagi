@@ -244,6 +244,14 @@ class EvolutionHandler:
 
         engine = get_self_reflection_engine()
         action = str(payload.get("action") or "propose").strip().lower()
+        proposal = payload.get("proposal")
+        if isinstance(proposal, dict) and proposal.get("kind") == "candidate_plan_selection":
+            from app.application.agent_orchestrator.plan_selection_feedback import (
+                receive_selection_learning,
+            )
+
+            patch = receive_selection_learning(payload)
+            return {"reflection": patch.to_dict(), "advanced": False}
         if action == "advance":
             patch_id = str(payload.get("patch_id") or "")
             to_stage = str(payload.get("to_stage") or "shadow")
