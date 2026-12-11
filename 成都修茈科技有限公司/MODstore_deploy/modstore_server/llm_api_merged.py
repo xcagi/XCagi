@@ -179,11 +179,20 @@ async def resolve_default_llm_route(
         rows = (block or {}).get("models_detailed") or []
         row = next((item for item in rows if isinstance(item, dict) and item.get("id") == m), {})
         if not row and p == "litellm":
-            from modstore_server.llm_catalog_merged import _verified_for_endpoint
+            from modstore_server.llm_catalog_merged import (
+                _catalog_error_allows_snapshot,
+                _verified_for_credential,
+            )
 
-            saved = _verified_for_endpoint(base).get(m)
-            if isinstance(saved, dict):
-                row = {"id": m, "model_capabilities": saved}
+            catalog_error = (block or {}).get("error")
+            catalog_unavailable = block is None or (
+                bool(block.get("from_cache") or block.get("source") == "fallback_after_error")
+                and _catalog_error_allows_snapshot(catalog_error)
+            )
+            if catalog_unavailable:
+                saved = _verified_for_credential(base, key).get(m)
+                if isinstance(saved, dict):
+                    row = {"id": m, "model_capabilities": saved}
         capabilities = model_context_capabilities(p, m, row)
         result = {
             "ok": True,

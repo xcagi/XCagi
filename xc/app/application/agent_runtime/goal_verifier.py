@@ -49,6 +49,7 @@ from app.application.agent_runtime.goal_verification_task import (
 from app.application.agent_runtime.goal_verification_task import (
     restore_review_repair,
     review_repair_checkpoint,
+    terminal_stream_response,
 )
 from app.application.agent_runtime.goal_verification_task import (
     verbatim_blocks as _verbatim_blocks,
@@ -603,24 +604,7 @@ def _verify_runtime_goal_batch(
                         timeout=min(request_limit, remaining),
                         extra_headers={JOB_HEADER: verification_job} if verification_job else None,
                     )
-                    with stream:
-                        events = list(stream)
-                    terminal = next(
-                        (
-                            event.response
-                            for event in reversed(events)
-                            if event.type.startswith("response.")
-                            and event.type.endswith((".completed", ".incomplete", ".failed"))
-                        ),
-                        None,
-                    )
-                    if terminal is None:
-                        raise APIError(
-                            "Verification stream ended without a terminal response",
-                            request=stream.response.request,
-                            body=None,
-                        )
-                    raw = terminal.model_dump()
+                    raw = terminal_stream_response(stream)
             except APIError as exc:
                 diagnostic["state"] = (
                     "request_timeout" if isinstance(exc, APITimeoutError) else "transport_error"

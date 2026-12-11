@@ -14,7 +14,10 @@ from modstore_server.llm_crypto import encrypt_secret
 from modstore_server.llm_gateway_contract import codex_deployment_identity
 from modstore_server.llm_key_resolver import read_chat_route_token
 from modstore_server.models import User, UserLlmCredential
-from tests.platform_model_support import BASE, save
+from tests.platform_model_support import BASE, KEY
+from tests.platform_model_support import database as database
+from tests.platform_model_support import isolated as isolated
+from tests.platform_model_support import save
 from tests.test_openai_responses import CAPABILITIES
 
 
@@ -58,6 +61,8 @@ async def test_explicit_gateway_route_uses_verified_snapshot_when_catalog_times_
         "litellm",
         BASE,
         [{"id": "gateway-code", "model_capabilities": CAPABILITIES}],
+        api_key=KEY,
+        visible_model_ids=["gateway-code"],
     )
 
     async def timeout(*args, **kwargs):
@@ -74,6 +79,33 @@ async def test_explicit_gateway_route_uses_verified_snapshot_when_catalog_times_
     assert result["model_capabilities"] == CAPABILITIES
     assert result["runtime"]["response_model"] == "deepseek-chat"
     assert result["route_token"]
+
+
+async def test_explicit_gateway_route_does_not_restore_alias_absent_from_fresh_catalog(
+    database, monkeypatch
+):
+    save("litellm", model="gateway-code")
+    llm_catalog_merged._persist_verified_capabilities(
+        "litellm",
+        BASE,
+        [{"id": "gateway-code", "model_capabilities": CAPABILITIES}],
+        api_key=KEY,
+        visible_model_ids=["gateway-code"],
+    )
+    monkeypatch.setattr(
+        llm_catalog,
+        "get_models_for_credentials",
+        AsyncMock(return_value={"models_detailed": [], "runtime_models": [], "error": None}),
+    )
+    with pytest.raises(HTTPException) as error:
+        await llm_api.resolve_default_llm_route(
+            database,
+            1,
+            provider="litellm",
+            model="gateway-code",
+            runtime="codex",
+        )
+    assert error.value.status_code == 409
 
 
 @pytest.mark.parametrize("byok", [False, True])
