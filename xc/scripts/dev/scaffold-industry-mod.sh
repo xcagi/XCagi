@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory(dir=layer, prefix=".scaffold-") as work:
     data = json.loads(manifest.read_text(encoding="utf-8"))
     data.update(
         id=mod_id, name=f"{name}包", description=f"{name}行业包",
+        version="1.0.0",
         legacy_mod_ids=[], import_templates=[], samples=[],
         onboarding={"custom_line_hint": f"{name}定制菜单与 AI 员工", "custom_mod_ids": []},
         migrations={"schema_version": 1, "scripts_dir": "migrations"},

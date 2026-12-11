@@ -218,6 +218,10 @@ def _validate_medical_receipt(current: dict, body: Receipt, accepted: int, rejec
         raise HTTPException(422, "效期已到或格式无效，不得登记正向点收")
 
 
+def _packaging_count(mod_id: str, unit: str) -> bool:
+    return mod_id == "accessories-packaging-industry" or (mod_id == "coating-industry" and unit == "桶")
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -267,6 +271,8 @@ def register_handover(app, mod_id: str, manifest_path: Path):
             if not prior:
                 if mod_id == "automotive-sales-service-industry" and expected % 1000:
                     raise HTTPException(422, "车辆应交量须为整数辆")
+                if _packaging_count(mod_id, body.unit) and expected % 1000:
+                    raise HTTPException(422, f"包装应交量须为整数{body.unit}")
                 conn.execute("INSERT INTO dispatch(code,subject,source_ref,receiver,expected,unit) VALUES(?,?,?,?,?,?)",
                              values)
             return lookup(conn, body.code)
@@ -306,6 +312,17 @@ def register_handover(app, mod_id: str, manifest_path: Path):
                     raise HTTPException(409, "历史车辆数量非整数，请先核对原单据")
                 if accepted % 1000 or rejected % 1000:
                     raise HTTPException(422, "车辆验收量和差异量须分别为整数辆")
+            if _packaging_count(mod_id, current["unit"]):
+                # Check individual historical receipts, not only their potentially integral sum.
+                legacy_fraction = conn.execute(
+                    "SELECT 1 FROM receipt WHERE dispatch=? "
+                    "AND (accepted % 1000 != 0 OR rejected % 1000 != 0) LIMIT 1",
+                    (code,),
+                ).fetchone()
+                if units(current["expected"]) % 1000 or legacy_fraction:
+                    raise HTTPException(409, f"历史{current['unit']}数非整数，请先核对原单据")
+                if accepted % 1000 or rejected % 1000:
+                    raise HTTPException(422, f"包装验收量和差异量须分别为整数{current['unit']}")
             if mod_id == "electronics-appliance-industry":
                 _validate_electronics_serial(conn, current, body, accepted, rejected)
             if mod_id == "automotive-components-industry":
