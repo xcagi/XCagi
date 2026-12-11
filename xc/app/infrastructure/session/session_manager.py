@@ -5,6 +5,7 @@
 """
 
 import os
+import sys
 from datetime import timedelta
 from typing import cast
 
@@ -15,6 +16,16 @@ from app.db.models.user import User
 from app.db.session import get_host_db
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 from app.utils.time import utc_now_naive
+
+
+def _retire_entitlement_sync(session_ids) -> None:
+    # Optional derived state must not initialize the enterprise subsystem during
+    # auth cleanup. Its invalidator performs no database or market operations.
+    module = sys.modules.get("app.enterprise.mod_entitlements")
+    forget = getattr(module, "forget_session_entitlement_sync", None)
+    if callable(forget):
+        for sid in session_ids:
+            forget(sid)
 
 
 def session_has_expired(db, row: UserSession) -> bool:
@@ -138,13 +149,19 @@ class SessionManager:
                 # Concurrent HTTP and WebSocket checks can see the same expired
                 # row. Delete only the observed grant; a prior cleanup is benign.
                 db.expunge(user_session)
-                db.query(UserSession).filter_by(
-                    id=user_session.id,
-                    session_id=session_id,
-                    expires_at=original_deadline,
-                    verified_trial_expires_at=user_session.verified_trial_expires_at,
-                ).delete(synchronize_session=False)
+                deleted = (
+                    db.query(UserSession)
+                    .filter_by(
+                        id=user_session.id,
+                        session_id=session_id,
+                        expires_at=original_deadline,
+                        verified_trial_expires_at=user_session.verified_trial_expires_at,
+                    )
+                    .delete(synchronize_session=False)
+                )
                 db.commit()
+                if deleted:
+                    _retire_entitlement_sync((session_id,))
                 return None
 
             user = user_session.user
@@ -178,23 +195,39 @@ class SessionManager:
                 db.query(UserSession).filter(UserSession.session_id == session_id).first()
             )
 
-            if not user_session:
-                return False
-
-            db.delete(user_session)
-            db.commit()
-            return True
+            if user_session is not None:
+                db.delete(user_session)
+                db.commit()
+        # An already absent row is also a confirmed retired credential. Commit
+        # failure exits before invalidation; other sessions remain untouched.
+        _retire_entitlement_sync((session_id,))
+        return user_session is not None
 
     def delete_user_sessions(self, user_id: int) -> int:
         with get_host_db() as db:
+            retired = [
+                row[0]
+                for row in db.query(UserSession.session_id)
+                .filter(UserSession.user_id == user_id)
+                .all()
+            ]
             count = db.query(UserSession).filter(UserSession.user_id == user_id).delete()
             db.commit()
+            _retire_entitlement_sync(retired)
             return cast("int", count)
 
     def cleanup_expired_sessions(self) -> int:
         with get_host_db() as db:
-            count = db.query(UserSession).filter(UserSession.expires_at < utc_now_naive()).delete()
+            now = utc_now_naive()
+            retired = [
+                row[0]
+                for row in db.query(UserSession.session_id)
+                .filter(UserSession.expires_at < now)
+                .all()
+            ]
+            count = db.query(UserSession).filter(UserSession.expires_at < now).delete()
             db.commit()
+            _retire_entitlement_sync(retired)
             return cast("int", count)
 
 
