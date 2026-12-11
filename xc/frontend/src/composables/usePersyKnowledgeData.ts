@@ -108,6 +108,13 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   })
 
   let refreshEpoch = 0
+
+  function clearGraphAndMemories(): void {
+    graph.value = null
+    memories.value = []
+    selectedNode.value = null
+    loadingGraph.value = loadingMemories.value = false
+  }
   watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
     refreshEpoch++
     status.value = null
@@ -257,6 +264,8 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   async function refreshAll(): Promise<void> {
     pageError.value = ''
     const epoch = ++refreshEpoch
+    // A sources-only refresh cannot validate the older graph/memory projection.
+    if (viewMode.value === 'sources') clearGraphAndMemories()
     await loadVisibleDatasets()
     if (epoch !== refreshEpoch) return
     chooseInitialDataset()
@@ -268,16 +277,30 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
     const expected = Number(omniscient.value.datasets?.[datasetId]?.document_count || 0)
     const loadedDocs = Number(status.value?.document_count || 0)
     const loadedNodes = Number(graph.value?.nodes?.filter((node) => node.type !== 'core' && node.type !== 'onboarding').length || 0)
-    if (expected > 0 && (loadedDocs <= 0 || loadedNodes <= 0) && datasetId === activeDatasetId.value) {
+    const missingProjection = viewMode.value !== 'sources' && loadedNodes <= 0
+    if (expected > 0 && (loadedDocs <= 0 || missingProjection) && datasetId === activeDatasetId.value) {
       await refreshDatasetViews(epoch, datasetId)
     }
   }
 
   async function applyDataset(): Promise<void> {
-    activeDatasetId.value = normalizeKnowledgeDatasetId(datasetIdInput.value)
+    const nextDatasetId = normalizeKnowledgeDatasetId(datasetIdInput.value)
+    if (nextDatasetId !== activeDatasetId.value) {
+      clearGraphAndMemories()
+      status.value = null
+    }
+    activeDatasetId.value = nextDatasetId
     datasetIdInput.value = activeDatasetId.value
     await refreshAll()
   }
+
+  // Both sides of the Sources boundary must use the current refresh epoch.
+  // Do not reuse a projection skipped while browsing, deleting or switching sources.
+  watch(viewMode, (mode, previous) => {
+    if (mode !== 'sources' && previous !== 'sources') return
+    clearGraphAndMemories()
+    void refreshAll()
+  }, { flush: 'sync' })
 
   return {
     ...sources,

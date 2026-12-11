@@ -31,12 +31,25 @@ class SmartSearchApplicationService:
             per_page=per_page,
         )
 
-    def search_excel_vector(self, keyword: str, *, top_k: int = 5) -> dict[str, Any]:
+    def search_excel_vector(
+        self,
+        keyword: str,
+        *,
+        top_k: int = 5,
+        runtime_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         from app.application.excel_vector_app_service import get_excel_vector_search_app_service
 
         svc = get_excel_vector_search_app_service()
-        indexes = svc.list_indexes()
-        index_rows = (indexes.get("indexes") or []) if isinstance(indexes, dict) else []
+        indexes = svc.list_indexes(runtime_context=runtime_context)
+        if not isinstance(indexes, dict) or indexes.get("success") is not True:
+            failure: dict[str, Any] = {"success": False, "hits": [], "index_id": None}
+            if isinstance(indexes, dict):
+                for key in ("error_code", "http_status_code", "message"):
+                    if key in indexes:
+                        failure[key] = indexes[key]
+            return failure
+        index_rows = indexes.get("indexes") or []
         if not index_rows:
             return {"success": True, "query": keyword, "hits": [], "index_id": None}
         first = index_rows[0]
@@ -44,7 +57,9 @@ class SmartSearchApplicationService:
         if not index_id:
             return {"success": True, "query": keyword, "hits": [], "index_id": None}
         try:
-            return svc.query(index_id=index_id, query_text=keyword, top_k=top_k)
+            return svc.query(
+                index_id=index_id, query_text=keyword, top_k=top_k, runtime_context=runtime_context
+            )
         except RECOVERABLE_ERRORS as exc:
             logger.exception("search_excel_vector")
             return {"success": False, "message": str(exc), "hits": [], "index_id": index_id}
@@ -55,6 +70,7 @@ class SmartSearchApplicationService:
         *,
         scope: Scope = "products",
         per_page: int = 20,
+        runtime_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         q = (keyword or "").strip()
         out: dict[str, Any] = {
@@ -80,7 +96,9 @@ class SmartSearchApplicationService:
 
         if scope in ("excel", "all"):
             try:
-                out["results"]["excel_vector"] = self.search_excel_vector(q, top_k=5)
+                out["results"]["excel_vector"] = self.search_excel_vector(
+                    q, top_k=5, runtime_context=runtime_context
+                )
             except RECOVERABLE_ERRORS as exc:
                 logger.exception("smart_search excel")
                 out["results"]["excel_vector"] = {"success": False, "message": str(exc), "hits": []}

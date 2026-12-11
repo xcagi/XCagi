@@ -483,3 +483,34 @@ def test_independent_readback_rejects_changed_or_unavailable_evidence(
     assert report["status"] == (
         "verified" if defect == "none" else "inconclusive" if defect == "baseline" else "failed"
     ), report
+
+
+def test_native_smart_search_preserves_original_authority(
+    native_store_factory, owners, tmp_path, monkeypatch
+):
+    from app.application import excel_vector_app_service as services
+    from app.application.smart_search_app_service import SmartSearchApplicationService
+
+    a, b, c = owners
+    store = native_store_factory()
+    ingest = ExcelVectorIngestApplicationService(store, HashEmbedder(256))
+    search = ExcelVectorSearchApplicationService(store, HashEmbedder(256))
+    monkeypatch.setattr(services, "_excel_vector_search_service_instance", search)
+    file = tmp_path / "smart-search.xlsx"
+    pd.DataFrame({"item": ["original receipt"]}).to_excel(file, index=False)
+    assert ingest.ingest_excel(
+        str(file), index_id="smart-search", runtime_context=a.context
+    )["success"]
+    smart = SmartSearchApplicationService()
+    direct = smart.search_excel_vector("original", runtime_context=a.context)
+    assert direct["success"] and direct["hits"]
+    result = smart.search("original", scope="excel", runtime_context=a.context)
+    assert result["success"] and result["results"]["excel_vector"]["hits"]
+    for other in (b, c):
+        result = smart.search("original", scope="excel", runtime_context=other.context)
+        assert result["results"]["excel_vector"]["hits"] == []
+    denied = smart.search("original", scope="excel")
+    assert denied["success"] is False
+    block = denied["results"]["excel_vector"]
+    assert block["error_code"] == "excel_index_access_denied"
+    assert block["http_status_code"] == 403 and block["hits"] == []
