@@ -2733,6 +2733,7 @@
 - fix(jianuo): Win/Mac 桌面 chrome CSS 分平台加载，共享样式不再同时带 mac/win 类（#1）
 - fix(jianuo): analyze 保留标签词表并兜底非法标签，避免 failover 成功后仍 503（#3）
 - fix(jianuo): analyze/preview failover past platform-default 404; map config 404 to `model_configuration_error`; release/reclaim candidate claims (#3/#4/#5 retest)
+- 管理端对话的独立目标核验改为收集完整流式终态并保存原核验回执，减少大请求间歇断连导致的“尚需核对”；网关暂时拉取目录失败时沿用已确认的模型容量与上游身份，不再误报模型元数据缺失。
 
 # XCAGI 版本更新日志（用户更新记录 SSOT）
 - 自治等级接入独立验收器签发的短期签名回执，并与当前部署源码、制品、原始部署回执核对；缺可信生产公钥或部署凭据仍阻断，不改变原人工任务、会员权益及审批。
