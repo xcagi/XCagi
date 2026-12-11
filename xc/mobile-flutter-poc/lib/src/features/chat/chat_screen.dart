@@ -482,13 +482,13 @@ class _ChatScreenState extends _ChatStateActions
                     color: colors.textPrimary,
                   ),
                 IconButton(
-                  onPressed: _openCallOptions,
+                  onPressed: _chatScopeCurrent ? _openCallOptions : null,
                   icon: const Icon(AppIcons.video, size: 22),
                   tooltip: '通话',
                   color: colors.textPrimary,
                 ),
                 IconButton(
-                  onPressed: _openProfileOrTools,
+                  onPressed: _chatScopeCurrent ? _openProfileOrTools : null,
                   icon: const Icon(AppIcons.more, size: 22),
                   tooltip: '更多',
                   color: colors.textPrimary,
@@ -516,11 +516,24 @@ class _ChatScreenState extends _ChatStateActions
               ),
             ),
             if (_chatInvalidated)
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                child: Text('账号已切换，请返回后重新打开此会话。'),
-              ),
-            _Composer(
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(_chatRevocationMessage, textAlign: TextAlign.center),
+                      TextButton(
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        child: const Text('返回会话列表'),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              _Composer(
               coreAssistant: coreAssistant,
               onApproval: coreAssistant && _repository != null && _chatScopeCurrent && !_sending ? _chooseApprovalMode : null,
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
