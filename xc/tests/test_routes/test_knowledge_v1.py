@@ -84,7 +84,9 @@ def test_office_knowledge_write_moves_to_governed_documents(knowledge_api):
     assert client.get(base + "/status").json()["document_count"] == 1
 
 
-def test_stream_denied_read_reports_failure_and_empty_search_completes(knowledge_api, trusted_actor):
+def test_stream_denied_read_reports_failure_and_empty_search_completes(
+    knowledge_api, trusted_actor
+):
     approved_client, _, reader = knowledge_api
     denied = trusted_actor(tenant_id=7, role="no-knowledge-access", permissions=[])
     endpoint = "/api/knowledge/v1/datasets/office-docking/query/stream"
@@ -124,9 +126,10 @@ def test_desktop_viewer_stream_uses_read_permission(knowledge_api, trusted_actor
     assert response.headers["content-type"].startswith("text/event-stream")
     assert "event: meta" in response.text and "event: done" in response.text
     assert "event: error" not in response.text
-    assert client.client.post(
-        endpoint, headers=denied.headers, json={"query": "warranty"}
-    ).status_code == 403
+    assert (
+        client.client.post(endpoint, headers=denied.headers, json={"query": "warranty"}).status_code
+        == 403
+    )
 
 
 @pytest.mark.parametrize("include_answer", [False, True])
@@ -153,14 +156,17 @@ def test_desktop_viewer_multi_query_uses_read_permission(
         assert client.client.post(endpoint, headers=actor.headers, json=payload).status_code == 403
     for path in (_BASE + "/documents", _BASE + "/feedback"):
         assert client.client.post(path, headers=viewer.headers, json={}).status_code == 403
-    assert client.client.delete(
-        _BASE + "/documents/example", headers=viewer.headers
-    ).status_code == 403
+    assert (
+        client.client.delete(_BASE + "/documents/example", headers=viewer.headers).status_code
+        == 403
+    )
     app = FastAPI()
     app.include_router(knowledge_v1.router)
     with TestClient(app) as anonymous:
         assert anonymous.post(endpoint, json=payload).status_code == 401
-        assert anonymous.post(_BASE + "/query/stream", json={"query": "warranty"}).status_code == 401
+        assert (
+            anonymous.post(_BASE + "/query/stream", json={"query": "warranty"}).status_code == 401
+        )
 
 
 def _sources(client):
@@ -226,7 +232,9 @@ def test_failed_publication_leaves_no_searchable_document(knowledge_api, monkeyp
 
 
 @pytest.mark.parametrize("empty_acl", [True, False])
-def test_governed_query_reflects_current_document_acl_and_deletion(knowledge_api, trusted_actor, empty_acl):
+def test_governed_query_reflects_current_document_acl_and_deletion(
+    knowledge_api, trusted_actor, empty_acl
+):
     client, service, actor = knowledge_api
     access = knowledge_v1._dataset_access_context_from_request(actor.request)
     result = service.ingest_document(
@@ -363,8 +371,18 @@ _OMNISCIENT_QUERY = "/api/knowledge/v1/omniscient/query"
             [],
             (False, False, False, 0, "dataset_permission_denied", 0),
         ),
-        ("policy", {"success": False}, [], (False, False, False, 0, "dataset_overview_unavailable", 0)),
-        ("policy", {"success": True}, [], (False, False, False, 0, "dataset_overview_unavailable", 0)),
+        (
+            "policy",
+            {"success": False},
+            [],
+            (False, False, False, 0, "dataset_overview_unavailable", 0),
+        ),
+        (
+            "policy",
+            {"success": True},
+            [],
+            (False, False, False, 0, "dataset_overview_unavailable", 0),
+        ),
         ("policy", {"success": True, "datasets": {}}, [], (True, True, False, 0, None, 0)),
         (
             "policy",
@@ -392,8 +410,15 @@ _OMNISCIENT_QUERY = "/api/knowledge/v1/omniscient/query"
         ),
     ],
     ids=[
-        "blank", "denied", "overview-failed", "invalid-overview", "empty",
-        "all-failed", "partial", "no-hit", "hit",
+        "blank",
+        "denied",
+        "overview-failed",
+        "invalid-overview",
+        "empty",
+        "all-failed",
+        "partial",
+        "no-hit",
+        "hit",
     ],
 )
 def test_omniscient_query_receipt(knowledge_api, query, overview, results, expected):
@@ -406,8 +431,12 @@ def test_omniscient_query_receipt(knowledge_api, query, overview, results, expec
         assert response.status_code == 200, response.text
         receipt = response.json()
         assert (
-            receipt["success"], receipt["complete"], receipt["partial"],
-            receipt["failed_dataset_count"], receipt.get("error_code"), receipt["dataset_hits"],
+            receipt["success"],
+            receipt["complete"],
+            receipt["partial"],
+            receipt["failed_dataset_count"],
+            receipt.get("error_code"),
+            receipt["dataset_hits"],
         ) == expected
         assert query_mock.call_count == len(results)
         if query.strip():
@@ -426,14 +455,96 @@ def test_omniscient_query_receipt(knowledge_api, query, overview, results, expec
 def test_typed_metadata_filter_on_authenticated_query(knowledge_api):
     client, _, _ = knowledge_api
     for source, limit in (("old", 99), ("eligible", 100)):
-        saved = client.post(_BASE + "/documents", json={
-            "source": source, "text": f"warranty policy {source}", "metadata": {"limit": limit},
-        })
+        saved = client.post(
+            _BASE + "/documents",
+            json={
+                "source": source,
+                "text": f"warranty policy {source}",
+                "metadata": {"limit": limit},
+            },
+        )
         assert saved.status_code == 200 and saved.json()["success"]
-    params = {"query": "warranty", "include_answer": False,
-              "metadata_filter": {"$where_v1": {"field": "limit", "op": "gte", "value": 100}}}
+    params = {
+        "query": "warranty",
+        "include_answer": False,
+        "metadata_filter": {"$where_v1": {"field": "limit", "op": "gte", "value": 100}},
+    }
     response = client.post(_BASE + "/query", json=params)
     assert response.status_code == 200
-    assert {r["metadata"]["source"] for r in response.json()["chunks"]} == {"eligible"}, response.text
+    assert {r["metadata"]["source"] for r in response.json()["chunks"]} == {"eligible"}, (
+        response.text
+    )
     params["metadata_filter"]["$where_v1"]["value"] = "100"
     assert client.post(_BASE + "/query", json=params).status_code == 422
+
+
+@pytest.mark.parametrize("kind", ["stream", "multi"])
+def test_desktop_viewer_reads_only_current_tenant_and_visible_document(
+    knowledge_api,
+    trusted_actor,
+    monkeypatch,
+    kind,
+):
+    from app.application.dataset_rag_app_service import get_agent_dataset_access_context
+    from app.fastapi_routes import dataset_access
+
+    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
+    client, service, owner = knowledge_api
+    viewer = trusted_actor(role="viewer", permissions=["dataset.read"])
+    foreign = trusted_actor(
+        tenant_id=99, role="foreign-knowledge-writer", permissions=["dataset.read", "dataset.write"]
+    )
+    visible = "warranty visible allowed policy"
+    private = ("warranty PRIVATE_ACL_RECORD", "warranty PRIVATE_TENANT_RECORD")
+    for doc_id, text, actor, acl in (
+        ("visible", visible, owner, {"allow_actors": [str(viewer.user_id)]}),
+        ("hidden", private[0], owner, {"allow_actors": [str(owner.user_id)]}),
+        ("foreign", private[1], foreign, {}),
+    ):
+        assert service.ingest_document(
+            dataset_id=_DATASET,
+            document_id=doc_id,
+            text=text,
+            source=doc_id + ".txt",
+            tenant_id=str(actor.tenant_id),
+            metadata={"acl": acl},
+            chunk_strategy="fixed",
+            access_context=get_agent_dataset_access_context(actor.context),
+        )["success"]
+    if kind == "multi":
+        response = client.client.post(
+            "/api/knowledge/v1/datasets/multi-query",
+            headers=viewer.headers,
+            json={
+                "dataset_ids": [_DATASET, "second"],
+                "query": "warranty",
+                "include_answer": False,
+                "retrieval_mode": "keyword",
+            },
+        )
+    else:
+        prompts = []
+        original_stream = service.stream_answer
+
+        async def deterministic_stream(query, prompt):
+            prompts.append(prompt)
+            yield "Visible warranty policy [1]."
+
+        async def stream_with_local_model(**kwargs):
+            async for event in original_stream(**kwargs, llm_stream=deterministic_stream):
+                yield event
+
+        monkeypatch.setattr(service, "stream_answer", stream_with_local_model)
+        response = client.client.post(
+            _BASE + "/query/stream",
+            headers=viewer.headers,
+            json={"query": "warranty", "retrieval_mode": "keyword", "min_relevance": 0},
+        )
+        assert "event: meta" in response.text and "event: done" in response.text
+        assert "event: error" not in response.text
+        assert len(prompts) == 1 and visible in prompts[0]
+        assert all(value not in prompts[0] for value in private)
+    assert response.status_code == 200, response.text
+    assert visible in response.text
+    assert all(value not in response.text for value in private)
