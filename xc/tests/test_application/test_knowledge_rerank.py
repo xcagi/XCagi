@@ -72,6 +72,55 @@ def test_semantic_rerank_rejects_partial_scores(monkeypatch):
     assert _semantic_rerank_chunks("q", chunks, top_k=1) is None
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), float("inf"), -float("inf"), True, "0.95", None, 10**400],
+    ids=["nan", "posinf", "neginf", "bool", "text", "none", "overflow"],
+)
+@pytest.mark.parametrize("position", [0, 1])
+def test_semantic_rerank_rejects_invalid_batch(monkeypatch, bad, position):
+    class BadReranker:
+        def score(self, query, passages):
+            scores = [0.9, 0.8]
+            scores[position] = bad
+            return scores
+
+    monkeypatch.setattr(
+        "app.infrastructure.rag.reranker.get_default_reranker", lambda: BadReranker()
+    )
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    assert _semantic_rerank_chunks("q", chunks, top_k=2) is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_semantic_rerank_rejects_nonfinite_backend_scores(monkeypatch, bad):
+    from app.infrastructure.rag import reranker
+
+    class Backend:
+        def rerank(self, query, passages):
+            return [0.9, bad]
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = "fastembed"
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    assert _semantic_rerank_chunks("q", [_chunk("a", 0.5), _chunk("b", 0.4)], top_k=1) is None
+
+
+def test_semantic_rerank_preserves_finite_raw_logits(monkeypatch):
+    class RawReranker:
+        def score(self, query, passages):
+            return [-2, 3.5]
+
+    monkeypatch.setattr(
+        "app.infrastructure.rag.reranker.get_default_reranker", lambda: RawReranker()
+    )
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    top = _semantic_rerank_chunks("q", chunks, top_k=2)
+    assert top is not None
+    assert [chunk.score for chunk in top] == [3.5, -2.0]
+
+
 def test_lexical_rerank_still_available():
     chunks = [_chunk("无关内容", 0.9), _chunk("退款政策说明", 0.1)]
     top = _rerank_chunks("退款政策", chunks, top_k=1)
