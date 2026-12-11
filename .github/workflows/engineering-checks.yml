@@ -698,9 +698,10 @@ jobs:
               for scenario in ("ready", "default_off", "late_opt_in", "withdraw_reopen",
                                "disabled", "expired_session", "unknown_effect", "unverified",
                                "active_lease", "rollback", "restart", "tenant_changed",
-                               "inactive_owner", "tampered_grant", "settlement_later", "large_history"):
+                               "inactive_owner", "tampered_grant", "settlement_later", "large_history", "next_slot", "mod_revoked"):
                   assert f"test_only_new_opted_in_verified_original_result_notifies[{backend}-{scenario}]" in names
               assert f"test_result_notice_migration_keeps_history_off_and_reuses_queue[{backend}]" in names
+              assert f"test_result_and_failure_subscriptions_remain_independent_for_legacy_clients[{backend}]" in names
           PYTHON
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/learning-checkpoint.xml" \
             tests/test_neuro_bus/test_replanning_experience.py::test_native_original_decision_is_durable_unknown_context_not_processor_credit \

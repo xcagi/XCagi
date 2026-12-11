@@ -41,6 +41,8 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
         "tampered_grant",
         "settlement_later",
         "large_history",
+        "next_slot",
+        "mod_revoked",
     ],
 )
 def test_only_new_opted_in_verified_original_result_notifies(
@@ -51,9 +53,11 @@ def test_only_new_opted_in_verified_original_result_notifies(
     scenario,
 ):
     case = canonical_cron
+    if scenario == "mod_revoked":
+        case.actor = case.create_actor(role="admin", mod_id="cron-result-fixture")
     actor = case.actor
     scheduler._jobs["daily-orchestrator"].employee_id = "csv-generate-employee"
-    job, _ = enrolled(case, monkeypatch)
+    job, clock = enrolled(case, monkeypatch)
     monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "data"))
     executions = []
 
@@ -113,6 +117,13 @@ def test_only_new_opted_in_verified_original_result_notifies(
             enabled=False,
             runtime_context=actor.context,
         )["success"]
+    if scenario == "mod_revoked":
+        assert (
+            original["metadata"]["runtime_context"]["_mod_authorization"]["mod_id"]
+            == "cron-result-fixture"
+        )
+        with actor.factory.begin() as db:
+            db.get(UserSession, actor.session_row_id).entitled_mod_ids_json = "[]"
     if scenario == "expired_session":
         with actor.factory.begin() as db:
             db.delete(db.query(UserSession).filter_by(session_id=actor.session_id).one())
@@ -252,7 +263,14 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
         restarted = 1
     with ThreadPoolExecutor(max_workers=2) as workers:
         counts = list(workers.map(lambda _: scan(), range(2)))
-    ready = scenario in {"ready", "rollback", "restart", "settlement_later", "large_history"}
+    ready = scenario in {
+        "ready",
+        "rollback",
+        "restart",
+        "settlement_later",
+        "large_history",
+        "next_slot",
+    }
     assert sum(counts) + restarted == int(ready)
     assert scan() == 0
     with actor.factory() as db:
@@ -317,6 +335,42 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
     assert case.repository.get(run_id).to_dict() == original
     assert executions == [run_id]
     assert case.queue.get(run_id).execution_count == 1
+    if scenario == "next_slot":
+        from datetime import timedelta
+
+        from app.fastapi_routes.domains.agent import artifact_routes
+
+        clock.instant += timedelta(days=1)
+        next_tick = scheduler.run_employee_cron_job(job.job_id, source="cron")
+        assert next_tick["admitted"] == 1, next_tick
+        old_run = case.repository.get(run_id)
+        (artifact,) = old_run.artifacts
+        task_id = case.queue.get(run_id).task_id
+        app = FastAPI()
+        app.include_router(artifact_routes.router)
+        with TestClient(app) as client:
+            response = client.get(f"/api/agent/tasks/{task_id}", headers=actor.headers)
+            assert response.status_code == 200, response.text
+            history = response.json()["data"]
+            assert history["active_run_id"] != run_id
+            assert len(history["runs"]) == 2
+            (original_run,) = [r for r in history["runs"] if r["run_id"] == run_id]
+            assert original_run["status"] == "completed"
+            downloaded = client.get(artifact.uri, headers=actor.headers)
+            assert downloaded.status_code == 200, downloaded.text
+            assert downloaded.content == b"count\n1\n"
+            assert downloaded.headers["x-artifact-sha256"] == artifact.metadata["sha256"]
+            for foreign in (
+                case.create_actor(tenant_id=99),
+                case.create_actor(tenant_id=actor.tenant_id),
+            ):
+                assert client.get(artifact.uri, headers=foreign.headers).status_code in {403, 404}
+            with actor.factory.begin() as db:
+                db.delete(db.query(UserSession).filter_by(session_id=actor.session_id).one())
+            assert client.get(artifact.uri, headers=actor.headers).status_code == 401
+        assert executions == [run_id]
+        assert case.queue.get(run_id).execution_count == 1
+        assert scan() == 0
 
 
 def test_result_notice_migration_keeps_history_off_and_reuses_queue(
@@ -404,3 +458,45 @@ def test_result_notice_migration_keeps_history_off_and_reuses_queue(
             )
             == 0
         )
+
+
+def test_result_and_failure_subscriptions_remain_independent_for_legacy_clients(
+    canonical_cron,
+    monkeypatch,
+):
+    from app.application.employee_runtime import scheduler_canonical as cron
+
+    case = canonical_cron
+    job, _ = enrolled(case, monkeypatch)
+
+    def update(*, enabled=True, **choices):
+        assert scheduler.set_employee_cron_registration(
+            job.job_id,
+            enabled=enabled,
+            runtime_context=case.actor.context,
+            **choices,
+        )["success"]
+        with case.repository.transaction(read_only=True) as db:
+            saved = cron._registration_payload(
+                cron._registration_record(db, job, case.actor.context)
+            )
+        return saved.get("failure_notice_grant"), saved.get("result_notice_grant")
+
+    failure, result = update(notify_on_execution_failure=True)
+    assert failure and result is None
+    assert update(notify_on_result_ready=True)[0] == failure
+    first = update()
+    assert first[0] == failure and first[1]
+    assert update() == first
+    assert update(notify_on_result_ready=False) == (failure, None)
+    reopened = update(notify_on_result_ready=True)
+    assert reopened[0] == failure and reopened[1] and reopened[1] != first[1]
+    assert update(notify_on_execution_failure=False) == (None, reopened[1])
+    assert update(enabled=False) == (None, None)
+    assert update() == (None, None)
+    details = cron.registration_details(job, case.actor.context, case.repository)
+    assert details["notify_on_execution_failure"] is details["notify_on_result_ready"] is False
+    with case.actor.factory() as db:
+        assert db.query(AgentRunRecord).count() == 0
+        assert db.query(AgentTaskExecutionRecord).count() == 0
+        assert db.query(MobileNotificationOutbox).count() == 0
