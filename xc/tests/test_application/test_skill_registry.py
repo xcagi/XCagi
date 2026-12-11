@@ -460,3 +460,46 @@ def test_unique_metadata_preserves_explicit_yaml_merge_precedence(tmp_path, monk
     assert len(skills) == 1 and skills[0].manual_only is True
     assert skill_rules("stock", skills) == []
     assert skill_rules("/skill manual", skills) == ["技能「manual」：guidance"]
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "date: 2026-02-30",
+        "date: 2026-13-01",
+        "date: !!timestamp nope",
+        "extra: !!int nope",
+        "extra: !!float nope",
+        "extra: !!bool nope",
+        'extra: !!int ""',
+        'extra: !!float ""',
+        "date: 2026-01-01T99:00:00Z",
+        "date: 2026-01-01T00:00:00+99:00",
+        "extra: [",
+        "manual_only: true\nmanual_only: false",
+    ],
+)
+def test_bad_yaml_scalar_does_not_abort_healthy_skill_discovery(tmp_path, field):
+    write_skill(tmp_path, "a-bad", f"name: bad\n{field}", "body")
+    write_skill(tmp_path, "b-good", "name: good\ntriggers: stock", "body")
+    diagnostics = []
+    skills = load_skills([tmp_path], diagnostics=diagnostics)
+    assert [skill.name for skill in skills] == ["good"]
+    assert [row["status"] for row in diagnostics] == ["invalid_metadata", "loaded"]
+    assert str(tmp_path) not in str(diagnostics)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "date: 2026-02-28",
+        "extra: !!int 12",
+        "extra: !!bool true",
+        "defaults: &d {manual_only: false, triggers: stock}\n<<: *d\nmanual_only: true",
+    ],
+)
+def test_valid_yaml_scalar_metadata_still_loads(tmp_path, field):
+    write_skill(tmp_path, "good", f"name: good\n{field}", "body")
+    diagnostics = []
+    assert [skill.name for skill in load_skills([tmp_path], diagnostics=diagnostics)] == ["good"]
+    assert diagnostics[0]["status"] == "loaded"
