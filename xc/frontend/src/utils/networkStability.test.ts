@@ -47,6 +47,11 @@ describe('network stability notices', () => {
   it('maps connect timeouts away from the relay wording', () => {
     expect(classifyRawError('connect ETIMEDOUT')).toContain('请求超时')
     expect(classifyRawError('connect ETIMEDOUT')).not.toContain('中继')
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    for (const raw of ['Failed to fetch', 'NetworkError', 'Load failed']) {
+      expect(classifyRawError(raw)).toContain('服务暂时不可用')
+    }
+    online.mockReturnValue(false)
     expect(classifyRawError('Failed to fetch')).toContain('网络已断开')
     expect(classifyRawError('请求超时（>30s）')).toContain('未成功')
   })
@@ -69,7 +74,8 @@ describe('network stability notices', () => {
 
   it('leaves auth and relay errors to their existing handlers and sanitizes actionable failures', () => {
     for (const raw of [' ', 'HTTP 401', 'HTTP 403', 'failed to connect']) expect(classifyRawError(raw)).toBeNull()
-    expect(classifyRawError('connect ECONNREFUSED')).toContain('服务正在重启')
+    expect(classifyRawError('connect ECONNREFUSED')).toContain('服务暂时不可用')
+    expect(classifyRawError('服务正在重启')).toContain('服务正在重启')
     expect(classifyRawError('余额不足')).toContain('联系管理员')
     expect(classifyRawError('数据库不可用')).toContain('操作未成功')
   })
