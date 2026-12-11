@@ -33,6 +33,7 @@ _cached_market_username: str = ""
 _cached_entitled_client_mod_ids: set[str] | None = None
 _cached_account_kind: str = "enterprise"
 _cached_market_is_admin: bool = False
+_MAX_ENTITLEMENT_SYNC_SESSIONS = 512
 _entitlement_sync_at_by_session: dict[str, float] = {}
 _reloaded_entitlement_ids_by_session: dict[str, frozenset[str]] = {}
 _session_sync_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -164,6 +165,18 @@ def _entitlement_sync_ttl_seconds() -> float:
         return max(0.0, float(os.getenv("XCAGI_ENTITLEMENT_SYNC_TTL_SECONDS", "300")))
     except ValueError:
         return 300.0
+
+
+def _record_entitlement_sync(sid: str) -> None:
+    # Keep only the most recently refreshed sessions, not their durable grants.
+    _entitlement_sync_at_by_session.pop(sid, None)
+    _entitlement_sync_at_by_session[sid] = time.monotonic()
+    while len(_entitlement_sync_at_by_session) > _MAX_ENTITLEMENT_SYNC_SESSIONS:
+        oldest = next(iter(_entitlement_sync_at_by_session), None)
+        if oldest is None:
+            break
+        _entitlement_sync_at_by_session.pop(oldest, None)
+        _reloaded_entitlement_ids_by_session.pop(oldest, None)
 
 
 def is_client_mod_id(mod_id: str) -> bool:
@@ -542,7 +555,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
             if _reloaded_entitlement_ids_by_session.get(sid) != entitlement_fingerprint:
                 await reload_enterprise_mods_after_login()
                 _reloaded_entitlement_ids_by_session[sid] = entitlement_fingerprint
-            _entitlement_sync_at_by_session[sid] = time.monotonic()
+            _record_entitlement_sync(sid)
             return client_ids
         if not restore_entitlements_from_session_row(sid):
             clear_session_entitlements()
@@ -558,7 +571,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
                 account_kind=_current_entitlements().account_kind,
                 market_is_admin=_current_entitlements().is_admin,
             )
-        _entitlement_sync_at_by_session[sid] = time.monotonic()
+        _record_entitlement_sync(sid)
         return cached
     except RECOVERABLE_ERRORS:
         logger.exception("sync_entitlements_for_session failed")
@@ -569,7 +582,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
         cached = _augment_entitled_for_username(
             local_username, get_cached_entitled_client_mod_ids() or set()
         )
-        _entitlement_sync_at_by_session[sid] = time.monotonic()
+        _record_entitlement_sync(sid)
         return cached
 
 
