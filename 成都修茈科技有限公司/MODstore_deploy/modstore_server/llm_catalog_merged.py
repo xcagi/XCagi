@@ -131,13 +131,9 @@ def _verified_catalog_snapshot(base_url: str, api_key: str) -> tuple[dict, dict]
     snapshot = _read_verified_snapshot()
     endpoint_key = _verified_endpoint_key(base_url)
     credentials = snapshot.get("credential_models")
-    endpoint_credentials = (
-        credentials.get(endpoint_key) if isinstance(credentials, dict) else None
-    )
+    endpoint_credentials = credentials.get(endpoint_key) if isinstance(credentials, dict) else None
     grant = (
-        endpoint_credentials.get(credential_key)
-        if isinstance(endpoint_credentials, dict)
-        else None
+        endpoint_credentials.get(credential_key) if isinstance(endpoint_credentials, dict) else None
     )
     model_ids = grant.get("model_ids") if isinstance(grant, dict) else None
     if not isinstance(model_ids, list):
@@ -188,8 +184,7 @@ def _snapshot_profile(provider: str, record: dict) -> dict:
     return {
         "category": profile["category"],
         "capabilities": {
-            key: profile[key]
-            for key in ("input_modalities", "output_modalities", "operations")
+            key: profile[key] for key in ("input_modalities", "output_modalities", "operations")
         },
         "runtime_selectable": profile["runtime_selectable"],
         "capability_source": profile["source"],
