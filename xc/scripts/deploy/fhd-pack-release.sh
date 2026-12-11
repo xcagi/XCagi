@@ -2,7 +2,7 @@
 # 打包 FHD 生产 API 发布物（tar.gz + manifest.json）。
 # 用法（在 FHD 根目录）:
 #   bash scripts/deploy/fhd-pack-release.sh
-# 输出: dist/deploy/fhd-full-<version>-<sha>.tar.gz 与同目录 manifest.json
+# 输出: dist/deploy/fhd-full-<version>-<sha>-<content>.tar.gz 与同目录 manifest.json
 # macOS 打包时禁用 xattr，避免 Linux 解压 LIBARCHIVE.xattr 警告。
 set -euo pipefail
 
@@ -94,14 +94,16 @@ ADMIN_CONSOLE_SHA256="$(python3 "$ADMIN_VERIFY" --root "$ADMIN_DIST" --stamp-git
 }
 
 GIT_SHORT="${GIT_SHA:0:12}"
-ARTIFACT="fhd-full-${VERSION}-${GIT_SHORT}.tar.gz"
-TARBALL="$OUT_DIR/$ARTIFACT"
+# 同一版本同一提交可以被重新打包出不同字节（构建时间、重建的管理端产物）。
+# 名字里带内容哈希，重建包就不会和上一份同名而撞上服务端的不可变原包校验。
+ARTIFACT_BASE="fhd-full-${VERSION}-${GIT_SHORT}"
+TARBALL="$OUT_DIR/${ARTIFACT_BASE}.tar.gz"
 STAGING="$(mktemp -d "${TMPDIR:-/tmp}/fhd-pack.XXXXXX")"
 trap 'rm -rf "$STAGING"' EXIT
 
 export COPYFILE_DISABLE=1
 
-deploy_emit pack started "artifact=$ARTIFACT"
+deploy_emit pack started "artifact_base=$ARTIFACT_BASE"
 
 # 仅打包运行时代码；不含 .env / data / uploads / 前端构建缓存。
 RSYNC_EXCLUDES=(
@@ -276,6 +278,10 @@ with open(sys.argv[1], "rb") as f:
 print(h.hexdigest())
 PY
 )"
+
+ARTIFACT="${ARTIFACT_BASE}-${SHA256:0:12}.tar.gz"
+mv "$TARBALL" "$OUT_DIR/$ARTIFACT"
+TARBALL="$OUT_DIR/$ARTIFACT"
 
 release_checkout_sha "$FHD_ROOT" "$GIT_SHA" >/dev/null
 MANIFEST="$OUT_DIR/fhd-manifest.json"

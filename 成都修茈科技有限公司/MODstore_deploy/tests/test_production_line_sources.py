@@ -90,7 +90,7 @@ def native_build(tmp_path, monkeypatch):
         / "ops/dr/xcmax_release_sync_prune.py",
     }
 
-    def package():
+    def package(content_hash: str | None = None):
         stream = io.BytesIO()
         with tarfile.open(fileobj=stream, mode="w:gz") as archive:
             for name in sorted(state["runtime_members"]):
@@ -108,6 +108,9 @@ def native_build(tmp_path, monkeypatch):
                 archive.addfile(entry, io.BytesIO(data))
         tarball = stream.getvalue()
         manifest["sha256"] = hashlib.sha256(tarball).hexdigest()
+        if content_hash is not None:
+            suffix = content_hash or manifest["sha256"][:12]
+            manifest["artifact"] = f"fhd-full-{version}-{sha[:7]}-{suffix}.tar.gz"
         stream = io.BytesIO()
         with zipfile.ZipFile(stream, "w") as archive:
             archive.writestr("fhd-manifest.json", json.dumps(manifest))
@@ -353,6 +356,24 @@ def test_manual_controller_needs_immutable_native_checkout_proof(native_build, c
     else:
         state["changed_attempt"] = 2
     result = state["reader"].observe_source_step("P3", state["context"])["result"]
+    assert result["status"] == "waiting_evidence", result
+
+
+def test_content_addressed_artifact_name_is_accepted(native_build):
+    state = native_build
+    state["package"](content_hash="")
+    assert state["manifest"]["artifact"].endswith(
+        state["manifest"]["sha256"][:12] + ".tar.gz"
+    )
+    result = state["reader"].observe_source_step("P4", state["context"])["result"]
+    assert result["status"] == "completed", result
+    assert result["evidence"]["artifact_sha256"] == state["manifest"]["sha256"]
+
+
+def test_content_address_must_match_the_packaged_archive(native_build):
+    state = native_build
+    state["package"](content_hash="0" * 12)
+    result = state["reader"].observe_source_step("P4", state["context"])["result"]
     assert result["status"] == "waiting_evidence", result
 
 
