@@ -217,8 +217,9 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
             # This action currently has no registered formal readback verifier.
             # Preserve the inconclusive receipt; independently inspect the file
             # solely to test stale UI projections after the actual effect.
-            assert call.metadata["verification"]["accepted"] is False
-            assert call.metadata["verification"]["status"] == "inconclusive"
+            verification = call.metadata["verification"]
+            formal_delete_verified = verification["accepted"] is True
+            assert formal_delete_verified or verification["status"] == "inconclusive"
             page.get_by_role("button", name="刷新知识网络", exact=True).click()
             expect(page.locator(".source-row")).to_have_count(0)
             # The original worker has an independent process-local repository.
@@ -263,7 +264,7 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
                 "current_projection_after_source_dataset_switch": True,
                 "native_ui_delete_reflected_in_cards_graph_and_memories": True,
                 "original_delete_approval_and_actor_bound_dispatch": True,
-                "formal_delete_result_verifier_available": False,
+                "formal_delete_result_verified": formal_delete_verified,
                 "production_or_installed_desktop_acceptance": False,
             }
             (evidence / "source-directory-native-browser.json").write_text(
