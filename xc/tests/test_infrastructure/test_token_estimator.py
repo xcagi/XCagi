@@ -206,6 +206,18 @@ class TestEstimateMessagesTokens:
         "中" * 64 + "中A" * 3000,
         "采购订单库存盘点，产品编号 ABC123；" * 5000,
         "word " * 20000,
+        "A" * 2047,
+        "A" * 2048,
+        "A" * 2049,
+        " " * 2047 + "AB",
+        " " * 2047 + "AéB",
+        " " * 2047 + "éAB",
+        " " * 2047 + "A中B",
+        " " * 2047 + "A0B",
+        " " * 2047 + "A_B",
+        "word " * 200000,
+        "A " * 500000,
+        "word" * 3000,
     ],
 )
 def test_long_token_estimate_matches_original_codepoint_contract(text: str) -> None:

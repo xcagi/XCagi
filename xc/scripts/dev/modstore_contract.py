@@ -37,7 +37,7 @@ PINNED_STORE_TREES = {
     # Admin goal-verification recovery: deployment facts plus credential-scoped
     # catalog membership; no request replay or billing semantic change.
     # #2607: exact MiniMax 2056 recovery and loop-bound catalog HTTP pools.
-    "modstore_server": "e4eda5d982156e83c954d2e7c5fc7897764692a2",
+    "modstore_server": "36b1e6dd7e957df476892d5cf747116fdad1b47a",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

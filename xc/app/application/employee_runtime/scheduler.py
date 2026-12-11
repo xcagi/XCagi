@@ -162,6 +162,17 @@ class EmployeeCronJob:
     schedule_depends_on: list[str] = field(default_factory=list)
     weekdays: tuple[int, ...] = DAILY_WEEKDAYS
     monthdays: tuple[int, ...] = ()
+    timezone_explicit: bool = False
+
+    @property
+    def schedule_rule(self) -> str:
+        """Bind new enrollment to the current local calendar, never infer old consent."""
+        from app.utils.path_io.json_records import canonical_digest
+
+        return canonical_digest([
+            self.job_id, self.employee_id, self.task, self.hour, self.minute,
+            self.timezone, list(self.weekdays), list(self.monthdays), self.schedule_depends_on,
+        ])
 
     @property
     def monthly_rule(self) -> str | None:
@@ -210,6 +221,7 @@ class EmployeeCronJob:
             "hour": self.hour,
             "minute": self.minute,
             "timezone": self.timezone,
+            "schedule_rule": self.schedule_rule,
             "weekdays": list(self.weekdays),
             **({"monthdays": list(self.monthdays), "monthly_rule": self.monthly_rule}
                if self.monthdays else {}),
@@ -341,7 +353,9 @@ def get_employee_cron_jobs(
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.employee_runtime.scheduler_canonical import (
-        occurrence_stats, read_occurrence, registration_details,
+        occurrence_stats,
+        read_occurrence,
+        registration_details,
     )
     from app.application.employee_runtime.scheduler_scoped_admission import scoped_status
     from app.domain.task_lifecycle.results import execution_result_pending_state
@@ -359,6 +373,8 @@ def get_employee_cron_jobs(
             restricted |= bool(original.pop("requires_explicit_registration", False))
         if registered is None and restricted:
             registered = False
+            if original is not None:
+                registration["registration_status"] = "confirmation_required"
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
             job.runs_total = stats["runs_total"]
@@ -398,6 +414,7 @@ def set_employee_cron_registration(
     job_id: str, *, enabled: bool, runtime_context: dict[str, Any],
     window: dict | None = None, notify_on_execution_failure: bool | None = None,
     monthly_rule: str | None = None,
+    schedule_rule: str | None = None,
 ) -> dict[str, Any]:
     """Explicitly enroll or revoke an owner's schedule without running it."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
@@ -414,6 +431,12 @@ def set_employee_cron_registration(
         if enabled and monthly_rule != job.monthly_rule:
             return {"success": False, "error_code": "employee_cron_rule_changed",
                     "message": "定时规则已变化，请刷新并确认最新日期和时刻"}
+        if enabled and (
+            (schedule_rule is not None and schedule_rule != job.schedule_rule)
+            or (job.timezone_explicit and schedule_rule is None)
+        ):
+            return {"success": False, "error_code": "employee_cron_rule_changed",
+                    "message": "定时规则已变化，请刷新并确认最新日期、时刻和时区"}
         repository = get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {"success": False, "error_code": "employee_cron_storage_required"}
