@@ -111,4 +111,6 @@ def test_patch_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
         root = write_preview.snapshot_root(target, ctx)
         sid = receipt["snapshot_id"]
         assert read(root / f"{sid}.bak") == b"old\n"
-        assert json.loads((root / f"{sid}.json").read_text(encoding="utf-8"))["pending"] is True
+        metadata = json.loads((root / f"{sid}.json").read_text(encoding="utf-8"))
+        # A cleanup failure after successful snapshot finalization retains finalized evidence.
+        assert metadata["pending"] is (fault != "cleanup")
