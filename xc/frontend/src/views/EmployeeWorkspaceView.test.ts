@@ -3,7 +3,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { ref } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import EmployeeWorkspaceView from './EmployeeWorkspaceView.vue'
-const state = vi.hoisted(() => ({ admin: false, loaded: vi.fn() }))
+const state = vi.hoisted(() => ({ admin: false, loaded: vi.fn(), refreshRoster: vi.fn() }))
+const rosterError = ref<Error | null>(null)
 const desks = ref<any[]>([])
 const syncState = ref({ connected: true, stale: false, lastVerifiedAt: 1, error: '' })
 const departments = ref(Object.fromEntries(['市场营销部', '商务合作部', '数字平台部', '智能应用研发部', '软件研发部', '安全治理部'].map((label, i) => [`dept-${i}`, { label, subzones: { zone: { label: '业务区', ids: [`emp-${i}`] } } }])))
@@ -11,7 +12,7 @@ vi.mock('@/composables/useWorkflowEmployeeDesks', () => ({
   useWorkflowEmployeeDesks: () => ({ desks, syncState }),
   resolveDeskStatusLine: (row: { snapshot?: { stage: string } }) => row.snapshot?.stage || '暂无快照',
 }))
-vi.mock('@/composables/useDutyRoster', () => ({ useDutyRoster: () => ({ departments, allPlannedIds: ref(new Set(['emp-0', 'emp-1'])), ensureLoaded: state.loaded, error: ref(null) }) }))
+vi.mock('@/composables/useDutyRoster', () => ({ useDutyRoster: () => ({ departments, allPlannedIds: ref(new Set(['emp-0', 'emp-1'])), ensureLoaded: state.loaded, refresh: state.refreshRoster, error: rosterError }) }))
 vi.mock('@/composables/useWorkflowEmployeeRegistrySync', () => ({ useWorkflowEmployeeRegistrySync: () => ({ error: ref(''), refresh: vi.fn() }) }))
 vi.mock('@/utils/adminConsoleUrl', () => ({ isAdminConsoleSpa: () => state.admin }))
 vi.mock('@/utils/modWorkflowEmployees', () => ({ isCustomPhaseEmployeeCarrierModId: (id: string) => id === 'custom-phase' }))
@@ -30,7 +31,19 @@ async function mountScene() {
   }); await flushPromises(); return { wrapper, router }
 }
 describe('employee office uses the organization and task SSOT', () => {
-  beforeEach(() => { state.admin = false; state.loaded.mockReset(); desks.value = []; syncState.value = { connected: true, stale: false, lastVerifiedAt: 1, error: '' } })
+  beforeEach(() => { state.admin = false; state.loaded.mockReset(); state.refreshRoster.mockReset(); rosterError.value = null; desks.value = []; syncState.value = { connected: true, stale: false, lastVerifiedAt: 1, error: '' } })
+  it('allows an administrator to recover a failed roster without reloading the shell', async () => {
+    state.admin = true
+    rosterError.value = new Error('读取超时')
+    const { wrapper } = await mountScene()
+    expect(wrapper.get('[role="alert"]').text()).toContain('读取超时')
+    await wrapper.get('[role="alert"] button').trigger('click')
+    expect(state.refreshRoster).toHaveBeenCalledOnce()
+    rosterError.value = null
+    await flushPromises()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
   it('preserves four enterprise departments and honours explicit manifest assignment', async () => {
     desks.value = [{ empId: 'custom-worker', shortName: '客服', panelTitle: '客服', enterpriseLayer: 'execution', enabled: true }]
     const { wrapper } = await mountScene(); const zones = wrapper.getComponent({ name: 'PixelOfficeScene' }).props('zones')

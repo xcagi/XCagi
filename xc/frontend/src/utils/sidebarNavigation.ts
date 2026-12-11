@@ -305,17 +305,20 @@ function syncBrowserUrlWithRouter(router: Router): boolean {
   const fullPath = router.currentRoute.value.fullPath
   if (!fullPath || typeof window === 'undefined') return true
   const browser = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  if (browser === fullPath) return true
+  // fullPath is internal to Vue Router. The browser must keep the history
+  // base, including /admin/ on the independent management console.
+  const href = router.resolve(fullPath).href
+  if (!href || browser === href) return true
   const current = window.history.state
   const state = current && typeof current === 'object'
     ? { ...current, current: fullPath }
     : { back: null, current: fullPath, forward: null, position: window.history.length, replaced: true, scroll: null }
   // Relative replaceState is ignored once the session history is capped (~50).
   // Vue Router itself pushes absolute URLs; match that or the address bar sticks.
-  const absolute = new URL(fullPath, window.location.origin).href
+  const absolute = new URL(href, window.location.origin).href
   window.history.replaceState(state, '', absolute)
   const after = `${window.location.pathname}${window.location.search}${window.location.hash}`
-  return after === fullPath
+  return after === href
 }
 
 function scheduleBrowserUrlSync(router: Router): void {

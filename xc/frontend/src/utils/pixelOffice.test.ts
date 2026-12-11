@@ -1,11 +1,37 @@
-import { describe, expect, it } from 'vitest'
-import { applyOfficeActivity, buildOfficeLayout, OfficeState, type OfficeZone } from './pixelOffice'
+import { describe, expect, it, vi } from 'vitest'
+import { applyOfficeActivity, buildOfficeLayout, loadOfficeAssets, OfficeState, type OfficeZone } from './pixelOffice'
 import type { WorkflowEmployeeDeskRow } from '@/composables/useWorkflowEmployeeDesks'
 import { buildDynamicCatalog } from '../../../third_party/pixel-agents/webview-ui/src/office/layout/furnitureCatalog'
 const row = (empId: string, state = 'idle') => ({ empId, shortName: empId, panelTitle: empId, enabled: true, snapshot: { officeState: state, progressPct: 100 } } as WorkflowEmployeeDeskRow)
 const zone = (id: string, employeeIds: string[]): OfficeZone => ({ id, label: id, color: '#333333', employeeIds })
 buildDynamicCatalog({ catalog: [{ id: 'WOODEN_CHAIR_FRONT', label: 'chair', category: 'chairs', width: 16, height: 32, footprintW: 1, footprintH: 2, backgroundTiles: 1, isDesk: false, orientation: 'front' }], sprites: { WOODEN_CHAIR_FRONT: [['#ffffff']] } })
 describe('Pixel Agents product adapter', () => {
+  it('evicts a stalled shared atlas load, detaches old callbacks and starts a fresh attempt', async () => {
+    vi.useFakeTimers()
+    const images: Array<{ onload?: () => void; onerror?: () => void }> = []
+    vi.stubGlobal('Image', class {
+      onload?: () => void
+      onerror?: () => void
+      constructor() { images.push(this) }
+    })
+    try {
+      const first = loadOfficeAssets()
+      expect(loadOfficeAssets()).toBe(first)
+      const timedOut = expect(first).rejects.toThrow('图像加载超时')
+      await vi.advanceTimersByTimeAsync(5_000)
+      await timedOut
+      expect(images[0].onload).toBeNull()
+      expect(images[0].onerror).toBeNull()
+      const retry = loadOfficeAssets()
+      expect(images).toHaveLength(2)
+      images[1].onerror?.()
+      await expect(retry).rejects.toThrow('图像加载失败')
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
   it('seats a shared employee once while preserving all configured departments', () => {
     const model = buildOfficeLayout([zone('one', ['a']), zone('two', ['a', 'b']), zone('three', []), zone('four', [])], [row('a'), row('b')])
     expect(model.rooms).toHaveLength(4); expect(model.seats.map(seat => seat.empId)).toEqual(['a', 'b']); expect(model.seats.find(seat => seat.empId === 'a')?.zoneId).toBe('one')

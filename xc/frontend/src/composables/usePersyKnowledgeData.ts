@@ -156,6 +156,10 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
       const nextGraph = await knowledgeBaseApi.graph(datasetId)
       if (token !== refreshEpoch || datasetId !== activeDatasetId.value) return
       if (!nextGraph.success) throw new Error(nextGraph.message || '知识图谱加载失败')
+      if (!Array.isArray(nextGraph.nodes) || !Array.isArray(nextGraph.edges) ||
+          nextGraph.nodes.some(node => !node || typeof node !== 'object')) {
+        throw new Error('知识图谱数据不完整，请重新加载')
+      }
       graph.value = nextGraph
       const selectedId = selectedNode.value?.id
       selectedNode.value =

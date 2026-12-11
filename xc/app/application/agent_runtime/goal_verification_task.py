@@ -54,6 +54,36 @@ _RECOVERABLE = frozenset(
 )
 
 
+def terminal_stream_response(stream: Any) -> dict[str, Any]:
+    """Collect one Responses stream and normalize mid-stream transport failures."""
+    import httpx
+    from openai import APIError, APITimeoutError
+
+    try:
+        with stream:
+            events = list(stream)
+    except httpx.TimeoutException as exc:
+        raise APITimeoutError(request=exc.request) from exc
+    except httpx.HTTPError as exc:
+        raise APIError("Verification stream interrupted", request=exc.request, body=None) from exc
+    terminal = next(
+        (
+            event.response
+            for event in reversed(events)
+            if event.type.startswith("response.")
+            and event.type.endswith((".completed", ".incomplete", ".failed"))
+        ),
+        None,
+    )
+    if terminal is None:
+        raise APIError(
+            "Verification stream ended without a terminal response",
+            request=stream.response.request,
+            body=None,
+        )
+    return terminal.model_dump()
+
+
 def verbatim_blocks(text: str) -> list[str]:
     lines = text.splitlines(keepends=True)
     stride = max(1, math.ceil(len(lines) / 128))
