@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import math
 import os
+import threading
 import time
 import weakref
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import Context, ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,9 +36,35 @@ _cached_market_username: str = ""
 _cached_entitled_client_mod_ids: set[str] | None = None
 _cached_account_kind: str = "enterprise"
 _cached_market_is_admin: bool = False
+_MAX_ENTITLEMENT_SYNC_SESSIONS = 512
 _entitlement_sync_at_by_session: dict[str, float] = {}
-_reloaded_entitlement_ids_by_session: dict[str, frozenset[str]] = {}
-_session_sync_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+_reloaded_entitlement_ids_by_session: dict[str, bytes] = {}
+_sync_tracking_lock = threading.RLock()
+_sync_cleanup_handle: asyncio.TimerHandle | None = None
+_sync_cleanup_loop: asyncio.AbstractEventLoop | None = None
+_sync_cleanup_pending = False
+_sync_cleanup_deadline: float | None = None
+
+
+class _SessionSyncLock(asyncio.Lock):
+    retired = False
+
+
+_session_sync_locks: weakref.WeakValueDictionary[str, _SessionSyncLock] = (
+    weakref.WeakValueDictionary()
+)
+
+
+@dataclass
+class _SessionSyncFrame:
+    session_id: str
+    lock: _SessionSyncLock
+    identity: tuple[Any, ...] | None = None
+
+
+_active_sync_frame: ContextVar[_SessionSyncFrame | None] = ContextVar(
+    "active_entitlement_sync", default=None
+)
 
 
 @dataclass(frozen=True)
@@ -161,9 +190,148 @@ def _current_entitlements() -> _EntitlementState:
 
 def _entitlement_sync_ttl_seconds() -> float:
     try:
-        return max(0.0, float(os.getenv("XCAGI_ENTITLEMENT_SYNC_TTL_SECONDS", "300")))
+        value = float(os.getenv("XCAGI_ENTITLEMENT_SYNC_TTL_SECONDS", "300"))
+        return max(0.0, value) if math.isfinite(value) else 300.0
     except ValueError:
         return 300.0
+
+
+def _entitlement_fingerprint(ids: set[str]) -> bytes:
+    digest = hashlib.sha256()
+    for mod_id in sorted(ids):
+        data = mod_id.encode("utf-8", errors="surrogatepass")
+        digest.update(len(data).to_bytes(8, "big"))
+        digest.update(data)
+    return digest.digest()
+
+
+def _prune_sync_tracking(now: float) -> None:
+    # Refresh order is timestamp order. Only expired heads are visited, never
+    # all live sessions on each request. Fingerprints contain no grant payload.
+    lifetime = max(1.0, _entitlement_sync_ttl_seconds())
+    while _entitlement_sync_at_by_session:
+        sid = next(iter(_entitlement_sync_at_by_session))
+        if now - _entitlement_sync_at_by_session[sid] < lifetime:
+            break
+        _entitlement_sync_at_by_session.pop(sid, None)
+        _reloaded_entitlement_ids_by_session.pop(sid, None)
+
+
+def _run_sync_cleanup() -> None:
+    global _sync_cleanup_handle, _sync_cleanup_deadline
+    with _sync_tracking_lock:
+        _sync_cleanup_handle = None
+        _sync_cleanup_deadline = None
+        _prune_sync_tracking(time.monotonic())
+        _schedule_sync_cleanup()
+
+
+def _reschedule_sync_cleanup() -> None:
+    global _sync_cleanup_pending
+    with _sync_tracking_lock:
+        _sync_cleanup_pending = False
+        _prune_sync_tracking(time.monotonic())
+        _schedule_sync_cleanup()
+
+
+def _schedule_sync_cleanup() -> None:
+    """One housekeeping callback on the host's existing event loop."""
+    global _sync_cleanup_handle, _sync_cleanup_loop, _sync_cleanup_pending, _sync_cleanup_deadline
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        loop = _sync_cleanup_loop
+        if (
+            loop is not None
+            and loop.is_running()
+            and not loop.is_closed()
+            and not _sync_cleanup_pending
+        ):
+            _sync_cleanup_pending = True
+            try:
+                loop.call_soon_threadsafe(_reschedule_sync_cleanup, context=Context())
+            except RuntimeError:
+                _sync_cleanup_pending = False
+        return
+    if _sync_cleanup_loop is not loop:
+        if _sync_cleanup_handle is not None:
+            _sync_cleanup_handle.cancel()
+        _sync_cleanup_handle = None
+        _sync_cleanup_deadline = None
+        _sync_cleanup_loop = loop
+        _sync_cleanup_pending = False
+    if not _entitlement_sync_at_by_session:
+        # Keep at most one already-scheduled callback through logout/login
+        # bursts instead of accumulating cancelled handles in the loop heap.
+        if _sync_cleanup_handle is None:
+            _sync_cleanup_loop = None
+        return
+    first = next(iter(_entitlement_sync_at_by_session.values()))
+    deadline = first + max(1.0, _entitlement_sync_ttl_seconds())
+    delay = max(0.0, deadline - time.monotonic())
+    if (
+        _sync_cleanup_handle is None
+        or _sync_cleanup_handle.cancelled()
+        or _sync_cleanup_deadline is None
+        or deadline < _sync_cleanup_deadline
+    ):
+        if _sync_cleanup_handle is not None:
+            _sync_cleanup_handle.cancel()
+        _sync_cleanup_deadline = deadline
+        _sync_cleanup_handle = loop.call_later(delay, _run_sync_cleanup, context=Context())
+
+
+def forget_session_entitlement_sync(session_id: str) -> None:
+    """Forget only a confirmed retired session and fence its in-flight refresh."""
+    sid = (session_id or "").strip()
+    if not sid:
+        return
+    with _sync_tracking_lock:
+        frame = _active_sync_frame.get()
+        if frame is not None and frame.session_id == sid:
+            frame.lock.retired = True
+            if _session_sync_locks.get(sid) is not frame.lock:
+                return  # Late cleanup cannot retire a replacement refresh.
+        lock = _session_sync_locks.pop(sid, None)
+        if lock is not None:
+            lock.retired = True
+        _entitlement_sync_at_by_session.pop(sid, None)
+        _reloaded_entitlement_ids_by_session.pop(sid, None)
+        _schedule_sync_cleanup()
+
+
+def clear_entitlement_sync_tracking() -> None:
+    """Host shutdown/global reset only; durable grants and history are untouched."""
+    global _sync_cleanup_handle, _sync_cleanup_loop, _sync_cleanup_pending, _sync_cleanup_deadline
+    with _sync_tracking_lock:
+        for lock in list(_session_sync_locks.values()):
+            lock.retired = True
+        _session_sync_locks.clear()
+        _entitlement_sync_at_by_session.clear()
+        _reloaded_entitlement_ids_by_session.clear()
+        if _sync_cleanup_handle is not None:
+            _sync_cleanup_handle.cancel()
+        _sync_cleanup_handle = None
+        _sync_cleanup_loop = None
+        _sync_cleanup_pending = False
+        _sync_cleanup_deadline = None
+
+
+def _record_entitlement_sync(sid: str, fingerprint: bytes | None = None) -> None:
+    with _sync_tracking_lock:
+        frame = _active_sync_frame.get()
+        if frame is not None and frame.lock.retired:
+            return
+        _prune_sync_tracking(time.monotonic())
+        _entitlement_sync_at_by_session.pop(sid, None)
+        _entitlement_sync_at_by_session[sid] = time.monotonic()
+        if fingerprint is not None:
+            _reloaded_entitlement_ids_by_session[sid] = fingerprint
+        while len(_entitlement_sync_at_by_session) > _MAX_ENTITLEMENT_SYNC_SESSIONS:
+            oldest = next(iter(_entitlement_sync_at_by_session))
+            _entitlement_sync_at_by_session.pop(oldest, None)
+            _reloaded_entitlement_ids_by_session.pop(oldest, None)
+        _schedule_sync_cleanup()
 
 
 def is_client_mod_id(mod_id: str) -> bool:
@@ -191,9 +359,11 @@ def get_cached_market_identity() -> tuple[int | None, str]:
     return state.user_id, state.username
 
 
-def clear_session_entitlements() -> None:
+def clear_session_entitlements(session_id: str | None = None) -> None:
     global _cached_market_user_id, _cached_market_username, _cached_entitled_client_mod_ids
     global _cached_account_kind, _cached_market_is_admin
+    if session_id is not None:
+        forget_session_entitlement_sync(session_id)
     if _request_entitlements.get() is not None:
         _request_entitlements.set(_EntitlementState())
         return
@@ -202,8 +372,8 @@ def clear_session_entitlements() -> None:
     _cached_entitled_client_mod_ids = None
     _cached_account_kind = "enterprise"
     _cached_market_is_admin = False
-    _entitlement_sync_at_by_session.clear()
-    _reloaded_entitlement_ids_by_session.clear()
+    if session_id is None:
+        clear_entitlement_sync_tracking()
 
 
 def set_session_entitlements(
@@ -253,6 +423,38 @@ def _session_row_db_context():
     return get_db()
 
 
+def _session_sync_identity(sid: str) -> tuple[Any, ...] | None:
+    """Fence a real durable session without retaining its grants or credentials."""
+    try:
+        from app.db.models.user import Session as UserSession
+        from app.infrastructure.session.session_manager import session_has_expired
+
+        with _session_row_db_context() as db:
+            row = db.query(UserSession).filter(UserSession.session_id == sid).first()
+            if row is None:
+                return None
+            valid = bool(row.user and row.user.is_active) and not session_has_expired(db, row)
+            return (valid, row.id, row.user_id, row.created_at)
+    except RECOVERABLE_ERRORS:
+        # The original token resolver/restore remain the authorization boundary
+        # for callers without a durable local row, including legacy callers.
+        return None
+
+
+def _session_sync_is_current() -> bool:
+    frame = _active_sync_frame.get()
+    if frame is None:
+        return True
+    with _sync_tracking_lock:
+        if frame.lock.retired:
+            return False
+    if frame.identity is not None:
+        if not frame.identity[0] or _session_sync_identity(frame.session_id) != frame.identity:
+            return False
+    with _sync_tracking_lock:
+        return not frame.lock.retired
+
+
 def is_admin_account_session() -> bool:
     state = _current_entitlements()
     return state.account_kind == "admin" and state.is_admin
@@ -261,7 +463,11 @@ def is_admin_account_session() -> bool:
 def is_mod_visible_for_enterprise(mod_id: str) -> bool:
     """企业版下是否允许暴露/加载该 Mod。"""
     mid = (mod_id or "").strip()
-    if not mid or _personal_plan_request.get() or _current_entitlements().account_kind == "personal":
+    if (
+        not mid
+        or _personal_plan_request.get()
+        or _current_entitlements().account_kind == "personal"
+    ):
         return False
     if resolve_product_sku() == "personal":
         from app.mod_sdk.product_skus import is_mod_blocked_for_sku
@@ -378,25 +584,57 @@ async def refresh_session_entitlements_from_market(
     return client_ids
 
 
-def persist_entitlements_to_session_row(session_id: str, client_ids: set[str]) -> None:
+def persist_entitlements_to_session_row(session_id: str, client_ids: set[str]) -> bool:
     """写入 sessions 表，便于重启后仍知 market 身份（客户 Mod 列表仍须重新拉取或缓存 JSON）。"""
     sid = (session_id or "").strip()
     if not sid:
-        return
+        return False
     try:
         from app.db.models.user import Session as UserSession
 
         with _session_row_db_context() as db:
             row = db.query(UserSession).filter(UserSession.session_id == sid).first()
             if row is None:
-                return
+                return False
             identity = _current_entitlements().user_id
+            payload: dict[str, Any] = {
+                "entitled_mod_ids_json": json.dumps(sorted(client_ids), ensure_ascii=False)
+            }
             if identity is not None:
-                row.market_user_id = identity
-            row.entitled_mod_ids_json = json.dumps(sorted(client_ids), ensure_ascii=False)
+                payload["market_user_id"] = identity
+            frame = _active_sync_frame.get()
+            if frame is not None:
+                from app.infrastructure.session.session_manager import session_has_expired
+
+                if frame.lock.retired or session_has_expired(db, row):
+                    return False
+                if (
+                    frame.identity is not None
+                    and (True, row.id, row.user_id, row.created_at) != frame.identity
+                ):
+                    return False
+                count = (
+                    db.query(UserSession)
+                    .filter(
+                        UserSession.id == row.id,
+                        UserSession.session_id == sid,
+                        UserSession.user_id == row.user_id,
+                        UserSession.created_at == row.created_at,
+                        UserSession.expires_at == row.expires_at,
+                        UserSession.verified_trial_expires_at == row.verified_trial_expires_at,
+                    )
+                    .update(payload, synchronize_session=False)
+                )
+                if count != 1:
+                    return False
+            else:
+                for name, value in payload.items():
+                    setattr(row, name, value)
             db.commit()
+            return True
     except RECOVERABLE_ERRORS:
         logger.exception("persist_entitlements_to_session_row failed")
+        return False
 
 
 def restore_entitlements_from_session_row(session_id: str) -> bool:
@@ -417,8 +655,13 @@ def restore_entitlements_from_session_row(session_id: str) -> bool:
                 )
                 .first()
             )
-            if row is None or session_has_expired(db, row):
-                clear_session_entitlements()
+            if (
+                row is None
+                or session_has_expired(db, row)
+                or not row.user
+                or not row.user.is_active
+            ):
+                clear_session_entitlements(sid)
                 return False
             mid = getattr(row, "market_user_id", None)
             raw = getattr(row, "entitled_mod_ids_json", None) or "[]"
@@ -482,11 +725,24 @@ async def sync_entitlements_for_session(session_id: str, *, force: bool = False)
     sid = (session_id or "").strip()
     if not sid or not enterprise_mod_filter_active():
         return set()
-    lock = _session_sync_locks.get(sid)
-    if lock is None:
-        lock = _session_sync_locks[sid] = asyncio.Lock()
+    with _sync_tracking_lock:
+        _schedule_sync_cleanup()
+        lock = _session_sync_locks.get(sid)
+        if lock is None:
+            lock = _session_sync_locks[sid] = _SessionSyncLock()
     async with lock:
-        return await _sync_entitlements_for_session(sid, force=force)
+        token = _active_sync_frame.set(_SessionSyncFrame(sid, lock))
+        try:
+            if lock.retired:
+                clear_session_entitlements(sid)
+                return set()
+            result = await _sync_entitlements_for_session(sid, force=force)
+            if not _session_sync_is_current():
+                clear_session_entitlements(sid)
+                return set()
+            return result
+        finally:
+            _active_sync_frame.reset(token)
 
 
 async def _sync_entitlements_for_session(session_id: str, *, force: bool = False) -> set[str]:
@@ -501,11 +757,12 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
         # Existing-only serving does not refresh market/account grants or reload
         # Mods. Read this session's durable grants, not another account's cache.
         if not restore_entitlements_from_session_row(sid):
-            clear_session_entitlements()
+            clear_session_entitlements(sid)
             return set()
         return set(get_cached_entitled_client_mod_ids() or set())
     cached_now = get_cached_entitled_client_mod_ids()
-    last_sync = _entitlement_sync_at_by_session.get(sid, 0.0)
+    with _sync_tracking_lock:
+        last_sync = _entitlement_sync_at_by_session.get(sid, 0.0)
     if (
         not force
         and cached_now is not None
@@ -515,13 +772,22 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
         # The TTL belongs to this session; the process cache may belong to the
         # last account that made a request. Reload this session before reuse.
         if not restore_entitlements_from_session_row(sid):
-            clear_session_entitlements()
+            clear_session_entitlements(sid)
             return set()
         return set(get_cached_entitled_client_mod_ids() or set())
+    frame = _active_sync_frame.get()
+    if frame is not None:
+        frame.identity = _session_sync_identity(sid)
+        if frame.identity is not None and not frame.identity[0]:
+            clear_session_entitlements(sid)
+            return set()
     try:
         from app.fastapi_routes.market_account import resolve_valid_market_access_token
 
         tok = await resolve_valid_market_access_token(sid)
+        if not _session_sync_is_current():
+            clear_session_entitlements(sid)
+            return set()
         local_username = _session_username_for_entitlements(sid)
         if tok:
             client_ids = await refresh_session_entitlements_from_market(
@@ -530,6 +796,9 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
                 session_id=sid,
             )
             client_ids = _augment_entitled_for_username(local_username, client_ids)
+            if not _session_sync_is_current():
+                clear_session_entitlements(sid)
+                return set()
             set_session_entitlements(
                 market_user_id=_current_entitlements().user_id,
                 market_username=local_username or _current_entitlements().username,
@@ -537,15 +806,23 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
                 account_kind=_current_entitlements().account_kind,
                 market_is_admin=_current_entitlements().is_admin,
             )
-            persist_entitlements_to_session_row(sid, client_ids)
-            entitlement_fingerprint = frozenset(client_ids)
-            if _reloaded_entitlement_ids_by_session.get(sid) != entitlement_fingerprint:
+            if persist_entitlements_to_session_row(sid, client_ids) is False:
+                if not restore_entitlements_from_session_row(sid):
+                    clear_session_entitlements(sid)
+                    return set()
+                return set(get_cached_entitled_client_mod_ids() or set())
+            entitlement_fingerprint = _entitlement_fingerprint(client_ids)
+            with _sync_tracking_lock:
+                previous_fingerprint = _reloaded_entitlement_ids_by_session.get(sid)
+            if previous_fingerprint != entitlement_fingerprint:
                 await reload_enterprise_mods_after_login()
-                _reloaded_entitlement_ids_by_session[sid] = entitlement_fingerprint
-            _entitlement_sync_at_by_session[sid] = time.monotonic()
+            if not _session_sync_is_current():
+                clear_session_entitlements(sid)
+                return set()
+            _record_entitlement_sync(sid, entitlement_fingerprint)
             return client_ids
         if not restore_entitlements_from_session_row(sid):
-            clear_session_entitlements()
+            clear_session_entitlements(sid)
             return set()
         cached = _augment_entitled_for_username(
             local_username, get_cached_entitled_client_mod_ids() or set()
@@ -558,18 +835,18 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
                 account_kind=_current_entitlements().account_kind,
                 market_is_admin=_current_entitlements().is_admin,
             )
-        _entitlement_sync_at_by_session[sid] = time.monotonic()
+        _record_entitlement_sync(sid)
         return cached
     except RECOVERABLE_ERRORS:
         logger.exception("sync_entitlements_for_session failed")
         if not restore_entitlements_from_session_row(sid):
-            clear_session_entitlements()
+            clear_session_entitlements(sid)
             return set()
         local_username = _session_username_for_entitlements(sid)
         cached = _augment_entitled_for_username(
             local_username, get_cached_entitled_client_mod_ids() or set()
         )
-        _entitlement_sync_at_by_session[sid] = time.monotonic()
+        _record_entitlement_sync(sid)
         return cached
 
 

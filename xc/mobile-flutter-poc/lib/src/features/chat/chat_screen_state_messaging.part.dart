@@ -2,6 +2,8 @@ part of 'chat_screen.dart';
 
 // 消息发送、流式回复与远端消息同步链路。
 abstract class _ChatStateMessaging extends _ChatStateHelpers {
+  String _chatRevocationMessage = '账号或连接已变更，请返回会话列表重新打开。';
+
   Future<void> _loadRemoteMessages() async {
     final repository = _repository;
     if (repository == null || !_chatScopeCurrent) return;
@@ -23,7 +25,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     } catch (error) {
       if (error is MobileApiException &&
           (error.statusCode == 401 || error.statusCode == 403)) {
-        _revokeChatView();
+        _revokeChatView(statusCode: error.statusCode);
         return;
       }
       // Keep a scoped, read-only cached view on transport failure.
@@ -38,12 +40,18 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
   }
 
-  void _revokeChatView() {
+  void _revokeChatView({int? statusCode}) {
     if (!mounted || _chatInvalidated) return;
+    _chatRevocationMessage = switch (statusCode) {
+      401 => '登录凭据已失效，请返回并重新登录。',
+      403 => '当前账号无权访问此会话，请返回并核对员工授权。',
+      _ => '账号或连接已变更，请返回会话列表重新打开。',
+    };
     _streamTokenBatcher.clear();
     _chatInvalidated = true;
     _chatEpoch++;
     _draftTimer?.cancel();
+    _receiptTimer?.cancel();
     setState(() {
       _messages.clear();
       _attachments.clear();
@@ -397,7 +405,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       if (_stopRequested || _activeAssistantId != assistantId) return;
       if (error is MobileApiException &&
           (error.statusCode == 401 || error.statusCode == 403)) {
-        _revokeChatView();
+        _revokeChatView(statusCode: error.statusCode);
         return;
       }
       if (!_chatScopeCurrent) return;
