@@ -42,6 +42,14 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
 
   void _revokeChatView({int? statusCode}) {
     if (!mounted || _chatInvalidated) return;
+    if (const bool.fromEnvironment('XCAGI_MOBILE_CHAT_DIAG')) {
+      final event = switch (statusCode) {
+        401 => 'revoked_401',
+        403 => 'revoked_403',
+        _ => 'revoked_scope',
+      };
+      debugPrint('XCAGI_CHAT_DIAG event=$event');
+    }
     _chatRevocationMessage = switch (statusCode) {
       401 => '登录凭据已失效，请返回并重新登录。',
       403 => '当前账号无权访问此会话，请返回并核对员工授权。',
@@ -348,6 +356,23 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       return;
     }
 
+    const diagnostic = bool.fromEnvironment('XCAGI_MOBILE_CHAT_DIAG');
+    final watch = Stopwatch();
+    if (diagnostic) watch.start();
+    var firstTokenSeen = false;
+    void trace(String event) {
+      if (diagnostic) {
+        debugPrint('XCAGI_CHAT_DIAG event=$event elapsed_ms=${watch.elapsedMilliseconds}');
+      }
+    }
+
+    void traceFirstToken() {
+      if (!diagnostic || firstTokenSeen) return;
+      firstTokenSeen = true;
+      trace('first_token');
+    }
+
+    trace(resumeOnly ? 'receipt_resume' : 'send_start');
     try {
       final reply = attachments.isNotEmpty
           ? await repository.streamAttachedMessage(
@@ -362,6 +387,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
                 if (mounted &&
                     !_stopRequested &&
                     _activeAssistantId == assistantId) {
+                  traceFirstToken();
                   _queueStreamToken(assistantId, token);
                 }
               })
@@ -377,6 +403,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               onToken: (token) {
                 if (!mounted) return;
                 if (_stopRequested || _activeAssistantId != assistantId) return;
+                traceFirstToken();
                 _queueStreamToken(assistantId, token);
               },
               onStatus: (progress) {
@@ -387,8 +414,12 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               isCancelled: () =>
                   _stopRequested || _activeAssistantId != assistantId,
             );
-      if (!mounted || !_chatScopeCurrent) return;
+      if (!mounted || !_chatScopeCurrent) {
+        trace('reply_discarded_scope');
+        return;
+      }
       if (_stopRequested || _activeAssistantId != assistantId) return;
+      trace('reply_returned');
       await repository.removeQueuedMessage(widget.conversation.id, outgoing, idempotencyKey: idempotencyKey);
       if (!mounted || !_chatScopeCurrent || _activeAssistantId != assistantId) return;
       setState(() {
@@ -411,6 +442,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       if (!_chatScopeCurrent) return;
       final pending = error is MobileApiException && error.errorCode == 'CHAT_RECEIPT_PENDING';
       final offline = !pending && isOfflineError(error);
+      trace(pending ? 'receipt_pending' : (offline ? 'transport_offline' : 'reply_failed'));
       final queuedId = offline && !resumeOnly && attachments.isEmpty
           ? await repository.enqueuePendingMessage(
               conversation: widget.conversation,
