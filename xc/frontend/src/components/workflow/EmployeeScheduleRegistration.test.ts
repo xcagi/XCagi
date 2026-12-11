@@ -8,6 +8,29 @@ vi.mock('@/api/xcmaxMarketProxy', () => ({
 }))
 
 describe('employee schedule window', () => {
+  it('shows and confirms the current daily local plan when an old enrollment needs confirmation', async () => {
+    const job = { job_id: 'tokyo', employee_id: 'mine', task: '开店核对', weekdays: [1, 3, 5],
+      schedule_rule: 'current-plan', hour: 9, minute: 5, timezone: 'Asia/Tokyo',
+      registration_enabled: false, registration_status: 'confirmation_required',
+      next_run_at: '2027-01-04T09:05:00+09:00', effective_start: null, effective_end: null }
+    vi.mocked(market.localEmployeeCronJobs).mockResolvedValue({ jobs: [job] })
+    vi.mocked(market.localSetEmployeeCronRegistration).mockResolvedValue({})
+    const wrapper = mount(EmployeeScheduleRegistration, { props: { employeeId: 'mine' } })
+    try {
+      await flushPromises()
+      expect(wrapper.text()).toContain('计划待重新确认')
+      expect(wrapper.text()).toContain('星期 1、3、5 · 09:05（Asia/Tokyo）')
+      expect(wrapper.text()).toContain('暂停新轮次；原任务和历史回执保留')
+      expect(wrapper.text()).toContain(job.next_run_at)
+      await wrapper.get('form').trigger('submit')
+      await flushPromises()
+      expect(market.localSetEmployeeCronRegistration).toHaveBeenCalledWith('tokyo', true,
+        { schedule_rule: 'current-plan', effective_start: null, effective_end: null })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows the authoritative status and edits the selected employee without running work', async () => {
     const job = { job_id: 'daily', employee_id: 'mine', task: '月末盘点',
       registration_enabled: true, registration_status: 'expired', effective_start: null, effective_end: '2027-01-10T00:00:00Z' }
