@@ -34,8 +34,8 @@ PINNED_STORE_TREES = {
     # Scheduler-confirmed retired assignments preserve history and later conflicts.
     # c6c2b4b1: content-addressed release archive name; full SHA-256 and original
     # archive verification remain mandatory (contract migration #2581).
-    # #2607: exact MiniMax Token Plan 2056 rejection receipt recovery.
-    "modstore_server": "d52e2978c601c21bcd82e642e04de292a60cc7e9",
+    # #2607: exact MiniMax 2056 recovery and loop-bound catalog HTTP pools.
+    "modstore_server": "c3f89daa25463a1d16a1013e6c661251b6d9b312",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
