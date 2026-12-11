@@ -106,9 +106,9 @@ def _verified_deployments(base_url: str) -> dict:
 
 
 def _credential_key(api_key: str) -> str:
-    import hashlib
-    import hmac
     import os
+
+    from cryptography.hazmat.primitives import hashes, hmac
 
     secret = (
         os.environ.get("MODSTORE_LLM_MASTER_KEY")
@@ -118,8 +118,9 @@ def _credential_key(api_key: str) -> str:
     ).strip()
     if not secret:
         return ""
-    message = b"catalog-model-membership-v1\0" + api_key.encode("utf-8")
-    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()[:24]
+    fingerprint = hmac.HMAC(secret.encode("utf-8"), hashes.SHA256())
+    fingerprint.update(b"catalog-model-membership-v1\0" + api_key.encode("utf-8"))
+    return fingerprint.finalize().hex()[:24]
 
 
 def _verified_for_credential(base_url: str, api_key: str) -> dict:

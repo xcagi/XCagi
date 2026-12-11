@@ -36,7 +36,7 @@ PINNED_STORE_TREES = {
     # archive verification remain mandatory (contract migration #2581).
     # Admin goal-verification recovery: deployment facts plus credential-scoped
     # catalog membership; no request replay or billing semantic change.
-    "modstore_server": "a0ecc0bd6760ab65485b7b29d6cca56cb07d3a64",
+    "modstore_server": "d8bda1685b60961d2078606195e06c392ee792e1",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
