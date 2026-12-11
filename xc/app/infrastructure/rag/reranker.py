@@ -102,7 +102,10 @@ class CrossEncoderReranker:
                 raw = list(model.predict([(query, text) for text in passages]))
             if any(isinstance(value, bool) or not isinstance(value, Real) for value in raw):
                 return []
-            return [float(value) for value in raw]
+            try:
+                return [float(value) for value in raw]
+            except OverflowError:
+                return []
         except RECOVERABLE_ERRORS:
             logger.warning("rerank 打分失败，回退词法重排", exc_info=True)
             return []

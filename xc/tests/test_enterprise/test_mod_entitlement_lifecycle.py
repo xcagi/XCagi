@@ -373,3 +373,41 @@ async def test_native_warm_ttl_still_reads_revocation_and_account_deactivation(l
         db.get(User, host.owner.user_id).is_active = False
     assert await sync(host.owner.session_id) == set()
     assert host.fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interval,refresh_count", [(299, 2), (300, 3), (301, 3)])
+async def test_native_unchanged_entitlements_do_not_reload_at_refresh_boundary(
+    lifecycle_host, monkeypatch, interval, refresh_count
+):
+    host = lifecycle_host
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setenv("XCAGI_ENTITLEMENT_SYNC_TTL_SECONDS", "300")
+    monkeypatch.setattr(entitlements, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    reload_mods = AsyncMock(wraps=entitlements.reload_enterprise_mods_after_login)
+    monkeypatch.setattr(entitlements, "reload_enterprise_mods_after_login", reload_mods)
+    sid = host.owner.session_id
+    expected = await sync(sid)
+    for _ in range(2):
+        clock.now += interval
+        with entitlements._sync_tracking_lock:
+            entitlements._prune_sync_tracking(clock.now)
+        assert await sync(sid) == expected
+    assert host.fetch.await_count == refresh_count
+    assert reload_mods.await_count == 1
+
+    # A real grant change still requires the original reload, and a later
+    # idle cleanup still releases both bookkeeping entries.
+    clock.now += 301
+    host.fetch.side_effect = None
+    host.fetch.return_value = {"changed-synthetic-grant"}
+    with entitlements._sync_tracking_lock:
+        entitlements._prune_sync_tracking(clock.now)
+    assert await sync(sid) == {"changed-synthetic-grant"}
+    assert host.fetch.await_count == refresh_count + 1
+    assert reload_mods.await_count == 2
+    clock.now += 600
+    with entitlements._sync_tracking_lock:
+        entitlements._prune_sync_tracking(clock.now)
+    assert sid not in entitlements._entitlement_sync_at_by_session
+    assert sid not in entitlements._reloaded_entitlement_ids_by_session

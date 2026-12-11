@@ -196,6 +196,13 @@ def _entitlement_sync_ttl_seconds() -> float:
         return 300.0
 
 
+def _entitlement_tracking_lifetime_seconds() -> float:
+    # Keep only bounded bookkeeping through a normal refresh boundary; the
+    # authorization freshness check continues to use the original TTL.
+    ttl = _entitlement_sync_ttl_seconds()
+    return max(1.0, ttl + min(ttl, 300.0))
+
+
 def _entitlement_fingerprint(ids: set[str]) -> bytes:
     digest = hashlib.sha256()
     for mod_id in sorted(ids):
@@ -208,7 +215,7 @@ def _entitlement_fingerprint(ids: set[str]) -> bytes:
 def _prune_sync_tracking(now: float) -> None:
     # Refresh order is timestamp order. Only expired heads are visited, never
     # all live sessions on each request. Fingerprints contain no grant payload.
-    lifetime = max(1.0, _entitlement_sync_ttl_seconds())
+    lifetime = _entitlement_tracking_lifetime_seconds()
     while _entitlement_sync_at_by_session:
         sid = next(iter(_entitlement_sync_at_by_session))
         if now - _entitlement_sync_at_by_session[sid] < lifetime:
@@ -267,7 +274,7 @@ def _schedule_sync_cleanup() -> None:
             _sync_cleanup_loop = None
         return
     first = next(iter(_entitlement_sync_at_by_session.values()))
-    deadline = first + max(1.0, _entitlement_sync_ttl_seconds())
+    deadline = first + _entitlement_tracking_lifetime_seconds()
     delay = max(0.0, deadline - time.monotonic())
     if (
         _sync_cleanup_handle is None
