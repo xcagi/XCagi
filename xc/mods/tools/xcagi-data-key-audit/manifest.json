@@ -1,7 +1,7 @@
 {
   "id": "xcagi-data-key-audit",
   "name": "业务数据主键审计",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "成都修茈科技有限公司",
   "description": "导入前审计 CSV 的单列或组合业务主键，定位空键及重复记录，不修改源数据。适用于客户编码、商品 SKU、订单号及跨系统数据迁移。",
   "artifact": "mod",

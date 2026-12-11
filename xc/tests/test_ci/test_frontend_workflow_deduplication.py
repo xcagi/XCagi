@@ -49,7 +49,39 @@ def test_product_entry_gate_runs_the_registered_suites_once():
 MARKET = "成都修茈科技有限公司/MODstore_deploy/market"
 WEB_COMMANDS = [
     ["xc/frontend", "npm", "ci", "--no-audit", "--no-fund"],
+    [
+        "xc",
+        "uv",
+        "sync",
+        "--locked",
+        "--python",
+        "3.12",
+        "--extra",
+        "server-api",
+        "--extra",
+        "dev",
+        "--extra",
+        "browser",
+    ],
+    [
+        "xc",
+        "uv",
+        "run",
+        "--no-sync",
+        "python",
+        "-m",
+        "pytest",
+        "-q",
+        "-o",
+        "addopts=",
+        "--tb=short",
+        "-o",
+        "junit_suite_name=<source>",
+        "--junitxml=<evidence>/results.xml",
+        "tests/test_browser_mod_candidate_surfaces.py",
+    ],
     [MARKET, "npm", "ci", "--no-audit", "--no-fund"],
+    [MARKET, "node", "--test", "scripts/test-native-bindings.mjs"],
     [MARKET, "node", "--check", "../../contact-intake.js"],
     [
         MARKET,
@@ -95,6 +127,14 @@ WEB_COMMANDS = [
         "public-trust-market.spec.ts",
         "--workers=1",
         "--reporter=list",
+    ],
+    [
+        "xc/frontend",
+        "npm",
+        "test",
+        "--",
+        "tests/dataKeyAuditPage.test.js",
+        "src/components/industry/IndustryHandover.test.ts",
     ],
     ["xc/frontend", "npm", "run", "test:product-entries"],
     [
@@ -163,6 +203,18 @@ WEB_COMMANDS = [
 
 @pytest.mark.parametrize("fail_index", [-1, *range(len(WEB_COMMANDS))])
 def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fail_index):
+    _probe_web_builds(tmp_path, fail_index)
+
+
+@pytest.mark.parametrize(
+    "defect", ["missing_xml", "skipped", "wrong_source", "missing_receipt", "missing_png"]
+)
+def test_root_web_builds_reject_incomplete_native_browser_evidence(tmp_path, defect):
+    _probe_web_builds(tmp_path, -1, defect)
+
+
+def _probe_web_builds(tmp_path, fail_index, defect=""):
+
     workflow = yaml.safe_load((ROOT / ".github/workflows/engineering-checks.yml").read_text())
     job = workflow["jobs"]["web-builds"]
     assert not job.get("if") and not job.get("continue-on-error")
@@ -174,6 +226,8 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
     assert (ROOT / setup["with"]["cache-dependency-path"]).is_file()
     calls = tmp_path / "calls"
     # Keep every workflow command in the isolated probe, including dependency setup.
+    # These are command-contract fixtures, not browser acceptance evidence. The
+    # workflow's original inline checker still executes against each fixture.
     stub = (
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
@@ -182,13 +236,30 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
         "index = len(calls.read_text().splitlines()) if calls.exists() else 0\n"
         "entry = [str(Path.cwd().relative_to(os.environ['PROBE_ROOT'])), "
         "Path(sys.argv[0]).name, *sys.argv[1:]]\n"
+        "entry = [arg.replace(os.environ['GITHUB_SHA'], '<source>').replace(os.environ['XCAGI_MOD_CANDIDATE_EVIDENCE_DIR'], '<evidence>') for arg in entry]\n"
         "with calls.open('a') as log: log.write(json.dumps(entry) + '\\n')\n"
-        "sys.exit(index == int(os.environ['FAIL_INDEX']))\n"
+        "if index == int(os.environ['FAIL_INDEX']): sys.exit(1)\n"
+        "if Path(sys.argv[0]).name == 'uv' and 'tests/test_browser_mod_candidate_surfaces.py' in sys.argv:\n"
+        "    root = Path(os.environ['XCAGI_MOD_CANDIDATE_EVIDENCE_DIR'])\n"
+        "    defect = os.environ['EVIDENCE_DEFECT']\n"
+        "    if defect != 'missing_xml':\n"
+        "        skipped = '1' if defect == 'skipped' else '0'\n"
+        "        xml = '<testsuites><testsuite name=\"' + os.environ['GITHUB_SHA'] + '\" failures=\"0\" errors=\"0\" skipped=\"' + skipped + '\">' + '<testcase/>' * 3 + '</testsuite></testsuites>'\n"
+        "        (root / 'results.xml').write_text(xml)\n"
+        "    for name in ('data-key-audit', 'coating', 'accessories-packaging'):\n"
+        "        if defect == 'missing_receipt' and name == 'coating': continue\n"
+        "        (root / (name + '-native-browser-acceptance.json')).write_text(json.dumps({'source_sha': 'incorrect' if defect == 'wrong_source' else os.environ['GITHUB_SHA']}))\n"
+        "    for n in range(5 if defect == 'missing_png' else 6): (root / (str(n) + '.png')).touch()\n"
     )
     for executable in ("npm", "node", "npx", "uv"):
         shim = tmp_path / executable
         shim.write_text(stub)
         shim.chmod(0o755)
+    (tmp_path / "python").symlink_to(sys.executable)
+    chrome = tmp_path / "google-chrome"
+    chrome.write_text("#!/bin/sh\nexit 99\n")
+    chrome.chmod(0o755)
+    source_sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     for step in steps:
         assert not step.get("if") and not step.get("continue-on-error")
         result = subprocess.run(
@@ -200,13 +271,19 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
                 "CALLS": str(calls),
                 "PROBE_ROOT": str(ROOT),
                 "FAIL_INDEX": str(fail_index),
+                "GITHUB_SHA": source_sha,
+                "XCAGI_MOD_CANDIDATE_EVIDENCE_DIR": str(tmp_path / "evidence"),
+                "EVIDENCE_DEFECT": defect,
             },
             capture_output=True,
         )
         if result.returncode:
             break
     got = [json.loads(line) for line in calls.read_text().splitlines()]
-    if fail_index >= 0:
+    if defect:
+        assert result.returncode != 0
+        assert got == WEB_COMMANDS[:3]
+    elif fail_index >= 0:
         assert result.returncode != 0
         assert got == WEB_COMMANDS[: fail_index + 1]
     else:
