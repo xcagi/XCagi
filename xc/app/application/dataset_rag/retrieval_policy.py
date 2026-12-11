@@ -208,6 +208,13 @@ def _semantic_rerank_chunks(
         return None
     if not isinstance(scores, (list, tuple)) or len(scores) != len(chunks):
         return None
+    # Ordinary cross-encoder logits need not be in [0, 1], but every score
+    # must be a finite number before sorting or exposing it in a response.
+    try:
+        if not all(type(score) in (int, float) and math.isfinite(score) for score in scores):
+            return None
+    except OverflowError:
+        return None
     if floor is not None:
         if (
             not isinstance(contract, dict)

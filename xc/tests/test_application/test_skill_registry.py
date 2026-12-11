@@ -414,3 +414,49 @@ def test_diagnostics_do_not_expose_io_error(tmp_path, monkeypatch):
     diagnostics = []
     assert load_skills([tmp_path], diagnostics=diagnostics) == []
     assert diagnostics == [{"root_index": 0, "candidate_index": 0, "status": "unreadable"}]
+
+
+@pytest.mark.parametrize(
+    "front",
+    [
+        "name: manual\nmanual_only: true\nmanual_only: false\ntriggers: stock",
+        "name: manual\nmanual_only: false\nmanual_only: true",
+        "name: manual\nname: other",
+        "name: manual\ntriggers: stock\ntriggers: other",
+        "name: manual\nwhen: stock\nwhen: other",
+        'name: manual\n"manual_only": true\nmanual_only: false',
+        "name: manual\n? !!str manual_only\n: true\nmanual_only: false",
+        "name: manual\n? &key manual_only\n: true\n? *key\n: false",
+        "name: manual\ndescription: first\ndescription: second",
+    ],
+)
+def test_duplicate_explicit_metadata_is_rejected_without_disabling_healthy_skills(
+    tmp_path, monkeypatch, front
+):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    monkeypatch.delenv("XCAGI_AGENT_SKILL_OVERRIDES", raising=False)
+    write_skill(tmp_path, "a-bad", front, "ambiguous")
+    write_skill(tmp_path, "b-good", "name: good\ntriggers: stock", "healthy")
+    diagnostics = []
+    skills = load_skills([tmp_path], diagnostics=diagnostics)
+    assert [skill.name for skill in skills] == ["good"]
+    assert [row["status"] for row in diagnostics] == ["invalid_metadata", "loaded"]
+    assert skill_rules("stock", skills) == ["技能「good」：healthy"]
+    with pytest.raises(SkillSelectionError):
+        skill_rules("/skill manual stock", skills)
+
+
+def test_unique_metadata_preserves_explicit_yaml_merge_precedence(tmp_path, monkeypatch):
+    monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
+    monkeypatch.delenv("XCAGI_AGENT_SKILL_OVERRIDES", raising=False)
+    write_skill(
+        tmp_path,
+        "manual",
+        "defaults: &d {manual_only: false, triggers: stock}\n"
+        "<<: *d\nname: manual\nmanual_only: true",
+        "guidance",
+    )
+    skills = load_skills([tmp_path])
+    assert len(skills) == 1 and skills[0].manual_only is True
+    assert skill_rules("stock", skills) == []
+    assert skill_rules("/skill manual", skills) == ["技能「manual」：guidance"]
