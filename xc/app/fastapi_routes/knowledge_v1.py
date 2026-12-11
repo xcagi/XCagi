@@ -215,6 +215,7 @@ query_dataset = _document_routes.query_dataset
 multi_query_datasets = _document_routes.multi_query_datasets
 stream_dataset_answer = _view_routes.stream_dataset_answer
 dataset_status_all = _overview_routes.dataset_status_all
+dataset_document_directory = _view_routes.dataset_document_directory
 dataset_status = _view_routes.dataset_status
 dataset_document_chunks = _view_routes.dataset_document_chunks
 set_dataset_chunk_enabled = _view_routes.set_dataset_chunk_enabled
