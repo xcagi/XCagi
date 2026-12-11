@@ -573,14 +573,23 @@ describe('PersyKnowledgeView', () => {
   it('loads source details on demand, asks about a source, and reports deletion failures', async () => {
     const doc = { document_id: 'doc-1', source: '续约制度', chunk_count: 3, parser: 'markdown', version_label: 'v2' }
     const node = { id: 'document:doc-1', type: 'source', label: doc.source, source: '续约.md', document_id: doc.document_id,
-      chunk_index: 0, metadata: { ...doc, mention_count: 2 } }
+      chunk_index: 0, metadata: { ...doc, version_label: 'v1', mention_count: 2 } }
     mocks.graph.mockResolvedValue({ success: true, nodes: [node], edges: [] })
     const wrapper = await mountKnowledge()
+    // Graph-specific facts remain available on the graph's own current projection.
+    wrapper.findComponent({ name: 'PersyKnowledgeGraphStub' }).vm.$emit('selectNode', node)
+    await flushPromises()
+    for (const value of ['续约.md', 'v1', '知识节点', '关联知识', 'K1']) expect(wrapper.get('.fact-list').text()).toContain(value)
+    const graphReads = mocks.graph.mock.calls.length
     mocks.documentDirectory.mockResolvedValue({ success: true, dataset_id: 'persy-knowledge', documents: [doc], total: 1, offset: 0, limit: 50, has_more: false })
     await clickLabel(wrapper, '.view-switch button', '来源')
     expect(mocks.documentDirectory).toHaveBeenLastCalledWith('persy-knowledge', { offset: 0, limit: 50, query: '', tag: '' })
     await wrapper.get('.source-row__select').trigger('click')
-    for (const value of ['续约.md', 'v2', '知识节点', '关联知识', 'K1']) expect(wrapper.get('.fact-list').text()).toContain(value)
+    // The directory is authoritative in Sources; do not reuse stale graph-only fields.
+    const facts = wrapper.get('.fact-list').text()
+    for (const value of ['续约制度', 'v2', '知识节点', 'markdown']) expect(facts).toContain(value)
+    for (const stale of ['续约.md', 'v1', '关联知识', 'K1']) expect(facts).not.toContain(stale)
+    expect(mocks.graph).toHaveBeenCalledTimes(graphReads)
     await flushPromises()
     expect(mocks.documentChunks).toHaveBeenCalledWith('persy-knowledge', 'doc-1', { limit: 50 })
     await wrapper.get('.node-question-button').trigger('click')
