@@ -1,6 +1,7 @@
 """Original-ledger review reservations, read-only authority and settled replay."""
 
 import copy
+import json
 import time
 
 import pytest
@@ -237,25 +238,33 @@ def test_execution_cannot_consume_final_review_cost_allowance(gateway):
     assert len(calls) == 1 and store.run.metadata["ai_cost_units_total"] == 2
 
 
-def test_gateway_records_batch_identity_from_host_job_and_settles_once(gateway):
+def test_gateway_records_streamed_review_receipt_and_settles_once(gateway):
     from app.infrastructure.billing.model_reservation import settle_model_usage
     from app.infrastructure.billing.model_usage import get_model_wallet
 
-    client, store, calls, _, _ = gateway
+    client, store, calls, raw, _ = gateway
     reserve(store.run, store.binding.metadata)
     reviewing(store.run, store.binding.metadata)
     store.run.metadata[JOB_KEY]["progress"] = {"batch_id": "batch-2", "state": "requesting"}
-    result = post_review(client, metadata={"verification_batch_id": "forged-batch"})
+    result = post_review(client, stream=True, metadata={"verification_batch_id": "forged-batch"})
     assert result.status_code == 200 and len(calls) == 1
+    assert result.headers["content-type"].startswith("text/event-stream")
+    events = [
+        json.loads(line.removeprefix("data: "))
+        for line in result.text.splitlines()
+        if line.startswith("data: {")
+    ]
+    assert events[-1]["type"] == "response.completed"
     row = next(iter(store.binding.metadata["model_requests"].values()))
     assert row["verification_batch_id"] == "batch-2"
-    assert row["verification_response"] == result.json()
+    assert row["verification_response"] == raw
+    assert row["verification_response_digest"] == canonical_digest(raw)
     assert get_model_wallet("71")["balance_units"] == 98
     settle_model_usage(row["usage_key"], row["usage"])
     assert get_model_wallet("71")["balance_units"] == 98
 
 
-@pytest.mark.parametrize("failure", ["forged", "missing_header", "changed_generation", "stream"])
+@pytest.mark.parametrize("failure", ["forged", "missing_header", "changed_generation"])
 def test_reserved_review_requires_host_phase_and_matching_job(gateway, failure):
     client, store, calls, _, _ = gateway
     reserve(store.run, store.binding.metadata)
@@ -263,11 +272,7 @@ def test_reserved_review_requires_host_phase_and_matching_job(gateway, failure):
         reviewing(store.run, store.binding.metadata)
     if failure == "changed_generation":
         store.run.metadata[JOB_KEY]["generation"] = 0
-    result = (
-        post(client)
-        if failure == "missing_header"
-        else post_review(client, **({"stream": True} if failure == "stream" else {}))
-    )
+    result = post(client) if failure == "missing_header" else post_review(client)
     assert result.status_code in {400, 403} and not calls
 
 

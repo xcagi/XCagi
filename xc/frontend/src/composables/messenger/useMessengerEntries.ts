@@ -64,7 +64,7 @@ export type ExternalAppEntry = {
   id: 'kellai-customer-im'
   display_name: '客户消息 · 客来来'
   username: 'kellai-customer-im'
-  subtitle: '在 XCMAX 内只读查看客户会话'
+  subtitle: '在 XCAGI 内只读查看客户会话'
   target_url: string
   is_external_app_entry: true
 }
@@ -159,7 +159,7 @@ export const KELLAI_CUSTOMER_IM_ENTRY: ExternalAppEntry = {
   id: 'kellai-customer-im',
   display_name: '客户消息 · 客来来',
   username: 'kellai-customer-im',
-  subtitle: '在 XCMAX 内只读查看客户会话',
+  subtitle: '在 XCAGI 内只读查看客户会话',
   target_url: 'kellai://messages?source=xcmax',
   is_external_app_entry: true,
 }

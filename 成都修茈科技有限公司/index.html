@@ -4,6 +4,26 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>修茈科技 XCAGI｜数字企业操作系统</title>
+    <script id="site-asset-recovery">
+      // Install before the first stylesheet. Keep the original cascade and version query.
+      document.addEventListener('error', function (event) {
+        const element = event.target
+        const style = element instanceof HTMLLinkElement && element.rel === 'stylesheet'
+        if (!style && !(element instanceof HTMLImageElement && !element.srcset)) return
+        const key = style ? 'href' : 'src'
+        const source = element[key]
+        if (!source) return
+        const url = new URL(source)
+        if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return
+        if (!style && !url.pathname.startsWith('/assets/')) return
+        const attempt = Number(url.searchParams.get('xc_retry') || 0)
+        if (attempt !== 0 && attempt !== 1) return
+        url.searchParams.set('xc_retry', String(attempt + 1))
+        setTimeout(function () {
+          if (element.isConnected && element[key] === source) element[key] = url.href
+        }, attempt === 0 ? 450 : 1800)
+      }, true)
+    </script>
     <link rel="stylesheet" href="./styles.css?v=20261209footerclearance" />
     <link rel="stylesheet" href="/world-will-ticker.css?v=20261208customer" />
     <meta name="description" content="成都修茈科技有限公司官方站点。XCAGI 的目标是以数字生命体小C为核心的数字企业操作系统；现有统一宿主承载行业 Mod 与 AI 员工，覆盖考勤、销售、客服、ERP、Excel 单据与企业流程自动化。下载与版本信息见官网。" />

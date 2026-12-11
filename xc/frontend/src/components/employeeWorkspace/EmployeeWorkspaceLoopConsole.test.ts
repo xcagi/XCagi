@@ -82,6 +82,107 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 describe('employee task workspace', () => {
+  it('cancels an in-flight read when the reused route drops its task and follows later selections', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const other = { ...task, task_id: 'next', title: '新任务', metadata: { employee_id: 'auditor' } }
+    api.listTasks.mockResolvedValue({ success: true, data: [task, other] })
+    api.getTask.mockReturnValueOnce(new Promise(() => {}))
+    const store = await setup({ task: task.task_id })
+    const router = wrapper.vm.$router
+    const signal = api.getTask.mock.calls[0][2]
+    expect(wrapper.text()).toContain('正在读取任务详情')
+    await router.replace({ query: {} })
+    await flushPromises()
+    expect(signal.aborted).toBe(true)
+    expect(store.selectedTaskId).toBe('')
+    expect(wrapper.text()).toContain('选择任务，查看工作空间与执行流程')
+    api.getTask.mockResolvedValueOnce({ success: true, data: other })
+    await router.replace({ query: { employee: 'auditor', task: 'next' } })
+    await flushPromises()
+    expect(wrapper.find('.workspace-task-heading').text()).toContain('新任务')
+    await router.replace({ query: {} })
+    await flushPromises()
+    expect(store.selectedTaskId).toBe(task.task_id)
+    expect(api.getTask).toHaveBeenCalledTimes(3)
+    expect(api.listTasks).toHaveBeenCalledOnce()
+  })
+
+  it('does not cancel pending navigation when a slow list auto-selects the first task', async () => {
+    let release!: () => void
+    api.listTasks.mockReturnValueOnce(new Promise(resolve => {
+      release = () => resolve({ success: true, data: [task] })
+    }))
+    await setup()
+    const router = wrapper.vm.$router
+    let resume!: () => void
+    router.beforeEach(to => to.path === '/employees' ? new Promise<void>(resolve => { resume = resolve }) : undefined)
+    const pending = router.push('/employees')
+    await flushPromises()
+    release()
+    await flushPromises()
+    expect(wrapper.text()).toContain('真实执行图')
+    resume()
+    await pending
+    expect(router.currentRoute.value.path).toBe('/employees')
+  })
+
+  it('opens task details without waiting for runtime status or a stuck route update', async () => {
+    let release!: () => void
+    api.getTaskRuntime.mockReturnValueOnce(new Promise(resolve => {
+      release = () => resolve({ success: false })
+    }))
+    const store = await setup()
+    expect(store.loading).toBe(false)
+    expect(wrapper.text()).toContain('执行服务状态待确认')
+    expect(wrapper.text()).toContain('真实执行图')
+    release()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('执行服务未启动')
+    expect(store.stale).toBe(false)
+    const other = { ...task, title: '另一个任务', task_id: 'second' }
+    store.tasks = [task, other]
+    await flushPromises()
+    vi.spyOn(wrapper.vm.$router, 'replace').mockReturnValue(new Promise(() => {}))
+    api.getTask.mockResolvedValueOnce({ success: true, data: other })
+    await wrapper.findAll('.workspace-task')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.workspace-task-heading').text()).toContain(other.title)
+  })
+
+  it('reads a deep-linked task once during a stalled list refresh', async () => {
+    let release!: () => void
+    api.listTasks.mockReturnValueOnce(new Promise(resolve => {
+      release = () => resolve({ success: true, data: [task] })
+    }))
+    const store = await setup({ task: task.task_id })
+    expect(store.loading).toBe(true)
+    expect(wrapper.text()).toContain('真实执行图')
+    await clickButton('返回任务列表')
+    release()
+    await flushPromises()
+    expect(store.selectedTaskId).toBe('')
+    expect(api.getTask).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the verified run visible but read-only while progress updates arrive', async () => {
+    const store = await setup()
+    let release!: () => void
+    api.getTask.mockReturnValueOnce(new Promise(resolve => {
+      release = () => resolve({ success: true, data: task })
+    }))
+    for (const second of [1, 2, 3]) {
+      store.tasks = [{ ...task, updated_at: `2026-12-08T01:00:0${second}Z` }]
+      await flushPromises()
+    }
+    expect(api.getTask).toHaveBeenCalledTimes(2)
+    expect(wrapper.text()).toContain('真实执行图')
+    expect(wrapper.text()).toContain('正在更新详情')
+    expect(wrapper.findComponent(RuntimePanel).props('controlState').needsVerification).toBe(true)
+    release()
+    await flushPromises()
+    expect(wrapper.findComponent(RuntimePanel).props('controlState').needsVerification).toBe(false)
+  })
+
   it('reads durable task evidence and preserves failure status', async () => {
     await setup()
     expect(wrapper.text()).toContain('已有巡检任务')
@@ -89,7 +190,7 @@ describe('employee task workspace', () => {
     expect(wrapper.text()).toContain('/server/workspace')
     expect(wrapper.text()).toContain('真实执行图')
     expect(wrapper.text()).not.toContain('视觉态忙')
-    expect(api.getTask).toHaveBeenCalledWith('existing')
+    expect(api.getTask).toHaveBeenCalledWith('existing', undefined, expect.any(AbortSignal))
   })
   it.each([
     ['', 'desktop_employee_workbench', 'enterprise_desktop', 'workflow-employee-stitch-full'],
@@ -178,7 +279,7 @@ describe('workspace submission and navigation boundaries', () => {
     api.createTask.mockResolvedValueOnce({ success: true, data: { run_id: 'new-run' } })
     await submitTask()
     const id = api.createTask.mock.calls[0][0].task_id
-    expect(api.getTask).toHaveBeenLastCalledWith(id)
+    expect(api.getTask).toHaveBeenLastCalledWith(id, undefined, expect.any(AbortSignal))
     expect(wrapper.vm.$route.query.task).toBe(id)
     expect(wrapper.findAllComponents(ElInput).find(c => c.props('type') === 'textarea')!.props('modelValue')).toBe('')
     expect(api.listTasks).toHaveBeenCalledTimes(2)
@@ -245,10 +346,10 @@ describe('workspace submission and navigation boundaries', () => {
     api.getTask.mockClear()
     store.tasks = [{ ...task, updated_at: '2026-11-16T13:00:00Z' }]
     await flushPromises()
-    expect(api.getTask).toHaveBeenCalledWith('existing')
+    expect(api.getTask).toHaveBeenCalledWith('existing', undefined, expect.any(AbortSignal))
     await wrapper.vm.$router.replace({ query: { task: 'other' } })
     await flushPromises()
-    expect(api.getTask).toHaveBeenLastCalledWith('other')
+    expect(api.getTask).toHaveBeenLastCalledWith('other', undefined, expect.any(AbortSignal))
     api.getTask.mockResolvedValue({ success: true, data: task })
     await wrapper.find('.workspace-task').trigger('click')
     await flushPromises()

@@ -225,6 +225,18 @@ def _verify_frozen_recovery_observers() -> None:
 def _verify_frozen_critical_runtime() -> None:
     """Exercise the fixed executor, office and voice runtime in the executable."""
     import tempfile
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+
+    # ZoneInfo uses bundled tzdata on Windows; imports alone cannot verify it.
+    for zone, month, offset in (
+        ("Asia/Tokyo", 1, 9),
+        ("America/New_York", 1, -5),
+        ("America/New_York", 7, -4),
+    ):
+        if datetime(2026, month, 15, tzinfo=ZoneInfo(zone)).utcoffset() != timedelta(hours=offset):
+            raise RuntimeError("frozen employee schedule timezone data unavailable")
+    print("[frozen-runtime-probe] employee schedule timezone data passed", flush=True)
 
     from jsonschema import Draft202012Validator
 

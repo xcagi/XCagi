@@ -375,7 +375,7 @@ onMounted(async () => {
   // Prefetch steals the six HTTP/1 connections from the page that is still starting.
   // Sidebar can be mounted without a router (component tests, embedded shells).
   // Never schedule prefetch with an undefined router.
-  if (router) {
+  if (router && !isAdminConsoleSpa()) {
     if (!root || root.dataset.startupReady === 'true') prefetchShellRouteChunks(router)
     else window.addEventListener('xcagi:startup-ready', () => prefetchShellRouteChunks(router), { once: true })
   }

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -98,9 +98,11 @@ def _parse_manifest_schedule(manifest: dict[str, Any]) -> dict[str, Any] | None:
 
     schedule 格式::
         {"enabled": true, "hour": 9, "minute": 0,
-         "task": "...", "max_retries": 2, "weekdays": [1, 2, 3, 4, 5]}
+         "task": "...", "max_retries": 2, "weekdays": [1, 2, 3, 4, 5],
+         "timezone": "Asia/Tokyo"}
 
     可用 monthdays: [1, 15] 代替 weekdays，短月缺失的日期跳过。
+    timezone 省略时沿用宿主时区，显式非法 IANA 名称拒绝该包。
     未声明 schedule 或 enabled=false 返回 None。
     """
     if not isinstance(manifest, dict):
@@ -116,9 +118,6 @@ def _parse_manifest_schedule(manifest: dict[str, Any]) -> dict[str, Any] | None:
         return None
     if not _facade()._truthy(schedule.get("enabled"), default=False):
         return None
-    # Do not silently dispatch in the host timezone before per-plan enrollment is supported.
-    if "timezone" in schedule:
-        raise ValueError("explicit employee schedule timezone is not supported")
     return schedule
 
 
@@ -129,6 +128,14 @@ def _job_from_manifest(
     schedule = _facade()._parse_manifest_schedule(manifest)
     if schedule is None:
         return None
+    if "timezone" in schedule:
+        name = schedule["timezone"]
+        if not isinstance(name, str) or not name or len(name) > 128 or name != name.strip():
+            raise ValueError("invalid employee schedule timezone")
+        try:
+            tz = ZoneInfo(name)
+        except (ZoneInfoNotFoundError, ValueError, UnicodeError) as exc:
+            raise ValueError("invalid employee schedule timezone") from exc
     hour = int(schedule.get("hour", 8) if schedule.get("hour") is not None else 8)
     minute = int(schedule.get("minute", 0) if schedule.get("minute") is not None else 0)
     hour = max(0, min(23, hour))
@@ -179,9 +186,11 @@ def _job_from_manifest(
         schedule_depends_on=list(dict.fromkeys(item.strip() for item in schedule_dependencies)),
         weekdays=() if monthdays else tuple(sorted(weekdays)),
         monthdays=tuple(sorted(monthdays)),
+        timezone_explicit="timezone" in schedule,
     )
+    # Validate every plan digest inside the per-pack error boundary.
+    _ = job.schedule_rule
     if monthdays:
-        # Validate the confirmed plan at discovery, inside the per-pack error boundary.
         _ = job.monthly_rule
     job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays, job.monthdays)
     return cast("EmployeeCronJob", job)
@@ -252,7 +261,11 @@ class CronDiscoveryCandidates:
 def discover_due_candidates(job_ids, repository) -> dict[str, CronDiscoveryCandidates]:
     """Scan the batch once. Retain SQL row IDs only; reload and authorize at admission."""
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.employee_runtime.scheduler_canonical import SOURCE, _REGISTRATION_KEY, _registration_payload
+    from app.application.employee_runtime.scheduler_canonical import (
+        _REGISTRATION_KEY,
+        SOURCE,
+        _registration_payload,
+    )
     from app.db.cron_discovery_index import indexed_due_candidates
     from app.db.models import UserPreference
     from app.db.models.agent import AgentRunRecord, AgentTaskRecord

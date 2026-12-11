@@ -131,6 +131,8 @@ class AgentRunRepository(Protocol):
 
     def latest_task_control(self, run_id: str) -> TaskControlCommand | None: ...
 
+    def latest_task_controls(self, run_ids: list[str]) -> dict[str, TaskControlCommand]: ...
+
     def mark_task_control(
         self, command_id: str, status: str, *, applied_at: str = ""
     ) -> TaskControlCommand | None: ...
@@ -655,17 +657,24 @@ class InMemoryAgentRunRepository:
             self._commands[command.command_id] = copy.deepcopy(command)
             return copy.deepcopy(command)
 
-    def latest_task_control(self, run_id: str) -> TaskControlCommand | None:
+    def latest_task_controls(self, run_ids: list[str]) -> dict[str, TaskControlCommand]:
+        wanted = set(run_ids)
+        latest: dict[str, TaskControlCommand] = {}
         with self._lock:
-            commands = [
-                command
-                for command in self._commands.values()
-                if command.run_id == str(run_id or "")
-            ]
-        if not commands:
-            return None
-        commands.sort(key=lambda command: (command.created_at, command.command_id), reverse=True)
-        return copy.deepcopy(commands[0])
+            for command in self._commands.values():
+                if command.run_id not in wanted:
+                    continue
+                prior = latest.get(command.run_id)
+                if prior is None or (command.created_at, command.command_id) > (
+                    prior.created_at,
+                    prior.command_id,
+                ):
+                    latest[command.run_id] = command
+            return copy.deepcopy(latest)
+
+    def latest_task_control(self, run_id: str) -> TaskControlCommand | None:
+        key = str(run_id or "")
+        return self.latest_task_controls([key]).get(key)
 
     def mark_task_control(
         self, command_id: str, status: str, *, applied_at: str = ""

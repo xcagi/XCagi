@@ -49,6 +49,7 @@ from app.application.agent_runtime.goal_verification_task import (
 from app.application.agent_runtime.goal_verification_task import (
     restore_review_repair,
     review_repair_checkpoint,
+    terminal_stream_response,
 )
 from app.application.agent_runtime.goal_verification_task import (
     verbatim_blocks as _verbatim_blocks,
@@ -361,8 +362,12 @@ def _verify_runtime_goal_batch(
         from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
         action_catalog = {}
-        for spec in XiaoxToolBridge.visible_actions(binding, []):
-            action_catalog.setdefault(spec.tool_id, []).append(spec.action)
+        try:
+            for spec in XiaoxToolBridge.visible_actions(binding, []):
+                action_catalog.setdefault(spec.tool_id, []).append(spec.action)
+        except XiaoxBindingError as exc:
+            report.update(error_code=exc.code, feedback=str(exc))
+            return _finish_report(report)
     documents, source_blocks = _file_citation_catalogue(file_evidence or {})
     response_blocks = (
         {f"r{index}": block for index, block in enumerate(_verbatim_blocks(output), start=1)}
@@ -593,19 +598,18 @@ def _verify_runtime_goal_batch(
                         client = clients.enter_context(
                             _goal_client(config, min(request_limit, seconds))
                         )
-                    response = client.responses.create(
+                    stream = client.responses.create(
                         model=config.model,
                         input=cast(ResponseInputParam, messages),
                         tools=[],
                         store=False,
+                        stream=True,
                         max_output_tokens=output_budget,
                         timeout=min(request_limit, remaining),
                         extra_headers={JOB_HEADER: verification_job} if verification_job else None,
                     )
-                    raw = response.model_dump()
+                    raw = terminal_stream_response(stream)
             except APIError as exc:
-                # The gateway owns unknown billing/transport outcomes. Never
-                # turn a lost response into another speculative request.
                 diagnostic["state"] = (
                     "request_timeout" if isinstance(exc, APITimeoutError) else "transport_error"
                 )

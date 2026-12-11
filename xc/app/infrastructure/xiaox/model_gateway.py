@@ -947,10 +947,8 @@ async def forward_responses(request: Request):
             binding.run, binding.metadata
         ):
             raise HTTPException(403, "Model request is not bound to the host verification task")
-        if body.get("tools") or body.get("stream"):
-            raise HTTPException(
-                400, "Independent verification must be a non-streaming tool-free request"
-            )
+        if body.get("tools"):
+            raise HTTPException(400, "Independent verification must be a tool-free request")
     route.token()  # Validate the account credential without persisting it.
     request_group = "request_" + uuid.uuid4().hex
     request_id = "model_" + uuid.uuid4().hex
@@ -1784,6 +1782,7 @@ async def forward_responses(request: Request):
                                     usage=usage,
                                     usage_key=usage_key,
                                     state="completed" if status == "completed" else "failed",
+                                    verification_response=response if verification_job else None,
                                 )
                             )
                             if usage is None:
