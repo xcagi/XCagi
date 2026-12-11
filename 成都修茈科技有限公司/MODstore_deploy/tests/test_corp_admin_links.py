@@ -39,6 +39,10 @@ def test_patch_is_idempotent_and_scoped():
     assert PATCH(patched) == patched
     assert patched.endswith(other)
     assert patched.count(LINKS["BEGIN"]) == 2
+    assert patched.count("location = /site/data/public-site.json") == 1
+    for rule in ("^~ /site/data/", "= /site/data/public-site.json"):
+        existing = VHOSTS.replace("server_name xiu-ci.com;", "server_name xiu-ci.com;\n    location " + rule + " { return 404; }")
+        assert PATCH(existing).count("/site/data/") == 1
     assert patched.index("rewrite ") < patched.index("return 301")
     assert "location /api/ { return 200 'api'; }" in patched
     with pytest.raises(ValueError):
@@ -69,6 +73,7 @@ def test_public_site_projection_and_publication(tmp_path):
     build = [sys.executable, str(builder), "--output", str(output)]
     subprocess.run(build, check=True)
     subprocess.run([*build, "--check"], check=True)
+    assert output.read_bytes() == (SITE / "site/data/public-site.json").read_bytes()
     data = json.loads(output.read_text())
     assert output.stat().st_mode & 0o777 == 0o644
     output.write_text("{}")
@@ -95,10 +100,15 @@ def test_nginx_redirects_only_console_links(tmp_path):
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
     config = tmp_path / "nginx.conf"
+    summary = tmp_path / "site/data/public-site.json"
+    summary.parent.mkdir(parents=True)
+    summary.write_bytes((SITE / "site/data/public-site.json").read_bytes())
+    (summary.parent / "unrelated.json").write_text("{}")
+    hosts = PATCH(VHOSTS.replace("PORT", str(port))).replace("/root/成都修茈科技有限公司", str(tmp_path))
     paths = "".join(f"{name}_temp_path {name};\n" for name in ("client_body", "proxy", "fastcgi", "scgi", "uwsgi"))
     config.write_text(
         "daemon off; master_process off; pid nginx.pid; error_log stderr; events {}\n"
-        "http { access_log off;\n" + paths + PATCH(VHOSTS.replace("PORT", str(port))) + "}\n"
+        "http { access_log off;\n" + paths + hosts + "}\n"
     )
     args = ["nginx", "-p", str(tmp_path), "-c", str(config)]
     subprocess.run([*args, "-t"], check=True)
@@ -129,6 +139,8 @@ def test_nginx_redirects_only_console_links(tmp_path):
             assert get("www.xiu-ci.com", "/admin/" + suffix) == (200, None, b"admin")
         assert get("xiu-ci.com", "/admin/database") == (200, None, b"market")
         assert get("xiu-ci.com", "/api/health") == (200, None, b"api")
+        assert get("xiu-ci.com", "/site/data/public-site.json?v=1") == (200, None, summary.read_bytes())
+        assert get("xiu-ci.com", "/site/data/unrelated.json")[0] == 404
         assert get("xiu-ci.com", "/employee-workbench.js")[0] == 404
     finally:
         process.terminate()

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Repair old employee links before the www redirect and the apex market SPA."""
+"""Repair employee deep links and the single public homepage data route."""
 from __future__ import annotations
 
 import argparse
@@ -29,6 +29,11 @@ def patch(text: str) -> str:
         raise ValueError("incomplete XCAGI admin links block")
     if not any("xiu-ci.com" in m[2].split() for m in SERVER.finditer(clean)):
         raise ValueError("canonical xiu-ci.com server_name missing")
+    # The scheduled updater does not install the full corporate pages block.
+    # Allow only the generated summary. Leave existing locations in control.
+    has_site_data = re.search(
+        r"(?m)^\s*location\s+(?:(?:\^~|=)\s+)?/site/data/(?:public-site\.json)?\s*\{", clean
+    )
 
     def insert(match: re.Match) -> str:
         names = set(match[2].split())
@@ -42,6 +47,15 @@ def patch(text: str) -> str:
                 f"    rewrite ^/admin/({ROUTES})/?$ {target}",
                 "}",
             ]
+            if not has_site_data:
+                lines += [
+                    "location = /site/data/public-site.json {",
+                    "    root /root/成都修茈科技有限公司;",
+                    "    default_type application/json;",
+                    "    add_header Cache-Control no-cache;",
+                    "    try_files $uri =404;",
+                    "}",
+                ]
         return match[0] + "".join("\n" + match[1] + line for line in [*lines, END])
 
     return SERVER.sub(insert, clean)
