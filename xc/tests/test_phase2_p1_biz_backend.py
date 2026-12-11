@@ -274,14 +274,17 @@ def test_deepseek_intent_cache_ttl() -> None:
 
 
 def test_sqlite_vector_cosine_similarity(tmp_path) -> None:
+    from app.domain.excel.vector_scope import ExcelVectorOwner
+
+    owner = ExcelVectorOwner("7", "1", "test-mod")
     store = SQLiteVectorStore(str(tmp_path / "vec.db"))
-    store.create_or_update_index("index", "index", "book")
+    store.create_or_update_index("index", "index", "book", owner=owner)
     chunks = [
         {"chunk_id": "same", "content": "hit", "embedding": [1, 0]},
         {"chunk_id": "zero", "content": "empty", "embedding": [0, 0]},
     ]
-    store.upsert_chunks("index", chunks)
-    hits = store.query("index", [1, 0])
+    store.upsert_chunks("index", chunks, owner=owner)
+    hits = store.query("index", [1, 0], owner=owner)
     assert [(row["chunk_id"], row["score"]) for row in hits] == [("same", 1.0), ("zero", 0.0)]
 
 
