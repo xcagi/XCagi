@@ -209,15 +209,27 @@ def _recover_rebuild_jobs_locked(state: _DatasetState) -> bool:
     return recovered
 
 
-def _rebuild_job_queue_position_locked(state: _DatasetState, job: DatasetRebuildJob) -> int:
-    if job.status != "queued":
-        return 0
+def _rebuild_job_queue_positions_locked(
+    state: _DatasetState, jobs: list[DatasetRebuildJob]
+) -> dict[str, int]:
+    """Project requested positions once from the caller's locked dataset snapshot."""
+    pending = {job.job_id for job in jobs if job.status == "queued"}
+    if not pending:
+        return {}
     queued = [item for item in state.rebuild_jobs.values() if item.status == "queued"]
     queued.sort(key=lambda item: (item.queued_at or item.created_at, item.job_id))
+    positions: dict[str, int] = {}
     for index, item in enumerate(queued, start=1):
-        if item.job_id == job.job_id:
-            return index
-    return 0
+        if item.job_id in pending:
+            positions[item.job_id] = index
+            pending.remove(item.job_id)
+            if not pending:
+                break
+    return positions
+
+
+def _rebuild_job_queue_position_locked(state: _DatasetState, job: DatasetRebuildJob) -> int:
+    return _rebuild_job_queue_positions_locked(state, [job]).get(job.job_id, 0)
 
 
 def read_rebuild_job(
@@ -689,12 +701,29 @@ class RebuildCoordinator:
                 self._schedule_rebuild_jobs()
 
     def _rebuild_job_to_dict_locked(
-        self, state: _DatasetState, job: DatasetRebuildJob
+        self, state: _DatasetState, job: DatasetRebuildJob, *, queue_position: int | None = None
     ) -> dict[str, Any]:
         payload = job.to_dict()
-        payload["queue_position"] = _rebuild_job_queue_position_locked(state, job)
+        payload["queue_position"] = (
+            _rebuild_job_queue_position_locked(state, job)
+            if queue_position is None
+            else queue_position
+        )
         payload["max_concurrent_jobs"] = self.max_concurrent_jobs
         return payload
+
+    def _rebuild_jobs_to_dict_locked(
+        self, state: _DatasetState, jobs: list[DatasetRebuildJob]
+    ) -> list[dict[str, Any]]:
+        positions = _rebuild_job_queue_positions_locked(state, jobs)
+        return [
+            self._rebuild_job_to_dict_locked(
+                state,
+                job,
+                queue_position=positions.get(job.job_id, 0) if job.status == "queued" else 0,
+            )
+            for job in jobs
+        ]
 
     def _rebuild_queue_summary_locked(
         self, state: _DatasetState, *, tenant_id_filter: str = ""
