@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from modstore_server.infrastructure import http_clients
@@ -59,3 +61,20 @@ async def test_close_all_keeps_unexpected_async_close_errors_observable(monkeypa
 
     assert client.close_calls == 1
     assert http_clients._java_async_client is None
+
+
+def test_external_client_is_not_reused_across_event_loops(monkeypatch):
+    monkeypatch.setattr(http_clients, "_external_async_client", None)
+    monkeypatch.setattr(http_clients, "_external_async_client_loop", None)
+    monkeypatch.setattr(http_clients, "_external_async_clients", {})
+
+    async def get_and_close():
+        client = http_clients.get_external_client()
+        assert http_clients.get_external_client() is client
+        await client.aclose()
+        return client
+
+    first = asyncio.run(get_and_close())
+    second = asyncio.run(get_and_close())
+
+    assert first is not second

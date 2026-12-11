@@ -263,6 +263,14 @@ class PlaywrightComputer:
                 # browser follow a response to a URL that was not intercepted.
                 response = route.fetch(max_redirects=0, max_retries=0, timeout=budget())
                 try:
+                    # Fetch may return after a stop, deadline or another route denial.
+                    # Do not forward that late response or follow its redirect.
+                    try:
+                        budget()
+                    except (_Cancelled, _Deadline, _BrowserInterrupted, _OriginDenied):
+                        blocked = blocked or "computer_response_interrupted"
+                        route.abort("blockedbyclient")
+                        return
                     if 300 <= response.status < 400 and response.headers.get("location"):
                         if (
                             navigation is not None
