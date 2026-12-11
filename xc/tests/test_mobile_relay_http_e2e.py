@@ -14,6 +14,128 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
 from app.utils.operational_errors import BOUNDARY_ERRORS
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+
+
+def test_renewal_native_tcp_host_sessions_and_original_desktop_client(
+    monkeypatch, tmp_path, trusted_actor
+):
+    """Real TCP, original registrar/auth/SQL; isolated endpoint and no task worker."""
+    import socket
+    import threading
+    import time
+
+    import uvicorn
+
+    from app.db.models.user import Session as HostSession
+    from app.fastapi_routes import mobile_api_extensions as ext
+    from app.services import mobile_relay_desktop_client as desktop
+    from app.services import mobile_relay_service as relay
+
+    owner = trusted_actor(tenant_id=71)
+    outsider = trusted_actor(tenant_id=72)
+
+    @contextmanager
+    def database():
+        with owner.factory.begin() as db:
+            yield db
+
+    monkeypatch.setattr(relay, "get_db", database)
+    with database() as db:
+        for actor in (owner, outsider):
+            db.get(HostSession, actor.session_row_id).account_kind = "enterprise"
+    monkeypatch.setattr("app.utils.resilience.rate_limiter._rate_limiters", {})
+    monkeypatch.setattr(desktop, "_CONFIG_FILE", tmp_path / "desktop-binding.json")
+    monkeypatch.setattr(desktop, "_LEGACY_CONFIG_FILE", tmp_path / "absent-legacy.json")
+    monkeypatch.setattr(desktop, "_LEGACY_MIGRATION_DONE", True)
+    # Pairing acceptance does not start a background task execution worker.
+    monkeypatch.setattr(desktop, "start_desktop_relay_poller", lambda: True)
+    application = FastAPI()
+    application.include_router(ext.extension_router, prefix="/api/mobile/v1")
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(128)
+    first_port = listener.getsockname()[1]
+    ipv6_same_port = socket.socket(socket.AF_INET6)
+    ipv6_same_port.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    ipv6_same_port.bind(("::1", first_port))
+    ipv6_same_port.listen(128)
+    ipv6_new_port = socket.socket(socket.AF_INET6)
+    ipv6_new_port.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+    ipv6_new_port.bind(("::1", 0))
+    ipv6_new_port.listen(128)
+    second_port = ipv6_new_port.getsockname()[1]
+    listeners = [listener, ipv6_same_port, ipv6_new_port]
+    base_url = f"http://127.0.0.1:{first_port}"
+    monkeypatch.setattr(desktop, "_relay_base_url", lambda: base_url)
+    server = uvicorn.Server(uvicorn.Config(application, log_level="error", access_log=False))
+    worker = threading.Thread(target=lambda: server.run(sockets=listeners), daemon=True)
+    worker.start()
+    try:
+        deadline = time.monotonic() + 10
+        while not server.started and worker.is_alive() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert server.started
+        first = desktop.register_desktop_relay(host="127.0.0.1", port=first_port)
+        assert first is not None
+        original_config = desktop._read_config()
+        relay_id = first["relay_id"]
+        with httpx.Client(base_url=base_url, headers=owner.headers, trust_env=False) as phone:
+            bound = phone.post("/api/mobile/v1/relay/mobile/bind-account", json={
+                "relay_id": relay_id, "pairing_code": first["pairing_code"],
+            })
+            assert bound.status_code == 200, bound.text
+
+            def listed():
+                response = phone.get("/api/mobile/v1/relay/mobile/desktops")
+                assert response.status_code == 200, response.text
+                return next(row for row in response.json()["data"]["items"] if row["relay_id"] == relay_id)
+
+            assert listed()["local_base_url"] == base_url
+            for host, port, expected in (
+                ("::1", first_port, f"http://[::1]:{first_port}"),
+                ("::1", second_port, f"http://[::1]:{second_port}"),
+                ("0.0.0.0", second_port, ""),
+                ("127.0.0.1", first_port, base_url),
+                ("127.0.0.1", first_port, base_url),
+            ):
+                renewed = desktop.register_desktop_relay(host=host, port=port)
+                assert renewed and renewed["relay_id"] == relay_id
+                current = desktop._read_config()
+                assert current["desktop_token"] == original_config["desktop_token"]
+                assert current["e2ee_private_key"] == original_config["e2ee_private_key"]
+                projection = listed()
+                assert projection["local_base_url"] == expected
+                assert projection["public_key"] == original_config["e2ee_public_key"]
+                assert projection["status"] == "paired"
+                if expected:
+                    # Follow the independently read endpoint over real TCP;
+                    # both address families serve the original authenticated API.
+                    connected = phone.get(expected + "/api/mobile/v1/relay/mobile/desktops")
+                    assert connected.status_code == 200
+                    assert any(row["relay_id"] == relay_id for row in connected.json()["data"]["items"])
+            credentials = {"relay_id": relay_id, "desktop_token": original_config["desktop_token"]}
+            before = listed()
+            old_client = phone.post("/api/mobile/v1/relay/desktop/renew", json=credentials)
+            assert old_client.status_code == 200
+            assert listed() == before
+            denied = phone.post("/api/mobile/v1/relay/desktop/renew", json={
+                **credentials, "desktop_token": "wrong-native-synthetic-token",
+                "local_endpoint": {"host": "127.0.0.3", "port": 17504},
+            })
+            assert denied.status_code == 404
+            assert listed() == before
+        with httpx.Client(base_url=base_url, headers=outsider.headers, trust_env=False) as other:
+            response = other.get("/api/mobile/v1/relay/mobile/desktops")
+            assert response.status_code == 200 and response.json()["data"]["items"] == []
+        with httpx.Client(base_url=base_url, trust_env=False) as anonymous:
+            assert anonymous.get("/api/mobile/v1/relay/mobile/desktops").status_code == 401
+    finally:
+        server.should_exit = True
+        worker.join(timeout=10)
+        for connection in listeners:
+            connection.close()
+        assert not worker.is_alive()
 from tests.test_services.test_mobile_relay_e2ee_enforcement import relay_e2ee as relay_e2ee
 
 
