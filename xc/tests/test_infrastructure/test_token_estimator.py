@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from app.infrastructure.llm.token_estimator import (
@@ -188,3 +190,28 @@ class TestEstimateMessagesTokens:
         original = [dict(m) for m in messages]
         estimate_messages_tokens(messages)
         assert messages == original
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\u4dff\u4e00\u9fff\ua000𠀀😀",
+        "中" * 2047,
+        "中" * 2048,
+        "中" * 2049,
+        "中" * 2047 + "ABC" + "文" * 2049,
+        "中A" * 3000,
+        "😀A𠀀中" * 3000,
+        "A" * 64 + "中" * 10000,
+        "中" * 64 + "中A" * 3000,
+        "采购订单库存盘点，产品编号 ABC123；" * 5000,
+        "word " * 20000,
+    ],
+)
+def test_long_token_estimate_matches_original_codepoint_contract(text: str) -> None:
+    expected = int(
+        len(re.findall(r"[\u4e00-\u9fff]", text)) * 1.5
+        + len(re.findall(r"[a-zA-Z]+", text)) * 1.3
+    )
+    assert estimate_tokens(text) == expected
+    assert estimate_messages_tokens([{"content": text}]) == expected

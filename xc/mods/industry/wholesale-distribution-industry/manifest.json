@@ -1,7 +1,7 @@
 {
   "id": "wholesale-distribution-industry",
   "name": "批发分销行业包",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "经销商订单签收支持分批确认、差异登记与回执查询。",
   "primary": false,
@@ -105,7 +105,7 @@
       "件",
       "箱"
     ],
-    "instructions": "按ERP 出货单号登记应交量。根据经销商回单号分次点收，记录差异原因，查回待确认数量与交接历史。"
+    "instructions": "按ERP 出货单号登记应交量。根据经销商回单号分次点收，记录差异原因，查回待确认数量与交接历史，按原单号查询全部已登记交接的分单位汇总（非ERP原单核验）。"
   },
   "backend": {
     "entry": "industry_business"

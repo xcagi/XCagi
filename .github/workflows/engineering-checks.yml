@@ -1061,6 +1061,7 @@ jobs:
           tests/test_application/test_dataset_query_pool_evidence.py
           tests/test_application/test_task_conversation_store.py::test_chat_evidence_reads_only_current_owner_and_tenant
           tests/test_enterprise/test_mod_entitlement_session_isolation.py
+          tests/test_enterprise/test_mod_entitlement_lifecycle.py
           tests/test_application/test_xiaox_knowledge_authority.py
           tests/test_application/test_enterprise_cs_knowledge.py
           tests/test_application/test_partial_empty_withdraw.py

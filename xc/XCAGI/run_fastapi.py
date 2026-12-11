@@ -200,6 +200,28 @@ def _verify_frozen_elt_runtime() -> None:
     print("[run_fastapi] frozen ELT runtime probe OK: defusedxml + XLSX inspect/derive/readback")
 
 
+def _verify_frozen_recovery_observers() -> None:
+    """Keep SQL dispatcher callbacks in the static freezer graph; never invoke them."""
+    from app.application.agent_orchestrator.kellai_reply_observer import reconcile_owner_replies
+    from app.application.agent_orchestrator.purchase_recovery import (
+        reconcile_purchase_notifications,
+    )
+    from app.application.employee_runtime.scheduler_failure_notice import (
+        reconcile_cron_failure_notices,
+    )
+
+    if not all(
+        callable(callback)
+        for callback in (
+            reconcile_owner_replies,
+            reconcile_purchase_notifications,
+            reconcile_cron_failure_notices,
+        )
+    ):
+        raise RuntimeError("frozen dispatcher recovery callback unavailable")
+    print("[frozen-runtime-probe] dispatcher recovery observer imports passed", flush=True)
+
+
 def _verify_frozen_critical_runtime() -> None:
     """Exercise the fixed executor, office and voice runtime in the executable."""
     import tempfile
@@ -217,8 +239,9 @@ def _verify_frozen_critical_runtime() -> None:
     ):
         raise RuntimeError("frozen JSON Schema IRI validation failed")
     print("[frozen-runtime-probe] JSON Schema IRI validation passed", flush=True)
-    from app.infrastructure.workflow.langgraph_assert import assert_vendored_sources
     from langgraph.graph import END, START, StateGraph
+
+    from app.infrastructure.workflow.langgraph_assert import assert_vendored_sources
 
     assert_vendored_sources()
     probe = StateGraph(dict)
@@ -228,6 +251,7 @@ def _verify_frozen_critical_runtime() -> None:
     if probe.compile().invoke({"count": 1}) != {"count": 2}:
         raise RuntimeError("frozen LangGraph runtime failed its local graph probe")
     print("[frozen-runtime-probe] vendored LangGraph execution passed", flush=True)
+    _verify_frozen_recovery_observers()
     verify_packaged_runtime()
     if sys.platform == "win32" and os.environ.get("XCAGI_BUNDLE_COMPUTER_USE") == "1":
         from importlib import import_module
