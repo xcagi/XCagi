@@ -109,6 +109,24 @@ class SyncRecoveryTests(unittest.TestCase):
             self.source_row(i, raw)
         self.assertEqual(self.audit()["page_counts"], {"invalid_original_or_inbox_payload": 4})
 
+    def test_payload_bytes_require_original_utf8_contract(self):
+        raw = '{"secret":"private-value"}'
+        for row_id, (table, encoding) in enumerate(
+            ((table, encoding) for table in ("sync_changes", "sync_outbox", "sync_inbox")
+             for encoding in ("utf-8-sig", "utf-16", "utf-32")), 1
+        ):
+            self.source_row(row_id)
+            self.receipt(row_id)
+            path = self.peer if table == "sync_inbox" else self.source
+            with sqlite3.connect(path) as db:
+                db.execute(f"UPDATE {table} SET payload_json=? WHERE id=?",
+                           (raw.encode(encoding), row_id))
+        self.source_row(10, raw.encode("utf-8"))
+        self.receipt(10, inbox_raw=raw.encode("utf-8"))
+        report = self.audit()
+        self.assertEqual(report["page_counts"], {
+            "invalid_original_or_inbox_payload": 9, "receipt_verified_applied": 1})
+
     def test_scope_pagination_and_snapshot_change(self):
         for i in range(1, 4):
             self.source_row(i)

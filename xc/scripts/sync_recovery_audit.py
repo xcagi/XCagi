@@ -25,7 +25,9 @@ def decode(raw):
         if len(result) != len(pairs):
             raise ValueError("duplicate JSON key")
         return result
-    value = json.loads(raw, object_pairs_hook=unique)
+    # Match the authoritative sync decoder: byte payloads are UTF-8 only.
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    value = json.loads(text, object_pairs_hook=unique)
     if not isinstance(value, dict):
         raise ValueError("expected object")
     canonical(value)
