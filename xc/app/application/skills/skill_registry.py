@@ -120,14 +120,30 @@ def _load_skill_metadata(front: str) -> Any:
     loader = yaml.SafeLoader(front)
     try:
         node = loader.get_single_node()
-        if isinstance(node, yaml.MappingNode):
+        # A merge source contributes effective top-level fields too. Check each
+        # source before SafeLoader flattens it, retaining legal merge precedence.
+        pending = [node] if isinstance(node, yaml.MappingNode) else []
+        seen = set()
+        while pending:
+            source = pending.pop()
+            if id(source) in seen:
+                continue
+            seen.add(id(source))
+            if isinstance(source, yaml.SequenceNode):
+                pending.extend(source.value)
+                continue
+            if not isinstance(source, yaml.MappingNode):
+                continue
             keys = [
                 key.value
-                for key, _ in node.value
+                for key, _ in source.value
                 if isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:str"
             ]
             if len(keys) != len(set(keys)):
                 raise yaml.YAMLError("duplicate skill metadata field")
+            pending.extend(
+                value for key, value in source.value if key.tag == "tag:yaml.org,2002:merge"
+            )
         try:
             return loader.construct_document(node) if node is not None else None
         except (ValueError, LookupError, AttributeError, OverflowError) as exc:
