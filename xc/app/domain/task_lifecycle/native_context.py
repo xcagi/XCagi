@@ -39,12 +39,15 @@ def _plain_context_input(body: dict[str, Any] | None) -> bool:
 def frozen_context_fields(
     route_id: str, window: int, metadata: dict[str, Any], body: dict[str, Any] | None
 ) -> dict[str, Any]:
-    native = metadata.get("_native_context_config") or {}
+    native = metadata.get("_native_context_config")
+    native = native if isinstance(native, dict) else {}
     compact = native.get("compact_at")
     bound = (
         native.get("route_identity") == route_id
         and type(metadata.get("generation")) is int
+        and type(native.get("generation")) is int
         and native.get("generation") == metadata["generation"]
+        and type(native.get("window")) is int
         and native.get("window") == window
         and type(compact) is int
         and 0 < compact < window
@@ -77,7 +80,7 @@ def request_context_capacity(request_id: str, request: dict[str, Any]) -> dict[s
         and request.get("model_identity_verified") is True
         and (
             request.get("gateway_kind") == "responses"
-            or request.get("gateway_kind") in {"litellm", "market"}
+            or request.get("gateway_kind") in ("litellm", "market")
             and request.get("gateway_attempts_verified") is True
         )
         and receipt.get("basis") == "responses.usage.input_tokens"
