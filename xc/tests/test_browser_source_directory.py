@@ -13,6 +13,7 @@ import pytest
 import uvicorn
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.application.dataset_rag.models import DatasetDocument, _DatasetState
 from app.db.models.permission import Role
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.browser_runtime import browser_executable as browser_executable
@@ -30,7 +31,7 @@ FHD = Path(__file__).resolve().parents[1]
 
 
 def test_original_knowledge_view_pages_and_filters_native_sources(
-    directory, browser_executable, tmp_path
+    directory, browser_executable, tmp_path, trusted_actor, monkeypatch
 ):
     from playwright.sync_api import expect, sync_playwright
 
@@ -39,7 +40,42 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
     source_dirty = bool(
         subprocess.check_output(["git", "status", "--porcelain"], cwd=FHD, text=True).strip()
     )
-    _, host, (owner, _, _, _) = directory
+    from app.application.agent_orchestrator import AgentOrchestrator
+    from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.db.models.tenant import Tenant
+    from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
+
+    service, host, _ = directory
+    owner = trusted_actor(
+        tenant_id=7, role="projection-directory", permissions=["dataset.read", "dataset.write"]
+    )
+    with owner.factory.begin() as db:
+        db.add(Tenant(id=7, code="native-projection", owner_user_id=owner.user_id))
+    repository = SQLAlchemyAgentRunRepository(session_factory=owner.factory)
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.orchestrator.get_agent_run_repository",
+        lambda: repository,
+    )
+    monkeypatch.setenv("MODEL_USAGE_WALLET_BACKEND", "audit")
+    monkeypatch.setenv("MODEL_USAGE_WALLET_REQUIRED", "0")
+    monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
+    monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
+    monkeypatch.setenv("DATASET_RAG_STORE_PATH", str(service._repository.storage_path))
+    monkeypatch.setenv("DATASET_RAG_VECTOR_INDEX_PATH", str(tmp_path / "vectors.sqlite"))
+    # A second real, authorized snapshot exercises the original consumers after
+    # Sources skips their graph requests; no API response is substituted.
+    secondary = _DatasetState(dataset_id="projection-secondary")
+    secondary.documents["secondary-document"] = DatasetDocument(
+        document_id="secondary-document",
+        source="切换空间后原件.pdf",
+        parser="text",
+        text_length=10,
+        chunk_count=0,
+        tenant_id="7",
+    )
+    with service._repository.lock:
+        service._repository.datasets[secondary.dataset_id] = secondary
+        service._repository._persist_locked()
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     api_port = sock.getsockname()[1]
@@ -50,7 +86,7 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
         CORSMiddleware,
         allow_origins=[f"http://127.0.0.1:{web_port}"],
         allow_credentials=True,
-        allow_methods=["GET"],
+        allow_methods=["GET", "DELETE"],
         allow_headers=["*"],
     )
     server = uvicorn.Server(
@@ -152,8 +188,54 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
             expect(page.locator(".brain-inspector")).to_contain_text("合同-04999.pdf")
             page.get_by_role("button", name="清除筛选", exact=True).click()
             expect(page.locator(".source-row")).to_have_count(100)
+            # Original Sources -> Cards must fetch this dataset's current graph.
+            page.locator(".dataset-switch select").select_option(secondary.dataset_id)
+            expect(page.locator(".source-row")).to_have_count(1)
+            page.get_by_role("tab", name="卡片", exact=True).click()
+            expect(page.locator(".node-card")).to_contain_text(["切换空间后原件.pdf"])
+            expect(page.locator(".node-card")).not_to_contain_text("合同-04999")
+            # Delete through the original UI, confirmation and authenticated API.
+            page.get_by_role("tab", name="来源", exact=True).click()
+            expect(page.locator(".source-row")).to_have_count(1)
+            page.once("dialog", lambda dialog: dialog.accept())
+            with page.expect_response(lambda reply: reply.request.method == "DELETE") as deletion:
+                page.get_by_role("button", name="删除资料", exact=True).click()
+            pending = deletion.value.json()
+            assert deletion.value.status == 202 and pending["pending_approval"] is True
+            assert (
+                "secondary-document" in service._repository.datasets[secondary.dataset_id].documents
+            )
+            run = repository.get(pending["run_id"])
+            assert run is not None and run.status == "waiting_user" and not run.tool_calls
+            # Use the existing real actor-bound approval and original dispatcher;
+            # the initial UI confirmation does not bypass the execution grant.
+            completed = _approve_and_execute(AgentOrchestrator(repository=repository), run, owner)
+            assert completed.run_id == run.run_id
+            assert completed.tool_calls, completed
+            call = completed.tool_calls[-1]
+            assert call.output["success"] is True
+            # This action currently has no registered formal readback verifier.
+            # Preserve the inconclusive receipt; independently inspect the file
+            # solely to test stale UI projections after the actual effect.
+            assert call.metadata["verification"]["accepted"] is False
+            assert call.metadata["verification"]["status"] == "inconclusive"
+            page.get_by_role("button", name="刷新知识网络", exact=True).click()
+            expect(page.locator(".source-row")).to_have_count(0)
+            # The original worker has an independent process-local repository.
+            # Read its persisted effect rather than the parent's old dict object.
+            persisted = json.loads(service._repository.storage_path.read_text())
+            assert not persisted["datasets"][secondary.dataset_id]["documents"]
+            page.get_by_role("tab", name="卡片", exact=True).click()
+            expect(page.locator(".node-card")).to_have_count(0)
+            page.get_by_role("tab", name="图谱", exact=True).click()
+            expect(page.get_by_label("图谱状态")).to_contain_text("0")
+            page.get_by_role("tab", name="记忆", exact=True).click()
+            expect(page.locator(".memory-row")).to_have_count(0)
+            page.get_by_role("tab", name="来源", exact=True).click()
+            page.locator(".dataset-switch select").select_option("docs")
+            expect(page.locator(".source-row")).to_have_count(100)
             with owner.factory.begin() as db:
-                role = db.query(Role).filter_by(name="directory-read").one()
+                role = db.query(Role).filter_by(name="projection-directory").one()
                 role.permissions.clear()
             page.get_by_role("button", name="刷新知识网络", exact=True).click()
             expect(page.locator(".source-row")).to_have_count(0)
@@ -178,6 +260,10 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
                 "response_pages": responses,
                 "last_source_keyword_and_tag_filter": True,
                 "native_permission_revocation": True,
+                "current_projection_after_source_dataset_switch": True,
+                "native_ui_delete_reflected_in_cards_graph_and_memories": True,
+                "original_delete_approval_and_actor_bound_dispatch": True,
+                "formal_delete_result_verifier_available": False,
                 "production_or_installed_desktop_acceptance": False,
             }
             (evidence / "source-directory-native-browser.json").write_text(
