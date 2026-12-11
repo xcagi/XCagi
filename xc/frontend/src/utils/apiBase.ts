@@ -95,12 +95,15 @@ export function normalizeConfiguredApiBase(base: string, pageHost: string, mount
     return base
   }
   const host = url.hostname.toLowerCase().replace(/\.$/, '')
-  const loopback = host === 'localhost' || host === '[::1]' || /^127\./.test(host)
+  // URL canonicalizes IPv4-mapped IPv6 to two hexadecimal groups.
+  const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host)
+  const ipv4Host = mapped ? [parseInt(mapped[1], 16) >>> 8, parseInt(mapped[1], 16) & 255, parseInt(mapped[2], 16) >>> 8, parseInt(mapped[2], 16) & 255].join('.') : host
+  const loopback = host === 'localhost' || host === '[::1]' || /^127\./.test(ipv4Host)
   if (loopback) return mountBase
   if (!OFFICIAL_WEB_HOSTS.has(pageHost.toLowerCase())) return base
-  const lan = /^10\./.test(host) || /^192\.168\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host) ||
-    host === '0.0.0.0' || /^\[(?:f[cd]|fe[89ab])/i.test(host)
+  const lan = /^10\./.test(ipv4Host) || /^192\.168\./.test(ipv4Host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ipv4Host) || /^169\.254\./.test(ipv4Host) ||
+    ipv4Host === '0.0.0.0' || /^\[(?:f[cd]|fe[89ab])/i.test(host)
   if (lan) return mountBase
   // The official aliases are served by the same web entry. Preserve the explicit
   // path, not the other host's cookies or an insecure absolute scheme.
