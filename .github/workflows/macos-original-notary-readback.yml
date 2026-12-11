@@ -1,0 +1,51 @@
+name: Original Apple notarization status
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: original-apple-notary-readback
+  cancel-in-progress: false
+
+jobs:
+  readback:
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1484367460'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original build and Apple submission identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 xc/scripts/package/read_original_notary.py verify-origin --provenance "$RUNNER_TEMP/original-notary-provenance.json"
+      - name: Read the original Apple status without resubmitting
+        env:
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64: ${{ secrets.APP_STORE_CONNECT_API_PRIVATE_KEY_BASE64 }}
+        run: >-
+          python3 xc/scripts/package/read_original_notary.py query
+          --provenance "$RUNNER_TEMP/original-notary-provenance.json"
+          --receipt "$RUNNER_TEMP/original-notary-status.json"
+      - name: Preserve only the sanitized original status
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: original-notary-status-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/original-notary-status.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove private provenance
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/original-notary-provenance.json"
