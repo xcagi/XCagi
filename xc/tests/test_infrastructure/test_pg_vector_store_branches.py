@@ -10,6 +10,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.excel_vector import owned_excel_calls as owned_excel_calls
+
 
 def _make_store():
     """Create a PgVectorStore with mocked engine (no real DB)."""
@@ -43,8 +46,8 @@ class TestUpsertChunks:
         ]
         result = store.upsert_chunks("idx-1", chunks)
         assert result == 2
-        # DELETE + 2 INSERTs + 1 UPDATE = 4 executes
-        assert mock_conn.execute.call_count == 4
+        # Owner lock + DELETE + 2 INSERTs + 1 UPDATE = 5 executes
+        assert mock_conn.execute.call_count == 5
 
     def test_chunks_without_metadata_uses_empty_dict(self):
         store, mock_engine = _make_store()
@@ -116,7 +119,7 @@ class TestDeleteIndex:
         delete_chunks_result = MagicMock()
         delete_indexes_result = MagicMock()
         delete_indexes_result.rowcount = 1
-        mock_conn.execute.side_effect = [delete_chunks_result, delete_indexes_result]
+        mock_conn.execute.side_effect = [MagicMock(), delete_chunks_result, delete_indexes_result]
         result = store.delete_index("idx-1")
         assert result is True
 
@@ -127,7 +130,7 @@ class TestDeleteIndex:
         delete_chunks_result = MagicMock()
         delete_indexes_result = MagicMock()
         delete_indexes_result.rowcount = 0
-        mock_conn.execute.side_effect = [delete_chunks_result, delete_indexes_result]
+        mock_conn.execute.side_effect = [MagicMock(), delete_chunks_result, delete_indexes_result]
         result = store.delete_index("nonexistent")
         assert result is False
 
@@ -137,6 +140,7 @@ class TestCreateOrUpdateIndex:
         store, mock_engine = _make_store()
         mock_conn = MagicMock()
         mock_engine.begin.return_value.__enter__.return_value = mock_conn
+        mock_conn.execute.return_value.rowcount = 1
         store.create_or_update_index("idx-1", "My Index", "file.xlsx")
         mock_conn.execute.assert_called_once()
 
@@ -170,3 +174,9 @@ class TestListIndexes:
         mock_conn.execute.return_value = mock_result
         result = store.list_indexes()
         assert result == []
+
+
+@pytest.fixture(autouse=True)
+def _use_known_excel_fixture_owner(owned_excel_calls):
+    """These synthetic algorithm fixtures have known ownership; legacy unknown rows use separate tests."""
+    return owned_excel_calls

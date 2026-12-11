@@ -655,6 +655,12 @@ async def test_worklists_project_the_signed_in_members_host_records(
     assert shipments["data"]["pagination"]["total"] == 1
     assert verified_permissions == [(71, "customer.view"), (71, "shipment.view")]
     assert shipments["data"]["items"] == models._shipment_items(user)
+    for page, per_page in ((2, 20), (2**63, 1), (2**63 + 1, 1), (2**62, 20)):
+        empty_page = await component.mobile_shipments(page, per_page, user)
+        assert empty_page["data"]["items"] == []
+        assert empty_page["data"]["pagination"]["total"] == 1
+        assert empty_page["data"]["pagination"]["page"] == page
+        assert empty_page["data"]["pagination"]["per_page"] == per_page
     assert approvals["data"]["pagination"]["total"] == 2
     own = models._approval_items(user)
     assert len(own) == 2

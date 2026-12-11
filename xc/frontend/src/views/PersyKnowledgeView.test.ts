@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   deleteMemory: vi.fn(),
   deleteDocument: vi.fn(),
   documentChunks: vi.fn(),
+  documentDirectory: vi.fn(),
   ingestDocument: vi.fn(),
   uploadDocument: vi.fn(),
   rebuildIndex: vi.fn(),
@@ -124,6 +125,7 @@ describe('PersyKnowledgeView', () => {
       documents: [],
       index: { semantic_embedding_available: false },
     })
+    mocks.documentDirectory.mockResolvedValue({ success: true, dataset_id: "persy-knowledge", documents: [], total: 0, offset: 0, limit: 50, has_more: false })
     mocks.graph.mockResolvedValue({
       success: true,
       dataset_id: 'persy-knowledge',
@@ -574,9 +576,9 @@ describe('PersyKnowledgeView', () => {
       chunk_index: 0, metadata: { ...doc, mention_count: 2 } }
     mocks.graph.mockResolvedValue({ success: true, nodes: [node], edges: [] })
     const wrapper = await mountKnowledge()
-    mocks.status.mockResolvedValue({ success: true, document_count: 1, documents: [doc] })
+    mocks.documentDirectory.mockResolvedValue({ success: true, dataset_id: 'persy-knowledge', documents: [doc], total: 1, offset: 0, limit: 50, has_more: false })
     await clickLabel(wrapper, '.view-switch button', '来源')
-    expect(mocks.status).toHaveBeenLastCalledWith('persy-knowledge', { includeDocuments: true })
+    expect(mocks.documentDirectory).toHaveBeenLastCalledWith('persy-knowledge', { offset: 0, limit: 50, query: '', tag: '' })
     await wrapper.get('.source-row__select').trigger('click')
     for (const value of ['续约.md', 'v2', '知识节点', '关联知识', 'K1']) expect(wrapper.get('.fact-list').text()).toContain(value)
     await flushPromises()
@@ -594,7 +596,7 @@ describe('PersyKnowledgeView', () => {
     expect(mocks.deleteDocument).toHaveBeenLastCalledWith('persy-knowledge', 'doc-1')
     expect(wrapper.get('.page-toast').text()).toContain('已删除')
     await clickLabel(wrapper, '.inspector-tabs button', '分块')
-    expect(wrapper.get('.chunk-list').text()).toContain('续约需要财务审批。')
+    expect(wrapper.find('.chunk-list').exists()).toBe(false)
   })
 
   it('filters cards and imports pasted knowledge into a switched dataset', async () => {

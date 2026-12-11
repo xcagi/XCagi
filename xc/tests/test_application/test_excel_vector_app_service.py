@@ -15,6 +15,8 @@ from app.application.excel_vector_app_service import (
     HashEmbedder,
     _default_vector_db_path,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.excel_vector import owned_excel_calls as owned_excel_calls
 
 
 # ---------------------------------------------------------------------------
@@ -336,7 +338,8 @@ def test_excel_index_replacement_rejects_incomplete_embeddings(tmp_path, invalid
     assert svc.ingest_excel(str(new), index_id="scope")["success"]
     assert all("new" in row["content"] for row in reopened.query("scope", good.embed_query("new")))
     assert reopened.delete_index("scope")
-    assert SQLiteVectorStore(str(path)).query("scope", good.embed_query("new")) == []
+    with pytest.raises(PermissionError):
+        SQLiteVectorStore(str(path)).query("scope", good.embed_query("new"))
 
 
 def test_excel_index_replace_rolls_back_metadata_and_chunks(tmp_path):
@@ -397,3 +400,9 @@ def test_excel_ingest_does_not_report_partial_store_receipt_as_success(tmp_path)
     result = ExcelVectorIngestApplicationService(store, HashEmbedder(64)).ingest_excel(str(path))
     assert result["success"] is False
     assert result["chunk_count"] == 1
+
+
+@pytest.fixture(autouse=True)
+def _use_known_excel_fixture_owner(owned_excel_calls):
+    """These synthetic algorithm fixtures have known ownership; legacy unknown rows use separate tests."""
+    return owned_excel_calls

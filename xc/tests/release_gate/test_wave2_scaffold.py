@@ -46,6 +46,10 @@ def test_scaffold_and_package_an_unregistered_industry(tmp_path, monkeypatch):
     shutil.copy2(ROOT / "scripts/dev" / script.name, script)
     mods = tmp_path / "mods/industry"
     shutil.copytree(ROOT / "mods/industry/coating-industry", mods / "coating-industry")
+    template_manifest = mods / "coating-industry" / "manifest.json"
+    template_data = json.loads(template_manifest.read_text(encoding="utf-8"))
+    template_data["version"] = "9.8.7"
+    template_manifest.write_text(json.dumps(template_data, ensure_ascii=False), encoding="utf-8")
     env = dict(
         os.environ, PYTHONPATH=str(ROOT), PATH=f"{Path(sys.executable).parent}:{os.environ['PATH']}"
     )
@@ -57,6 +61,8 @@ def test_scaffold_and_package_an_unregistered_industry(tmp_path, monkeypatch):
     assert any("baseline" in error for error in validate_industry_manifest(manifest_path))
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["industry"]["name"] == '示例 "工坊"'
+    assert manifest["version"] == "1.0.0"
+    assert json.loads(template_manifest.read_text(encoding="utf-8")) == template_data
     assert manifest["onboarding"]["custom_mod_ids"] == []
     assert subprocess.run(args, env=env).returncode != 0
     out = tmp_path / "out"

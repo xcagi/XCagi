@@ -38,6 +38,7 @@ it('validates input, sends only CSV and key columns, and renders a real response
   expect(JSON.parse(init.body)).toEqual({csv_text: ui.csv.value, key_columns: ['id', 'site']})
   expect(ui.output.textContent).toContain('空主键记录：3')
   expect(ui.output.textContent).toContain('重复主键组：1、2')
+  expect(ui.output.textContent).toContain('审计范围：仅本次输入，不含其他批次')
   request.mockResolvedValueOnce({ok: false, json: async () => ({detail: '无权使用'})})
   ui.run.click()
   await vi.waitFor(() => expect(ui.status.textContent).toBe('无权使用'))
@@ -218,5 +219,73 @@ it('drops original file text on clear or replacement failure', async () => {
   ui.keys.value = 'id\nsite'
   ui.run.click()
   expect(request).not.toHaveBeenCalled()
+  ui.close()
+})
+
+it('never truncates an oversized paste into a successful partial audit', async () => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const prefix = 'id,note\n' + Array.from({length: 199}, (_, i) =>
+    String(i).padStart(4, '0') + ',' + 'x'.repeat(994) + '\n').join('') +
+    '0999,' + 'x'.repeat(986) + '\n'
+  expect(prefix.length).toBe(200000)
+  const raw = prefix + '0000,last\n'
+  expect(ui.csv.hasAttribute('maxlength')).toBe(false)
+  ui.csv.value = raw
+  ui.csv.dispatchEvent(new Event('input'))
+  ui.keys.value = 'id'
+  ui.run.click()
+  expect(request).not.toHaveBeenCalled()
+  expect(ui.csv.value).toBe(raw)
+  expect(ui.status.textContent).toContain('200000')
+  expect(ui.status.textContent).toContain('分批无法检查跨批重复主键')
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
+
+it.each(['manual', 'file'])('matches backend Unicode code point limits for %s input', async mode => {
+  const request = vi.fn(async () => receipt())
+  const ui = setup(request)
+  const head = 'id,site\n001,' + '😀'.repeat(99990) + '\n002,'
+  const tail = '\n003,x'
+  const exact = head + '😀'.repeat(200000 - [...head].length - tail.length) + tail
+  ui.keys.value = 'id\nsite'
+  expect([...exact].length).toBe(200000)
+  const input = async text => {
+    if (mode === 'file') {
+      const pending = deferredFile(ui)
+      pending.finish(text)
+      await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+    } else {
+      ui.csv.value = text
+      ui.csv.dispatchEvent(new Event('input'))
+    }
+  }
+  await input(exact)
+  ui.run.click()
+  await vi.waitFor(() => expect(ui.run.disabled).toBe(false))
+  expect(JSON.parse(request.mock.calls[0][1].body).csv_text).toBe(exact)
+  await input(exact + 'x')
+  ui.run.click()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(ui.output.textContent).toBe('')
+  ui.close()
+})
+
+
+it.each([['byte limit', 800001], ['decoded character limit', 200001]])('explains cross-batch scope for file %s', async (_, size) => {
+  const request = vi.fn()
+  const ui = setup(request)
+  const file = ui.root.querySelector('input[type=file]')
+  const arrayBuffer = vi.fn(async () => new TextEncoder().encode('x'.repeat(200001)).buffer)
+  Object.defineProperty(file, 'files', {configurable: true, value: [{size, arrayBuffer}]})
+  file.dispatchEvent(new Event('change'))
+  await vi.waitFor(() => expect(ui.status.textContent).toContain('分批无法检查跨批重复主键'))
+  expect(ui.status.textContent).toContain('本次未审计')
+  expect(ui.csv.value).toBe('')
+  expect(ui.output.textContent).toBe('')
+  expect(ui.run.disabled).toBe(false)
+  expect(request).not.toHaveBeenCalled()
+  expect(arrayBuffer).toHaveBeenCalledTimes(size > 800000 ? 0 : 1)
   ui.close()
 })
