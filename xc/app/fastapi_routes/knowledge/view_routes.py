@@ -69,8 +69,10 @@ class DatasetViewRoutes:
         self.stream_dataset_answer = stream_dataset_answer
 
         @router.get("/datasets")
-        def dataset_status_all(request: Request) -> dict[str, Any]:
-            return views().status_all(request)
+        def dataset_status_all(request: Request, include_documents: bool = True) -> dict[str, Any]:
+            if include_documents:
+                return views().status_all(request)
+            return views().status_all(request, include_documents=False)
 
         self.dataset_status_all = dataset_status_all
 
@@ -86,6 +88,26 @@ class DatasetViewRoutes:
             return views().status(dataset_id, request, include_documents=include_documents)
 
         self.dataset_status = dataset_status
+
+        @router.get("/datasets/{dataset_id}/documents")
+        def dataset_document_directory(
+            dataset_id: str,
+            request: Request,
+            offset: int = FastAPIQuery(0, ge=0),
+            limit: int = FastAPIQuery(50, ge=1, le=100),
+            query: str = FastAPIQuery("", max_length=256),
+            tag: str = FastAPIQuery("", max_length=32),
+        ) -> dict[str, Any]:
+            return views().document_directory(
+                dataset_id,
+                request,
+                offset=offset,
+                limit=limit,
+                query=query,
+                tag=tag,
+            )
+
+        self.dataset_document_directory = dataset_document_directory
 
         @router.get("/datasets/{dataset_id}/documents/{document_id}/chunks")
         def dataset_document_chunks(

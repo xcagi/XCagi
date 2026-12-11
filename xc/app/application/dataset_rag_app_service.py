@@ -679,6 +679,30 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
             access_context=access_context,
         )
 
+    def document_directory(
+        self,
+        dataset_id: str,
+        *,
+        tenant_id: str = "",
+        access_context: DatasetAccessContext | dict[str, Any] | None = None,
+        offset: int = 0,
+        limit: int = 50,
+        query: str = "",
+        tag: str = "",
+    ) -> dict[str, Any]:
+        from app.application.dataset_rag.document_directory import document_directory
+
+        return document_directory(
+            self._repository,
+            dataset_id,
+            tenant_id=tenant_id,
+            access_context=access_context,
+            offset=offset,
+            limit=limit,
+            query=query,
+            tag=tag,
+        )
+
     def document_chunks(
         self,
         dataset_id: str,
