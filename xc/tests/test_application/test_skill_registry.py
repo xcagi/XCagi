@@ -428,6 +428,14 @@ def test_diagnostics_do_not_expose_io_error(tmp_path, monkeypatch):
         "name: manual\n? !!str manual_only\n: true\nmanual_only: false",
         "name: manual\n? &key manual_only\n: true\n? *key\n: false",
         "name: manual\ndescription: first\ndescription: second",
+        "name: manual\n<<: {manual_only: true, manual_only: false, triggers: stock}",
+        "defaults: &d {manual_only: true, manual_only: false}\n<<: *d\nname: manual",
+        "defaults: &d {manual_only: true, manual_only: false}\n<<: [*d, {triggers: stock}]\nname: manual",
+        "base: &b {manual_only: true, manual_only: false}\nmid: &m {<<: *b}\n<<: *m\nname: manual",
+        "<<: {\"manual_only\": true, manual_only: false}\nname: manual",
+        "<<: {? &key manual_only : true, ? *key : false}\nname: manual",
+        "<<: {name: one, name: two}",
+        "<<: {triggers: stock, triggers: other}\nname: manual",
     ],
 )
 def test_duplicate_explicit_metadata_is_rejected_without_disabling_healthy_skills(
@@ -502,4 +510,26 @@ def test_valid_yaml_scalar_metadata_still_loads(tmp_path, field):
     write_skill(tmp_path, "good", f"name: good\n{field}", "body")
     diagnostics = []
     assert [skill.name for skill in load_skills([tmp_path], diagnostics=diagnostics)] == ["good"]
+    assert diagnostics[0]["status"] == "loaded"
+
+
+@pytest.mark.parametrize(
+    ("front", "manual_only"),
+    [
+        ("name: good\n<<: {manual_only: false, triggers: stock}\nmanual_only: true", True),
+        ("name: good\n<<: [{manual_only: true}, {manual_only: false}]", True),
+        ("name: good\n<<: [{manual_only: false}, {manual_only: true}]", False),
+        ("base: &b {manual_only: true}\nmid: &m {<<: *b}\n<<: *m\nname: good", True),
+        ("base: &b {manual_only: true}\n<<: [*b, *b]\nname: good", True),
+        ("name: good\nmanual_only: true\nextra: {a: 1, a: 2}", True),
+        ("name: good\nmanual_only: false\nextra: &a {loop: *a}", False),
+        ("name: good\nmanual_only: false\nextra: {\"<<\": {manual_only: true, manual_only: false}}", False),
+    ],
+)
+def test_merge_source_validation_preserves_legal_precedence(tmp_path, front, manual_only):
+    write_skill(tmp_path, "good", front, "body")
+    diagnostics = []
+    skills = load_skills([tmp_path], diagnostics=diagnostics)
+    assert [skill.name for skill in skills] == ["good"]
+    assert skills[0].manual_only is manual_only
     assert diagnostics[0]["status"] == "loaded"
