@@ -168,11 +168,30 @@ if command -v xattr >/dev/null 2>&1; then
   xattr -cr "${DMG_ROOT}/$(basename "${APP_PATH}")" 2>/dev/null || true
 fi
 ln -s /Applications "${DMG_ROOT}/Applications"
-hdiutil create \
-  -volname "${VOLUME_NAME}" \
-  -srcfolder "${DMG_ROOT}" \
-  -ov -format UDZO \
-  "${DMG_PATH}"
+create_dmg_image() {
+  local attempt status
+  local error_log="${NOTARY_DIR}/hdiutil-create.log"
+  for attempt in 1 2 3; do
+    if LC_ALL=C hdiutil create \
+      -volname "${VOLUME_NAME}" \
+      -srcfolder "${DMG_ROOT}" \
+      -ov -format UDZO \
+      "${DMG_PATH}" 2> "${error_log}"; then
+      cat "${error_log}" >&2
+      return 0
+    else
+      status=$?
+    fi
+    cat "${error_log}" >&2
+    if [ "${attempt}" -eq 3 ] || ! grep -Eq '^hdiutil: create failed - Resource busy[[:space:]]*$' "${error_log}"; then
+      return "${status}"
+    fi
+    echo "[warn] hdiutil create resource busy (${attempt}/3); retrying the same staged application" >&2
+    rm -f "${DMG_PATH}"
+    sleep $((attempt * 2))
+  done
+}
+create_dmg_image
 
 SIGNING_IDENTITY="$(find_developer_id_identity || true)"
 if [ -n "${SIGNING_IDENTITY}" ]; then

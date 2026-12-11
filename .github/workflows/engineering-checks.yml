@@ -189,6 +189,7 @@ jobs:
         run: |
           node --test desktop/build/notary-submission.test.cjs
           uv run --no-sync pytest -q tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_original_notary_readback.py tests/test_scripts/test_codesign_timestamp_retry.py
+          uv run --no-sync pytest -q tests/test_scripts/test_macos_dmg_resource_busy.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
