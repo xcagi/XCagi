@@ -533,3 +533,12 @@ describe('knowledgeBaseApi', () => {
     expect(mocks.api.delete).toHaveBeenCalledWith('/api/knowledge/v1/datasets/persy-knowledge/documents/doc%20%2F%201')
   })
 })
+
+
+it('uses the original authorized directory with bounded paging and encoded filters', async () => {
+  mocks.api.get.mockResolvedValueOnce({ success: true, documents: [], total: 0 })
+  await knowledgeBaseApi.documentDirectory('team / docs', { offset: 100, limit: 50, query: '合同 & 中文', tag: '财务' })
+  expect(mocks.api.get).toHaveBeenLastCalledWith('/api/knowledge/v1/datasets/team%20%2F%20docs/documents?offset=100&limit=50&query=%E5%90%88%E5%90%8C+%26+%E4%B8%AD%E6%96%87&tag=%E8%B4%A2%E5%8A%A1')
+  await knowledgeBaseApi.listDatasets({ includeDocuments: false })
+  expect(mocks.api.get).toHaveBeenLastCalledWith('/api/knowledge/v1/datasets?include_documents=false')
+})

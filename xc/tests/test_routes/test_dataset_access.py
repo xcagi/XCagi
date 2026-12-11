@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from starlette.requests import Request
 
 from app.fastapi_routes import dataset_access
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -20,8 +21,20 @@ class _ReadOnlyPermissionService:
         return {"dataset.read"}
 
 
-def _request(headers: dict[str, str] | None = None, host: str = "testclient") -> SimpleNamespace:
-    return SimpleNamespace(headers=headers or {}, client=SimpleNamespace(host=host))
+def _request(headers: dict[str, str] | None = None, host: str = "testclient") -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/knowledge/v1/datasets",
+            "headers": [
+                (name.lower().encode(), value.encode()) for name, value in (headers or {}).items()
+            ],
+            "client": (host, 12345),
+            "scheme": "http",
+            "server": ("testserver", 80),
+        }
+    )
 
 
 def test_regular_user_does_not_gain_unassigned_knowledge_permissions(monkeypatch) -> None:

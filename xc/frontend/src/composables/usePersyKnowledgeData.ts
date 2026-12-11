@@ -1,4 +1,4 @@
-import { computed, ref, type Ref } from 'vue'
+import { computed, ref, watch, type Ref } from 'vue'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import {
   PERSY_KNOWLEDGE_DATASET_ID,
@@ -12,6 +12,9 @@ import {
   type PersyMemoryRecord,
 } from '@/api/knowledgeBase'
 import { errorText } from '@/composables/persyKnowledgeFormatters'
+import { usePersySourceDirectory } from './usePersySourceDirectory'
+import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 
 export type PersyKnowledgeViewMode = 'graph' | 'memories' | 'cards' | 'sources'
 
@@ -29,6 +32,7 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
 
   const activeDatasetId = ref(PERSY_KNOWLEDGE_DATASET_ID)
   const datasetIdInput = ref(PERSY_KNOWLEDGE_DATASET_ID)
+  const sources = usePersySourceDirectory(activeDatasetId)
   const adminOmniscient = computed(() => isAdminConsoleSpa())
   const omniscient = ref<KnowledgeOmniscientOverview | null>(null)
   const rebuildingIndex = ref(false)
@@ -68,7 +72,7 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
 
   const documentCount = computed(() => status.value?.document_count ?? 0)
   const chunkCount = computed(() => status.value?.chunk_count ?? 0)
-  const documents = computed<KnowledgeBaseDocument[]>(() => status.value?.documents ?? [])
+  const documents = computed<KnowledgeBaseDocument[]>(() => sources.sourceDirectory.value.documents)
   const graphNodeCount = computed(() => graph.value?.nodes.filter((node) => node.type !== 'core').length ?? 0)
   const graphEdgeCount = computed(() => graph.value?.stats?.edge_count ?? graph.value?.edges.length ?? 0)
   const semanticAvailable = computed(
@@ -104,6 +108,20 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   })
 
   let refreshEpoch = 0
+  watch([getAuthSessionEpoch, productReadAccountEpoch], () => {
+    refreshEpoch++
+    status.value = null
+    graph.value = null
+    memories.value = []
+    selectedNode.value = null
+    visibleDatasets.value = {}
+    omniscient.value = null
+    activeDatasetId.value = PERSY_KNOWLEDGE_DATASET_ID
+    datasetIdInput.value = PERSY_KNOWLEDGE_DATASET_ID
+    didChooseInitialDataset.value = false
+    pageError.value = ''
+    loadingStatus.value = loadingGraph.value = loadingMemories.value = false
+  }, { flush: 'sync' })
 
   async function refreshStatus(
     expectedDatasetId?: string,
@@ -112,7 +130,7 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   ): Promise<void> {
     const datasetId = expectedDatasetId || activeDatasetId.value
     const token = epoch ?? refreshEpoch
-    const includeDocuments = refreshOptions.includeDocuments === true || viewMode.value === 'sources'
+    const includeDocuments = refreshOptions.includeDocuments === true
     loadingStatus.value = true
     try {
       const next = await knowledgeBaseApi.status(datasetId, { includeDocuments })
@@ -165,8 +183,11 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
       omniscient.value = null
       return false
     }
+    const epoch = refreshEpoch
+    const isCurrentSession = captureAuthSession()
     try {
-      const overview = await knowledgeBaseApi.omniscient()
+      const overview = await knowledgeBaseApi.omniscient({ includeDocuments: false })
+      if (epoch !== refreshEpoch || !isCurrentSession()) return false
       omniscient.value = overview
       const recommended = normalizeKnowledgeDatasetId(overview.recommended_dataset_id)
       const persyDocs = Number(overview.datasets?.[PERSY_KNOWLEDGE_DATASET_ID]?.document_count || 0)
@@ -202,8 +223,8 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   async function refreshDatasetViews(epoch: number, datasetId: string): Promise<void> {
     const results = await Promise.allSettled([
       refreshStatus(datasetId, epoch),
-      refreshGraph(datasetId, epoch),
-      refreshMemories(datasetId, epoch),
+      viewMode.value === 'sources' ? sources.refreshSources() : refreshGraph(datasetId, epoch),
+      viewMode.value === 'sources' ? Promise.resolve() : refreshMemories(datasetId, epoch),
     ])
     if (epoch !== refreshEpoch) return
     const rejected = results.find((result) => result.status === 'rejected')
@@ -211,8 +232,11 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   }
 
   async function loadVisibleDatasets(): Promise<void> {
+    const epoch = refreshEpoch
+    const isCurrentSession = captureAuthSession()
     try {
-      const listed = await knowledgeBaseApi.listDatasets()
+      const listed = await knowledgeBaseApi.listDatasets({ includeDocuments: false })
+      if (epoch !== refreshEpoch || !isCurrentSession()) return
       visibleDatasets.value = listed.datasets || {}
     } catch (error) {
       console.warn('[PersyKnowledge] dataset list failed', error)
@@ -234,6 +258,7 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
     pageError.value = ''
     const epoch = ++refreshEpoch
     await loadVisibleDatasets()
+    if (epoch !== refreshEpoch) return
     chooseInitialDataset()
     await loadOmniscientOverview()
     if (epoch !== refreshEpoch) return
@@ -255,6 +280,7 @@ export function usePersyKnowledgeData(options: { viewMode: Ref<PersyKnowledgeVie
   }
 
   return {
+    ...sources,
     activeDatasetId,
     datasetIdInput,
     adminOmniscient,
