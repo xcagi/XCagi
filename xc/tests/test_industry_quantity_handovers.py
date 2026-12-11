@@ -68,7 +68,7 @@ def test_registered_partial_and_final_receipt_survive_restart(accounts, mid):
         settings = client.get(path, headers=owner).json()["workflow"]
         assert settings == mf["quantity_handover"]
         payload = dispatch(settings["units"][0])
-        whole = mid in {"automotive-sales-service-industry", "coating-industry"}
+        whole = mid in {"automotive-sales-service-industry", "coating-industry", "accessories-packaging-industry"}
         if whole:
             payload["expected"] = "10"
         expected_total = payload["expected"]
@@ -348,22 +348,23 @@ def test_vehicle_legacy_fractional_rows_replay_without_new_writes(accounts, tmp_
 
 
 
-@pytest.mark.parametrize("unit,expected,accepted,rejected", [
-    ("桶", "2", "1", "1"),
-    ("千克", "2.015", "1.005", "1.010"),
+@pytest.mark.parametrize("mid,unit,expected,accepted,rejected", [
+    ("coating-industry", "桶", "2", "1", "1"),
+    ("coating-industry", "千克", "2.015", "1.005", "1.010"),
+    ("accessories-packaging-industry", "件", "2", "1", "1"),
+    ("accessories-packaging-industry", "箱", "2", "1", "1"),
 ])
-def test_coating_packaging_and_weight_use_distinct_quantity_rules(accounts, unit, expected, accepted, rejected):
+def test_coating_packaging_and_weight_use_distinct_quantity_rules(accounts, mid, unit, expected, accepted, rejected):
     owner, other, employee = accounts
-    mid = "coating-industry"
     path = f"/api/mod/{mid}/handovers"
     item = path + "/LOT-42"
     target = item + "/receipts"
     with client_for(mid) as client:
         payload = {**dispatch(unit), "expected": expected}
-        if unit == "桶":
+        if unit != "千克":
             assert client.post(path, headers=owner, json={**payload, "expected": "2.5"}).status_code == 422
         assert client.post(path, headers=owner, json=payload).status_code == 201
-        if unit == "桶":
+        if unit != "千克":
             for a, r in [("0.5", "0.5"), ("1", "0.5"), ("0.5", "1")]:
                 assert client.post(target, headers=owner,
                                    json=receipt("BAD", a, r, 1, "待核对")).status_code == 422
@@ -384,13 +385,17 @@ def test_coating_packaging_and_weight_use_distinct_quantity_rules(accounts, unit
         assert detail["status"] == "closed_with_discrepancy"
 
 
-def test_coating_legacy_fractional_receipts_cannot_hide_in_integral_total(accounts, tmp_path):
+@pytest.mark.parametrize("mid,unit", [
+    ("coating-industry", "桶"),
+    ("accessories-packaging-industry", "件"),
+    ("accessories-packaging-industry", "箱"),
+])
+def test_coating_legacy_fractional_receipts_cannot_hide_in_integral_total(accounts, tmp_path, mid, unit):
     owner, _, _ = accounts
-    mid = "coating-industry"
     path = f"/api/mod/{mid}/handovers"
     item = path + "/LOT-42"
     target = item + "/receipts"
-    payload = {**dispatch("桶"), "expected": "2"}
+    payload = {**dispatch(unit), "expected": "2"}
     with client_for(mid) as client:
         assert client.post(path, headers=owner, json=payload).status_code == 201
     db_path, = tmp_path.rglob("handovers.db")
@@ -409,3 +414,27 @@ def test_coating_legacy_fractional_receipts_cannot_hide_in_integral_total(accoun
         assert reopened.get(item, headers=owner).json() == before
     with closing(sqlite3.connect(db_path)) as conn:
         assert conn.execute("SELECT * FROM receipt ORDER BY rowid").fetchall() == original
+
+
+@pytest.mark.parametrize("unit", ["件", "箱"])
+def test_accessories_legacy_fractional_dispatch_replays_without_new_receipts(accounts, tmp_path, unit):
+    owner, _, _ = accounts
+    mid = "accessories-packaging-industry"
+    path = f"/api/mod/{mid}/handovers"
+    item = path + "/LOT-42"
+    payload = {**dispatch(unit), "expected": "2"}
+    with client_for(mid) as client:
+        assert client.post(path, headers=owner, json=payload).status_code == 201
+    db_path, = tmp_path.rglob("handovers.db")
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("UPDATE dispatch SET expected=2500 WHERE code='LOT-42'")
+        original = conn.execute("SELECT * FROM dispatch").fetchall()
+    with client_for(mid) as reopened:
+        before = reopened.get(item, headers=owner).json()
+        assert before["expected"] == "2.5"
+        assert reopened.post(path, headers=owner, json={**payload, "expected": "2.5"}).status_code == 201
+        assert reopened.post(item + "/receipts", headers=owner, json=receipt("NEW", "1", "0", 1)).status_code == 409
+        assert reopened.get(item, headers=owner).json() == before
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert conn.execute("SELECT * FROM dispatch").fetchall() == original
+        assert conn.execute("SELECT COUNT(*) FROM receipt").fetchone()[0] == 0
