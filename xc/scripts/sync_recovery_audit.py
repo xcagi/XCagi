@@ -131,11 +131,11 @@ def classify(row, peer, namespace, receipt_table, inbox_table):
 
 
 def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
-              expected_source=None, expected_peer=None):
+              expected_source=None, expected_peer=None, expected_scope=None):
     if not 1 <= limit <= 1000 or after_id < 0:
         raise ValueError("invalid page bounds")
-    if after_id and (not expected_source or not expected_peer):
-        raise ValueError("resume requires both original snapshot digests")
+    if after_id and (not expected_source or not expected_peer or not expected_scope):
+        raise ValueError("resume requires both snapshot digests and scope")
     source, peer = snapshot(source), snapshot(peer)
     if source.samefile(peer):
         raise ValueError("source and peer must differ")
@@ -145,6 +145,9 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         raise ValueError("snapshot digest mismatch")
     if peer_kind not in {"host", "modstore"}:
         raise ValueError("unsupported peer kind")
+    scope = hashlib.sha256(canonical([source_sha, peer_sha, peer_kind, host])).hexdigest()
+    if expected_scope and expected_scope != scope:
+        raise ValueError("resume scope mismatch")
     prefix = "sync" if peer_kind == "host" else "xcmax"
     inbox_table = prefix + "_inbox"
     receipt_table = prefix + "_push_receipts"
@@ -155,6 +158,7 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         require_table(src, "sync_changes", (
             "id", "entity_type", "entity_id", "operation", "payload_json", "origin_node"))
         require_table(src, "sync_meta", ("key", "value"))
+        require_table(src, "sync_inbox", ("status",))
         require_table(dst, inbox_table, (
             "id", "entity_type", "entity_id", "operation", "payload_json", "origin_node", "status"))
         if dst.execute("SELECT 1 FROM sqlite_master WHERE name=?", (receipt_table,)).fetchone():
@@ -176,6 +180,10 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         inbox_totals = dict(src.execute(
             "SELECT status,COUNT(*) FROM sync_inbox GROUP BY status"
         ).fetchall())
+        if not set(totals).issubset({"pending", "sent", "failed", "skipped"}):
+            raise ValueError("unknown source outbox status")
+        if not set(inbox_totals).issubset({"pending", "applied", "conflict", "skipped"}):
+            raise ValueError("unknown source inbox status")
         rows = src.execute(
             "SELECT o.id,o.status,o.entity_type,o.entity_id,o.operation,o.payload_json,"
             "c.origin_node AS origin,c.entity_type AS original_entity_type,"
@@ -196,7 +204,8 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         raise ValueError("snapshot changed during reconciliation")
     return {
         "mode": "offline_read_only", "source_sha256": source_sha,
-        "peer_sha256": peer_sha, "peer_kind": peer_kind, "source_status_totals": totals,
+        "peer_sha256": peer_sha, "peer_kind": peer_kind, "scope_sha256": scope,
+        "source_status_totals": totals,
         "other_destination_rows": other_destinations, "source_inbox_status_totals": inbox_totals,
         "page_counts": dict(counts), "rows": items,
         "has_more": len(rows) > limit, "next_after_id": items[-1]["outbox_id"] if items else after_id,
@@ -216,13 +225,14 @@ def main():
     parser.add_argument("--limit", type=int, default=200)
     parser.add_argument("--expected-source-sha256")
     parser.add_argument("--expected-peer-sha256")
+    parser.add_argument("--expected-scope-sha256")
     args = parser.parse_args()
     if not args.paired_snapshots_verified:
         parser.error("verify original authorized snapshot pair before proceeding")
     try:
         report = reconcile(args.source, args.peer, args.peer_kind, args.peer_host,
                            args.after_id, args.limit, args.expected_source_sha256,
-                           args.expected_peer_sha256)
+                           args.expected_peer_sha256, args.expected_scope_sha256)
     except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
         print("Reconciliation refused: invalid, changed or unsupported snapshot/page.", file=sys.stderr)
         return 2
