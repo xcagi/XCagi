@@ -200,3 +200,38 @@ def test_only_worker_available_after_queue_driver_or_observer_fault(
     finally:
         release.set()
         dispatcher.stop(timeout=5)
+
+
+def test_single_claim_finishes_observers_before_returning_storage(admission_sessions, monkeypatch):
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = SQLAlchemyTaskExecutionRepository(session_factory=admission_sessions)
+    run = runs.save(AgentRun("owner", "你好", status="queued"))
+    queue.enqueue(run)
+    claimed = queue.claim("single-worker", lease_seconds=60)
+    caller = threading.current_thread()
+    observed = []
+
+    def execute(run_id, **_):
+        current = runs.get(run_id)
+        current.status = "running"
+        current = runs.save(current)
+        current.status = "completed"
+        return runs.save(current)
+
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=queue,
+        run_repository=runs,
+        orchestrator_factory=lambda _: SimpleNamespace(execute_dispatched_run=execute),
+    )
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.recovery_learning.observe_recovery_learning",
+        lambda *_: observed.append(("learn", threading.current_thread())),
+    )
+    monkeypatch.setattr(
+        "app.application.enterprise_cognition.outcomes.recover_terminal_outcome",
+        lambda *_, **__: observed.append(("outcome", threading.current_thread())),
+    )
+    dispatcher._execute_claim(claimed, "single-worker")
+    assert queue.get(run.run_id).state == "succeeded"
+    assert observed == [("learn", caller), ("outcome", caller)]
+    assert dispatcher.snapshot()["recovery_readbacks"] == 0

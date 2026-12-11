@@ -1073,9 +1073,20 @@ class AgentTaskDispatcher:
 
             recover_terminal_outcome(finished.run_id, repository=self._run_repo)
 
-        self._submit_recovery_read("recovery_learning", finished.run_id, learn, self._stop)
+        def observe(kind: str, operation: Callable[[], None]) -> None:
+            if self._coordinator is not None:
+                self._submit_recovery_read(kind, finished.run_id, operation, self._stop)
+                return
+            # A single-claim caller owns the repository only until it returns.
+            # There is no coordinator to drain background reads before disposal.
+            try:
+                operation()
+            except BOUNDARY_ERRORS as exc:
+                logger.warning("agent %s readback remains pending (%s)", kind, type(exc).__name__)
+
+        observe("recovery_learning", learn)
         if finished.state == "succeeded":
-            self._submit_recovery_read("outcome", finished.run_id, outcome, self._stop)
+            observe("outcome", outcome)
 
 
 _dispatcher: AgentTaskDispatcher | None = None
