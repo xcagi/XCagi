@@ -38,6 +38,7 @@ jobs:
       - name: Verify enterprise grants, revocation and runtime admission
         env:
           XCAGI_TEST_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/xcagi_autonomy_test
+          XCAGI_TEST_AGENT_POSTGRES_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/xcagi_autonomy_test
         # The external store's activation evidence has its own pinned contract in mod-ecosystem.
         run: >-
           uv run --no-sync pytest -q
@@ -58,6 +59,9 @@ jobs:
           tests/test_application/test_approval_transaction.py
           tests/application/test_employee_runtime.py
           tests/application/test_employee_runtime_write_approval.py
+          tests/application/test_employee_plan_timezones.py
+          tests/application/test_employee_monthly_admission.py
+          tests/application/test_employee_runtime_manifest_discovery.py
           tests/domain/test_autonomy_guard.py
           --deselect=tests/domain/test_autonomy_guard.py::test_required_autonomous_actions_have_executable_activation_evidence
           --junitxml="${{ runner.temp }}/enterprise-autonomy-grants.xml"
@@ -80,6 +84,15 @@ jobs:
           for case in cases:
               assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
               print(f"PASS {case.get('classname')}.{case.get('name')}")
+          calendar_cases = {case.get("name"): case for case in report.iter("testcase")}
+          for backend in ("sqlite", "postgres"):
+              for node in (
+                  "test_confirmed_daily_rule_invalidates_time_zone_and_legacy_record",
+                  "test_two_original_sql_series_keep_local_slots_and_frozen_receipts",
+              ):
+                  name = f"{node}[{backend}]"
+                  assert name in calendar_cases, f"Missing plan enrollment evidence: {name}"
+                  assert all(calendar_cases[name].find(tag) is None for tag in ("failure", "error", "skipped")), name
           PY
       - uses: actions/upload-artifact@v4
         if: always()
@@ -1082,6 +1095,8 @@ jobs:
           tests/test_infrastructure/test_structured_output.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_application/test_planner_component_boundaries.py
+          tests/test_application/test_xiaox_goal_verifier.py
+          tests/test_application/test_xiaox_goal_verifier_transport.py
           tests/langgraph_absorption/test_langgraph_runtime_contract.py
           tests/test_application/test_registered_capabilities.py
           tests/test_application/test_mcp_tools.py::test_cancelled_mcp_call_leaves_model_sdk_unloaded_in_fresh_process
