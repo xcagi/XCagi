@@ -105,7 +105,9 @@ def test_signed_candidate_in_chromium(tmp_path, monkeypatch, trusted_actor, brow
         assert ok, detail
         assert mod_manager._register_single_mod_http_routes(host, manager, MOD)
     install = read_verified_install(MOD, mods_root=str(mods))
-    assert install["package_version"] == "1.0.3"
+    assert (
+        install["package_version"] == json.loads((source / "manifest.json").read_text())["version"]
+    )
 
     @host.get("/", response_class=HTMLResponse)
     def page():
@@ -200,6 +202,9 @@ def test_signed_candidate_in_chromium(tmp_path, monkeypatch, trusted_actor, brow
             )
             receipt = {
                 "package_version": install["package_version"],
+                "source_sha": subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=FHD, text=True
+                ).strip(),
                 "real_native_signed_install": True,
                 "signature_uses_isolated_test_key": True,
                 "original_scoped_host_session": True,
@@ -281,7 +286,10 @@ def test_original_coating_view_and_signed_backend(
         assert ok, detail
         assert mod_manager._register_single_mod_http_routes(host, manager, MOD)
     install = read_verified_install(MOD, mods_root=str(mods))
-    assert install["package_version"] == "1.0.1"
+    assert (
+        install["package_version"]
+        == json.loads((FHD / "mods/industry" / MOD / "manifest.json").read_text())["version"]
+    )
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
     api = sock.getsockname()[1]
@@ -410,6 +418,9 @@ def test_original_coating_view_and_signed_backend(
             )
             result = {
                 "package_version": install["package_version"],
+                "source_sha": subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=FHD, text=True
+                ).strip(),
                 "package_sha256": install["package_sha256"],
                 "real_signed_install": True,
                 "fixture_signing_key_and_entitlements": True,

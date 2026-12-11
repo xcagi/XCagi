@@ -1162,6 +1162,13 @@ jobs:
           assert suite.get("name") == os.environ["GITHUB_SHA"]
           assert len(suite.findall("testcase")) == 2
           assert all(suite.get(key) == "0" for key in ("failures", "errors", "skipped"))
+          import json
+          from pathlib import Path
+          root = Path(sys.argv[1]).parent
+          for name in ("data-key-audit", "coating"):
+              receipt = json.loads((root / (name + "-native-browser-acceptance.json")).read_text())
+              assert receipt["source_sha"] == os.environ["GITHUB_SHA"]
+          assert len(list(root.glob("*.png"))) == 4
           PY
       - name: Preserve original signed browser surface evidence
         if: always()
