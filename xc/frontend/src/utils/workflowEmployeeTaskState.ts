@@ -70,14 +70,27 @@ function priority(status: string): number {
   return RUNNING.has(status) || status === 'planning' ? 0 : WAITING.has(status) ? 1 : ATTENTION.has(status) ? 2 : 3
 }
 
-export function tasksForEmployee(tasks: AgentTaskSummary[], employeeId: string): AgentTaskSummary[] {
+function sortEmployeeTasks(tasks: AgentTaskSummary[], employeeId: string): AgentTaskSummary[] {
+  if (tasks.length < 2) return tasks
   return tasks
-    .filter((task) => taskEmployeeIds(task).includes(employeeId))
-    .sort(
-      (left, right) =>
-        priority(employeeStatusOfTask(left, employeeId)) - priority(employeeStatusOfTask(right, employeeId)) ||
-        (Date.parse(right.updated_at || '') || 0) - (Date.parse(left.updated_at || '') || 0),
-    )
+    .map((task) => ({ task, rank: priority(employeeStatusOfTask(task, employeeId)), updatedAt: Date.parse(task.updated_at || '') || 0 }))
+    .sort((left, right) => left.rank - right.rank || right.updatedAt - left.updatedAt)
+    .map(({ task }) => task)
+}
+
+export function tasksForEmployee(tasks: AgentTaskSummary[], employeeId: string): AgentTaskSummary[] {
+  return sortEmployeeTasks(tasks.filter((task) => taskEmployeeIds(task).includes(employeeId)), employeeId)
+}
+
+/** Group only the current authorized task snapshot; never retain results across calls. */
+export function groupTasksByEmployee(tasks: AgentTaskSummary[], employeeIds: string[]): Map<string, AgentTaskSummary[]> {
+  const groups = new Map<string, AgentTaskSummary[]>(employeeIds.map((id) => [id, []]))
+  if (!groups.size) return groups
+  for (const task of tasks) {
+    for (const id of taskEmployeeIds(task)) groups.get(id)?.push(task)
+  }
+  for (const [id, rows] of groups) groups.set(id, sortEmployeeTasks(rows, id))
+  return groups
 }
 
 /** One read-only projection for the office, inspector and department graph. */

@@ -197,6 +197,7 @@ class MobileRelayService:
         desktop_token: str,
         public_key: str = "",
         ttl_seconds: int = 24 * 3600,
+        local_endpoint: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         return cast(
             dict[str, Any] | None,
@@ -205,6 +206,7 @@ class MobileRelayService:
                 desktop_token=desktop_token,
                 public_key=public_key,
                 ttl_seconds=ttl_seconds,
+                local_endpoint=local_endpoint,
             ),
         )
 

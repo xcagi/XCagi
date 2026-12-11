@@ -103,7 +103,8 @@ class RelayRegistration:
         }
 
     def _renew(
-        self, config: JsonObject, public_key: str = "", private_key: str = ""
+        self, config: JsonObject, public_key: str = "", private_key: str = "",
+        *, host: str, port: int,
     ) -> RenewalResult:
         binding = RelayBinding.from_config(config, self.ports.base_url())
         try:
@@ -114,6 +115,7 @@ class RelayRegistration:
                         "relay_id": binding.relay_id,
                         "desktop_token": binding.desktop_token,
                         "public_key": public_key,
+                        "local_endpoint": {"host": host, "port": int(port)},
                     },
                 )
                 if response.status_code == 405:
@@ -158,7 +160,7 @@ class RelayRegistration:
         if not force_new:
             previous = RelayBinding.from_config(existing, self.ports.base_url())
             if previous.valid:
-                renewed = self._renew(existing, public_key, private_key)
+                renewed = self._renew(existing, public_key, private_key, host=host, port=port)
                 if renewed.supported:
                     return renewed.payload
                 self.logger.warning("cloud relay lacks the renew endpoint; re-registering desktop")

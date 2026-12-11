@@ -2,7 +2,6 @@
 
 import uuid
 from datetime import timedelta
-from typing import cast
 
 from app.db.models.user import Session as UserSession
 from app.db.session import get_db
@@ -46,29 +45,13 @@ class SessionService(NeuroEventPublisherMixin):
         return get_service_registry().session_manager.get_session_info(session_id)
 
     def delete_session(self, session_id: str) -> bool:
-        with get_db() as db:
-            user_session = (
-                db.query(UserSession).filter(UserSession.session_id == session_id).first()
-            )
-
-            if not user_session:
-                return False
-
-            db.delete(user_session)
-            db.commit()
-            return True
+        return get_service_registry().session_manager.delete_session(session_id)
 
     def delete_user_sessions(self, user_id: int) -> int:
-        with get_db() as db:
-            count = db.query(UserSession).filter(UserSession.user_id == user_id).delete()
-            db.commit()
-            return cast("int", count)
+        return get_service_registry().session_manager.delete_user_sessions(user_id)
 
     def cleanup_expired_sessions(self) -> int:
-        with get_db() as db:
-            count = db.query(UserSession).filter(UserSession.expires_at < utc_now_naive()).delete()
-            db.commit()
-            return cast("int", count)
+        return get_service_registry().session_manager.cleanup_expired_sessions()
 
 
 def get_session_service() -> "SessionService":

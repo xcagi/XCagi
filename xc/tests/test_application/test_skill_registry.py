@@ -336,3 +336,81 @@ def test_selection_hashes_the_complete_original_read_not_a_later_or_truncated_co
 def test_in_memory_skill_does_not_claim_a_host_file():
     _, selection = skill_rule_selection("stock", [Skill("named", "", ("stock",), "body")])
     assert selection == [{"name": "named", "status": "complete", "included_chars": 4}]
+
+
+def _write_diagnostic_skill(root: Path, folder: str, data: bytes) -> None:
+    target = root / folder
+    target.mkdir(parents=True)
+    (target / "SKILL.md").write_bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("data", "status"),
+    [
+        (b"\xff", "invalid_encoding"),
+        (b"x" * 65537, "oversized"),
+        (b"---\nname: [\n---\nbody", "invalid_metadata"),
+        (b'---\nname: x\nmanual_only: "false"\n---\nbody', "invalid_metadata"),
+        (b"---\nname: x\n---\n", "empty_content"),
+        (b"---\nname: x", "invalid_metadata"),
+        (b"---\nname: x\ntriggers: false\n---\nbody", "invalid_metadata"),
+    ],
+)
+def test_diagnostics_preserve_healthy_skills_and_hide_paths(tmp_path, data, status):
+    _write_diagnostic_skill(tmp_path, "a-private", data)
+    _write_diagnostic_skill(tmp_path, "b-private", b"---\nname: good\n---\nbody")
+    diagnostics = []
+    loaded = load_skills([tmp_path], diagnostics=diagnostics)
+    assert loaded == load_skills([tmp_path])
+    assert [skill.name for skill in loaded] == ["good"]
+    assert diagnostics == [
+        {"root_index": 0, "candidate_index": 0, "status": status},
+        {"root_index": 0, "candidate_index": 1, "status": "loaded"},
+    ]
+    assert "private" not in str(diagnostics) and str(tmp_path) not in str(diagnostics)
+
+
+def test_diagnostics_distinguish_invalid_priority_candidate_and_shadowing(tmp_path):
+    first, second, third = [tmp_path / key for key in "abc"]
+    _write_diagnostic_skill(first, "x", b"---\nname: x\nmanual_only: 7\n---\nwrong")
+    _write_diagnostic_skill(second, "x", b"---\nname: x\n---\nright")
+    _write_diagnostic_skill(third, "x", b"---\nname: X\n---\nshadow")
+    diagnostics = []
+    loaded = load_skills([first, second, third], diagnostics=diagnostics)
+    assert [skill.content for skill in loaded] == ["right"]
+    assert [row["status"] for row in diagnostics] == ["invalid_metadata", "loaded", "shadowed"]
+
+
+def test_diagnostics_never_follow_outside_symlink(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    _write_diagnostic_skill(tmp_path / "outside", "secret", b"private")
+    (root / "link").symlink_to(tmp_path / "outside" / "secret", target_is_directory=True)
+    diagnostics = []
+    assert load_skills([root], diagnostics=diagnostics) == []
+    assert diagnostics == [{"root_index": 0, "candidate_index": 0, "status": "invalid_location"}]
+
+
+def test_diagnostics_bound_does_not_limit_healthy_skill_discovery(tmp_path):
+    for index in range(70):
+        _write_diagnostic_skill(tmp_path, f"{index:03}", b"\xff")
+    _write_diagnostic_skill(tmp_path, "z", b"good")
+    diagnostics = []
+    assert [skill.name for skill in load_skills([tmp_path], diagnostics=diagnostics)] == ["z"]
+    assert len(diagnostics) == 65 and diagnostics[-1] == {"status": "diagnostics_limit"}
+    assert all(row["status"] == "invalid_encoding" for row in diagnostics[:-1])
+
+
+def test_diagnostics_do_not_expose_io_error(tmp_path, monkeypatch):
+    _write_diagnostic_skill(tmp_path, "x", b"good")
+    original_open = Path.open
+
+    def deny(self, *args, **kwargs):
+        if self.name == "SKILL.md":
+            raise OSError("PRIVATE ERROR")
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", deny)
+    diagnostics = []
+    assert load_skills([tmp_path], diagnostics=diagnostics) == []
+    assert diagnostics == [{"root_index": 0, "candidate_index": 0, "status": "unreadable"}]
