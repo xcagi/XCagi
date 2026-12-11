@@ -99,3 +99,48 @@ def test_butler_inference_engine_retired():
     except ModuleNotFoundError:
         return  # 期望：模块已删除
     raise AssertionError("butler_profile_inference 应已退役删除，但仍可导入（第二派生回潮）")
+
+
+
+@pytest.mark.parametrize("infer", [False, True])
+@pytest.mark.parametrize("failure", ["database", "malformed"])
+def test_persona_read_failure_is_not_a_successful_default(infer, failure):
+    import json
+    import sqlite3
+
+    from sqlalchemy.exc import OperationalError
+
+    def read():
+        if infer:
+            return misc_routes.butler_profile_infer(_req(), {"user_id": 8})
+        return misc_routes.butler_profile_get(_req(), user_id="8")
+
+    error = (
+        OperationalError("SELECT", {}, sqlite3.OperationalError("missing table"))
+        if failure == "database"
+        else ValueError("invalid stored profile")
+    )
+    with (
+        patch(
+            "app.application.persona_butler_bridge.persona_view_for_user",
+            side_effect=[_FAKE_PERSONA_VIEW, error, _FAKE_PERSONA_VIEW],
+        ) as source,
+        patch("app.application.persona_butler_bridge.persona_default_view") as default,
+    ):
+        assert read()["profile"] == _FAKE_PERSONA_VIEW
+        failed = read()
+        assert failed.status_code == 500
+        payload = json.loads(failed.body)
+        assert payload["success"] is False
+        assert "profile" not in payload and "inference" not in payload
+        assert read()["profile"] == _FAKE_PERSONA_VIEW
+        assert all(str(call.args[0]) == "7" for call in source.call_args_list)
+        default.assert_not_called()
+
+
+def test_get_defaults_only_when_persona_is_absent():
+    with patch("app.application.persona_butler_bridge.persona_view_for_user", return_value=None):
+        response = misc_routes.butler_profile_get(_req(), user_id="8")
+    assert response["success"] is True
+    assert str(response["profile"]["user_id"]) == "7"
+    assert response["profile"]["interaction_count"] == 0

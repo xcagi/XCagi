@@ -251,6 +251,16 @@ def check_verification_parent(conn, section, data, sections):
         raise HTTPException(409, "关联施工工单必须处于施工中，才能核对验收凭据")
 
 
+def _check_restaurant_seating(conn, data):
+    occupied = conn.execute(
+        "SELECT 1 FROM business_records WHERE section='bookings' AND stage=1 "
+        "AND json_extract(data, '$.resource')=? LIMIT 1",
+        (data["resource"],),
+    ).fetchone()
+    if occupied:
+        raise HTTPException(409, "该餐桌仍有已入座未清台的订桌单，请先完成原桌交接")
+
+
 def check_completion(conn: sqlite3.Connection, section: dict, code: str, sections: dict) -> None:
     for link in section.get("complete_with", []):
         child = sections[link["section"]]
@@ -393,6 +403,10 @@ def register_workspace_routes(
                 raise HTTPException(409, "预订已撤销")
             if row["stage"] >= len(section["states"]) - 1:
                 raise HTTPException(409, "已到最终登记状态")
+            # Planned reservations may be adjacent, but actual seating must be exclusive.
+            # The existing BEGIN IMMEDIATE serializes this check with seating and turnover.
+            if mod_id == "restaurant-dining-industry" and section_id == "bookings" and row["stage"] == 0:
+                _check_restaurant_seating(conn, json.loads(row["data"]))
             if row["stage"] + 1 == len(section["states"]) - 1:
                 check_verification_parent(conn, section, json.loads(row["data"]), sections)
                 check_completion(conn, section, code, sections)

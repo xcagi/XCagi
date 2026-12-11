@@ -310,3 +310,48 @@ def test_venue_pending_handover_correction_releases_cancelled_booking(mount_serv
     assert client.post(deliveries, json={**proof, "code": "LATE"}).status_code == 409
     assert client.post(bookings, json=booking("B2")).status_code == 201
     assert client.get(deliveries).json()["records"][0]["stage"] == -1
+
+def test_restaurant_actual_seating_is_exclusive_until_turnover(mount_service):
+    client, api, scope = mount_service("restaurant-dining-industry")
+    resources, bookings, deliveries = [api + "/" + name for name in ("resources", "bookings", "deliveries")]
+    for table in ("R1", "R10"):
+        assert client.post(resources, json=record(table, location="A", specialty="堂食")).status_code == 201
+    for code, start, end in (
+        ("A", "2030-05-06T08:00:00Z", "2030-05-06T09:00:00Z"),
+        ("B", "2030-05-06T09:00:00Z", "2030-05-06T10:00:00Z"),
+    ):
+        assert client.post(bookings, json=booking(code, start, end)).status_code == 201
+    independent = booking("C")
+    independent["data"]["resource"] = "R10"
+    assert client.post(bookings, json=independent).status_code == 201
+
+    def seat(code):
+        return client.patch(f"{bookings}/{code}/advance", json={"revision": 1})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(seat, ("A", "B")))
+    assert sorted(r.status_code for r in replies) == [200, 409]
+    winner = next(r.json()["code"] for r in replies if r.status_code == 200)
+    loser = "B" if winner == "A" else "A"
+    assert seat("C").status_code == 200
+    rows = {r["code"]: r for r in client.get(bookings).json()["records"]}
+    assert (rows[loser]["stage"], rows[loser]["revision"]) == (0, 1)
+    assert rows[winner]["stage"] == 1
+    assert seat(loser).status_code == 409
+
+    proof = record("TURN", booking=winner, accepted_by="OP1", outcome="清台完成")
+    assert client.post(deliveries, json=proof).status_code == 201
+    assert client.patch(deliveries + "/TURN/advance", json={"revision": 1}).status_code == 200
+    assert client.patch(f"{bookings}/{winner}/advance", json={"revision": 2}).status_code == 200
+    assert seat(loser).status_code == 200
+
+    reopened, _, scope = mount_service("restaurant-dining-industry")
+    assert {r["code"]: r["stage"] for r in reopened.get(bookings).json()["records"]} == {
+        winner: 2, loser: 1, "C": 1,
+    }
+    scope.owner = "tenant:2"
+    assert reopened.post(resources, json=record("R1", location="B", specialty="堂食")).status_code == 201
+    assert reopened.post(bookings, json=booking("A")).status_code == 201
+    assert reopened.patch(bookings + "/A/advance", json={"revision": 1}).status_code == 200
+    scope.authorized = False
+    assert reopened.patch(bookings + "/A/advance", json={"revision": 2}).status_code == 403

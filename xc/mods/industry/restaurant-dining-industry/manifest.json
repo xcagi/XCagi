@@ -1,9 +1,9 @@
 {
   "id": "restaurant-dining-industry",
   "name": "餐饮行业包",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
-  "description": "餐桌档案、订桌、点餐厨房单与翻台交接；按时段预约并查回履约结果。",
+  "description": "餐桌档案、订桌、点餐厨房单与翻台交接；计划预约与实际入座分别核对，前桌未清台不得重复入座。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",
