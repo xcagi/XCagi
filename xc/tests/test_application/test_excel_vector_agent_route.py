@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -79,7 +79,9 @@ def test_excel_vector_query_route_executes_through_agent_orchestrator(
     assert payload["success"] is True
     assert payload["hits"][0]["row"]["model_number"] == "5003"
     assert payload["agent_run_id"] == payload["run_id"]
-    search_service.query.assert_called_once_with(index_id="idx-agent", query_text="5003", top_k=3)
+    search_service.query.assert_called_once_with(
+        index_id="idx-agent", query_text="5003", top_k=3, runtime_context=ANY
+    )
 
     run = repo.get(payload["run_id"])
     assert run is not None

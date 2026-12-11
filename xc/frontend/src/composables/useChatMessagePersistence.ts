@@ -170,8 +170,9 @@ export function useChatMessagePersistence(deps: {
     if (!visible.trim()) return
     const sid = targetSessionId || deps.sessionId.value
     const list = deps.read(sid)
+    let targetText: string | undefined
     const matching = list.filter(item => item.role === role && (!extras?.turnId || item.turnId === extras.turnId)
-      && deps.plainText(item.content) === deps.plainText(deps.html(visible))).reverse()
+      && deps.plainText(item.content) === (targetText ??= deps.plainText(deps.html(visible)))).reverse()
     let message = matching.find(item => !item.persistence?.request && item.persistence?.status !== 'saved')
       || matching.find(item => item.persistence?.status === 'failed' || item.persistence?.status === 'saving')
     if (!message) {

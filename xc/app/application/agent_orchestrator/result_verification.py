@@ -18,7 +18,9 @@ from referencing import Registry
 from referencing.exceptions import Unresolvable
 
 from app.application.agent_orchestrator.artifact_attachment import (
-    _declared_files, _files_have_evidence, restore_artifact_projection,
+    _declared_files,
+    _files_have_evidence,
+    restore_artifact_projection,
 )
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
@@ -130,7 +132,9 @@ def freeze_verification_contract(
 
         contract["authority_baseline"] = capture_finance_deletion_baseline(step, context)
     if (step.tool_id, step.action) == ("kellai", "send"):
-        from app.application.agent_orchestrator.verification_kellai import delivery_verification_contract
+        from app.application.agent_orchestrator.verification_kellai import (
+            delivery_verification_contract,
+        )
 
         contract.update(delivery_verification_contract(run))
     if step.tool_id == "purchase":
@@ -217,6 +221,10 @@ def freeze_verification_contract(
                 **task_execution_context(run, step),
             },
         )
+    if step.tool_id == "excel_vector_index" and step.action in {"execute", "delete"}:
+        from app.application.excel_vector_verification import capture_excel_vector
+
+        contract["excel_vector_baseline"] = capture_excel_vector(step, context)
     contract["contract_sha256"] = canonical_hash(contract)
     call.metadata["verification_contract"] = contract
     call.metadata["verification"] = {

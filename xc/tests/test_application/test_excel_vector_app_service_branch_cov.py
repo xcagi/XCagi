@@ -54,6 +54,8 @@ from app.application.excel_vector_app_service import (
     get_sqlite_vector_store,
     get_vector_store,
 )
+from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.excel_vector import owned_excel_calls as owned_excel_calls
 
 # ---------------------------------------------------------------------------
 # HashEmbedder.__init__ — branch coverage
@@ -798,3 +800,9 @@ class TestExcelVectorChunkBranches:
         )
         assert chunk.metadata["chunk_type"] == "row"
         assert chunk.metadata["row_index"] == 1
+
+
+@pytest.fixture(autouse=True)
+def _use_known_excel_fixture_owner(owned_excel_calls):
+    """These synthetic algorithm fixtures have known ownership; legacy unknown rows use separate tests."""
+    return owned_excel_calls
