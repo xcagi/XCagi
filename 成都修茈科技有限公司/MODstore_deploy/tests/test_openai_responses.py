@@ -340,6 +340,8 @@ async def test_sdk_preserves_wire_settles_once_and_replays_even_after_route_expi
         "estimated-usage",
         "http-400",
         "http-500",
+        "minimax-other-2056",
+        "other-vendor-2056",
     ],
 )
 async def test_uncertain_attempt_never_reexecutes_or_releases_its_hold(billed, db, failure):
@@ -355,6 +357,20 @@ async def test_uncertain_attempt_never_reexecutes_or_releases_its_hold(billed, d
         billed["result"].pop("usage")
     elif failure == "estimated-usage":
         billed["result"]["usage"]["estimated"] = True
+    elif failure == "minimax-other-2056":
+        billed["contract"] = {
+            "runtime": codex_route_contract(
+                "litellm", "account-model", {**CAPABILITIES, "upstream_vendor": "minimax"}
+            ),
+            "model_capabilities": {**CAPABILITIES, "upstream_vendor": "minimax"},
+        }
+        billed["status"] = 429
+        billed["error_message"] = "rate_limit_error unrelated (2056)"
+    elif failure == "other-vendor-2056":
+        billed["status"] = 429
+        billed["error_message"] = (
+            "RateLimitError: Xiaomi_mimoException - Token Plan (2056) rate_limit_error"
+        )
     else:
         billed["status"] = int(failure.removeprefix("http-"))
     for _ in range(2):
@@ -597,6 +613,14 @@ async def test_proxy_quota_denial_requires_native_single_attempt_counters(
             400,
             "CODEX_UPSTREAM_CONTEXT_LIMIT",
             'litellm.BadRequestError: OpenAIException - {"error":{"message":"Your request exceeded k3-256k model token limit: 262144","type":"invalid_request_error"}}',
+        ),
+        (
+            "minimax",
+            429,
+            "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
+            "litellm.RateLimitError: AnthropicException - "
+            'b\'{"error":{"type":"rate_limit_error",'
+            '"message":"已达到 Token Plan 用量上限 (2056)"}}\'',
         ),
     ],
 )
