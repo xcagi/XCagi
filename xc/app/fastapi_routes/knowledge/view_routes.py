@@ -68,14 +68,6 @@ class DatasetViewRoutes:
 
         self.stream_dataset_answer = stream_dataset_answer
 
-        @router.get("/datasets")
-        def dataset_status_all(request: Request, include_documents: bool = True) -> dict[str, Any]:
-            if include_documents:
-                return views().status_all(request)
-            return views().status_all(request, include_documents=False)
-
-        self.dataset_status_all = dataset_status_all
-
         @router.get("/datasets/{dataset_id}/status")
         def dataset_status(
             dataset_id: str,

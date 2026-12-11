@@ -47,6 +47,14 @@ class OverviewRoutes:
 
         self.health = health
 
+        @router.get("/datasets")
+        def dataset_status_all(request: Request, include_documents: bool = True) -> dict[str, Any]:
+            if include_documents:
+                return views().status_all(request)
+            return views().status_all(request, include_documents=False)
+
+        self.dataset_status_all = dataset_status_all
+
         @router.get("/omniscient")
         def omniscient_overview(request: Request, include_documents: bool = True) -> dict[str, Any]:
             """Admin/full-knowledge overview across all governed datasets."""

@@ -690,10 +690,7 @@ class DatasetRagApplicationService(DatasetStorageRuntime):
         query: str = "",
         tag: str = "",
     ) -> dict[str, Any]:
-        from app.application.dataset_rag.document_directory import document_directory
-
-        return document_directory(
-            self._repository,
+        return self._status.document_directory(
             dataset_id,
             tenant_id=tenant_id,
             access_context=access_context,
