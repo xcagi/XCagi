@@ -185,12 +185,9 @@ class DatasetStatus:
             ),
             "checked_at": _utc_now_iso(),
         }
-        rebuild_jobs = [
-            self._rebuild._rebuild_job_to_dict_locked(state, job)
-            for job in sorted(rebuild_job_records, key=lambda item: item.created_at, reverse=True)[
-                :10
-            ]
-        ]
+        rebuild_jobs = self._rebuild._rebuild_jobs_to_dict_locked(
+            state, sorted(rebuild_job_records, key=lambda item: item.created_at, reverse=True)[:10]
+        )
         return {
             "success": True,
             "dataset_id": dataset_id,
