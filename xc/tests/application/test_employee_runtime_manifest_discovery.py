@@ -87,7 +87,7 @@ def _check_isolation(root, monkeypatch, payload, error, bad_first, healthy_id="h
     assert "bad" in admitted
 
 
-@pytest.mark.parametrize("timezone", ["Asia/Tokyo", "America/New_York", "UTC", "", None, 9, True, {}])
+@pytest.mark.parametrize("timezone", ["Invalid/Zone", "", None, 9, True, {}, [], " Asia/Tokyo ", "../UTC", "\x00", "\ud800"])
 @pytest.mark.parametrize("bad_first", [True, False])
 def test_manifest_explicit_timezone_isolated(tmp_path, monkeypatch, timezone, bad_first):
     data = json.loads(_manifest("bad"))

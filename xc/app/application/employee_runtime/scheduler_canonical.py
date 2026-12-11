@@ -30,10 +30,15 @@ from app.application.agent_orchestrator.worker_repository import assert_shared_t
 from app.application.employee_runtime.scheduler_discovery import (
     CronDiscoveryCandidates,
     _candidate_rows,
+)
+from app.application.employee_runtime.scheduler_discovery import (
     discover_due_candidates as discover_due_candidates,
 )
 from app.domain.employee.registration_window import (
-    registered_schedule_matches, weekdays_match, window_fields, window_state,
+    registered_schedule_matches,
+    weekdays_match,
+    window_fields,
+    window_state,
 )
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
@@ -319,7 +324,8 @@ def _candidate(
     ):
         inputs.pop(reserved, None)
     from app.application.admin_control.duty_dispatch import (
-        management_dispatch_target, platform_employee_actor,
+        management_dispatch_target,
+        platform_employee_actor,
     )
 
     managed = management_dispatch_target(job.employee_id) and platform_employee_actor(context)
@@ -360,6 +366,7 @@ def _candidate(
         run.metadata["management_cron_dispatch"] = canonical_hash(params)
     run.metadata["cron_occurrence"] = occurrence
     run.metadata["cron_weekdays"] = list(job.weekdays)
+    run.metadata["cron_schedule_rule"] = job.schedule_rule
     if job.monthdays:
         run.metadata["cron_monthdays"] = list(job.monthdays)
         run.metadata["cron_monthly_rule"] = job.monthly_rule
@@ -461,7 +468,9 @@ def _publish_occurrence(
             db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         if automatic:
             if dialect == "postgresql":
-                from app.domain.shared_services.user_preference_service import _lock_preference_write
+                from app.domain.shared_services.user_preference_service import (
+                    _lock_preference_write,
+                )
 
                 _lock_preference_write(
                     db, _REGISTRATION_PREFIX + task_id(job, context), _REGISTRATION_KEY,
@@ -509,7 +518,10 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
-            if automatic and registration is None and not _legacy_daily_run(original, job):
+            if automatic and registration is None and (
+                not _legacy_daily_run(original, job)
+                or original.metadata.get("cron_schedule_rule") != job.schedule_rule
+            ):
                 raise UnifiedTaskConflictError("星期或月内日期范围已变更，需要账号重新登记")
             if automatic and (
                 original.metadata["cron_occurrence"]["scheduled_for"]
@@ -594,7 +606,10 @@ def renew_registered_context(context: dict[str, Any]) -> dict[str, Any]:
     from app.db import HostSessionLocal
     from app.db.models.user import Session
     from app.infrastructure.auth.agent_mod_scope import (
-        AgentModAuthorizationError, actor_binding_is_sealed, bind_agent_actor_scope, bind_agent_mod_scope,
+        AgentModAuthorizationError,
+        actor_binding_is_sealed,
+        bind_agent_actor_scope,
+        bind_agent_mod_scope,
         validate_actor_context,
     )
     from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -689,7 +704,10 @@ def registration_details(job, context, repository):
         return {"registration_enabled": enabled, "notify_on_execution_failure": enabled and bool(record.get("failure_notice_grant")),
                 "effective_start": record.get("effective_start"),
                 "effective_end": record.get("effective_end"),
-                "registration_status": window_state(record, datetime.now(UTC)) if enabled else "disabled"}
+                "registration_status": (
+                    window_state(record, datetime.now(UTC)) if enabled
+                    else "confirmation_required" if record.get("enabled") is True else "disabled"
+                )}
 
 
 def registration_enabled(job, context, repository):
@@ -708,7 +726,8 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
 
     _assert_context(context)
     from app.application.admin_control.duty_dispatch import (
-        management_dispatch_target, platform_employee_actor,
+        management_dispatch_target,
+        platform_employee_actor,
     )
 
     if (
@@ -757,6 +776,7 @@ def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
             "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
             "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
             "weekdays": list(job.weekdays),
+            "schedule_rule": job.schedule_rule,
             **({"monthdays": list(job.monthdays), "monthly_rule": job.monthly_rule}
                if job.monthdays else {}),
             "context": safe if enabled else {}, **bounds,
