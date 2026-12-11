@@ -107,6 +107,55 @@ def test_semantic_rerank_rejects_nonfinite_backend_scores(monkeypatch, bad):
     assert _semantic_rerank_chunks("q", [_chunk("a", 0.5), _chunk("b", 0.4)], top_k=1) is None
 
 
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("fraction", [False, True])
+def test_semantic_rerank_falls_back_on_backend_score_conversion_overflow(
+    monkeypatch, backend, negative, fraction
+):
+    from fractions import Fraction
+
+    from app.infrastructure.rag import reranker
+
+    bad = (-1 if negative else 1) * 10**400
+    value = Fraction(bad) if fraction else bad
+
+    class Backend:
+        def rerank(self, query, passages):
+            return [0.9, value]
+
+        def predict(self, pairs):
+            return [0.9, value]
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = backend
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    assert engine.score("q", ["a", "b"]) == []
+    assert _semantic_rerank_chunks("q", chunks, top_k=1) is None
+
+
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+@pytest.mark.parametrize("error", [OverflowError, TypeError])
+def test_semantic_rerank_preserves_backend_programming_errors(monkeypatch, backend, error):
+    from app.infrastructure.rag import reranker
+
+    class Backend:
+        def rerank(self, query, passages):
+            raise error("backend failure")
+
+        def predict(self, pairs):
+            raise error("backend failure")
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = backend
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    with pytest.raises(error, match="backend failure"):
+        _semantic_rerank_chunks("q", [_chunk("a", 0.5)], top_k=1)
+
+
 def test_semantic_rerank_preserves_finite_raw_logits(monkeypatch):
     class RawReranker:
         def score(self, query, passages):
