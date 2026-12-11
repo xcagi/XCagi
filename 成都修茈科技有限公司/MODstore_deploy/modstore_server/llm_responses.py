@@ -261,6 +261,15 @@ def _confirmed_rejection(error: APIStatusError, upstream_vendor: str) -> str | N
         }:
             return _QUOTA_REJECTED
     if (
+        vendor == "minimax"
+        and "rate_limit_error" in message
+        and "(2056)" in message
+        and "token plan" in message.casefold()
+    ):
+        # 2056 is MiniMax's explicit Token Plan resource-window rejection. It is
+        # returned before generation, unlike a disconnect after dispatch.
+        return _QUOTA_REJECTED
+    if (
         vendor == "moonshot"
         and "You've reached your 5-hour usage limit. Your quota will reset" in message
     ):
