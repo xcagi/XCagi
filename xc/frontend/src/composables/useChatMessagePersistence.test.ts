@@ -170,3 +170,67 @@ it.each(['anonymous', 'local', 'user:17'])('omits all server-authorized file lin
   expect(localChatCacheRows([row], scope, 'session')).toEqual([{ role: 'ai', content: 'ready' }])
   expect(row.outputArtifacts).toEqual([token])
 })
+
+it.each([undefined, 'turn-a'])('normalizes the new body only once and keeps selection priority (turn %s)', async turnId => {
+  const content = '中文 & <tag>\n😀'
+  const encoded = '中文 &amp; &lt;tag&gt;<br>😀'
+  const row = (id: string, status: 'local' | 'saved' | 'failed' | 'saving', role: 'user' | 'ai' = 'user', turn = 'turn-a'): UiChatMessage => ({
+    role, turnId: turn, content: encoded, time: '', persistence: {
+      id, status, ...(['failed', 'saving'].includes(status) ? { request: { role, content } } : {}),
+    },
+  })
+  const messages = ref<UiChatMessage[]>([
+    row('old-local', 'local'), row('preferred-local', 'local'), row('failed', 'failed'),
+    row('saving', 'saving'), row('saved', 'saved'), row('other-role', 'local', 'ai'),
+    row('other-turn-saved', 'saved', 'user', 'turn-b'),
+  ])
+  const html = vi.fn(() => encoded)
+  const plainText = vi.fn((text: string) => text.replace(/<br>/g, '\n')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))
+  const { saveMessage } = useChatMessagePersistence({
+    messages, sessionId: ref('session-a'), scope: () => 'owner-a', read: () => messages.value,
+    persist: vi.fn(), plainText, html,
+  })
+  save.mockResolvedValueOnce({ success: true, saved: true, durable: true })
+  await saveMessage('user', content, undefined, turnId ? { turnId } : undefined)
+  expect(html).toHaveBeenCalledTimes(1)
+  expect(save.mock.calls[0][0]).toMatchObject({ client_message_id: 'preferred-local', content })
+  expect(messages.value).toHaveLength(7)
+  expect(messages.value[0].persistence?.status).toBe('local')
+})
+
+it('does not normalize a new body when there are no role/turn candidates', async () => {
+  const messages = ref<UiChatMessage[]>([
+    { role: 'ai', content: 'same', time: '', turnId: 'turn-a' },
+    { role: 'user', content: 'same', time: '', turnId: 'turn-b' },
+  ])
+  const plainText = vi.fn((text: string) => text)
+  const html = vi.fn((text: string) => text)
+  const { saveMessage } = useChatMessagePersistence({
+    messages, sessionId: ref('session-a'), scope: () => 'owner-a', read: () => messages.value,
+    persist: vi.fn(), plainText, html,
+  })
+  save.mockResolvedValueOnce({ success: true, saved: true, durable: true })
+  await saveMessage('user', 'same', undefined, { turnId: 'turn-a' })
+  expect(plainText).not.toHaveBeenCalled()
+  expect(html).toHaveBeenCalledTimes(1) // Only create the new row.
+  expect(messages.value).toHaveLength(3)
+})
+
+it('reuses an empty normalized target and retains failed/saving fallback order', async () => {
+  const messages = ref<UiChatMessage[]>([
+    { role: 'user', content: '<b></b>', time: '', persistence: { id: 'failed', status: 'failed', request: { role: 'user', content: '<b></b>' } } },
+    { role: 'user', content: '<b></b>', time: '', persistence: { id: 'saving', status: 'saving', request: { role: 'user', content: '<b></b>' } } },
+    { role: 'user', content: '<b></b>', time: '', persistence: { id: 'saved', status: 'saved' } },
+  ])
+  const html = vi.fn((text: string) => text)
+  const { saveMessage } = useChatMessagePersistence({
+    messages, sessionId: ref('session-a'), scope: () => 'owner-a', read: () => messages.value,
+    persist: vi.fn(), plainText: text => text.replace(/<[^>]*>/g, ''), html,
+  })
+  save.mockResolvedValueOnce({ success: true, saved: true, durable: true })
+  await saveMessage('user', '<b></b>')
+  expect(html).toHaveBeenCalledTimes(1)
+  expect(save.mock.calls[0][0]).toMatchObject({ client_message_id: 'saving' })
+  expect(messages.value).toHaveLength(3)
+})
