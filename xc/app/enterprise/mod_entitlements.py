@@ -821,12 +821,23 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
             entitlement_fingerprint = _entitlement_fingerprint(client_ids)
             with _sync_tracking_lock:
                 previous_fingerprint = _reloaded_entitlement_ids_by_session.get(sid)
+            reloaded = True
             if previous_fingerprint != entitlement_fingerprint:
-                await reload_enterprise_mods_after_login()
+                reloaded = await reload_enterprise_mods_after_login()
             if not _session_sync_is_current():
                 clear_session_entitlements(sid)
                 return set()
-            _record_entitlement_sync(sid, entitlement_fingerprint)
+            if reloaded is True:
+                _record_entitlement_sync(sid, entitlement_fingerprint)
+            else:
+                # Partial loading is not an applied-route receipt. Forget the
+                # old fingerprint too: a failed change may have touched routes.
+                # Keep the durable grants and active session lock, so the next
+                # normal request can retry instead of treating this as logout.
+                with _sync_tracking_lock:
+                    _entitlement_sync_at_by_session.pop(sid, None)
+                    _reloaded_entitlement_ids_by_session.pop(sid, None)
+                    _schedule_sync_cleanup()
             return client_ids
         if not restore_entitlements_from_session_row(sid):
             clear_session_entitlements(sid)
@@ -857,10 +868,10 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
         return cached
 
 
-async def reload_enterprise_mods_after_login() -> None:
+async def reload_enterprise_mods_after_login() -> bool:
     """登录后按 entitlement 重新加载 Mod（避免启动时加载了全部客户 Mod）。"""
     if not enterprise_mod_filter_active():
-        return
+        return True
     try:
         from app.fastapi_app import get_fastapi_app
         from app.infrastructure.mods.mod_manager import (
@@ -874,8 +885,10 @@ async def reload_enterprise_mods_after_login() -> None:
         app = get_fastapi_app()
         load_mod_routes(app, mm)
         mount_entitled_client_mod_api_routes(app)
+        return True
     except RECOVERABLE_ERRORS:
         logger.exception("reload_enterprise_mods_after_login failed")
+        return False
 
 
 async def sync_entitlements_from_request(request) -> None:
