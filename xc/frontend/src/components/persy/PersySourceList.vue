@@ -5,9 +5,15 @@
         <span class="section-kicker">Sources</span>
         <h3>资料来源</h3>
       </div>
-      <span class="source-total">{{ visibleDocuments.length }} / {{ documents.length }} 个来源</span>
+      <span class="source-total">{{ visibleDocuments.length }} / {{ directory ? directory.total : documents.length }} 个来源</span>
     </div>
-    <div v-if="tags.length" class="tag-filter" aria-label="按标签筛选">
+    <form v-if="directory" class="source-filters" role="search" aria-label="筛选资料来源" @submit.prevent="emit('filter', draftQuery, draftTag)">
+      <label>名称或编号<input v-model="draftQuery" type="search" maxlength="256" placeholder="搜索资料名称或编号" /></label>
+      <label>标签<input v-model="draftTag" type="text" maxlength="32" placeholder="输入完整标签" /></label>
+      <button type="submit" :disabled="loading">筛选</button>
+      <button v-if="query || tag" type="button" :disabled="loading" @click="clearFilters">清除筛选</button>
+    </form>
+    <div v-if="!directory && tags.length" class="tag-filter" aria-label="按标签筛选">
       <button
         v-for="tag in tags"
         :key="tag"
@@ -23,7 +29,11 @@
         清除
       </button>
     </div>
-    <div v-if="visibleDocuments.length" class="source-list">
+    <div v-if="loading" class="view-empty" role="status">正在加载资料来源…</div>
+    <div v-else-if="error" class="view-empty" role="alert">
+      <strong>{{ error }}</strong><button type="button" @click="emit('retry')">重新加载</button>
+    </div>
+    <div v-else-if="visibleDocuments.length" class="source-list">
       <div v-for="doc in visibleDocuments" :key="doc.document_id || `${doc.source}-${doc.version_label}`" class="source-row">
         <button type="button" class="source-row__select" @click="emit('select', doc)">
           <span class="source-row__icon">
@@ -56,6 +66,9 @@
         </button>
       </div>
     </div>
+    <div v-else-if="directory && (query || tag)" class="view-empty">
+      <strong>没有符合筛选条件的资料</strong><button type="button" @click="clearFilters">查看全部资料</button>
+    </div>
     <div v-else-if="documents.length" class="view-empty">
       <i class="fa fa-filter" aria-hidden="true"></i>
       <strong>该标签下没有资料</strong>
@@ -66,27 +79,52 @@
       <strong>还没有资料来源</strong>
       <button type="button" @click="emit('import')">导入第一份资料</button>
     </div>
+    <nav v-if="directory && !loading && !error" class="source-pagination" aria-label="资料来源分页">
+      <button type="button" :disabled="directory.offset === 0" @click="emit('page', Math.max(0, directory.offset - directory.limit), directory.limit)">上一页</button>
+      <span>第 {{ Math.floor(directory.offset / directory.limit) + 1 }} / {{ Math.max(1, Math.ceil(directory.total / directory.limit)) }} 页</span>
+      <button type="button" :disabled="!directory.has_more" @click="emit('page', directory.offset + directory.limit, directory.limit)">下一页</button>
+      <label>每页<select :value="directory.limit" @change="changePageSize"><option :value="50">50 条</option><option :value="100">100 条</option></select></label>
+    </nav>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
-import type { KnowledgeBaseDocument } from '@/api/knowledgeBase'
+import type { KnowledgeBaseDocument, KnowledgeDocumentDirectory } from '@/api/knowledgeBase'
 import { numberText, parserLabel, versionLabel } from '@/composables/persyKnowledgeFormatters'
 
 const props = defineProps<{
   documents: KnowledgeBaseDocument[]
   deletingDocumentId: string
+  directory?: KnowledgeDocumentDirectory
+  query?: string
+  tag?: string
+  loading?: boolean
+  error?: string
 }>()
 
 const emit = defineEmits<{
   select: [doc: KnowledgeBaseDocument]
   delete: [doc: KnowledgeBaseDocument]
   import: []
+  filter: [query: string, tag: string]
+  page: [offset: number, limit: number]
+  retry: []
 }>()
 
 const activeTag = ref('')
+const draftQuery = ref(props.query || '')
+const draftTag = ref(props.tag || '')
+watch(() => [props.query, props.tag], ([query, tag]) => { draftQuery.value = query || ''; draftTag.value = tag || '' })
+function clearFilters(): void {
+  draftQuery.value = ''
+  draftTag.value = ''
+  emit('filter', '', '')
+}
+function changePageSize(event: Event): void {
+  emit('page', 0, Number((event.target as HTMLSelectElement).value))
+}
 
 function documentTags(doc: KnowledgeBaseDocument): string[] {
   const raw = (doc.metadata || {}).tags
@@ -105,7 +143,7 @@ const tags = computed(() => {
 })
 
 const visibleDocuments = computed(() => {
-  if (!activeTag.value) return props.documents
+  if (props.directory || !activeTag.value) return props.documents
   return props.documents.filter((doc) => documentTags(doc).includes(activeTag.value))
 })
 
@@ -115,6 +153,18 @@ function toggleTag(tag: string): void {
 </script>
 
 <style scoped>
+.source-filters, .source-pagination {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+}
+.source-filters label, .source-pagination label { display: flex; align-items: center; gap: 8px; }
+.source-filters input, .source-pagination select { min-height: 36px; border: 1px solid var(--xc-color-border); border-radius: 6px; padding: 6px 10px; background: var(--xc-color-surface); }
+.source-filters button, .source-pagination button { min-height: 36px; border: 1px solid var(--xc-color-border); border-radius: 6px; padding: 6px 12px; background: var(--xc-color-surface); cursor: pointer; }
+.source-filters button:disabled, .source-pagination button:disabled { cursor: default; opacity: .5; }
+
 .section-kicker {
   color: #738179;
   font-size: 10px;
