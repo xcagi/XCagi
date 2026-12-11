@@ -227,12 +227,15 @@ PY_HASH
   # inode. An identical concurrent winner is an idempotent success.
   printf -v commit_command 'set -euo pipefail; part=%q; dest=%q; expected=%q; local_sz=%q;\n' "$part" "$dest" "$local_digest" "$local_sz"
   commit_command+='[[ -f "$part" && ! -L "$part" ]] || exit 1
-REMOTE_SZ=$(wc -c < "$part")
+REMOTE_SZ=$(wc -c < "$part" | tr -d '[:space:]')
 actual=$(sha256sum -- "$part")
 if [[ "$REMOTE_SZ" != "$local_sz" || "${actual%% *}" != "$expected" ]]; then rm -f -- "$part"; exit 1; fi
-if ln -T -- "$part" "$dest" 2>/dev/null; then
-  rm -f -- "$part"; echo OK_MOVED; exit 0
-fi
+  # The publish link is created with os.link: it treats the destination as a
+  # file, never links into a directory, and fails on any existing entry.  That
+  # is the ln -T contract without depending on GNU coreutils.
+  if python3 -c "import os,sys; os.link(sys.argv[1], sys.argv[2])" "$part" "$dest" 2>/dev/null; then
+    rm -f -- "$part"; echo OK_MOVED; exit 0
+  fi
 if [[ -f "$dest" && ! -L "$dest" ]]; then
   actual=$(sha256sum -- "$dest")
   if [[ "${actual%% *}" == "$expected" ]]; then rm -f -- "$part"; echo OK_IDENTICAL; exit 0; fi
