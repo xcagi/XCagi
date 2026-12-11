@@ -1186,21 +1186,21 @@ jobs:
           uv run --no-sync python -m pytest -q -o addopts= --tb=short \
             -o junit_suite_name="$GITHUB_SHA" \
             --junitxml="$XCAGI_MOD_CANDIDATE_EVIDENCE_DIR/results.xml" \
-            tests/test_browser_mod_candidate_surfaces.py
+            tests/test_browser_mod_candidate_surfaces.py tests/test_browser_ecommerce_pending.py
           python - "$XCAGI_MOD_CANDIDATE_EVIDENCE_DIR/results.xml" <<'PY'
           import os, sys
           from xml.etree import ElementTree
           suite, = ElementTree.parse(sys.argv[1]).findall("testsuite")
           assert suite.get("name") == os.environ["GITHUB_SHA"]
-          assert len(suite.findall("testcase")) == 3
+          assert len(suite.findall("testcase")) == 4
           assert all(suite.get(key) == "0" for key in ("failures", "errors", "skipped"))
           import json
           from pathlib import Path
           root = Path(sys.argv[1]).parent
-          for name in ("data-key-audit", "coating", "accessories-packaging"):
+          for name in ("data-key-audit", "coating", "accessories-packaging", "ecommerce-pending"):
               receipt = json.loads((root / (name + "-native-browser-acceptance.json")).read_text())
               assert receipt["source_sha"] == os.environ["GITHUB_SHA"]
-          assert len(list(root.glob("*.png"))) == 6
+          assert len(list(root.glob("*.png"))) == 8
           PY
       - name: Preserve original signed browser surface evidence
         if: always()
@@ -1229,7 +1229,7 @@ jobs:
         run: npx --no-install playwright test public-trust-pages.spec.ts public-trust-market.spec.ts --workers=1 --reporter=list
       - name: Verify audit input preservation and industry receipt forms
         working-directory: xc/frontend
-        run: npm test -- tests/dataKeyAuditPage.test.js src/components/industry/IndustryHandover.test.ts
+        run: npm test -- tests/dataKeyAuditPage.test.js src/components/industry/IndustryHandover.test.ts src/components/industry/EcommerceFulfillmentReview.test.ts
       - name: Verify product entries and enterprise chat permissions
         run: npm run test:product-entries
         working-directory: xc/frontend
