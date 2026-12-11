@@ -504,7 +504,18 @@ def complete_original_goal(state, monkeypatch, *, output, reviewer):
         assert prompt["original_request"]["text"] == original.message
         requests.append(request)
         prompts.append(prompt)
-        return httpx.Response(200, json=response(reviewer(prompt)))
+        raw = response(reviewer(prompt))
+        if body.get("stream") is True:
+            event = "response.completed" if raw["status"] == "completed" else "response.incomplete"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    f"event: {event}\n"
+                    f"data: {json.dumps({'type': event, 'sequence_number': 1, 'response': raw})}\n\n"
+                ),
+            )
+        return httpx.Response(200, json=raw)
 
     def client(**kwargs):
         original_client = kwargs.pop("http_client")
