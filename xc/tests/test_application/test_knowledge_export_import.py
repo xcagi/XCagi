@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.application.dataset_rag.models import DatasetAccessContext
 from app.application.dataset_rag_app_service import DatasetRagApplicationService
 
@@ -501,3 +503,75 @@ def test_restore_legacy_document_tenant_metadata_only(tmp_path) -> None:
     saved = _service(tmp_path).export_dataset("copy", access_context=_ctx("t9"))
     assert {row["tenant_id"] for row in saved["documents"]} == {"t9"}
     assert {row["metadata"]["tenant_id"] for row in saved["chunks"]} == {"t9"}
+
+
+@pytest.mark.parametrize(
+    ("rows", "admin", "allowed"),
+    [
+        ([{"document_id": "same", "tenant_id": "t2"}], False, False),
+        ([{"document_id": "same", "tenant_id": "t1", "acl": {"allow_actors": ["bob"]}}], False, False),
+        ([{"document_id": "same"}], False, False),
+        ([{"document_id": "same", "tenant_id": "t2"}], True, False),
+        (
+            [
+                {"document_id": "same", "tenant_id": "t1"},
+                {"document_id": "same", "tenant_id": "t1", "acl": {"deny_actors": ["alice"]}},
+            ],
+            False,
+            False,
+        ),
+        ([{"document_id": "same", "tenant_id": "t1", "acl": {"allow_actors": ["alice"]}}], False, True),
+        ([{"document_id": "other", "tenant_id": "t2"}], False, True),
+        ([], False, True),
+    ],
+)
+def test_ingest_protects_standalone_original_ownership(tmp_path, rows, admin, allowed) -> None:
+    from app.application.dataset_rag.models import _DatasetState
+    from app.infrastructure.rag import RetrievedChunk
+
+    service = _service(tmp_path)
+    with service._repository.lock:
+        service._repository.datasets["kb"] = _DatasetState(
+            "kb",
+            chunks=[
+                RetrievedChunk(text=f"archived {index}", score=0, metadata=dict(metadata))
+                for index, metadata in enumerate(rows)
+            ],
+        )
+        service._repository._persist_locked()
+
+    service = _service(tmp_path)
+    before = (tmp_path / "datasets.json").read_bytes()
+    context = DatasetAccessContext(
+        actor_id="alice",
+        tenant_id="t1",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+        is_admin=admin,
+    )
+    result = service.ingest_document(
+        dataset_id="kb",
+        document_id="same",
+        source="replacement.txt",
+        text="new authorized document",
+        tenant_id="t1",
+        access_context=context,
+    )
+    assert result["success"] is allowed
+    if not allowed:
+        assert result["error_code"] == "dataset_document_conflict"
+        assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    with reopened._repository.lock:
+        state = reopened._repository.datasets["kb"]
+        if not allowed:
+            assert not state.documents
+            assert [chunk.text for chunk in state.chunks] == [
+                f"archived {index}" for index in range(len(rows))
+            ]
+        else:
+            assert state.documents["same"].tenant_id == "t1"
+            assert any(chunk.text == "new authorized document" for chunk in state.chunks)
+            assert all(
+                any(chunk.metadata.get("document_id") == row["document_id"] for chunk in state.chunks)
+                for row in rows if row["document_id"] != "same"
+            )
