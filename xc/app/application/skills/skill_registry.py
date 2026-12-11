@@ -128,7 +128,12 @@ def _load_skill_metadata(front: str) -> Any:
             ]
             if len(keys) != len(set(keys)):
                 raise yaml.YAMLError("duplicate skill metadata field")
-        return loader.construct_document(node) if node is not None else None
+        try:
+            return loader.construct_document(node) if node is not None else None
+        except (ValueError, LookupError, AttributeError, OverflowError) as exc:
+            # SafeLoader scalar constructors can raise native Python errors
+            # (for example, an impossible date or malformed explicit tag).
+            raise yaml.YAMLError("invalid skill metadata scalar") from exc
     finally:
         loader.dispose()
 
