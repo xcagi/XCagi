@@ -19,6 +19,14 @@
       <button :disabled="busy">查询交接</button>
       <button type="button" :disabled="busy" @click="resetFilters">清除条件</button>
     </form>
+    <section v-if="sourceTotals && !busy && !error">
+      <h3>原出货单全部已登记交接汇总（按单位）</h3>
+      <p>原单号 {{ applied.source_ref }}<span v-if="applied.receiver">，经销商及收货点 {{ applied.receiver }}</span>。不受列表分页影响，不代表 ERP 原单核验或库存过账。</p>
+      <p v-if="sourceTotals.length === 0">无匹配交接记录</p>
+      <ul><li v-for="total in sourceTotals" :key="total.unit">
+        {{ total.unit }}：{{ total.dispatch_count }} 笔交接，应交 {{ total.expected }}，验收 {{ total.accepted }}，差异 {{ total.rejected }}，待确认 {{ total.outstanding }}，{{ total.unresolved_receipts }} 笔差异待处置
+      </li></ul>
+    </section>
     <p v-if="!busy && !error && records.length === 0" role="status">未找到交接单</p>
     <ul><li v-for="row in records" :key="row.code">
       <button :disabled="busy" @click="open(row.code)">{{ row.code }} · {{ row.subject }}</button>
@@ -82,10 +90,12 @@ type Entry = {code: string; evidence: string; accepted: string; rejected: string
 type Dispatch = {code: string; subject: string; source_ref: string; receiver: string; expected: string; unit: string}
 type Row = Dispatch & {revision: number; accepted: string; rejected: string; outstanding: string; status: string; unresolved_receipts: number}
 type Detail = Row & {receipts: Entry[]}
+type SourceTotal = Pick<Row, 'unit' | 'expected' | 'accepted' | 'rejected' | 'outstanding' | 'unresolved_receipts'> & {dispatch_count: number}
 const statuses: Record<string, string> = {open: '待交接', partial: '部分确认', accepted: '已全部验收', closed_with_discrepancy: '交接已结束，有差异'}
 const props = defineProps<{ modId: string }>()
 const workflow = ref<Workflow>()
 const records = ref<Row[]>([])
+const sourceTotals = ref<SourceTotal[]>()
 const detail = ref<Detail>()
 const next = ref('')
 const busy = ref(false)
@@ -119,13 +129,15 @@ async function run(action: (signal: AbortSignal) => Promise<void>) {
   finally { if (!signal.aborted) busy.value = false }
 }
 async function listing(signal: AbortSignal, more = false) {
+  sourceTotals.value = undefined
   const params = new URLSearchParams()
   if (more) params.set('after', next.value)
   if (applied.value.source_ref) params.set('source_ref', applied.value.source_ref)
   if (applied.value.receiver) params.set('receiver', applied.value.receiver)
   const query = params.toString()
-  const page = await request<{workflow: Workflow; records: Row[]; next_after: string | null}>(query ? '?' + query : '', signal)
+  const page = await request<{workflow: Workflow; records: Row[]; next_after: string | null; source_totals?: SourceTotal[]}>(query ? '?' + query : '', signal)
   workflow.value = page.workflow
+  sourceTotals.value = page.source_totals
   records.value = more ? [...records.value, ...page.records] : page.records
   next.value = page.next_after || ''
   if (!dispatch.value.unit) dispatch.value.unit = page.workflow.units[0] || ''
@@ -189,6 +201,7 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
   const scoped = active
   cleanup(() => scoped.abort())
   workflow.value = undefined
+  sourceTotals.value = undefined
   filters.value = emptyFilters()
   applied.value = emptyFilters()
   detail.value = undefined
