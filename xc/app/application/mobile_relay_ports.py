@@ -19,6 +19,10 @@ class RelayInvalidPort(ValueError):
     """The desktop advertised an invalid local endpoint port."""
 
 
+class RelayInvalidEndpoint(ValueError):
+    """The desktop advertised an invalid renewal endpoint."""
+
+
 class RelayTaskConflict(ValueError):
     """A stable request identity is already bound to a different relay task."""
 
