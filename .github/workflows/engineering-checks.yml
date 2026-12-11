@@ -171,7 +171,7 @@ jobs:
       - name: Verify original Apple submission recovery without upload replay
         run: |
           node --test desktop/build/notary-submission.test.cjs
-          uv run --no-sync pytest -q tests/test_dev/test_macos_candidate_notarization.py tests/test_scripts/test_codesign_timestamp_retry.py
+          uv run --no-sync pytest -q tests/test_dev/test_macos_candidate_notarization.py tests/test_dev/test_original_notary_readback.py tests/test_scripts/test_codesign_timestamp_retry.py
       - name: Verify every product-owned authority including SQLite schema parity
         run: uv run --no-sync python scripts/dev/ssot_cli.py gate --product
   mod-ecosystem:
@@ -905,6 +905,8 @@ jobs:
           tests/test_application/test_knowledge_query_gaps.py
           tests/test_application/test_conversation_recovery_frozen_scope.py
           tests/test_application/test_dataset_rag_app_service.py::test_knowledge_v1_dataset_routes_use_dataset_service
+          tests/test_application/test_dataset_rag_app_service.py::test_dataset_status_projects_queue_positions_once
+          tests/test_application/test_dataset_rag_app_service.py::test_queue_positions_skip_history_scan_without_queued_receipts
           tests/test_application/test_dataset_rag_component_boundaries.py::test_agent_rebuild_consumes_the_configured_foreground_store
           tests/test_application/test_dataset_rag_component_boundaries.py::test_vector_source_digest_matches_persisted_json_bytes
           tests/test_application/test_dataset_rag_app_service_branch_cov.py::TestLoadPersistedStateBoundary

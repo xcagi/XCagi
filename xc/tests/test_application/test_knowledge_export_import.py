@@ -366,3 +366,41 @@ def test_portable_capacity_is_shared_by_scoped_export_and_import(tmp_path, monke
         assert restored["error_code"] == "dataset_import_invalid"
         assert restored["message"] == rejected["message"]
         assert (tmp_path / "datasets.json").read_bytes() == before
+
+
+def test_restore_rejects_overlong_faq_without_mutating_snapshot(tmp_path) -> None:
+    service = _service(tmp_path)
+    for tenant in ("t1", "t2"):
+        assert service.set_qa_pairs(
+            "kb", [{"question": tenant, "answer": "original"}], access_context=_ctx(tenant)
+        )["success"]
+    before = (tmp_path / "datasets.json").read_bytes()
+    for field, limit in (("question", 500), ("answer", 5000)):
+        for manifest in (False, True):
+            row = {"question": "Q", "answer": "A", "tenant_id": "t1"}
+            row[field] = "规" * limit + "禁止"
+            archive = {"documents": [], "chunks": [], "qa_pairs": [row]}
+            if manifest:
+                archive["qa_pair_count"] = 1
+            rejected = service.import_dataset(
+                "kb", archive, overwrite=True, access_context=_ctx()
+            )
+            assert rejected["success"] is False
+            assert rejected["error_code"] == "dataset_import_invalid"
+            assert "exceeds" in rejected["message"]
+            assert (tmp_path / "datasets.json").read_bytes() == before
+    reopened = _service(tmp_path)
+    for tenant in ("t1", "t2"):
+        pairs = reopened.qa_pairs("kb", access_context=_ctx(tenant))["pairs"]
+        assert [(row["question"], row["answer"]) for row in pairs] == [(tenant, "original")]
+
+
+def test_restore_preserves_faq_at_exact_length_limits(tmp_path) -> None:
+    service = _service(tmp_path)
+    row = {"question": "问" * 500, "answer": "答" * 5000, "tenant_id": "t1"}
+    archive = {"documents": [], "chunks": [], "qa_pairs": [row], "qa_pair_count": 1}
+    assert service.import_dataset("kb", archive, access_context=_ctx())["success"]
+    restored = _service(tmp_path).qa_pairs("kb", access_context=_ctx())["pairs"]
+    assert len(restored) == 1
+    assert restored[0]["question"] == row["question"]
+    assert restored[0]["answer"] == row["answer"]
