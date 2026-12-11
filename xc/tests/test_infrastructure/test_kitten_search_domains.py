@@ -235,3 +235,65 @@ async def test_serpapi_explicit_empty_search_without_organic_array(monkeypatch):
     )
     result = await kitten_web_search("nothing", user_key="one")
     assert result["success"] and result["hits"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,scoped", [("tavily", False), ("tavily", True), ("serpapi", False)])
+@pytest.mark.parametrize(
+    "bad", [123, {}, {"link": 1, "url": 1}, {"link": {}, "url": {}}, "ftp", "port", "credentials"]
+)
+async def test_malformed_result_members_do_not_become_empty_success(
+    monkeypatch, caplog, name, scoped, bad
+):
+    key = "results" if name == "tavily" else "organic_results"
+    field = "url" if name == "tavily" else "link"
+    malformed_urls = {
+        "ftp": "ftp://example.org/a",
+        "port": "https://example.org:0/a",
+        "credentials": "https://user@example.org/a",
+    }
+    if isinstance(bad, str):
+        bad = {field: malformed_urls[bad]}
+    healthy = {field: "https://example.org/ok"}
+    pending = [[bad], [bad, healthy], [], [healthy]]
+    seen = []
+
+    def respond(request):
+        seen.append(request.method)
+        return httpx.Response(200, json={key: pending.pop(0)})
+
+    client = httpx.AsyncClient
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=transport, **kw))
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", name)
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.setenv("SERPAPI_API_KEY", "fixture")
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    kwargs = {"include_domains": ["example.org"]} if scoped else {}
+    rejected = await service.kitten_web_search("query", **kwargs)
+    assert not rejected["success"] and rejected["hits"] == []
+    assert "未取得可核对的结果" in rejected["message"]
+    if scoped:
+        assert rejected["scope"]["status"] == "unavailable"
+    mixed = await service.kitten_web_search("query", **kwargs)
+    assert mixed["success"] and [h["url"] for h in mixed["hits"]] == [healthy[field]]
+    assert "discarded 1 malformed result members" in caplog.text
+    empty = await service.kitten_web_search("query", **kwargs)
+    assert empty["success"] and empty["hits"] == []
+    if scoped:
+        assert empty["scope"]["status"] == "no_match"
+    recovered = await service.kitten_web_search("query", **kwargs)
+    assert recovered["success"] and len(recovered["hits"]) == 1
+    assert len(seen) == 4 and not pending
+
+
+@pytest.mark.asyncio
+async def test_scope_distinguishes_outside_sources_from_malformed_members(provider):
+    requests, results = provider
+    results.append({"url": "https://elsewhere.org/a"})
+    outside = await service.kitten_web_search("query", include_domains=["example.org"])
+    assert outside["success"] and outside["scope"]["status"] == "no_match"
+    results.append({"url": "not-a-url"})
+    mixed = await service.kitten_web_search("query", include_domains=["example.org"])
+    assert not mixed["success"] and mixed["scope"]["status"] == "unavailable"
+    assert not mixed["hits"] and len(requests) == 2

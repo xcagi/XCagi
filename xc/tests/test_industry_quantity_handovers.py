@@ -438,3 +438,45 @@ def test_accessories_legacy_fractional_dispatch_replays_without_new_receipts(acc
     with closing(sqlite3.connect(db_path)) as conn:
         assert conn.execute("SELECT * FROM dispatch").fetchall() == original
         assert conn.execute("SELECT COUNT(*) FROM receipt").fetchone()[0] == 0
+
+
+def test_wholesale_source_totals_across_pages_and_units(accounts):
+    owner, other, employee = accounts
+    mid = "wholesale-distribution-industry"
+    path = f"/api/mod/{mid}/handovers"
+    with client_for(mid) as client:
+        base = {**dispatch("件"), "expected": "2", "source_ref": "ERP-ROLLUP", "receiver": "R"}
+        for i in range(51):
+            response = client.post(path, headers=owner, json={**base, "code": f"D{i:02}"})
+            assert response.status_code == 201, response.text
+        for extra in (
+            {"code": "BOX", "unit": "箱", "expected": "3"},
+            {"code": "OTHER", "receiver": "OTHER", "expected": "9"},
+            {"code": "OUT", "source_ref": "OTHER-ERP", "expected": "8"},
+        ):
+            assert client.post(path, headers=owner, json={**base, **extra}).status_code == 201
+        target = path + "/D00/receipts"
+        assert client.post(target, headers=owner, json=receipt("R1", "1", "1", 1, "破损")).status_code == 201
+        params = {"source_ref": "ERP-ROLLUP", "receiver": "R"}
+        first = client.get(path, headers=owner, params=params).json()
+        assert len(first["records"]) == 50 and first["next_after"]
+        totals = {row["unit"]: row for row in first["source_totals"]}
+        assert totals["件"] == {"unit": "件", "dispatch_count": 51, "expected": "102",
+                                "accepted": "1", "rejected": "1", "outstanding": "100",
+                                "unresolved_receipts": 1}
+        assert totals["箱"] == {"unit": "箱", "dispatch_count": 1, "expected": "3",
+                                "accepted": "0", "rejected": "0", "outstanding": "3",
+                                "unresolved_receipts": 0}
+        second = client.get(path, headers=owner, params={**params, "after": first["next_after"]}).json()
+        assert len(second["records"]) == 2 and second["next_after"] is None
+        assert second["source_totals"] == first["source_totals"]
+        assert client.get(path, headers=other, params=params).json()["source_totals"] == []
+        assert client.get(path, headers=employee, params=params).status_code == 403
+        assert "source_totals" not in client.get(path, headers=owner).json()
+        all_receivers = client.get(path, headers=owner, params={"source_ref": "ERP-ROLLUP"}).json()
+        assert next(row for row in all_receivers["source_totals"] if row["unit"] == "件")["expected"] == "111"
+        assert client.post(target + "/R1/resolution", headers=owner, json={
+            "outcome": "replacement_received", "evidence": "REPLACE-1", "note": "补交签收"
+        }).status_code == 201
+        updated = client.get(path, headers=owner, params=params).json()["source_totals"]
+        assert next(row for row in updated if row["unit"] == "件") == {**totals["件"], "unresolved_receipts": 0}

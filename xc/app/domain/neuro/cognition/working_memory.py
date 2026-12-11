@@ -145,12 +145,12 @@ class WorkingMemory:
     def _recall_short_term(self) -> list[MemoryItem]:
         """从会话消息表召回最近 N 条消息。"""
         sid = self._session_id.strip()
-        if not sid:
+        if not sid or not self._user_id:
             return []
         try:
             from app.domain.shared_services.conversation_service import ConversationService
 
-            rows = ConversationService().get_session_messages(sid, limit=50)
+            rows = ConversationService().get_session_messages(sid, limit=50, user_id=self._user_id)
         except RECOVERABLE_ERRORS:
             logger.debug("short-term recall skipped (session=%s)", sid, exc_info=True)
             return []
