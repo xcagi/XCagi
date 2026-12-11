@@ -31,6 +31,7 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
   let lastApiReachableAt = null
   let lastSuccessAt = null
   const HEALTH_GRACE_MS = 90_000
+  const recentlyReachable = () => lastApiReachableAt !== null && Date.now() - lastApiReachableAt < 30_000
   const runtimeHealthCheck = computed(() => {
     if (lastCheckedAt.value === null) return { iso: '', text: '尚未检测', title: '尚未检测' }
     const date = new Date(lastCheckedAt.value)
@@ -61,6 +62,9 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     pendingRequest = Promise.resolve().then(async () => {
       try {
         if (stopped || epoch !== lifecycle) return
+        // A slow but usable connection may need more than eight seconds.
+        // Only a completed health response can confirm the service status.
+        const timeoutMs = recentlyReachable() ? 15_000 : 8_000
         const { data, gateway } = await readWithDeadline(async signal => {
           const res = await fetch(buildFullApiUrl('/api/health?lite=1'), {
             credentials: 'include', cache: 'no-store', signal,
@@ -74,7 +78,7 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
           }
           if (!res.ok) throw new Error('Health request failed')
           return { data: await res.json() }
-        }, 8_000, 'Health request timed out', requestController)
+        }, timeoutMs, 'Health request timed out', requestController)
         if (stopped || epoch !== lifecycle) return
         if (gateway) {
           healthData.value = { status: 'unhealthy', runtime: { blockers: [`http_${gateway}`] } }
@@ -104,12 +108,12 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
             nextRetryAt = Date.now() + 8_000
             scheduleHealthRetry()
           } else {
-            connection.value = lastApiReachableAt !== null && Date.now() - lastApiReachableAt < 30_000 ? 'reachable' : 'offline'
+            connection.value = recentlyReachable() ? 'reachable' : 'offline'
             lastCheckedAt.value = Date.now()
             failureCount = Math.min(failureCount + 1, 4)
             // When business requests are succeeding, recheck promptly. Only
             // the health response itself can certify recovery.
-            if (connection.value === 'reachable' && lastSuccessAt !== null) {
+            if (connection.value === 'reachable' && (lastSuccessAt !== null || requestController.signal.aborted)) {
               nextRetryAt = Date.now() + 15_000
               scheduleHealthRetry()
             } else {

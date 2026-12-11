@@ -460,3 +460,60 @@ it('rechecks an unconfirmed but reachable service after 15 seconds without promo
   expect(sidebar.runtimeHealth.value.text).toBe('系统正常')
   sidebar.stopHealthPolling()
 })
+
+it('retries a slow startup probe when another API succeeds and waits for the health result', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const fetchMock = vi.fn()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => {
+      resolve({ ok: true, json: async () => ({ status: 'healthy' }) })
+    }, 11_550)))
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  try {
+    sidebar.startHealthPolling()
+    await vi.advanceTimersByTimeAsync(4_000)
+    window.dispatchEvent(new CustomEvent('xcagi:api-reachable'))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(sidebar.runtimeHealth.value.text).toBe('服务可连接，状态待确认')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(11_549)
+    expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sidebar.runtimeHealth.value.text).toBe('系统正常')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  } finally {
+    sidebar.stopHealthPolling()
+  }
+})
+
+it('still aborts a stalled reachable probe at 15s and expires the longer deadline', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const signals: AbortSignal[] = []
+  vi.stubGlobal('fetch', vi.fn((_url, options) => {
+    signals.push(options.signal)
+    return new Promise(() => {})
+  }))
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  try {
+    sidebar.markApiReachable()
+    const slow = sidebar.refreshHealthAppVersion()
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(signals[0].aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await slow
+    expect(signals[0].aborted).toBe(true)
+    expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+    await vi.advanceTimersByTimeAsync(15_001)
+    const expired = sidebar.refreshHealthAppVersion()
+    await vi.advanceTimersByTimeAsync(8_000)
+    await expired
+    expect(signals[1].aborted).toBe(true)
+    expect(sidebar.runtimeHealth.value.tone).toBe('offline')
+  } finally {
+    sidebar.stopHealthPolling()
+  }
+})
