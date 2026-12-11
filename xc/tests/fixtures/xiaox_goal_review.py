@@ -368,6 +368,8 @@ def verifier(monkeypatch):
         result = state.replies.pop(0)
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, httpx.Response):
+            return result
         if isinstance(result, str):
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=result

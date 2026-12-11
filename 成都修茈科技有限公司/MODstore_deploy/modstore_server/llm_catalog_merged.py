@@ -176,7 +176,7 @@ def _apply_verified_capabilities(provider: str, base_url: str, records) -> None:
 
 
 def _persist_verified_capabilities(
-    provider: str, base_url: str, records, *, api_key: str = "", visible_model_ids=()
+    provider: str, base_url: str, records, *, api_key: str = "", visible_model_ids=None
 ) -> None:
     if provider != "litellm" or not base_url:
         return
@@ -186,7 +186,8 @@ def _persist_verified_capabilities(
         if isinstance(capabilities, dict) and capabilities.get("source") == "litellm_model_info":
             updates[str(record["id"])] = capabilities
     credential_key = _credential_key(api_key)
-    if not updates and not (credential_key and visible_model_ids):
+    membership_supplied = visible_model_ids is not None
+    if not updates and not (credential_key and membership_supplied):
         return
     import json
     import os
@@ -214,9 +215,11 @@ def _persist_verified_capabilities(
             endpoint_credentials = credentials.get(key)
             if not isinstance(endpoint_credentials, dict):
                 endpoint_credentials = {}
-            if credential_key and visible_model_ids:
+            if credential_key and membership_supplied:
                 endpoint_credentials[credential_key] = {
-                    "model_ids": sorted({str(model) for model in visible_model_ids if model})
+                    "model_ids": sorted(
+                        {str(model) for model in (visible_model_ids or ()) if model}
+                    )
                 }
                 credentials[key] = endpoint_credentials
             fd, temporary = tempfile.mkstemp(prefix=".model-cap-", dir=path.parent)
@@ -705,13 +708,13 @@ async def get_models_for_credentials(
         merged = [configured["model"], *merged]
     detailed = _facade()._models_detailed(provider, merged, remote_records)
     runtime_models = _facade()._runtime_model_ids(detailed)
-    if provider == "litellm" and not err:
+    if provider == "litellm" and (not err or err == "empty model list"):
         _persist_verified_capabilities(
             provider,
             raw_base,
             detailed,
             api_key=api_key,
-            visible_model_ids=remote,
+            visible_model_ids=remote if not err else [],
         )
     fb = _facade()._load_fallback().get(provider) or []
     if not remote:

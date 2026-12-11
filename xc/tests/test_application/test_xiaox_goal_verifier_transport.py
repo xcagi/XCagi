@@ -51,16 +51,23 @@ def test_verification_truncated_stream_is_transport_error_not_acceptance(verifie
 def test_verification_stream_read_error_is_transport_error_without_replay(verifier):
     request = httpx.Request("POST", "http://127.0.0.1/v1/responses")
 
+    consumed = False
+
     class BrokenStream(httpx.SyncByteStream):
         def __iter__(self):
-            yield b"event: response.created\n\n"
+            nonlocal consumed
+            consumed = True
+            yield (
+                b"event: response.created\n"
+                b"data: {\"type\":\"response.created\",\"response\":{}}\n\n"
+            )
             raise httpx.ReadError("connection reset", request=request)
 
     verifier.replies = [
         httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
     ]
     report = verifier.verify()
-    assert not report["accepted"] and len(verifier.requests) == 1
+    assert consumed and not report["accepted"] and len(verifier.requests) == 1
     assert report["error_code"] == "goal_verification_transport_error"
 
 

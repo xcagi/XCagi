@@ -195,6 +195,66 @@ async def test_litellm_snapshot_membership_is_credential_scoped(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
+async def test_litellm_authoritative_empty_catalog_clears_snapshot_membership(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    llm_catalog_merged._persist_verified_capabilities(
+        "litellm",
+        "https://gateway.example/v1",
+        [],
+        api_key="credential-a",
+        visible_model_ids=["removed-alias"],
+    )
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": []}
+
+    class EmptyClient:
+        async def get(self, url, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: EmptyClient())
+    empty = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="credential-a",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert empty["error"] == "empty model list" and empty["models"] == []
+
+    class TimeoutClient:
+        async def get(self, url, **kwargs):
+            raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: TimeoutClient())
+    degraded = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="credential-a",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert degraded["models"] == [] and "removed-alias" not in degraded["runtime_models"]
+
+
+@pytest.mark.asyncio
 async def test_litellm_auth_rejection_never_uses_snapshot_membership(monkeypatch, tmp_path):
     from modstore_server import platform_model_config
 
