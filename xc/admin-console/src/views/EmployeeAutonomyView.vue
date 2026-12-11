@@ -112,7 +112,7 @@
           </tr>
         </tbody>
       </table>
-      <div v-else class="empty">暂无建议</div>
+      <div v-else class="empty">{{ sectionState['建议'] || '暂无建议' }}</div>
     </section>
 
     <section v-show="tab === 'questions'" class="card">
@@ -150,7 +150,7 @@
           <button type="button" class="btn btn-primary" @click="answerOne(q)">提交</button>
         </div>
       </div>
-      <div v-if="!questions.length" class="empty">暂无待答问题</div>
+      <div v-if="!questions.length" class="empty">{{ sectionState['问答'] || '暂无待答问题' }}</div>
     </section>
 
     <section v-show="tab === 'scorecard'" class="card table-card">
@@ -172,7 +172,7 @@
           </tr>
         </tbody>
       </table>
-      <div v-else class="empty">暂无成绩单数据</div>
+      <div v-else class="empty">{{ sectionState['成绩单'] || '暂无成绩单数据' }}</div>
     </section>
   </div>
 </template>
@@ -185,6 +185,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { xcmaxEmployeeAutonomyApi } from '../api/xcmaxEmployeeAutonomy'
 import { appAlert, appPrompt } from '@/utils/appDialog'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { YUANGON_PKG_ROLE_LABELS } from '@/domain/yuangonDutyRoster'
 const employeeLabel = (id: unknown) => id === 'evolution-engine' ? '自进化服务' : YUANGON_PKG_ROLE_LABELS[String(id)] || String(id || '未记录提出方')
 const suggestionStates: Record<string, string> = { pending: '待审批', approved: '已批准', rejected: '已拒绝', dispatched: '已派发', done: '已完成' }
@@ -345,47 +346,74 @@ function asRecord(payload: unknown): Row {
   }
   return row
 }
+const sectionState = reactive<Record<string, string>>({})
+const reads = new Set<AbortController>()
+let generation = 0
+let disposed = false
+function retireReads() {
+  generation++
+  for (const controller of reads) controller.abort()
+  reads.clear()
+}
+
 async function refresh() {
+  if (disposed) return
+  retireReads()
+  const request = generation
   loading.value = true
   error.value = ''
+  runtime.value = {}
+  coverage.value = {}
+  suggestions.value = []
+  selectedIds.value = []
+  questions.value = []
+  retortMeta.value = { open: 0, critical: 0 }
+  scorecard.value = []
   const failures: string[] = []
-  try {
-    const [runtimeResult, coverageResult, suggestionsResult, questionsResult, scorecardResult] = await Promise.allSettled([
-      xcmaxEmployeeAutonomyApi.runtime(),
-      xcmaxEmployeeAutonomyApi.executionCoverage({ window_hours: 24, production_window_hours: 720 }),
-      xcmaxEmployeeAutonomyApi.listSuggestions({ limit: 50 }),
-      xcmaxEmployeeAutonomyApi.listQuestions({ include_history: false }),
-      xcmaxEmployeeAutonomyApi.scorecard({ days: 7, top_n: 50 }),
-    ])
 
-    if (runtimeResult.status === 'fulfilled') runtime.value = asRecord(runtimeResult.value)
-    else { runtime.value = {}; failures.push(`运行态：${errorText(runtimeResult.reason)}`) }
-
-    if (coverageResult.status === 'fulfilled') coverage.value = asRecord(coverageResult.value)
-    else { coverage.value = {}; failures.push(`履职覆盖：${errorText(coverageResult.reason)}`) }
-
-    if (suggestionsResult.status === 'fulfilled') suggestions.value = asList(suggestionsResult.value)
-    else failures.push(`建议：${errorText(suggestionsResult.reason)}`)
-
-    if (questionsResult.status === 'fulfilled') {
-      const questionsPayload = asRecord(questionsResult.value)
-      questions.value = asList(questionsPayload)
-      retortMeta.value = {
-        open: Number(questionsPayload.retort_open_count || 0),
-        critical: Number(questionsPayload.retort_critical_count || 0),
-      }
-    } else {
-      failures.push(`问答：${errorText(questionsResult.reason)}`)
+  // Publish each read independently. A slow scorecard must not hide the
+  // scheduler ledger or hold open connections after leaving this page.
+  async function loadSection(
+    label: string,
+    read: (signal: AbortSignal) => Promise<Row>,
+    publish: (data: Row) => void,
+  ) {
+    const controller = new AbortController()
+    reads.add(controller)
+    sectionState[label] = '正在读取' + label + '…'
+    try {
+      const data = await readWithDeadline(read, 12_000, '读取超时', controller)
+      if (generation !== request) return
+      if (!data || typeof data !== 'object' || data.success === false) throw new Error('未取得有效数据')
+      publish(data)
+      sectionState[label] = ''
+    } catch (reason) {
+      if (generation !== request) return
+      sectionState[label] = label + '暂时无法确认，请刷新重试'
+      failures.push(label + '：' + errorText(reason))
+      error.value = '部分数据刷新失败：' + failures.join('；')
+    } finally {
+      reads.delete(controller)
     }
-
-    if (scorecardResult.status === 'fulfilled') scorecard.value = asList(scorecardResult.value)
-    else failures.push(`成绩单：${errorText(scorecardResult.reason)}`)
-
-    error.value = failures.length ? `部分数据刷新失败：${failures.join('；')}` : ''
+  }
+  const api = xcmaxEmployeeAutonomyApi
+  await Promise.all([
+    loadSection('运行态', signal => api.runtime(signal), data => { runtime.value = asRecord(data) }),
+    loadSection('履职覆盖', signal => api.executionCoverage({ window_hours: 24, production_window_hours: 720 }, signal),
+      data => { coverage.value = asRecord(data) }),
+    loadSection('建议', signal => api.listSuggestions({ limit: 50 }, signal), data => { suggestions.value = asList(data) }),
+    loadSection('问答', signal => api.listQuestions({ include_history: false }, signal), data => {
+      const payload = asRecord(data)
+      questions.value = asList(payload)
+      retortMeta.value = {
+        open: Number(payload.retort_open_count || 0),
+        critical: Number(payload.retort_critical_count || 0),
+      }
+    }),
+    loadSection('成绩单', signal => api.scorecard({ days: 7, top_n: 50 }, signal), data => { scorecard.value = asList(data) }),
+  ])
+  if (request === generation) {
     nowMs.value = Date.now()
-  } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : String(e)
-  } finally {
     loading.value = false
   }
 }
@@ -502,6 +530,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  retireReads()
   if (tickTimer) clearInterval(tickTimer)
 })
 </script>

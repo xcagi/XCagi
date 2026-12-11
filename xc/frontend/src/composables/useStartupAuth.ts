@@ -37,6 +37,16 @@ export function useStartupAuth(options: {
     const epoch = getAuthSessionEpoch()
     const current = () => epoch === getAuthSessionEpoch() && isAttemptCurrent()
     try {
+      if (import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1') {
+        const profile = (await import('@/stores/accountProfile')).useAccountProfileStore()
+        if (!current()) return { ok: false, entitledModIds: [] }
+        const initial = profile.takeInitialAdminSession()
+        if (initial) {
+          clearHostPackSkippedSession()
+          void syncMarketTokensFromSession(current)
+          return { ok: true, ...initial }
+        }
+      }
       const res = await authApi.validateSession()
       if (!current()) return { ok: false, entitledModIds: [] }
       const resRow = asRecord(res)

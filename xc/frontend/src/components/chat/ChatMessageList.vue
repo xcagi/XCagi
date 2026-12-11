@@ -46,6 +46,7 @@
             <ChatTurnTrace v-if="msg.trace?.length" :items="msg.trace" />
             <TraceCollapsible
               v-if="standaloneProcessRecord(msg) && hasProcessDetails(msg)"
+              v-slot="{ open }"
               class="message-task-trace__activity"
               :default-open="false"
             >
@@ -55,7 +56,7 @@
                   <TraceTitle>过程记录</TraceTitle>
                 </TraceLine>
               </TraceCollapsibleTrigger>
-              <TraceCollapsibleContent><pre>{{ msg.thinkingSteps }}</pre></TraceCollapsibleContent>
+              <TraceCollapsibleContent><pre v-if="open">{{ msg.thinkingSteps }}</pre></TraceCollapsibleContent>
             </TraceCollapsible>
             <TraceLine v-else-if="standaloneProcessRecord(msg)" class="message-task-trace__activity">
               <TraceIcon><i class="fa fa-list-ul"></i></TraceIcon>
@@ -451,6 +452,7 @@ function hasTaskTrace(message: ChatMessage): boolean {
 }
 
 function standaloneProcessRecord(message: ChatMessage): boolean {
+  if (message.workflowAction === 'queued' && !hasProcessDetails(message)) return false
   return Boolean(message.thinkingSteps?.trim() && !stepChainFor(message).length
     && !(hasOrchestrationTrace(message) && orchestrationTraceFor(message).phases.length))
 }

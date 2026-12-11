@@ -532,6 +532,14 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('.message-task-trace__trigger').exists()).toBe(false)
   })
 
+  it('does not keep the old analysis placeholder under a confirmed queue status', () => {
+    const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
+      role: 'ai', content: '任务已入队', time: '12:00', workflowAction: 'queued', thinkingSteps: '正在分析你的需求…',
+    }] } })
+    expect(wrapper.text()).toContain('等待执行')
+    expect(wrapper.text()).not.toContain('正在分析你的需求')
+  })
+
   it('keeps a long process record collapsed during streaming', async () => {
     const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
       role: 'ai', content: '正文', time: '12:00', streamStatus: 'streaming',

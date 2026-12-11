@@ -257,11 +257,45 @@
   },
   "tools": {
     "market": {
-      "description": "平台管理员只读市场总览与商品查询",
+      "description": "平台管理员只读市场总览、商品查询与运行健康检查",
       "availability": "shared",
       "actions": {
         "overview": {
           "description": "市场总览、商品总数、在架、下架、待审核、受限数量；平台管理员只读统计。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "availability": "shared",
+          "timeout_seconds": 60,
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {}
+          },
+          "output_schema": {
+            "type": "object",
+            "required": [
+              "success"
+            ],
+            "properties": {
+              "success": {
+                "type": "boolean"
+              },
+              "data": {
+                "type": "object"
+              },
+              "message": {
+                "type": "string"
+              },
+              "error_code": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "operations_health": {
+          "description": "平台管理员只读检查当前服务器运行状态、CPU、内存与磁盘、任务调度器、员工自治健康、失败与停摆数量、待审变更申请数量。",
           "risk": "low",
           "read_only": true,
           "idempotent": true,

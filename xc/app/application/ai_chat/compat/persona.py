@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -194,12 +195,12 @@ class PersonaEnricher:
             return
         try:
             try:
-                persona_user_id = resolve_persona_owner_id(request)
+                persona_user_id = await asyncio.to_thread(resolve_persona_owner_id, request)
             except HTTPException as exc:
                 if exc.status_code in (401, 403):
                     return
                 raise
-            service = self.conversation()
+            service = await asyncio.to_thread(self.conversation)
             persona = getattr(service, "persona_service", None)
             self.logger.info(
                 "persona_inject check: has_persona=%s msg=%s",
@@ -210,8 +211,8 @@ class PersonaEnricher:
                 return
             context = body.context or {}
             industry = context.get("industry") if isinstance(context, dict) else None
-            industry = industry or self.industry(request)
-            history = owned_recent_history(persona_user_id, body)
+            industry = industry or await asyncio.to_thread(self.industry, request)
+            history = await asyncio.to_thread(owned_recent_history, persona_user_id, body)
             self.logger.info(
                 "persona_inject ctx=%s industry=%s history_len=%d",
                 self.summarize(context),

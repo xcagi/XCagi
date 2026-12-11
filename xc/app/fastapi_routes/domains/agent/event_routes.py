@@ -11,7 +11,7 @@ from fastapi import Depends, Query
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app.application.agent_orchestrator import AgentOrchestrator
-from app.application.agent_orchestrator.run_events import EventCursorExpired
+from app.application.agent_orchestrator.run_events import EventCursorExpired, events_after
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
 from app.fastapi_routes.domains.agent.route_support import (
     internal_error_response as _internal_error_response,
@@ -40,10 +40,11 @@ def list_agent_run_events(
 ) -> dict[str, Any] | JSONResponse:
     try:
         orchestrator = AgentOrchestrator()
-        _, error = _owned_run(orchestrator, run_id, principal)
+        run, error = _owned_run(orchestrator, run_id, principal)
         if error is not None:
             return error
-        events = orchestrator.list_events(run_id, after_event_id=after_event_id)
+        assert run is not None
+        events = events_after(run_id, run.events, after_event_id)
         return _success([_public_event_dict(event) for event in events], count=len(events))
     except EventCursorExpired as exc:
         return JSONResponse(exc.to_dict(), status_code=409)
@@ -58,8 +59,19 @@ async def stream_agent_run_events(
     principal: AgentPrincipal = Depends(require_agent_principal),
     authorize: StreamAuthorizer = Depends(require_stream_authorizer),
 ) -> StreamingResponse | JSONResponse:
-    orchestrator = AgentOrchestrator()
-    _, error = _owned_run(orchestrator, run_id, principal)
+    def check_owner():
+        return _owned_run(AgentOrchestrator(), run_id, principal)
+
+    def read_events(cursor: str | None):
+        # Each SQL get materializes the full run, including its event ledger.
+        # Check ownership, cursor and finality against the same committed version.
+        current, error = check_owner()
+        if error is not None or current is None:
+            return [], True
+        events = events_after(run_id, current.events, cursor)
+        return events, current.status in AGENT_TERMINAL_STATES
+
+    _, error = await asyncio.to_thread(check_owner)
     if error is not None:
         return error
 
@@ -69,12 +81,8 @@ async def stream_agent_run_events(
         while time.monotonic() < deadline:
             if not await authorize():
                 break
-            current_orchestrator = AgentOrchestrator()
-            _, error = _owned_run(current_orchestrator, run_id, principal)
-            if error is not None:
-                break
             try:
-                events = current_orchestrator.list_events(run_id, after_event_id=cursor)
+                events, terminal = await asyncio.to_thread(read_events, cursor)
             except EventCursorExpired as exc:
                 if await authorize():
                     yield f"event: stream.resync_required\ndata: {json.dumps(exc.to_dict())}\n\n"
@@ -85,8 +93,7 @@ async def stream_agent_run_events(
                     return
                 cursor = event.event_id
                 yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json.dumps(json_safe(_public_event_dict(event)), ensure_ascii=False)}\n\n"
-            current = current_orchestrator.get_run(run_id)
-            if current is None or (current.status in AGENT_TERMINAL_STATES and not events):
+            if terminal and not events:
                 break
             await asyncio.sleep(0.25)
         yield "event: stream.closed\ndata: {}\n\n"

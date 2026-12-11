@@ -527,3 +527,16 @@ def test_legacy_blocked_import_shows_only_original_native_receipts(
         9,
         4,
     )
+
+
+@pytest.mark.parametrize(("receipt", "label"), [
+    ({}, "任务已阻塞，请核对原因"),
+    ({"failure_stage": "runtime_setup"}, "运行准备受阻，请核对模型与服务配置"),
+    ({"reconciliation_required": True, "failure_stage": "runtime_setup"}, "结果待核对"),
+])
+def test_blocked_without_steps_reports_only_known_cause(receipt, label):
+    run = AgentRun(user_id="owner", message="你好", status="blocked")
+    run.final_output["xiaox_result"] = {**receipt, "error": "private diagnostic"}
+    snapshot = task_progress_snapshot(run)
+    assert snapshot["stage"] == label
+    assert snapshot["indeterminate"] and "private diagnostic" not in str(snapshot)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -52,7 +53,7 @@ class CompatStream:
     async def run(
         self, request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
     ) -> AsyncGenerator[bytes, None]:
-        context = self.admission.context(request, body.context, body.message)
+        context = await asyncio.to_thread(self.admission.context, request, body.context, body.message)
         body.context = context
 
         from app.application.agent_runtime.chat import is_offline
@@ -81,7 +82,10 @@ class CompatStream:
                 }
             )
             return
-        await self.fast_paths.prepare_online(request, body, context)
+        # The online producer reads history and knowledge after revalidating the
+        # actor. Only the attachment analyzer needs an earlier evidence pass.
+        if context.get("kitten_analyzer"):
+            await self.fast_paths.prepare_online(request, body, context)
         await self.persona.enrich(request, body)
         tier = ai_tier or self.resolve_tier(request)
         self.logger.info(

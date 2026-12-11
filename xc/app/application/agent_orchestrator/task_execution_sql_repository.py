@@ -526,7 +526,6 @@ class SQLAlchemyTaskExecutionRepository:
     ) -> AgentTaskExecution | None:
         self._ensure_schema()
         current = str(now or utc_now_iso())
-        expires = _deadline(current, lease_seconds)
         from app.application.agent_orchestrator.subtask_contract_migration import (
             block_unmigrated_candidate,
             migrate_queued_subtasks,
@@ -584,7 +583,7 @@ class SQLAlchemyTaskExecutionRepository:
                         candidate,
                         book,
                         migration_denials,
-                        current=current,
+                        current=str(now or utc_now_iso()),
                         owner_id=owner_id,
                     )
                 ):
@@ -682,6 +681,10 @@ class SQLAlchemyTaskExecutionRepository:
                     body["history"][-1]["execution_count"] = int(candidate.execution_count or 0)
                     book.put("agent", str(candidate.tenant_id or ""), candidate.run_id, body)
                     continue
+                # Eligibility and takeover stay fenced by the original scan
+                # time. A slow preflight, approval sweep or receipt read must
+                # not spend the new worker's lease before it has been claimed.
+                claimed_at = str(now or utc_now_iso())
                 updated = (
                     db.query(AgentTaskExecutionRecord)
                     .filter(
@@ -693,15 +696,17 @@ class SQLAlchemyTaskExecutionRepository:
                         {
                             AgentTaskExecutionRecord.state: "running",
                             AgentTaskExecutionRecord.lease_owner: str(owner_id or ""),
-                            AgentTaskExecutionRecord.lease_expires_at: expires,
-                            AgentTaskExecutionRecord.heartbeat_at: current,
+                            AgentTaskExecutionRecord.lease_expires_at: _deadline(
+                                claimed_at, lease_seconds
+                            ),
+                            AgentTaskExecutionRecord.heartbeat_at: claimed_at,
                             AgentTaskExecutionRecord.execution_count: (
                                 AgentTaskExecutionRecord.execution_count + 1
                             ),
                             AgentTaskExecutionRecord.recovery_count: (
                                 AgentTaskExecutionRecord.recovery_count + int(recovered)
                             ),
-                            AgentTaskExecutionRecord.updated_at: current,
+                            AgentTaskExecutionRecord.updated_at: claimed_at,
                         },
                         synchronize_session=False,
                     )
@@ -715,7 +720,7 @@ class SQLAlchemyTaskExecutionRepository:
                     body = book.get("agent", str(record.tenant_id or ""), record.run_id)
                     remember(
                         body,
-                        at=current,
+                        at=claimed_at,
                         source=previous,
                         target="running",
                         code="worker_reclaimed" if recovered else "worker_claimed",

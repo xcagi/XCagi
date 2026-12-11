@@ -1,7 +1,10 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { authApi, type AccountKind, type AccountTier } from '@/api/auth'
-import { captureAuthSession, getAuthSessionEpoch, invalidateEnterpriseSessionCache, validateEnterpriseSessionCached } from '@/utils/authSessionCache'
+import { captureAuthSession, getAuthSessionEpoch, invalidateEnterpriseSessionCache, readValid, validateEnterpriseSessionCached } from '@/utils/authSessionCache'
+import { readWithDeadline } from '@/utils/readDeadline'
+import { asRecord, asString } from '@/utils/typeGuards'
+import { readEntitledModIdsFromAuthPayload } from './mods/entitlements'
 import { fetchProductSku, isEnterpriseEdition } from '@/utils/productSku'
 import { refreshTenantScopedClientStores } from '@/utils/refreshTenantScopedClientStores'
 import { resetWorkspacePrefsSyncState } from '@/utils/workspacePrefsApi'
@@ -219,7 +222,24 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
     return applySessionFields(payload)
   }
 
-  async function refreshFromServer(options?: { keepVisible?: boolean }) {
+  // The initial router guard runs before App mounts. Hand its completed server
+  // reads to the splash once, without persisting or retaining the session payload.
+  let initialAdminSession: {
+    current: () => boolean
+    entitledModIds: string[]
+    accountUsername: string
+  } | undefined
+  function takeInitialAdminSession() {
+    const session = initialAdminSession
+    initialAdminSession = undefined
+    if (!session?.current() || !isAdminAccount.value || sessionCheckUnavailable.value ||
+        !workspaceReady.value || !workspaceHydrationReady.value) return
+    return { entitledModIds: session.entitledModIds, accountUsername: session.accountUsername }
+  }
+
+  async function refreshFromServer(options?: { keepVisible?: boolean; initialAdmin?: boolean }) {
+    const initialAdmin = options?.initialAdmin && !loaded.value && import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1'
+    initialAdminSession = undefined
     const retryUnavailable = sessionCheckUnavailable.value
     let requestEpoch = hydrationEpoch
     const authEpoch = getAuthSessionEpoch(), cleared = clearedEpoch
@@ -239,14 +259,14 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
       }
     }
     try {
-      let sku = 'generic'
-      try {
-        sku = await fetchProductSku()
-      } catch {
-        /* ignore */
-      }
-      if (isEnterpriseEdition(sku)) {
-        const valid = await validateEnterpriseSessionCached(retryUnavailable)
+      // The independent admin always requires a fresh session check on cold
+      // entry. A customer SKU lookup is neither necessary nor sufficient here.
+      const session = initialAdmin
+        ? await readWithDeadline(signal => authApi.validateSession({ signal }), 12_000, '登录验证超时')
+        : undefined
+      const sku = initialAdmin ? undefined : await fetchProductSku().catch(() => 'generic')
+      if (initialAdmin || isEnterpriseEdition(sku)) {
+        const valid = initialAdmin ? readValid(session) : await validateEnterpriseSessionCached(retryUnavailable)
         if (!current()) return
         if (requestEpoch !== hydrationEpoch) {
           while (current() && requestEpoch !== hydrationEpoch) await followLatestHydration()
@@ -257,7 +277,9 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
           return
         }
       }
-      const res = await authApi.getCurrentUser({ quiet: true })
+      const res = initialAdmin
+        ? await readWithDeadline(signal => authApi.getCurrentUser({ signal, quiet: true }), 12_000, '读取账号资料超时')
+        : await authApi.getCurrentUser({ quiet: true })
       if (!current()) return
       if (requestEpoch !== hydrationEpoch) {
         while (current() && requestEpoch !== hydrationEpoch) await followLatestHydration()
@@ -268,6 +290,16 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
         requestEpoch = hydrationEpoch
         scopeCurrent = captureAuthSession()
         await hydration
+        if (session && current() && requestEpoch === hydrationEpoch && isAdminAccount.value &&
+            workspaceReady.value && workspaceHydrationReady.value && !sessionCheckUnavailable.value) {
+          const data = asRecord(session.data ?? session)
+          const expiresAt = Date.now() + 15_000
+          initialAdminSession = {
+            current: () => current() && requestEpoch === hydrationEpoch && Date.now() < expiresAt,
+            entitledModIds: readEntitledModIdsFromAuthPayload(session),
+            accountUsername: asString(data.username || asRecord(data.user).username).trim(),
+          }
+        }
         return
       }
       invalidateEnterpriseSessionCache()
@@ -290,6 +322,7 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
   }
 
   function clear(hydrate = true) {
+    initialAdminSession = undefined
     clearSessionPermissions()
     hydrationEpoch++
     clearedEpoch++
@@ -351,6 +384,7 @@ export const useAccountProfileStore = defineStore('accountProfile', () => {
     applyFromMeData,
     applyFromLoginPayload,
     refreshFromServer,
+    takeInitialAdminSession,
     sessionCheckUnavailable,
     clear,
   }
