@@ -561,6 +561,34 @@ jobs:
             exit 1
           fi
           tail -n 2 "$RUNNER_TEMP/test-collection.log"
+      - name: Verify native Excel ownership in SQLite and PostgreSQL
+        env:
+          XCAGI_EXCEL_VECTOR_REQUIRE_PG: '1'
+          XCAGI_EXCEL_VECTOR_TEST_PG_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/xcagi_migration_test
+        run: |
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/excel-vector-ownership.xml" \
+            tests/test_application/test_excel_vector_ownership.py
+          python - <<'PYTEST'
+          import os
+          from xml.etree import ElementTree
+          report = ElementTree.parse(os.environ["RUNNER_TEMP"] + "/excel-vector-ownership.xml")
+          suite, = report.findall("testsuite")
+          assert suite.get("name") == os.environ["GITHUB_SHA"]
+          cases = {case.get("name"): case for case in suite.findall("testcase")}
+          assert len(cases) >= 28
+          for backend in ("sqlite", "postgres"):
+              for name in (
+                  "test_native_services_reopen_and_enforce_actor_tenant_and_mod",
+                  "test_native_legacy_schema_migration_preserves_unbound_originals",
+                  "test_concurrent_new_owners_cannot_replace_each_other",
+                  "test_original_http_approval_and_read_paths_keep_object_ownership",
+                  "test_query_revocation_cannot_retain_old_chat_evidence",
+              ):
+                  assert f"{name}[{backend}]" in cases
+          for case in cases.values():
+              assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+          PYTEST
       - name: Verify PostgreSQL history and transactional recovery
         env:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
@@ -686,6 +714,7 @@ jobs:
           name: refund-employee-workbook-${{ github.sha }}
           path: |
             ${{ runner.temp }}/postgres-bootstrap.xml
+            ${{ runner.temp }}/excel-vector-ownership.xml
             ${{ runner.temp }}/refund-employee-workbook.xml
             ${{ runner.temp }}/task-scope-snapshot.xml
             ${{ runner.temp }}/learning-checkpoint.xml

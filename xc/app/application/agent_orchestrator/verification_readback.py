@@ -13,6 +13,10 @@ from pathlib import Path
 from typing import Any
 from xml.etree.ElementTree import ParseError
 
+from app.application.agent_orchestrator.verification_management_documents import (
+    _management_documents,
+)
+from app.application.agent_orchestrator.verification_receipt_shape import _report as _report
 from app.domain.workbook_write_contract import WORKBOOK_READER
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -37,29 +41,13 @@ _GENERATORS = {
 _MAX_FILE_BYTES = 32 * 1024 * 1024
 
 
-def _report(status: str, code: str, source: str, **evidence: Any) -> dict[str, Any]:
-    return {
-        "status": status,
-        "code": code,
-        "checks": [
-            {
-                "check_id": source,
-                "status": {"verified": "passed", "failed": "failed"}.get(status, "unavailable"),
-                "source": source,
-                "evidence": evidence,
-            }
-        ],
-    }
-
-
 def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str, Any]) -> bool:
     from app.application.admin_control.duty_dispatch import reserved_employee_child
+    from app.application.admin_control.solution_reception import reception_action
     from app.application.agent_orchestrator.result_verification import latest_step_call
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-
-    from app.application.admin_control.solution_reception import reception_action
 
     selection = step.params.get("input") or {}
     if (
@@ -106,71 +94,6 @@ def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str
         row.get("child_run_id") == child.run_id
         and row.get("child_task_id") == original.get("task_id")
         for row in (parent.metadata.get("xiaox_runtime") or {}).get("calls", {}).values()
-    )
-
-
-def _management_documents(step: Any, output: dict[str, Any]) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
-    from app.mod_sdk.duty_roster import load_duty_roster_document
-    from app.mod_sdk.employee_specialized_tools import _FHD_ROOT, get_employee_tools
-
-    source = "management_document_directory"
-    employee = step.params["employee_id"]
-    skill = step.params["input"].get("management_skill_id")
-    data = output.get("data") or {}
-    if (
-        not isinstance(skill, str)
-        or not isinstance(data, dict)
-        or load_duty_roster_document().get("management_skill_owners", {}).get(skill) != employee
-        or "list_docs" not in get_employee_tools(skill)
-        or data.get("management_skill_id") != skill
-        or data.get("employee_id") != employee
-        or output.get("employee_id") != employee
-        or output.get("success") is not True
-        or data.get("success") is not True
-    ):
-        return _report("failed", "management_skill_receipt_mismatch", source)
-    result = data.get("result") or {}
-    outputs = result.get("outputs") if isinstance(result, dict) else None
-    if (
-        not isinstance(outputs, list)
-        or result.get("task") != step.params.get("task")
-        or result.get("handlers") != ["specialized"]
-        or len(outputs) != 1
-        or not isinstance(outputs[0], dict)
-        or outputs[0].get("handler") != "specialized"
-        or outputs[0].get("ok") is not True
-    ):
-        return _report("failed", "management_skill_receipt_mismatch", source)
-    payload = outputs[0].get("output") or {}
-    # Re-enumerate the same fixed host document roots. The employee receipt
-    # cannot select a directory or supply the expected document list.
-    directories = [_FHD_ROOT / "docs", _FHD_ROOT.parent / "docs"]
-    if not any(path.is_dir() for path in directories) or any(
-        path.is_symlink() for path in directories
-    ):
-        return _report("inconclusive", "management_documents_unavailable", source)
-    try:
-        names = sorted(
-            {
-                str(item.relative_to(_FHD_ROOT.parent))
-                for directory in directories
-                for item in directory.rglob("*.md")
-                if item.is_file() and not item.is_symlink()
-            }
-        )
-    except OSError:
-        return _report("inconclusive", "management_documents_unavailable", source)
-    if not isinstance(payload, dict) or payload.get("ok") is not True or payload.get("docs") != names:
-        return _report("failed", "management_document_directory_changed", source)
-    return _report(
-        "verified",
-        "management_document_directory_verified",
-        source,
-        employee_id=employee,
-        management_skill_id=skill,
-        document_count=len(names),
-        documents_sha256=canonical_digest(names),
     )
 
 
@@ -375,7 +298,6 @@ def _files(
 
 
 def _employee_admission(run, step, call, output, context) -> dict[str, Any]:
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.employee_runtime.task_continuity import (
         SOURCE,
         _public_task,
@@ -383,6 +305,7 @@ def _employee_admission(run, step, call, output, context) -> dict[str, Any]:
         load_employee_task_ledger,
         task_admission_origin,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.workspace import workspace_root
 
     source = "employee_task_ledger"
@@ -491,6 +414,12 @@ def verify_independent_result(
     from app.application.agent_orchestrator.tool_spec import execution_tool_identity
 
     action = execution_tool_identity(step.tool_id, step.action, step.params)
+    if action[0] == "excel_vector_index" and action[1] in {"execute", "delete"}:
+        from app.application.excel_vector_verification import verify_excel_vector
+
+        if not _scope_matches(run, step, call, context):
+            return _report("failed", "result_scope_mismatch", "task_scope")
+        return verify_excel_vector(step, call, output, context)
     if action == ("super_employee", "develop"):
         from app.application.agent_orchestrator.tool_permission import actor_tool_denial
         from app.application.super_employee.engineering import verify_engineering
@@ -714,7 +643,10 @@ def verify_independent_result(
             actor = _bound_actor(context)
         except AgentModAuthorizationError:
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
-        from app.application.admin_control.solution_reception import checked_output, reception_action
+        from app.application.admin_control.solution_reception import (
+            checked_output,
+            reception_action,
+        )
 
         if employee and not context.get("tenant_id") and reception_action(employee, step.params.get("input")):
             if output == call.output and checked_output(step.params, output):
