@@ -100,6 +100,30 @@ def _sqlite_identity_candidates(column, path: str, expected: str):
     )
 
 
+def _postgres_task_candidates(column, task_ids: set[str]):
+    """Filter unrelated runs before decoding payloads for both scope and detail reads."""
+    valid = func.pg_input_is_valid(column, "jsonb")
+    # Keep casts within the guarded CASE, not separate WHERE
+    # conditions that a planner may reorder. JSONB validity also
+    # leaves unsupported Unicode/numbers to the original mapper.
+    document = sql_cast(column, JSON)
+    path = ("metadata", "task_context", "task_id")
+    value = func.json_extract_path_text(document, *path)
+    kind = func.json_typeof(func.json_extract_path(document, *path))
+    # PostgreSQL text parameters cannot encode these identities.
+    # Such JSON strings fail JSONB validity and use the fallback.
+    text_ids = [
+        task_id
+        for task_id in sorted(task_ids)
+        if "\x00" not in task_id
+        and not any("\ud800" <= character <= "\udfff" for character in task_id)
+    ]
+    return case(
+        (valid, or_(func.coalesce(value, "").in_(text_ids), kind.not_in(("string", "null")))),
+        else_=True,
+    )
+
+
 def _runtime_scope_candidates(column, scope: RunContextScope, dialect: str):
     """Reject definite scope mismatches before transferring/hydrating full runs.
 
@@ -1513,8 +1537,8 @@ class SQLAlchemyAgentRunRepository:
     def list_task_runs(self, *, user_id: str, task_id: str) -> list[AgentRun]:
         """Resolve a durable task without relying on a recent-run window.
 
-        ``task_id`` currently lives in the versioned AgentRun payload. SQLite
-        preselects candidate runs before the mapper compares task identities.
+        ``task_id`` currently lives in the versioned AgentRun payload. Both SQL
+        backends preselect candidates before the mapper compares task identities.
         """
         self._ensure_schema()
         with self._session_scope(read_only=True) as db:
@@ -1534,6 +1558,8 @@ class SQLAlchemyAgentRunRepository:
             if include_legacy_identity:
                 identity = or_(identity, AgentRunRecord.run_id == wanted_task)
             query = query.filter(identity)
+        elif not include_legacy_identity and db.get_bind().dialect.name == "postgresql":
+            query = query.filter(_postgres_task_candidates(AgentRunRecord.payload_json, {wanted_task}))
         records = query.order_by(AgentRunRecord.created_at.asc(), AgentRunRecord.run_id.asc()).all()
         runs: list[AgentRun] = []
         for record in records:
@@ -1609,28 +1635,8 @@ class SQLAlchemyAgentRunRepository:
             # mismatches before transferring and hydrating unrelated history.
             records = db.query(AgentRunRecord).filter(AgentRunRecord.user_id == user_id)
             if task_ids is not None and db.get_bind().dialect.name == "postgresql":
-                column = AgentRunRecord.payload_json
-                valid = func.pg_input_is_valid(column, "jsonb")
-                # Keep casts within the guarded CASE, not separate WHERE
-                # conditions that a planner may reorder. JSONB validity also
-                # leaves unsupported Unicode/numbers to the original mapper.
-                document = sql_cast(column, JSON)
-                path = ("metadata", "task_context", "task_id")
-                value = func.json_extract_path_text(document, *path)
-                kind = func.json_typeof(func.json_extract_path(document, *path))
-                # PostgreSQL text parameters cannot encode these identities.
-                # Such JSON strings fail JSONB validity and use the fallback.
-                text_ids = [
-                    task_id
-                    for task_id in sorted(task_ids)
-                    if "\x00" not in task_id
-                    and not any("\ud800" <= character <= "\udfff" for character in task_id)
-                ]
                 records = records.filter(
-                    case(
-                        (valid, or_(value.in_(text_ids), kind.not_in(("string", "null")))),
-                        else_=True,
-                    )
+                    _postgres_task_candidates(AgentRunRecord.payload_json, task_ids)
                 )
             for record in records.yield_per(100):
                 run = self._record_to_run(record)
@@ -1942,6 +1948,34 @@ class SQLAlchemyAgentRunRepository:
         with self._session_scope(read_only=True) as db:
             record = self._latest_control_record(db, run_id)
             return self._command_record_to_model(record) if record is not None else None
+
+    def latest_task_controls(self, run_ids: list[str]) -> dict[str, TaskControlCommand]:
+        """Read one command per active run in the same order as latest_task_control."""
+        from app.db.models.agent import AgentTaskCommandRecord as Command
+
+        if not run_ids:
+            return {}
+        self._ensure_schema()
+        with self._session_scope(read_only=True) as db:
+            ranked = (
+                db.query(
+                    Command.command_id,
+                    func.row_number()
+                    .over(
+                        partition_by=Command.run_id,
+                        order_by=(Command.created_at.desc(), Command.command_id.desc()),
+                    )
+                    .label("position"),
+                )
+                .filter(Command.run_id.in_(run_ids))
+                .subquery()
+            )
+            rows = (
+                db.query(Command)
+                .join(ranked, Command.command_id == ranked.c.command_id)
+                .filter(ranked.c.position == 1)
+            )
+            return {row.run_id: self._command_record_to_model(row) for row in rows}
 
     def latest_cancel_propagation_control(self, run_id: str) -> TaskControlCommand | None:
         """Return the cancel that owns propagation after its root is cancelled.

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from modstore_server import llm_catalog
+from modstore_server import llm_catalog, llm_catalog_merged
 from modstore_server.infrastructure import http_clients
+from modstore_server.llm_gateway_contract import codex_route_contract
 
 
 class _Response:
@@ -65,6 +66,262 @@ async def test_openrouter_requests_all_output_modalities_and_keeps_metadata(
     assert records_by_id["vendor/video-model"]["architecture"]["output_modalities"] == ["video"]
     assert client.calls[0][1]["params"] == {"output_modalities": "all"}
     assert client.calls[1][0].endswith("/videos/models")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("models_fails", [False, True])
+async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_degrades(
+    monkeypatch, tmp_path, models_fails
+):
+    import httpx
+
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    verified = {
+        "source": "litellm_model_info",
+        "upstream_vendor": "minimax",
+        "response_model": "MiniMax-M2.7",
+        "context_window": 204800,
+        "max_output_tokens": 131072,
+        "resolved_model": "anthropic/MiniMax-M2.7",
+    }
+    deployment = {
+        "model_name": "gateway-code",
+        "model_info": {
+            "upstream_vendor": "minimax",
+            "response_model": "MiniMax-M2.7",
+            "context_window": 204800,
+            "max_output_tokens": 131072,
+        },
+        "litellm_params": {"model": "anthropic/MiniMax-M2.7"},
+    }
+    good = {
+        "data": [{"id": "gateway-code"}, {"id": "asset-a", "type": "embedding"}],
+    }
+
+    class DiscoveryClient:
+        def __init__(self, phase):
+            self.phase = phase
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/models"):
+                if self.phase == "degraded" and models_fails:
+                    raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+                return _Response(good)
+            if self.phase == "degraded":
+                raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+            if self.phase == "removed":
+                return _Response({"data": []})
+            return _Response({"data": [deployment]})
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("good"))
+    first = await llm_catalog.get_models_for_credentials(
+        0, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    row = next(item for item in first["models_detailed"] if item["id"] == "gateway-code")
+    assert row["model_capabilities"] == verified
+    assert codex_route_contract("litellm", "gateway-code", row["model_capabilities"])
+
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("degraded")
+    )
+    second = await llm_catalog.get_models_for_credentials(
+        0,
+        "litellm",
+        api_key="platform-secret",
+        base_url="http://127.0.0.1:14000/v1",
+        force_refresh=True,
+    )
+    row = next(item for item in second["models_detailed"] if item["id"] == "gateway-code")
+    assert row["model_capabilities"] == verified
+    assert codex_route_contract("litellm", "gateway-code", row["model_capabilities"])
+    embedding = next(item for item in second["models_detailed"] if item["id"] == "asset-a")
+    assert embedding["category"] == "embedding"
+    assert embedding["runtime_selectable"] is False
+    assert "asset-a" not in second["runtime_models"]
+
+    # A successful metadata response which removes the deployment must not
+    # be overridden by the old snapshot, including during the next outage.
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("removed")
+    )
+    removed = await llm_catalog.get_models_for_credentials(
+        17, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    removed_row = next(item for item in removed["models_detailed"] if item["id"] == "gateway-code")
+    assert (removed_row.get("model_capabilities") or {}).get("source") != "litellm_model_info"
+
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("degraded")
+    )
+    later = await llm_catalog.get_models_for_credentials(
+        18, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    later_row = next(item for item in later["models_detailed"] if item["id"] == "gateway-code")
+    assert (later_row.get("model_capabilities") or {}).get("source") != "litellm_model_info"
+    assert "asset-a" not in later["runtime_models"]
+
+
+@pytest.mark.asyncio
+async def test_litellm_snapshot_membership_is_credential_scoped(monkeypatch, tmp_path):
+    import httpx
+
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    capabilities = {
+        "source": "litellm_model_info",
+        "upstream_vendor": "deepseek",
+        "response_model": "deepseek-chat",
+        "context_window": 131072,
+        "max_output_tokens": 8192,
+        "resolved_model": "deepseek/deepseek-chat",
+    }
+    llm_catalog_merged._persist_verified_capabilities(
+        "litellm",
+        "https://gateway.example/v1",
+        [{"id": "private-alias", "model_capabilities": capabilities}],
+        api_key="credential-a",
+        visible_model_ids=["private-alias"],
+    )
+
+    class UnavailableClient:
+        async def get(self, url, **kwargs):
+            raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: UnavailableClient())
+    other = await llm_catalog.get_models_for_credentials(
+        2,
+        "litellm",
+        api_key="credential-b",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert other["models"] == []
+    assert "private-alias" not in other["runtime_models"]
+
+    same = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="credential-a",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert same["models"] == ["private-alias"]
+
+
+@pytest.mark.asyncio
+async def test_litellm_authoritative_empty_catalog_clears_snapshot_membership(
+    monkeypatch, tmp_path
+):
+    import httpx
+
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    llm_catalog_merged._persist_verified_capabilities(
+        "litellm",
+        "https://gateway.example/v1",
+        [],
+        api_key="credential-a",
+        visible_model_ids=["removed-alias"],
+    )
+
+    class Response:
+        status_code = 200
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"data": []}
+
+    class EmptyClient:
+        async def get(self, url, **kwargs):
+            return Response()
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: EmptyClient())
+    empty = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="credential-a",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert empty["error"] == "empty model list" and empty["models"] == []
+
+    class TimeoutClient:
+        async def get(self, url, **kwargs):
+            raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: TimeoutClient())
+    degraded = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="credential-a",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert degraded["models"] == [] and "removed-alias" not in degraded["runtime_models"]
+
+
+@pytest.mark.asyncio
+async def test_litellm_auth_rejection_never_uses_snapshot_membership(monkeypatch, tmp_path):
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    llm_catalog_merged._persist_verified_capabilities(
+        "litellm",
+        "https://gateway.example/v1",
+        [],
+        api_key="revoked-key",
+        visible_model_ids=["private-alias"],
+    )
+
+    class Forbidden:
+        status_code = 403
+
+        def raise_for_status(self):
+            import httpx
+
+            request = httpx.Request("GET", "https://gateway.example/v1/models")
+            httpx.Response(403, request=request).raise_for_status()
+
+    class DeniedClient:
+        async def get(self, url, **kwargs):
+            return Forbidden()
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda api_key: DeniedClient())
+    result = await llm_catalog.get_models_for_credentials(
+        1,
+        "litellm",
+        api_key="revoked-key",
+        base_url="https://gateway.example/v1",
+        force_refresh=True,
+    )
+    assert result["models"] == []
+    assert "403" in result["error"]
 
 
 @pytest.mark.asyncio

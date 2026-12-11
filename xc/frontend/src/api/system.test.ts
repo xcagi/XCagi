@@ -60,9 +60,9 @@ describe('systemApi', () => {
     expect(api.get).toHaveBeenCalledWith('/api/system/employee-registry-rules')
   })
 
-  it('getDutyRoster calls the roster SSOT endpoint', async () => {
+  it('bounds roster reads without a second automatic wait before showing the retry action', async () => {
     await systemApi.getDutyRoster()
     const { api } = await import('./core')
-    expect(api.get).toHaveBeenCalledWith('/api/system/duty-roster')
+    expect(api.get).toHaveBeenCalledWith('/api/system/duty-roster', {}, { timeoutMs: 10_000, retry: false, quiet: true })
   })
 })

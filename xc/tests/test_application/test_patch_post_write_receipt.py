@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,12 @@ from app.mod_sdk.employee_tools.employee_tool_ports import WorkspacePorts
         ("none", False),
         ("preapply", False),
         ("publication", False),
+        ("cleanup", False),
+        ("cleanup", True),
+        ("snapshot_cleanup", False),
+        ("snapshot_cleanup", True),
+        ("publication_cleanup", False),
+        ("preapply_cleanup", False),
     ],
 )
 def test_patch_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
@@ -42,16 +49,28 @@ def test_patch_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
             return data
 
         monkeypatch.setattr(Path, "read_bytes", fail_after_write)
-    if fault in {"snapshot", "publication"}:
+    if fault in {"snapshot", "publication", "snapshot_cleanup", "publication_cleanup"}:
         def fail_snapshot(*args, **kwargs):
-            if fault == "publication":
+            if fault in {"publication", "publication_cleanup"}:
                 raise write_preview.SnapshotPublicationUnknown(kwargs["prepared"]["snapshot_id"])
             raise OSError("injected snapshot evidence failure")
 
         monkeypatch.setattr(workspace, "snapshot_payload", fail_snapshot)
 
+    if fault.endswith("cleanup"):
+        cleanup = tempfile.TemporaryDirectory.cleanup
+
+        def fail_cleanup(self):
+            cleanup(self)
+            if Path(self.name).name.startswith(".xc-patch-") and (
+                fault == "preapply_cleanup" or read(target) == b"new\n"
+            ):
+                raise OSError("injected private directory cleanup failure")
+
+        monkeypatch.setattr(tempfile.TemporaryDirectory, "cleanup", fail_cleanup)
+
     async def git_run(args, *, cwd, timeout, env=None):
-        if fault == "preapply" and "--check" not in args:
+        if fault in {"preapply", "preapply_cleanup"} and "--check" not in args:
             return {"ok": False, "stderr": "injected apply failure"}
         result = subprocess.run(
             args, cwd=cwd, timeout=timeout, env={**os.environ, **(env or {})},
@@ -70,7 +89,7 @@ def test_patch_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
             ctx,
         )
     )
-    if fault == "preapply":
+    if fault in {"preapply", "preapply_cleanup"}:
         assert not receipt["ok"] and not receipt.get("outcome_unknown")
         assert read(target) == b"old\n"
         return
@@ -82,7 +101,9 @@ def test_patch_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
     assert receipt["retryable"] is False and receipt["reconciliation_required"] is True
     assert receipt["execution"] == {"outcome": "unknown", "committed": None}
     assert receipt["snapshot_reason"] == (
-        "snapshot_publication_failed" if fault == "publication" else "patch_post_write_io_failed"
+        "snapshot_publication_failed"
+        if fault in {"publication", "publication_cleanup"}
+        else "patch_post_write_io_failed"
     )
     if skip_snapshot:
         assert "snapshot_id" not in receipt and receipt["snapshot_skipped"] == "文件过大"

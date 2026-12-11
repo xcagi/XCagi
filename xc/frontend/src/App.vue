@@ -99,6 +99,12 @@ onBeforeUnmount(() => {
   for (const remove of removeScrollGuards) remove()
   scrollMemory.clear()
 })
+// Task selection changes the query in place. Recreating this workspace on
+// every click would restart its list, directory, and detail reads.
+function pageKey(route) {
+  if (isAdminConsoleSpa() && route.name === 'employee-workbench') return route.path
+  return !isDesktopShell() && !isAdminConsoleSpa() ? route.path : route.fullPath.split('#')[0]
+}
 const routeReadinessHandlers = computed(() => {
   const path = currentRoute.fullPath, scope = cacheScope.value
   const current = () => path === currentRoute.fullPath && scope === cacheScope.value
@@ -141,9 +147,9 @@ const routeReadinessHandlers = computed(() => {
                the existing web/desktop identity and account isolation are retained. -->
           <keep-alive :key="cacheScope" :max="32" :include="isAdminConsoleSpa() ? [] : undefined">
             <Suspense v-on="routeReadinessHandlers">
-              <component :is="Component" :key="!isDesktopShell() && !isAdminConsoleSpa() ? route.path : route.fullPath.split('#')[0]" class="route-view-shell" :data-route-scroll-key="route.fullPath" />
+              <component :is="Component" :key="pageKey(route)" class="route-view-shell" :data-route-scroll-key="route.fullPath" />
               <template #fallback>
-                <div class="route-view-shell route-view-shell--loading" aria-busy="true"><RouteLoadingFeedback active immediate /></div>
+                <div class="route-view-shell route-view-shell--loading" aria-busy="true"><RouteLoadingFeedback active /></div>
               </template>
             </Suspense>
           </keep-alive>

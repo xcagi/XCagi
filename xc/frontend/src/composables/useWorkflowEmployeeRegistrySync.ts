@@ -2,6 +2,7 @@ import { onMounted, ref, watch } from 'vue'
 import { useModsStore } from '@/stores/mods'
 import { useWorkflowAiEmployeesStore } from '@/stores/workflowAiEmployees'
 import { employeeDirectoryScope } from '@/api/employeeDirectory'
+import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import { syncEnterpriseWorkflowRegistry } from '@/utils/syncEnterpriseWorkflowRegistry'
 
 /** 员工可视化 / 副窗 / 流程可视化：与统一员工目录同步注册表 */
@@ -19,7 +20,10 @@ export function useWorkflowEmployeeRegistrySync() {
     const scope = employeeDirectoryScope()
     const generation = ++requestGeneration
     try {
-      await modsStore.initialize(true)
+      // Admin seats come from the authorized directory. The watcher below picks up
+      // supplemental employees when module discovery finishes.
+      if (isAdminConsoleSpa()) void modsStore.initialize().catch(() => { /* optional module metadata */ })
+      else await modsStore.initialize(true)
       if (scope !== employeeDirectoryScope() || generation !== requestGeneration) return
       await syncEnterpriseWorkflowRegistry({ forceDirectory: true })
       if (scope === employeeDirectoryScope() && generation === requestGeneration) error.value = ''

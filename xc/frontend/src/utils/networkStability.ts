@@ -88,15 +88,21 @@ export function classifyRawError(raw: string): string | null {
   if (lower.includes('etimedout') || msg.includes('请求超时') || lower.includes('timeout') || lower.includes('timed out') || lower.includes('timedout')) {
     return notice('timeout').message
   }
-  if (lower.includes('econnrefused') || msg.includes('连接被拒绝') || msg.includes('正在重启')) return notice('backend_restart').message
+  if (msg.includes('正在重启')) return notice('backend_restart').message
+  if (lower.includes('econnrefused') || msg.includes('连接被拒绝')) return notice('server_down').message
   if (
     lower.includes('failed to fetch')
     || lower.includes('networkerror')
     || lower.includes('network')
+    || lower === 'load failed'
     || lower.includes('offline')
     || msg.includes('离线')
+    || msg.includes('网络已断开')
   ) {
-    return notice('offline').message
+    return classifyTransportFailure({
+      message: msg,
+      online: typeof navigator === 'undefined' ? undefined : navigator.onLine,
+    }).message
   }
   if (msg.includes('余额不足')) return notice('insufficient_balance').message
   if (msg.includes('数据库不可用')) return notice('db_down').message

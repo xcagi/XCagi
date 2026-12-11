@@ -353,6 +353,9 @@ async def _patch_locked(
         return _err("patch 应用失败: 不支持此类文件或特殊权限")
     patch_tmp: Path | None = None
     after = None
+    prepared = None
+    published = False
+    publication_error = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -390,15 +393,25 @@ async def _patch_locked(
             )
             if not apply.get("ok"):
                 return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
+            published = True
             try:
                 after = target.read_bytes() if target.is_file() else None
                 preview = snapshot_payload(
                     rel_path, before, after, target=target, context=ctx, prepared=prepared
                 )
-            except SnapshotPublicationUnknown:
+            except SnapshotPublicationUnknown as exc:
+                publication_error = exc
                 raise
             except OSError:
                 return _target_write_io_unknown(prepared, reason="patch_post_write_io_failed")
+    except (SnapshotPublicationUnknown, SnapshotBudgetBlocked, SnapshotTargetBlocked):
+        raise
+    except OSError:
+        if publication_error is not None:
+            raise publication_error
+        if published:
+            return _target_write_io_unknown(prepared, reason="patch_post_write_io_failed")
+        raise
     finally:
         if patch_tmp is not None:
             try:
