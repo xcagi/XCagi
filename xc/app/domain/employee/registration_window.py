@@ -59,8 +59,12 @@ def registered_schedule_matches(record: dict[str, Any], job: Any) -> bool:
     if not weekdays_match(record.get("weekdays", [1, 2, 3, 4, 5, 6, 7]), job.weekdays):
         return False
     if not job.monthdays:
-        return "monthdays" not in record and "monthly_rule" not in record
+        return (
+            "monthdays" not in record and "monthly_rule" not in record
+            and record.get("schedule_rule") == job.schedule_rule
+        )
     return (
         weekdays_match(record.get("monthdays"), job.monthdays)
         and record.get("monthly_rule") == job.monthly_rule
+        and ("schedule_rule" not in record or record["schedule_rule"] == job.schedule_rule)
     )

@@ -102,7 +102,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pumpAndSettle();
     expect(find.text('old tenant draft'), findsNothing);
-    expect(find.textContaining('请返回后重新打开此会话'), findsOneWidget);
+    expect(find.text('账号或连接已变更，请返回会话列表重新打开。'), findsOneWidget);
+    expect(find.text('返回会话列表'), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    expect(find.byTooltip('添加附件'), findsNothing);
     expect(repository.savedDrafts, isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();

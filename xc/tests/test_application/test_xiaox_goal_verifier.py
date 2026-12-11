@@ -98,8 +98,9 @@ def test_review_evidence_keeps_business_facts_without_duplicate_transport_metada
     ],
 )
 def test_planned_actions_are_bound_to_the_requested_deliverable(
-    verifier, deliverable, kind, accepted
+    verifier, trusted_actor, deliverable, kind, accepted
 ):
+    verifier.run.metadata["runtime_context"] = trusted_actor(user_id=71, tenant_id=7).context
     verifier.run.message = "写出库存盘点方案"
     if deliverable:
         verifier.run.metadata["runtime_requested_deliverable"] = deliverable
@@ -116,7 +117,8 @@ def test_planned_actions_are_bound_to_the_requested_deliverable(
 
 
 @pytest.mark.parametrize("variant", ["visible", "different_path", "unknown_id", "read"])
-def test_manual_plan_routes_are_bound_to_frozen_display_context(verifier, variant):
+def test_manual_plan_routes_are_bound_to_frozen_display_context(verifier, trusted_actor, variant):
+    verifier.run.metadata["runtime_context"] = trusted_actor(user_id=71, tenant_id=7).context
     verifier.run.message = "给我查看待办列表的能力方案"
     verifier.run.metadata["runtime_requested_deliverable"] = "action_plan"
     entry = {"id": "pending", "kind": "page", "label": "待办", "breadcrumb": ["工作台"]}
@@ -249,6 +251,41 @@ def test_business_plan_validates_current_contract_without_executing(
             {key: value for key, value in report.items() if key != "report_digest"}
         )
         assert verifier.classify(report)[0] == "blocked"
+
+
+@pytest.mark.parametrize("failure", ["tenant", "expired", "missing_binding"])
+def test_plan_catalog_auth_failure_preserves_unaccepted_receipt_without_model(
+    verifier, trusted_actor, failure
+):
+    from datetime import timedelta
+
+    from app.db.models.user import Session
+    from app.utils.time import utc_now_naive
+
+    verifier.run.message = "列出当前账号可用的工具方案"
+    actor = trusted_actor(user_id=71, tenant_id=7)
+    context = dict(actor.context)
+    if failure == "tenant":
+        context["tenant_id"] = "999999"
+    elif failure == "missing_binding":
+        context.pop("_actor_authorization", None)
+    else:
+        with actor.factory.begin() as db:
+            session = db.get(Session, actor.session_row_id)
+            session.expires_at = utc_now_naive() - timedelta(seconds=1)
+    verifier.run.metadata.update(
+        runtime_context=context, runtime_requested_deliverable="action_plan"
+    )
+    verifier.run.metadata["runtime_goal_contract"] = build_goal_contract(verifier.run)
+    verifier.freeze({"source": verifier.run.message, "kind": "planned_action"})
+    verifier.rows = []
+    report = verifier.verify()
+    assert report["accepted"] is False
+    assert report["error_code"] == "permission_denied"
+    assert report["status"] == "unavailable"
+    assert verifier.requests == []
+    assert verifier.run.metadata["xiaox_runtime"].get("calls", {}) == {}
+    assert verifier.classify(report)[1]["business_completed"] is False
 
 
 def test_all_original_goals_need_independent_receipts(verifier):
