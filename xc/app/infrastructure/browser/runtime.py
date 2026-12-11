@@ -395,8 +395,11 @@ async def execute_browser_plan(
                     raise BrowserPolicyError("attachment_response_required")
                 attachment_response = True
             if 300 <= response.status < 400 and response.headers.get("location"):
+                _timeout(deadline_monotonic)
                 if (
-                    navigation is None
+                    blocked
+                    or crashed
+                    or navigation is None
                     or page is None
                     or not navigation.intercept(
                         route.request,
