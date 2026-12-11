@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import closing
 from dataclasses import dataclass
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -54,13 +53,7 @@ class WorklistRoutes:
                 if scope is None:
                     return _forbidden()
                 offset = (page - 1) * page_size
-                items = []
-                total = 0
-                with closing(ports.read_models.approval_rows(scope, status)) as rows:
-                    for row in rows:
-                        if offset <= total < offset + page_size:
-                            items.append(row)
-                        total += 1
+                items, total = ports.read_models.approval_page(scope, status, offset, page_size)
                 return format_mobile_response(data=paginate_list(items, total, page, page_size))
 
             return await run_in_threadpool(read_page)

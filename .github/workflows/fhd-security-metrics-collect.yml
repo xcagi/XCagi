@@ -28,6 +28,17 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Reuse the exact public dependency cache populated by the original Java
+      # payment build; never cache native scanner findings in public Actions.
+      - name: Restore the original Java payment dependency cache
+        id: java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          cache-dependency-path: 成都修茈科技有限公司/MODstore_deploy/java_payment_service/pom.xml
+
       - name: Prepare pinned scanners and fresh report directories
         id: install
         run: |
@@ -53,6 +64,15 @@ jobs:
           tar -xzf trivy.tar.gz trivy
           bzip2 -dc restic.bz2 > restic
           chmod 700 restic
+
+      - name: Populate uncached Maven dependencies before the complete scan
+        if: steps.java.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 10
+        run: >-
+          mvn -B -ntp
+          -f "成都修茈科技有限公司/MODstore_deploy/java_payment_service/pom.xml"
+          org.apache.maven.plugins:maven-dependency-plugin:3.11.0:resolve >"$SCAN_DIR/private/maven-resolution.log" 2>&1
 
       - name: Collect Gitleaks counts
         id: gitleaks

@@ -41,6 +41,16 @@ def test_daily_reports_are_persistent_and_scanner_gate_is_not_weakened():
     assert "--log-opts=HEAD" in gitleaks["run"]
     trivy = next(s for s in steps if s.get("id") == "trivy")
     assert "--severity CRITICAL,HIGH,MEDIUM" in trivy["run"]
+    # A warm public Maven dependency cache may avoid upstream 429s; it must
+    # never replace complete dependency resolution with an offline partial scan.
+    java = next(s for s in steps if s.get("id") == "java")
+    assert java["with"]["cache"] == "maven"
+    assert java["with"]["cache-dependency-path"].endswith("/java_payment_service/pom.xml")
+    warm = next(s for s in steps if s.get("name", "").startswith("Populate uncached Maven"))
+    assert 'org.apache.maven.plugins:maven-dependency-plugin:3.11.0:resolve >"$SCAN_DIR/private/maven-resolution.log" 2>&1' in warm["run"]
+    assert steps.index(java) < steps.index(warm) < steps.index(trivy)
+    assert "--offline-scan" not in trivy["run"] and "--skip-java-db-update" not in trivy["run"]
+
     upload = next(s for s in steps if "upload-artifact" in s.get("uses", ""))
     assert upload["if"].startswith("always()")
     assert upload["with"]["if-no-files-found"] == "error"

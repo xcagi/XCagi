@@ -24,3 +24,18 @@ Auditors locate the receipt using all four original run tags plus `kind:receipt`
 The client also checks the extracted Linux restic binary digest before execution. SSH, authenticated REST, encryption, append-only storage and backup formats use these maintained components. The small Python adapter handles original build identity, byte verification and public/private output boundaries; it adds no business runtime or scanner-result ledger.
 
 The receiving service, tunnel identity and environment controls have separate operational acceptance records. Repository tests use synthetic data and are not evidence that a real daily scan has reached the archive. Keep #407 open until the original workflow has run from its reviewed main commit, controlled-side original bytes and access/retention receipts have been checked, and public outputs have been inspected.
+
+## Maven metadata for complete Java scans
+
+The daily scanner restores the same Java 17 Maven cache and payment POM key as
+the existing payment build. A cold cache is populated with the Apache Maven
+Dependency Plugin 3.11.0 (Apache-2.0), using its pinned `resolve` goal. Its
+diagnostics join the restricted native report directory. Only public dependency
+artifacts in `~/.m2/repository` use Actions caching; native scanner output does not.
+A failed warmup never substitutes for a successful complete Trivy report.
+
+Trivy 0.76.1 retains remote dependency resolution and the original scanner gate;
+`--offline-scan` is deliberately absent because uncached transitive dependencies
+would otherwise be omitted. See the [upstream Maven 429 guidance](https://github.com/aquasecurity/trivy/blob/main/docs/guide/references/troubleshooting.md)
+and the [pinned goal documentation](https://maven.apache.org/plugins/maven-dependency-plugin/resolve-mojo.html).
+The cache fix requires a fresh main scan before scanner acceptance is claimed.
