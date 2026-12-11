@@ -933,3 +933,71 @@ def test_knowledge_v1_dataset_routes_use_dataset_service(
     assert "XCauto" in body["answer"]
     assert body["citations"][0]["source_url"] == "route-policy.md"
     assert [row["source"] for row in body["chunks"]] == ["route-policy.md"]
+
+
+@pytest.mark.parametrize("include_documents", [True, False])
+def test_dataset_status_projects_queue_positions_once(
+    make_dataset_service, monkeypatch, include_documents
+):
+    from app.application.dataset_rag import rebuild_coordinator as coordinator
+    from app.application.dataset_rag.models import DatasetRebuildJob, _DatasetState
+
+    svc = make_dataset_service(embedder=lambda text: [1.0], rebuild_workers_enabled=False)
+    access = DatasetAccessContext(
+        actor_id="alice", tenant_id="tenant-a",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+    )
+    state = _DatasetState(dataset_id="positions")
+    for i in range(13):
+        job = DatasetRebuildJob(
+            job_id=f"a{i:02}", dataset_id="positions", tenant_id="tenant-a",
+            created_at=f"2026-12-01T00:00:{i:02}Z",
+            queued_at="" if i == 0 else "2026-12-01T00:00:00Z",
+            status="cancelled" if i == 12 else "queued",
+        )
+        state.rebuild_jobs[job.job_id] = job
+    hidden = DatasetRebuildJob(
+        job_id="0-hidden", dataset_id="positions", tenant_id="tenant-b",
+        created_at="2026-12-01T00:00:00Z", queued_at="2026-12-01T00:00:00Z",
+    )
+    state.rebuild_jobs[hidden.job_id] = hidden
+    with svc._repository.lock:
+        svc._repository.datasets[state.dataset_id] = state
+        svc._repository._persist_locked()
+
+    original = coordinator._rebuild_job_queue_positions_locked
+    calls = []
+
+    def observed(current, jobs):
+        calls.append(len(jobs))
+        return original(current, jobs)
+
+    monkeypatch.setattr(coordinator, "_rebuild_job_queue_positions_locked", observed)
+    result = svc.status("positions", access_context=access, include_documents=include_documents)
+    receipts = result["rebuild_jobs"]
+    assert calls == [10]
+    assert [job["job_id"] for job in receipts] == [f"a{i:02}" for i in range(12, 2, -1)]
+    assert [job["queue_position"] for job in receipts] == [0, *range(13, 4, -1)]
+    assert result["rebuild_queue"]["queued"] == 12
+    assert result["rebuild_queue"]["next_job_id"] == "a00"
+    assert all(job["tenant_id"] == "tenant-a" for job in receipts)
+
+    assert svc.cancel_rebuild_job("positions", "a03", access_context=access)["success"]
+    reopened = make_dataset_service(embedder=lambda text: [1.0], rebuild_workers_enabled=False)
+    calls.clear()
+    result = reopened.status("positions", access_context=access, include_documents=include_documents)
+    assert calls == [10]
+    assert [job["queue_position"] for job in result["rebuild_jobs"]] == [0, *range(12, 4, -1), 0]
+
+
+def test_queue_positions_skip_history_scan_without_queued_receipts():
+    from app.application.dataset_rag.models import DatasetRebuildJob, _DatasetState
+    from app.application.dataset_rag.rebuild_coordinator import _rebuild_job_queue_positions_locked
+
+    class NoScan(dict):
+        def values(self):
+            raise AssertionError("terminal receipts must not scan the queue")
+
+    state = _DatasetState(dataset_id="positions", rebuild_jobs=NoScan())
+    job = DatasetRebuildJob(job_id="done", dataset_id="positions", status="completed")
+    assert _rebuild_job_queue_positions_locked(state, [job]) == {}
