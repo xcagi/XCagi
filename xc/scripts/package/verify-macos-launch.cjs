@@ -62,7 +62,7 @@ async function verify(args = process.argv.slice(2), adapters = {}) {
       await new Promise(resolve => setTimeout(resolve, 500))
     }
     if (!page) throw Error('Installed UI did not reach the login entry')
-    await page.getByRole('heading', { name: '企业账号登录', exact: true }).waitFor({ timeout: 30000 })
+    await page.getByRole('heading', { name: /^(?:XCAGI 账号登录|企业账号登录)$/, exact: true }).waitFor({ timeout: 30000 })
     await page.getByRole('button', { name: /^(同意说明并登录|登\s*录)$/ }).waitFor({ timeout: 30000 })
     const uiReadyObservedAt = performance.now()
     let mainProcessUptimeSampleSeconds = null

@@ -964,7 +964,8 @@ def verify_packaged_runtime() -> None:
             mcp_url="http://127.0.0.1:1/mcp",
             mcp_token=secrets.token_urlsafe(32),
             context_window=32768,
-            timeout_seconds=15,
+            # Retain the transport's bounded default for cold frozen/Rosetta
+            # startup. This probe initializes the protocol, never a model turn.
         )
 
         async def initialize() -> None:

@@ -314,7 +314,9 @@ def _build(repo: str, sha: str, run: dict, jobs: list[dict]) -> dict[str, Any]:
         )
         manifest = json.loads(manifest_path.read_bytes())
         name = str(manifest.get("artifact") or "")
-        match = re.fullmatch(r"fhd-full-(\d+\.\d+\.\d+\.\d+)-([0-9a-f]{7,40})\.tar\.gz", name)
+        match = re.fullmatch(
+            r"fhd-full-(\d+\.\d+\.\d+\.\d+)-([0-9a-f]{7,40})(?:-([0-9a-f]{12}))?\.tar\.gz", name
+        )
         _require(
             match and match[1] == versions["product_version"] and sha.startswith(match[2]),
             "build_filename_identity_mismatch",
@@ -335,6 +337,10 @@ def _build(repo: str, sha: str, run: dict, jobs: list[dict]) -> dict[str, Any]:
         with package.open("rb") as stream:
             package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
         _require(manifest.get("sha256") == package_sha, "build_package_digest_mismatch")
+        _require(
+            match[3] is None or package_sha.startswith(match[3]),
+            "build_filename_content_mismatch",
+        )
         verifier = _archive_verifier(repo, sha, manifest)
         with (
             gzip.GzipFile(filename=package, mode="rb") as raw,
