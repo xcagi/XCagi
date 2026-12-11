@@ -619,8 +619,8 @@ async def test_proxy_quota_denial_requires_native_single_attempt_counters(
             429,
             "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
             "litellm.RateLimitError: AnthropicException - "
-            "b'{\"error\":{\"type\":\"rate_limit_error\","
-            "\"message\":\"已达到 Token Plan 用量上限 (2056)\"}}'",
+            'b\'{"error":{"type":"rate_limit_error",'
+            '"message":"已达到 Token Plan 用量上限 (2056)"}}\'',
         ),
     ],
 )
