@@ -134,6 +134,8 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
             if key:
                 standalone_ids.add(key)
         else:
+            if "tenant_id" in metadata and metadata["tenant_id"] != owner.tenant_id:
+                raise ValueError("chunk tenant differs from its document")
             position = (owner.document_id, chunk.char_start, chunk.char_end, chunk.text)
             if position in positions:
                 raise ValueError("repeated document chunk")
