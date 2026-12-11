@@ -362,7 +362,7 @@ async def _list_all_tools(session: Any, *, max_pages: int = 10) -> list[Any]:
     collected: list[Any] = []
     async for page in _catalog_pages(session.list_tools, max_pages):
         collected.extend(getattr(page, "tools", None) or [])
-        if not _field(page, "next_cursor", "nextCursor"):
+        if _field(page, "next_cursor", "nextCursor") is None:
             return collected
     raise McpClientError("MCP 工具发现游标重复或超过分页预算，未发布不完整目录")
 
