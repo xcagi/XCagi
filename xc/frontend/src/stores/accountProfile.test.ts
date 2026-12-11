@@ -321,3 +321,18 @@ it('retires local grant hints on server permission or owner revocation, not on a
   store.clear()
   expect(clearSessionPermissions).toHaveBeenCalledTimes(2)
 })
+
+it('does not block the standalone admin preset on an optional industry read', async () => {
+  vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+  try {
+    setActivePinia(createPinia())
+    loadIndustry.mockClear()
+    const profile = useAccountProfileStore()
+    await profile.applyFromMeData({ account_kind: 'admin', market_is_admin: true, local_user_id: 1 })
+    expect(profile.workspaceReady).toBe(true)
+    expect(profile.workspaceHydrationReady).toBe(true)
+    expect(loadIndustry).not.toHaveBeenCalled()
+  } finally {
+    vi.unstubAllEnvs()
+  }
+})

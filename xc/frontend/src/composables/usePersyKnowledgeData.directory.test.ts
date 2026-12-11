@@ -125,3 +125,13 @@ it('does not display the previous projection when the current authorized refresh
   expect(data.memories.value).toEqual([])
   expect(data.selectedNode.value).toBeNull()
 })
+
+it('rejects an incomplete graph before publishing it to the page', async () => {
+  const data = setup()
+  api.graph.mockResolvedValueOnce({ success: true, data: [] })
+  await expect(data.refreshGraph()).rejects.toThrow('知识图谱数据不完整')
+  expect(data.graph.value).toBeNull()
+  expect(data.graphNodeCount.value).toBe(0)
+  expect(data.graphEdgeCount.value).toBe(0)
+  expect(data.loadingGraph.value).toBe(false)
+})

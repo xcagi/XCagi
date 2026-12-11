@@ -368,13 +368,15 @@ export const agentRunsApi = {
     return api.post<AgentRunResponse>('/api/agent/tasks', payload)
   },
 
-  listTasks(params: { limit?: number; include_archived?: boolean } = {}): Promise<AgentTaskListResponse> {
+  listTasks(params: { limit?: number; include_archived?: boolean } = {}, signal?: AbortSignal): Promise<AgentTaskListResponse> {
     // 冷启动期任务列表（limit=200 约 340KB）常超过 8s；放宽上限并静默降级，避免启动期误报警。
-    return api.get<AgentTaskListResponse>('/api/agent/tasks', params, { timeoutMs: 30_000, quiet: true })
+    return api.get<AgentTaskListResponse>('/api/agent/tasks', params, {
+      timeoutMs: 30_000, quiet: true, ...(signal ? { signal, retry: false } : {}),
+    })
   },
 
-  getTask(taskId: string, historyBefore?: string): Promise<AgentTaskResponse> {
-    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`, historyBefore ? { history_before: historyBefore } : {}, { timeoutMs: 30_000, quiet: true, retry: false })
+  getTask(taskId: string, historyBefore?: string, signal?: AbortSignal): Promise<AgentTaskResponse> {
+    return api.get<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}`, historyBefore ? { history_before: historyBefore } : {}, { timeoutMs: 30_000, quiet: true, retry: false, signal })
   },
 
   markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskResponse> {
@@ -391,8 +393,8 @@ export const agentRunsApi = {
     return api.post<ApiResponse<AgentDeliveryReview>>(url, decision, { timeoutMs: 30_000, quiet: true, headers: getActiveExtensionModHeaders(url) })
   },
 
-  getTaskRuntime(): Promise<ApiResponse<AgentTaskRuntime>> {
-    return api.get<ApiResponse<AgentTaskRuntime>>('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false })
+  getTaskRuntime(signal?: AbortSignal): Promise<ApiResponse<AgentTaskRuntime>> {
+    return api.get<ApiResponse<AgentTaskRuntime>>('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false, signal })
   },
 
   taskEventStreamPath(): string {
