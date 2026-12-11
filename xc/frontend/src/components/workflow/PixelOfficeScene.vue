@@ -41,8 +41,13 @@ let motion: MediaQueryList | null = null
 let disposed = false
 
 function draw(ctx?: CanvasRenderingContext2D) {
+  if (disposed || !ready.value || !office || !canvas.value) return
   const target = ctx || canvas.value?.getContext('2d')
-  if (!target || !office || !canvas.value) return
+  if (!target) {
+    ready.value = false
+    error.value = '当前设备无法创建办公室画布'
+    return
+  }
   target.imageSmoothingEnabled = false
   renderFrame(target, canvas.value.width, canvas.value.height, office.tileMap, office.furniture, office.getCharacters(), pixelZoom.value, 0, 0,
     { selectedAgentId: office.selectedAgentId, hoveredAgentId: null, hoveredTile: null, seats: office.seats, characters: office.characters },
@@ -54,7 +59,7 @@ function reconcileLoop() {
   loop = null
   if (!ready.value || !canvas.value || !office) return
   draw()
-  if (document.hidden || !visible.value || !active.value || reducedMotion.value || !props.desks.some(row => ['working', 'reading'].includes(row.snapshot?.officeState || ''))) return
+  if (disposed || !ready.value || document.hidden || !visible.value || !active.value || reducedMotion.value || !props.desks.some(row => ['working', 'reading'].includes(row.snapshot?.officeState || ''))) return
   loop = startGameLoop(canvas.value, { update: dt => office?.update(dt), render: draw })
 }
 
@@ -72,8 +77,9 @@ function syncActivity() {
 }
 
 function rebuild() {
-  if (!ready.value) return
+  if (disposed || !ready.value) return
   loop?.stop()
+  if (!props.zones.length) { office = null; return }
   office = new OfficeState(model.value.layout)
   for (const seat of model.value.seats) office.addAgent(seat.id, seat.id % 6, 0, seat.seatId, true)
   syncActivity()
@@ -89,6 +95,9 @@ async function initialize() {
     await nextTick()
     rebuild()
   } catch (cause) {
+    if (disposed) return
+    ready.value = false
+    office = null
     error.value = cause instanceof Error ? cause.message : '办公室画面加载失败'
   }
 }
@@ -100,6 +109,9 @@ function updateSize() {
 }
 function updateMotion() { reducedMotion.value = motion?.matches ?? false; reconcileLoop() }
 
+watch(() => props.zones, zones => {
+  if (selectedZone.value && !zones.some(zone => zone.id === selectedZone.value)) selectedZone.value = ''
+})
 watch(() => `${JSON.stringify(props.zones)}|${props.desks.map(row => row.empId).join('\0')}|${selectedZone.value}`, rebuild)
 watch(() => props.desks, syncActivity, { deep: true })
 watch(() => props.selectedEmpId, () => {
@@ -109,16 +121,17 @@ watch(() => props.selectedEmpId, () => {
 watch([canvasWidth, canvasHeight], () => { void nextTick(reconcileLoop) })
 onMounted(() => {
   updateSize()
-  motion = window.matchMedia('(prefers-reduced-motion: reduce)')
-  reducedMotion.value = motion.matches
-  motion.addEventListener('change', updateMotion)
+  void initialize()
+  motion = window.matchMedia?.('(prefers-reduced-motion: reduce)') ?? null
+  reducedMotion.value = motion?.matches ?? false
+  if (motion?.addEventListener) motion.addEventListener('change', updateMotion)
+  else motion?.addListener?.(updateMotion)
   document.addEventListener('visibilitychange', reconcileLoop)
   if (typeof ResizeObserver !== 'undefined' && viewport.value) { resize = new ResizeObserver(updateSize); resize.observe(viewport.value) }
   if (typeof IntersectionObserver !== 'undefined' && viewport.value) {
     observer = new IntersectionObserver(([entry]) => { visible.value = entry.isIntersecting; reconcileLoop() })
     observer.observe(viewport.value)
   }
-  void initialize()
 })
 onActivated(() => { active.value = true; reconcileLoop() })
 onDeactivated(() => { active.value = false; reconcileLoop() })
@@ -127,7 +140,8 @@ onBeforeUnmount(() => {
   loop?.stop()
   resize?.disconnect()
   observer?.disconnect()
-  motion?.removeEventListener('change', updateMotion)
+  if (motion?.removeEventListener) motion.removeEventListener('change', updateMotion)
+  else motion?.removeListener?.(updateMotion)
   document.removeEventListener('visibilitychange', reconcileLoop)
 })
 </script>
@@ -148,11 +162,10 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <slot />
-    <div v-if="error" class="pixel-office-error" role="alert">{{ error }} <button type="button" @click="initialize">重新加载画面</button></div>
+    <div v-if="error" class="pixel-office-error" role="alert">{{ error }}，已切换到简洁视图。<button type="button" @click="initialize">重新加载画面</button></div>
     <div ref="viewport" class="pixel-office-viewport" tabindex="0" aria-label="办公室地图，可滚动查看各部门">
-      <p v-if="!ready && !error" class="pixel-office-loading" role="status">正在布置办公室…</p>
-      <div v-if="ready && zones.length" class="pixel-office-world" :style="{ width: displayWidth + 'px', height: displayHeight + 'px' }">
-        <canvas ref="canvas" :width="canvasWidth" :height="canvasHeight" :style="{ width: displayWidth + 'px', height: displayHeight + 'px' }" aria-hidden="true" />
+      <div v-if="zones.length" class="pixel-office-world" :class="{ 'is-simple': !ready }" :style="{ width: displayWidth + 'px', height: displayHeight + 'px' }">
+        <canvas v-if="ready" ref="canvas" :width="canvasWidth" :height="canvasHeight" :style="{ width: displayWidth + 'px', height: displayHeight + 'px' }" aria-hidden="true" />
         <div v-for="room in model.rooms" :key="room.id" class="pixel-office-room" :style="{ left: (room.col + 1) * cssUnit + 'px', top: (room.row + 1.25) * cssUnit + 'px', width: (room.width - 3) * cssUnit + 'px', borderColor: room.color }">
           <strong>{{ room.label }}</strong><span>{{ room.count }} 位员工</span>
           <small v-if="room.detail" :title="room.detail">{{ room.detail }}</small>
@@ -166,7 +179,7 @@ onBeforeUnmount(() => {
           <span class="pixel-office-name">{{ rowById.get(seat.empId)?.shortName }}</span>
         </button>
       </div>
-      <p v-if="ready && !zones.length" class="pixel-office-loading">部门编制尚未同步。</p>
+      <p v-else class="pixel-office-loading" role="status">部门编制尚未同步。</p>
     </div>
     <div class="pixel-office-legend" aria-label="工位状态说明">
       <span><i class="working" />执行 / 分析</span><span><i class="waiting" />待审批 / 待处理</span><span><i class="done" />已完成</span><span><i class="error" />需关注</span><span><i class="offline" />状态待核实</span>
@@ -186,6 +199,7 @@ onBeforeUnmount(() => {
 .pixel-office-zones i, .pixel-office-legend i { display: inline-block; width: 7px; height: 7px; border-radius: 2px; }
 .pixel-office-viewport { overflow: auto; max-height: 610px; min-height: 340px; padding: 12px; background-color: #dfe8d9; background-image: radial-gradient(#bccdb6 1px, transparent 1px); background-size: 12px 12px; }
 .pixel-office-world { position: relative; margin: auto; }
+.pixel-office-world.is-simple .pixel-office-employee { justify-content: center; gap: 4px; background: #f7faf2; border-color: #a8bba4; }
 .pixel-office-world canvas { position: absolute; inset: 0; image-rendering: pixelated; pointer-events: none; }
 .pixel-office-room { position: absolute; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-left: 8px; border-left: 3px solid; color: #37483c; pointer-events: none; }
 .pixel-office-room strong { font-size: 13px; line-height: 1.4; }

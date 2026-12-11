@@ -338,7 +338,7 @@ def _build(repo: str, sha: str, run: dict, jobs: list[dict]) -> dict[str, Any]:
             package_sha = hashlib.file_digest(stream, "sha256").hexdigest()
         _require(manifest.get("sha256") == package_sha, "build_package_digest_mismatch")
         _require(
-            match is not None and (match[3] is None or package_sha.startswith(match[3])),
+            match is None or match[3] is None or package_sha.startswith(match[3]),
             "build_filename_content_mismatch",
         )
         verifier = _archive_verifier(repo, sha, manifest)

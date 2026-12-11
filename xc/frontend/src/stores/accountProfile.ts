@@ -46,6 +46,9 @@ async function syncTenantScopedStoresFromProfile(
   await refreshing
   // A newer profile owns the scope; this hydration must not publish readiness.
   if (epoch !== productReadAccountEpoch.value) throw new Error(SCOPE_MOVED)
+  // The independent console uses the fixed 管理端 preset. MainLayout and
+  // Sidebar initialize display-only industry labels after mounting.
+  if (accountKind === 'admin' && import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1') return
   if (tenantId !== null || localUserId !== null || marketUserId !== null) {
     const { useIndustryStore } = await import('@/stores/industry')
     try {
