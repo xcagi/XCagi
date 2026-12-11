@@ -51,7 +51,11 @@ def test_candidate_submits_both_artifacts_and_independently_verifies_the_stapled
         step for step in steps if step.get("with", {}).get("name") == f"xcagi-desktop-macos-{arch}"
     )
     assert steps.index(build) < steps.index(dmg) < steps.index(receipt) < steps.index(upload)
-    assert upload["if"] == "github.event.repository.private == true"
+    # Public candidates remain success-gated; only sanitized state is uploaded always.
+    assert upload.get("if", "success()") == "success()"
+    state_upload = next(step for step in steps if step.get("name") == "Preserve original Apple submission state")
+    assert state_upload["if"] == "always()"
+    assert state_upload["with"]["path"].endswith(f"/mac-{arch}-notarization.json")
     assert not build.get("continue-on-error") and not dmg.get("continue-on-error")
     # Missing configuration must fail before starting security, npm or a package build.
     for missing in (KEY_ID, ISSUER, KEY):
@@ -119,6 +123,7 @@ def test_installer_preparation_does_not_inherit_the_apple_private_key(tmp_path):
 def test_app_hook_uses_private_ephemeral_key_and_propagates_result(tmp_path, outcome):
     hook = tmp_path / "notarize.cjs"
     shutil.copyfile(ROOT / "desktop/build/notarize.cjs", hook)
+    shutil.copyfile(ROOT / "desktop/build/notary-submission.cjs", tmp_path / "notary-submission.cjs")
     client = tmp_path / "node_modules/@electron/notarize"
     client.mkdir(parents=True)
     (client / "package.json").write_text('{"type":"module","exports":"./index.js"}')
@@ -169,7 +174,8 @@ export async function notarize(options) {
     if outcome == "missing":
         assert "CI build requires Apple notarization" in run.stderr
     if outcome == "rejected":
-        assert "synthetic provider rejection" in run.stderr
+        assert "outcome unknown" in run.stderr
+        assert "synthetic provider rejection" not in run.stderr
 
 
 @pytest.mark.parametrize(

@@ -3,6 +3,8 @@
 import json
 from concurrent.futures import ThreadPoolExecutor
 
+import pytest
+
 from app.application.codex_super_employee_service import CodexSuperEmployeeService
 from app.application.message_repository import MessageRepository
 from app.application.super_employee.common import DISPATCHER_MESSAGE_KIND
@@ -114,3 +116,47 @@ def test_saturated_history_fails_quickly_and_releases_worker_slots():
         assert await routes._history_read(None, "codex", 1, None, "", "") == "owned page"
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("size", [1, 64, 256])
+def test_recovery_only_shifts_offsets_when_ciphertext_width_changes(tmp_path, size):
+    from app.infrastructure.persistence.super_employee_history_index import RecoveryRows
+
+    service = CodexSuperEmployeeService(storage_root=tmp_path)
+    original = [
+        {"user_id": owner, "role": "assistant", "body": "x" * 64}
+        for owner in (1, 2, 1, 2)
+    ]
+    service._append_messages(original)
+    repository = service._messages
+    index = repository.history_index
+    expected = [dict(row) for row in original]
+    for position in (0, 2):
+        expected[position]["body"] = "y" * size
+
+    with repository.history_lock, index.open(repository._history_version(), rebuild=True) as db:
+        offsets = db.execute(
+            "SELECT n,pos,width FROM rows WHERE owner=? ORDER BY n", (index.tag(1),)
+        ).fetchall()
+        assert len(offsets) == 2
+        with repository.messages_path.open("rb") as stream:
+            work = RecoveryRows(index, db, offsets, 1, stream)
+        for row in work:
+            row["body"] = "y" * size
+        statements = []
+        db.set_trace_callback(statements.append)
+        index.store_recovery(db, work)
+        db.set_trace_callback(None)
+        shifts = [sql for sql in statements if sql.startswith("UPDATE rows SET pos=pos+")]
+        assert len(shifts) == (0 if size == 64 else 2)
+        with repository.messages_path.open("rb") as stream:
+            for pos, width in db.execute("SELECT pos,width FROM rows ORDER BY n"):
+                stream.seek(pos)
+                row = repository.decode_line(stream.read(width), index.cipher)
+                assert row == expected.pop(0)
+        assert not expected
+
+    assert repository.read_all_message_rows() == [
+        {**row, "body": "y" * size} if row["user_id"] == 1 else row
+        for row in original
+    ]

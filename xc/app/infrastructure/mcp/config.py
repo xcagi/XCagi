@@ -10,7 +10,8 @@
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
       "env": {},
-      "timeout_seconds": 20
+      "timeout_seconds": 20,
+      "discovery_timeout_seconds": 5
     },
     "remote": {
       "transport": "http",
@@ -66,6 +67,8 @@ class McpServerConfig:
     allowed_tools: tuple[str, ...] | None = None
     # Optional OS-enforced isolation for a local stdio process and its children.
     network_policy: str = "inherit"
+    # Optional discovery-only budget; absent preserves the original deadline.
+    discovery_timeout_seconds: float | None = None
 
 
 def mcp_enabled() -> bool:
@@ -127,6 +130,14 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
         return None
     except (TypeError, ValueError):
         timeout = _DEFAULT_TIMEOUT
+    discovery_timeout = None
+    # JSON round-trips the optional dataclass value as null; inherit the old deadline.
+    if raw.get("discovery_timeout_seconds") is not None:
+        value = raw["discovery_timeout_seconds"]
+        if type(value) not in (int, float) or not 1 <= value <= 120:
+            logger.warning("MCP 服务器 %s 的 discovery_timeout_seconds 配置无效", name)
+            return None
+        discovery_timeout = float(value)
     session_mode = str(raw.get("session_mode") or "stateless").strip().lower()
     if session_mode not in {"stateless", "persistent"}:
         logger.warning("MCP 服务器 %s 的会话模式不支持：%s", name, session_mode)
@@ -178,6 +189,7 @@ def _server_config(name: str, raw: object) -> McpServerConfig | None:
         ),
         browser=raw.get("browser") is True,
         network_policy=network_policy,
+        discovery_timeout_seconds=discovery_timeout,
     )
 
 

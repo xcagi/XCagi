@@ -207,7 +207,9 @@ class LocalCommands:
             raise HTTPException(
                 status_code=400, detail="缺少 token（修茈 Developer PAT，需含 mod:sync）"
             )
-        sync_all = bool(body.get("all"))
+        sync_all = body.get("all", False)
+        if not isinstance(sync_all, bool):
+            raise HTTPException(status_code=400, detail="all 须为 JSON 布尔值")
         raw_ids = body.get("mod_ids")
         mod_ids: list[str] | None = None
         if isinstance(raw_ids, list):
