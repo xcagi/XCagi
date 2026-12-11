@@ -35,6 +35,7 @@ _MAX_FILE_BYTES = 64 * 1024
 _MAX_LOADED_SKILLS = 64
 _MAX_MATCHED_SKILLS = 4
 _MAX_NAME_CHARS = 80
+_MAX_LOAD_DIAGNOSTICS = 64
 
 
 @dataclass(frozen=True)
@@ -114,36 +115,38 @@ def _workspace_roots() -> list[Path]:
     return roots
 
 
-def _parse_skill(path: Path, resolved: Path) -> Skill | None:
+def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
     try:
         with resolved.open("rb") as stream:
             raw = stream.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
-            return None
+            return None, "oversized"
         text = raw.decode("utf-8")
-    except (OSError, UnicodeError):
-        return None
+    except OSError:
+        return None, "unreadable"
+    except UnicodeError:
+        return None, "invalid_encoding"
     body = text
     meta: dict[str, Any] = {}
     if text.startswith("---"):
         _, _, rest = text.partition("---")
         front, separator, body = rest.partition("\n---")
         if not separator:
-            return None
+            return None, "invalid_metadata"
         try:
             parsed = yaml.safe_load(front)
         except (yaml.YAMLError, RecursionError):
-            return None
+            return None, "invalid_metadata"
         if not isinstance(parsed, dict):
-            return None
+            return None, "invalid_metadata"
         meta = parsed
     name = meta.get("name") or path.parent.name
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= _MAX_NAME_CHARS:
-        return None
+        return None, "invalid_metadata"
     name = name.strip()
     description = meta.get("description") or ""
     if not isinstance(description, str):
-        return None
+        return None, "invalid_metadata"
     description = description.strip()[:300]
     raw_triggers = meta.get("triggers", meta.get("when", []))
     if raw_triggers is None:
@@ -151,7 +154,7 @@ def _parse_skill(path: Path, resolved: Path) -> Skill | None:
     if isinstance(raw_triggers, str):
         raw_triggers = [raw_triggers]
     if not isinstance(raw_triggers, list):
-        return None
+        return None, "invalid_metadata"
     triggers = tuple(
         item.strip().casefold()
         for item in raw_triggers[:32]
@@ -159,10 +162,10 @@ def _parse_skill(path: Path, resolved: Path) -> Skill | None:
     )
     content = body.strip()
     if not name or not content:
-        return None
+        return None, "empty_content"
     manual_only = meta.get("manual_only", False)
     if not isinstance(manual_only, bool):
-        return None
+        return None, "invalid_metadata"
     # Keep the file locator private. The opaque identity distinguishes equal
     # definitions in two trusted roots. It never participates in authorization.
     repository = Path(__file__).resolve().parents[4]
@@ -176,7 +179,7 @@ def _parse_skill(path: Path, resolved: Path) -> Skill | None:
     source_id = hashlib.sha256(
         b"host-skill-v1\0" + source_kind.encode() + b"\0" + os.fsencode(locator.as_posix())
     ).hexdigest()
-    return Skill(
+    skill = Skill(
         name=name,
         description=description,
         triggers=triggers,
@@ -186,29 +189,57 @@ def _parse_skill(path: Path, resolved: Path) -> Skill | None:
         source_id=source_id,
         definition_sha256=hashlib.sha256(raw).hexdigest(),
     )
+    return skill, "loaded"
 
 
-def load_skills(roots: list[Path] | None = None) -> list[Skill]:
+def load_skills(
+    roots: list[Path] | None = None,
+    *,
+    diagnostics: list[dict[str, int | str]] | None = None,
+) -> list[Skill]:
+    """Load trusted definitions; optionally collect private, bounded scan diagnostics.
+
+    Positions are zero-based within this scan, not stable file identities.
+    Supply an empty collector; only fixed status codes and positions are recorded.
+    This reports loading, not selection, enablement or execution authorization.
+    """
+
+    def record(root_index: int, candidate_index: int, status: str) -> None:
+        if diagnostics is None:
+            return
+        if len(diagnostics) < _MAX_LOAD_DIAGNOSTICS:
+            diagnostics.append(
+                {"root_index": root_index, "candidate_index": candidate_index, "status": status}
+            )
+        elif len(diagnostics) == _MAX_LOAD_DIAGNOSTICS:
+            diagnostics.append({"status": "diagnostics_limit"})
+
     skills: list[Skill] = []
     seen: set[str] = set()
-    for root in roots if roots is not None else _workspace_roots():
+    for root_index, root in enumerate(roots if roots is not None else _workspace_roots()):
         if not root.is_dir():
             continue
-        for path in sorted(root.glob(_SKILL_GLOB)):
+        for candidate_index, path in enumerate(sorted(root.glob(_SKILL_GLOB))):
             if len(skills) >= _MAX_LOADED_SKILLS:
+                record(root_index, candidate_index, "load_limit")
                 return skills
             try:
                 resolved = path.resolve()
                 resolved.relative_to(root.resolve())
             except (OSError, RuntimeError, ValueError):
+                record(root_index, candidate_index, "invalid_location")
                 continue
-            skill = _parse_skill(path, resolved)
-            if skill is None or skill.name.casefold() in seen:
+            skill, status = _parse_skill(path, resolved)
+            if skill is None:
+                record(root_index, candidate_index, status)
+                continue
+            if skill.name.casefold() in seen:
+                record(root_index, candidate_index, "shadowed")
                 continue
             seen.add(skill.name.casefold())
             skills.append(skill)
+            record(root_index, candidate_index, status)
     return skills
-
 
 def match_skills(message: str, skills: list[Skill] | None = None) -> list[Skill]:
     """Select an explicit name or match ordinary automatic triggers."""

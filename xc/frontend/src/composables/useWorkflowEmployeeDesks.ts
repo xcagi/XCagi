@@ -9,7 +9,7 @@ import {
 import { shortNameFromPanelTitle } from '@/utils/workflowEmployeeDisplayName'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import type { AgentTaskSummary } from '@/api/agentRuns'
-import { employeeStatusOfTask, employeeTaskSnapshot, tasksForEmployee } from '@/utils/workflowEmployeeTaskState'
+import { employeeStatusOfTask, employeeTaskSnapshot, groupTasksByEmployee } from '@/utils/workflowEmployeeTaskState'
 
 export type WorkflowEmployeeDeskRow = {
   empId: string
@@ -104,11 +104,12 @@ export function useWorkflowEmployeeDesks() {
   }
 
   const desks = computed<WorkflowEmployeeDeskRow[]>(() => {
+    const groupedTasks = groupTasksByEmployee(taskCenter.tasks, employeeIds.value)
     return employeeIds.value.map((empId) => {
       const entry = registryEntries.value.find((e) => e.id === empId)
       const panelTitle = resolvePanelTitle(empId)
       const en = workflowEnabled.value[empId] === true
-      const employeeTasks = tasksForEmployee(taskCenter.tasks, empId)
+      const employeeTasks = groupedTasks.get(empId) ?? []
       const snap = employeeTaskSnapshot({
         empId,
         panelTitle,
