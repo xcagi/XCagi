@@ -71,7 +71,6 @@ def verify_agent_rebuild(
     step: Any, call: Any, output: dict[str, Any], context: dict[str, Any]
 ) -> dict[str, Any]:
     """Observe the original persisted job; never start workers or rebuild an index."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.agent_orchestrator.tool_permission import (
         _fingerprint,
         _reread_claim,
@@ -79,6 +78,7 @@ def verify_agent_rebuild(
     )
     from app.application.agent_orchestrator.verification_readback import _report
     from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.infrastructure.auth.agent_mod_scope import agent_dataset_access_context
 
     source = "dataset_rebuild_store"

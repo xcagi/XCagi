@@ -991,8 +991,8 @@ def test_dataset_status_projects_queue_positions_once(
 
 
 def test_queue_positions_skip_history_scan_without_queued_receipts():
-    from app.application.dataset_rag.rebuild_coordinator import _rebuild_job_queue_positions_locked
     from app.application.dataset_rag.models import DatasetRebuildJob, _DatasetState
+    from app.application.dataset_rag.rebuild_coordinator import _rebuild_job_queue_positions_locked
 
     class NoScan(dict):
         def values(self):
