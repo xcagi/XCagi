@@ -115,6 +115,24 @@ def _workspace_roots() -> list[Path]:
     return roots
 
 
+def _load_skill_metadata(front: str) -> Any:
+    """Reject repeated explicit fields without changing YAML merge precedence."""
+    loader = yaml.SafeLoader(front)
+    try:
+        node = loader.get_single_node()
+        if isinstance(node, yaml.MappingNode):
+            keys = [
+                key.value
+                for key, _ in node.value
+                if isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:str"
+            ]
+            if len(keys) != len(set(keys)):
+                raise yaml.YAMLError("duplicate skill metadata field")
+        return loader.construct_document(node) if node is not None else None
+    finally:
+        loader.dispose()
+
+
 def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
     try:
         with resolved.open("rb") as stream:
@@ -134,7 +152,7 @@ def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
         if not separator:
             return None, "invalid_metadata"
         try:
-            parsed = yaml.safe_load(front)
+            parsed = _load_skill_metadata(front)
         except (yaml.YAMLError, RecursionError):
             return None, "invalid_metadata"
         if not isinstance(parsed, dict):
