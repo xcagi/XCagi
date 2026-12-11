@@ -50,9 +50,8 @@ def _registered_router_dataset_rag(
         DatasetAccessContext,
         get_agent_dataset_access_context,
         get_dataset_rag_app_service,
+        read_document_ingest_denial,
     )
-
-    service = get_dataset_rag_app_service()
 
     def as_bool(value: Any, *, default: bool = False) -> bool:
         if value is None:
@@ -93,6 +92,16 @@ def _registered_router_dataset_rag(
     # An omitted tenant means the authenticated task's tenant. In particular,
     # a dataset-admin grant must not turn an owned import into a global default.
     params = {**params, "tenant_id": str(params.get("tenant_id") or bound_access.tenant_id)}
+    if action == "ingest_document":
+        denial = read_document_ingest_denial(
+            dataset_id=dataset_id,
+            document_id=str(params.get("document_id") or ""),
+            tenant_id=params["tenant_id"],
+            access_context=bound_access,
+        )
+        if denial is not None:
+            return {**denial, "dataset_id": dataset_id}
+    service = get_dataset_rag_app_service()
 
     def access_context(_required_permission: str) -> DatasetAccessContext:
         return bound_access

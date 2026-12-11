@@ -1161,6 +1161,41 @@ def read_dataset_rebuild_job(
     )
 
 
+def read_document_ingest_denial(
+    *,
+    dataset_id: str,
+    document_id: str,
+    tenant_id: str,
+    access_context: DatasetAccessContext | dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Reject inaccessible explicit targets before starting the writer service."""
+    from app.application.dataset_rag.document_acl import read_document_replacement_denial
+    from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
+    from app.application.dataset_rag.repository import DatasetSnapshotError
+
+    dataset_key = _clean_key(dataset_id, default="default")
+    tenant_key, denied = _resolve_tenant_for_access(
+        access_context,
+        tenant_id,
+        required_permission=DATASET_WRITE_PERMISSION,
+        default_without_context="default",
+        dataset_id=dataset_key,
+    )
+    if denied is not None:
+        return denied
+    try:
+        conflict = read_document_replacement_denial(
+            agent_ingest_read_repository(),
+            dataset_key,
+            document_id.strip(),
+            tenant_key,
+            access_context,
+        )
+    except (DatasetSnapshotError, TypeError, ValueError, OverflowError):
+        return {"success": False, "error_code": "dataset_ingest_failed"}
+    return {"success": False, "error_code": conflict} if conflict else None
+
+
 def get_dataset_rag_app_service() -> DatasetRagApplicationService:
     global _dataset_rag_app_service
     if _dataset_rag_app_service is None:
