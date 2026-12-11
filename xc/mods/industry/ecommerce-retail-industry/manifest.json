@@ -1,9 +1,9 @@
 {
   "id": "ecommerce-retail-industry",
   "name": "电商零售行业包",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "成都修茈科技有限公司",
-  "description": "包裹履约核销、分批确认、差异处置与履约数量核对。",
+  "description": "包裹履约核销、分批确认、差异处置、待确认交接追踪与履约数量核对。",
   "primary": false,
   "dependencies": {
     "xcagi": ">=1.0.0",

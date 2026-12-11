@@ -895,3 +895,26 @@ def test_later_finishing_old_summary_cannot_move_sql_cursor_backwards(monkeypatc
     history = [{"role": "user", "content": str(index)} for index in range(3)]
     memory.save_conversation_summary(context, history, 3, "older computation finished later")
     assert not writes and data["summary"] is previous
+
+
+@pytest.mark.parametrize("width", [2, 99, 100, 101, 100_000])
+def test_transcript_metadata_projection_only_consumes_retained_items(width):
+    from app.application.ai_chat.conversation_history import _storage_safe
+
+    class ObservedDict(dict):
+        consumed = 0
+
+        def items(self):
+            for pair in super().items():
+                self.consumed += 1
+                yield pair
+
+    records = ObservedDict({"password": "synthetic", "text": "Bearer synthetic"})
+    records.update({f"record-{i}": {"value": i} for i in range(width - 2)})
+    result = _storage_safe({"records": records})["records"]
+    retained = min(width, 100)
+    assert list(result) == list(records)[:retained]
+    assert result["password"] == "[已隐藏]"
+    assert result["text"] == "Bearer [已隐藏]"
+    assert records["password"] == "synthetic"
+    assert records.consumed == retained
