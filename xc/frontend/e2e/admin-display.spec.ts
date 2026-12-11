@@ -4,6 +4,8 @@ import fs from 'node:fs'
 import nodePath from 'node:path'
 
 const ADMIN_PAGES = [
+  '/employee-workbench',
+  '/market-overview',
   '/xcmax-admin',
   '/delivery-center',
   '/founder-autonomy',
@@ -277,6 +279,8 @@ test.describe('admin page display regression', () => {
           const view = page.locator('.route-view-shell')
           await expect(shell).toBeVisible()
           await expect(view).toBeVisible()
+          await expect(page.locator('.route-fallback')).toHaveCount(0)
+          await expect(page).toHaveURL(/\/admin\//)
           await page.evaluate(async () => {
             await document.fonts.ready
           })
@@ -343,7 +347,7 @@ test('admin first paint shows a useful loading shell before JavaScript starts', 
     await page.goto('/admin/autonomy-approval-hub', { waitUntil: 'domcontentloaded' })
     const bootstrap = page.locator('.admin-bootstrap')
     await expect(bootstrap).toBeVisible()
-    await expect(bootstrap).toContainText('XCMAX 管理中心')
+    await expect(bootstrap).toContainText('XCAGI 服务器后台')
     await expect(bootstrap).toContainText('正在加载管理页面')
     await expect(bootstrap).toHaveCSS('min-height', `${await page.evaluate(() => window.innerHeight)}px`)
   } finally {
@@ -682,3 +686,82 @@ for (const viewport of VIEWPORTS) {
     await expect(releaseCard).toBeHidden()
   })
 }
+
+test('admin sidebar can leave a stalled graph and reload the market at the committed URL', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/DutyRosterGraphView(?:-[^/]+\.js|\.vue)(?:\?.*)?$/, async route => {
+    await held
+    await route.continue().catch(() => {})
+  })
+  try {
+    await page.goto('/admin/employee-workbench', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    const sidebar = page.locator('.sidebar')
+    await sidebar.locator('[data-view="workflow-employee-stitch-full"]').click()
+    await expect(page).toHaveURL(/\/admin\/duty-roster-graph\?view=department$/)
+    await expect(page.locator('.route-loading-feedback')).toBeVisible()
+    await sidebar.getByRole('button', { name: '经营', exact: true }).click()
+    await sidebar.locator('[data-view="market-overview"]').click()
+    await expect(page).toHaveURL(/\/admin\/market-overview$/)
+    await expect(page.locator('.route-content')).toContainText('市场')
+    release()
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    await expect(page).toHaveURL(/\/admin\/market-overview$/)
+    await expect(page.locator('.route-content .route-view-shell')).toContainText('市场')
+    await expect(page.locator('.route-fallback')).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
+test('admin offers an independent retry when the entry module cannot load', async ({ page }) => {
+  await page.route(/\/admin\/(?:assets\/js\/index-[^/]+\.js|src\/main\.ts)$/, route => route.abort())
+  await page.goto('/admin/employee-workbench?task=one', { waitUntil: 'domcontentloaded' })
+  await expect(page.getByRole('button', { name: '重新加载' })).toBeVisible()
+  await expect(page.locator('.admin-bootstrap')).toContainText('XCAGI 服务器后台')
+  await expect(page.locator('.app-shell')).toHaveCount(0)
+})
+
+test('admin task and office panels work while runtime and a previous detail are stalled', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  const tasks = ['one', 'two'].map((id, index) => ({
+    task_id: id, user_id: '1', status: 'completed', title: '工单核对 ' + (index + 1),
+    source: 'agent', task_type: 'agent', attempt: 1, run_count: 0, metadata: { employee_id: 'inspector' },
+  }))
+  await page.route(/\/api\/agent\/tasks(?:\?.*)?$/, route => route.fulfill({ json: { success: true, data: tasks } }))
+  await page.route('**/api/agent/tasks/two', route => route.fulfill({ json: { success: true, data: tasks[1] } }))
+  await page.route('**/api/platform-shell/employee-directory', route => route.fulfill({ json: {
+    success: true, data: { employees: [{ pack_id: 'inspector', label: '核对员', runtime_ok: true }] },
+  } }))
+  await page.route('**/api/system/duty-roster', route => route.fulfill({ json: {
+    success: true, data: {
+      all_planned_ids: ['inspector'],
+      departments: { ops: { label: '运营部', subzones: { audit: { label: '工单核对', ids: ['inspector'] } } } },
+    },
+  } }))
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/agent\/(task-runtime|tasks\/one)$/, async route => {
+    await held
+    await route.abort().catch(() => {})
+  })
+  try {
+    await page.goto('/admin/employee-workbench?task=one', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.workspace-detail')).toContainText('正在读取任务详情')
+    await expect(page.locator('.workspace-toolbar').getByRole('button', { name: '刷新' })).toBeEnabled()
+    await page.locator('.workspace-task').filter({ hasText: '工单核对 2' }).click()
+    await expect(page.locator('.workspace-task-heading h3')).toHaveText('工单核对 2')
+    await expect(page).toHaveURL(/\/admin\/employee-workbench\?task=two$/)
+    await page.locator('.workspace-toolbar').getByRole('button', { name: '员工空间' }).click()
+    await expect(page.locator('.pixel-office-employee')).toContainText('核对员')
+    await expect(page.locator('.pixel-office-world canvas')).toBeVisible()
+    await expect.poll(() => page.locator('.pixel-office-world canvas').evaluate((canvas: HTMLCanvasElement) =>
+      canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value > 0)
+    )).toBe(true)
+  } finally {
+    release()
+  }
+})

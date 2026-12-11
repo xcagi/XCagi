@@ -5,6 +5,7 @@ import { useWorkflowAiEmployeesStore } from '@/stores/workflowAiEmployees'
 import { resolveEnterpriseModStack } from '@/utils/enterpriseModStackApi'
 import type { ModWithWorkflowEmployees } from '@/utils/modWorkflowEmployees'
 import { harvestOfficialCarrierEmployeesForStack } from '@/utils/workflowEmployeeScope'
+import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 
 let requestGeneration = 0
 let pending: { scope: string; promise: Promise<EnterpriseModStack> } | null = null
@@ -49,9 +50,18 @@ async function synchronizeRegistry(options?: RegistrySyncOptions): Promise<Enter
   const scope = employeeDirectoryScope()
   const generation = ++requestGeneration
   const isCurrent = () => scope === employeeDirectoryScope() && generation === requestGeneration
-  const stack = await resolveEnterpriseModStack(Boolean(options?.forceStack))
+  // An administrator can use directory desks while industry preferences and the
+  // optional carrier stack are still loading. Keep desktop initialization order.
+  const initialStack = isAdminConsoleSpa() ? null : await resolveEnterpriseModStack(Boolean(options?.forceStack))
   if (!isCurrent()) throw new Error('员工目录上下文已变更，请重试')
   const scopedMods = directoryToWorkflowMods(await fetchEmployeeDirectory({ force: options?.forceDirectory }))
+  if (!isCurrent()) throw new Error('员工目录上下文已变更，请重试')
+  const wfStore = useWorkflowAiEmployeesStore()
+  wfStore.hydrateFromMods(scopedMods)
+  wfStore.pruneOrphanWorkflowEmployeeToggles(scopedMods)
+  await wfStore.loadRegistry(scopedMods, isCurrent)
+  if (!isCurrent()) throw new Error('员工目录上下文已变更，请重试')
+  const stack = initialStack ?? await resolveEnterpriseModStack(Boolean(options?.forceStack))
   if (!isCurrent()) throw new Error('员工目录上下文已变更，请重试')
   const modsStore = useModsStore()
   const harvested = harvestOfficialCarrierEmployeesForStack(
@@ -59,11 +69,6 @@ async function synchronizeRegistry(options?: RegistrySyncOptions): Promise<Enter
     stack,
     modsStore.entitledModIds,
   )
-  const wfStore = useWorkflowAiEmployeesStore()
-  wfStore.hydrateFromMods(scopedMods)
-  wfStore.pruneOrphanWorkflowEmployeeToggles(scopedMods)
-  await wfStore.loadRegistry(scopedMods, isCurrent)
-  if (!isCurrent()) throw new Error('员工目录上下文已变更，请重试')
   harvested.forEach((entry) => wfStore.registerEmployee(entry))
   wfStore.ensureEnabledKeys()
   return stack

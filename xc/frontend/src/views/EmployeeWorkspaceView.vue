@@ -16,7 +16,7 @@ import type { DutyDepartment } from '@/domain/yuangonDutyRoster'
 import type { OfficeZone } from '@/utils/pixelOffice'
 
 const isAdminConsole = isAdminConsoleSpa()
-const { allPlannedIds, departments, ensureLoaded, error: rosterError } = useDutyRoster()
+const { allPlannedIds, departments, ensureLoaded, refresh: refreshRoster, error: rosterError } = useDutyRoster()
 const { error: registryError, refresh: refreshRegistry } = useWorkflowEmployeeRegistrySync()
 const { desks, syncState } = useWorkflowEmployeeDesks()
 const workspaceDesks = computed(() => desks.value.filter(row => isAdminConsole
@@ -63,7 +63,9 @@ onMounted(() => { if (isAdminConsole) void ensureLoaded() })
       >
         <p v-if="syncState.error" class="employee-office-notice" role="alert">{{ syncState.error }}；恢复连接后将重新核对工位状态。</p>
         <p v-if="registryError" class="employee-office-notice" role="alert">员工目录同步失败：{{ registryError }} <button type="button" @click="refreshRegistry">重新同步目录</button></p>
-        <p v-if="rosterError && isAdminConsole" class="employee-office-notice" role="alert">部门编制加载失败：{{ rosterError.message }}</p>
+        <p v-if="rosterError && isAdminConsole" class="employee-office-notice" role="alert">
+          部门编制加载失败：{{ rosterError.message }} <button type="button" @click="refreshRoster">重新同步编制</button>
+        </p>
       </PixelOfficeScene>
     </div>
     <el-dialog

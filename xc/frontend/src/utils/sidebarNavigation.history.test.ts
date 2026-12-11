@@ -12,8 +12,8 @@ function deferred() {
   return { promise, resolve }
 }
 
-async function makeRouter(settingsLoader?: () => Promise<typeof page>) {
-  const history = createWebHistory()
+async function makeRouter(settingsLoader?: () => Promise<typeof page>, base = '/') {
+  const history = createWebHistory(base)
   histories.push(history)
   const router = createRouter({ history, routes: [
     { path: '/', name: 'chat', component: page },
@@ -145,4 +145,18 @@ it('retires the previous address repair as soon as a new sidebar request starts'
   }
   expect(router.currentRoute.value.fullPath).toBe('/reports')
   expect(window.location.pathname).toBe('/reports')
+})
+
+it.each(['/admin/', '/fhd-api/'])('keeps the %s mount when checking and repairing sidebar URLs', async base => {
+  const router = await makeRouter(undefined, base)
+  const path = '/settings?tab=team#status'
+  await router.push(path)
+  await expect(navigateFromSidebarKey(router, 'settings', options)).resolves.toBe(true)
+  const expected = new URL(base + path.slice(1), window.location.origin).href
+  vi.advanceTimersByTime(40)
+  expect(window.location.href).toBe(expected)
+  window.history.replaceState(window.history.state, '', '/settings')
+  vi.advanceTimersByTime(40)
+  expect(window.location.href).toBe(expected)
+  expect(window.history.state.current).toBe(path)
 })

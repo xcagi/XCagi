@@ -406,3 +406,114 @@ it('does not repeatedly probe unavailable health on ordinary API responses', asy
     sidebar.stopHealthPolling()
   }
 })
+
+it('releases a stuck health body and ignores late confirmation after a new check', async () => {
+  vi.useFakeTimers()
+  let complete!: (body: unknown) => void
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: () => new Promise(resolve => { complete = resolve }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'degraded' }) })
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  const pending = sidebar.refreshHealthAppVersion()
+  await vi.advanceTimersByTimeAsync(8_000)
+  await pending
+  expect(sidebar.runtimeHealth.value.tone).toBe('offline')
+  await sidebar.refreshHealthAppVersion()
+  complete({ status: 'healthy' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(sidebar.runtimeHealth.value.tone).toBe('warning')
+  sidebar.stopHealthPolling()
+})
+
+it('does not keep a healthy badge for an unstructured gateway 503', async () => {
+  vi.useFakeTimers()
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'healthy' }) })
+    .mockResolvedValueOnce(new Response('Service unavailable', { status: 503 }))
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  await sidebar.refreshHealthAppVersion()
+  await sidebar.refreshHealthAppVersion()
+  expect(sidebar.runtimeHealth.value.tone).toBe('offline')
+  sidebar.stopHealthPolling()
+})
+
+it('rechecks an unconfirmed but reachable service after 15 seconds without promoting arbitrary API replies', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ status: 'healthy' }) })
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ ok: true, json: async () => ({ status: 'healthy' }) })
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  await sidebar.refreshHealthAppVersion()
+  sidebar.markApiReachable()
+  await sidebar.refreshHealthAppVersion()
+  await vi.advanceTimersByTimeAsync(8_000)
+  expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+  await vi.advanceTimersByTimeAsync(14_999)
+  expect(fetchMock).toHaveBeenCalledTimes(3)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(sidebar.runtimeHealth.value.text).toBe('系统正常')
+  sidebar.stopHealthPolling()
+})
+
+it('retries a slow startup probe when another API succeeds and waits for the health result', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const fetchMock = vi.fn()
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockImplementationOnce(() => new Promise(resolve => setTimeout(() => {
+      resolve({ ok: true, json: async () => ({ status: 'healthy' }) })
+    }, 11_550)))
+  vi.stubGlobal('fetch', fetchMock)
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  try {
+    sidebar.startHealthPolling()
+    await vi.advanceTimersByTimeAsync(4_000)
+    window.dispatchEvent(new CustomEvent('xcagi:api-reachable'))
+    await vi.advanceTimersByTimeAsync(4_000)
+    expect(sidebar.runtimeHealth.value.text).toBe('服务可连接，状态待确认')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(11_549)
+    expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sidebar.runtimeHealth.value.text).toBe('系统正常')
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  } finally {
+    sidebar.stopHealthPolling()
+  }
+})
+
+it('still aborts a stalled reachable probe at 15s and expires the longer deadline', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+  const signals: AbortSignal[] = []
+  vi.stubGlobal('fetch', vi.fn((_url, options) => {
+    signals.push(options.signal)
+    return new Promise(() => {})
+  }))
+  const sidebar = useSidebarAppVersion({ shouldShowAdminDeployStatus: ref(true) })
+  try {
+    sidebar.markApiReachable()
+    const slow = sidebar.refreshHealthAppVersion()
+    await vi.advanceTimersByTimeAsync(14_999)
+    expect(signals[0].aborted).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    await slow
+    expect(signals[0].aborted).toBe(true)
+    expect(sidebar.runtimeHealth.value.tone).toBe('pending')
+    await vi.advanceTimersByTimeAsync(15_001)
+    const expired = sidebar.refreshHealthAppVersion()
+    await vi.advanceTimersByTimeAsync(8_000)
+    await expired
+    expect(signals[1].aborted).toBe(true)
+    expect(sidebar.runtimeHealth.value.tone).toBe('offline')
+  } finally {
+    sidebar.stopHealthPolling()
+  }
+})

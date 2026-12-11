@@ -54,6 +54,10 @@ describe('shared desktop and cloud mount', () => {
 
   it.each([
     ['http://192.168.1.20:5000', 'xiu-ci.com', '/fhd-api', '/fhd-api'],
+    ['http://[::ffff:127.0.0.1]:5000', 'www.xiu-ci.com', '/fhd-api', '/fhd-api'],
+    ['http://[::ffff:192.168.1.20]:5000', 'xiu-ci.com', '/fhd-api', '/fhd-api'],
+    ['https://[::ffff:203.0.113.2]:5000', 'xiu-ci.com', '/fhd-api', 'https://[::ffff:203.0.113.2]:5000'],
+    ['http://[::ffff:192.168.1.20]:5000', '192.168.1.10', '', 'http://[::ffff:192.168.1.20]:5000'],
     ['http://10.1.2.3:5000', 'www.xiu-ci.com', '', ''],
     ['http://172.20.0.2:5000', 'xiu-ci.com', '/fhd-api', '/fhd-api'],
     ['https://www.xiu-ci.com/fhd-api', 'xiu-ci.com', '', '/fhd-api'],

@@ -592,6 +592,16 @@ def dynamic_chat_runtime(runtime_entry, monkeypatch):
             usage={"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
         )
         reply["output"][0]["id"] = "msg_dynamic_fixture"
+        if body.get("stream") is True:
+            event = "response.completed" if reply["status"] == "completed" else "response.incomplete"
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    f"event: {event}\n"
+                    f"data: {json.dumps({'type': event, 'sequence_number': 1, 'response': reply})}\n\n"
+                ),
+            )
         return httpx.Response(200, json=reply)
 
     class Server:

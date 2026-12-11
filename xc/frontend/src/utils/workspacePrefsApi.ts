@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch, DEFAULT_MOD_API_TIMEOUT_MS } from '@/utils/apiBase'
 import { resolveTenantStorageScopeFromRuntime, writeTenantScopedStorageItem } from '@/utils/tenantStorageScope'
 
@@ -57,9 +58,9 @@ function notifyWorkspaceSyncFailed(error: unknown): void {
   }))
 }
 
-export async function fetchWorkspacePrefs(): Promise<WorkspacePrefsResponse> {
+export async function fetchWorkspacePrefs(signal?: AbortSignal): Promise<WorkspacePrefsResponse> {
   const r = await apiFetch('/api/workspace/prefs', {
-    timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS,
+    ...(signal ? { signal } : { timeoutMs: DEFAULT_MOD_API_TIMEOUT_MS }),
   })
   if (!r.ok) throw new Error(`workspace/prefs HTTP ${r.status}`)
   return (await r.json()) as WorkspacePrefsResponse
@@ -141,7 +142,11 @@ export async function hydrateWorkspacePrefsFromServer(
 ): Promise<WorkspacePrefs | null> {
   try {
     const startedScope = scope || resolveTenantStorageScopeFromRuntime(true)
-    const resp = await fetchWorkspacePrefs()
+    // Only the independent admin shell treats preferences as optional. Never
+    // shorten the authoritative revision read before a write or tenant onboarding.
+    const resp = import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1'
+      ? await readWithDeadline(fetchWorkspacePrefs, 6_000, '读取工作空间偏好超时')
+      : await fetchWorkspacePrefs()
     const prefs = resp.data || {}
     if (resp.owner_id && isCurrent() && resolveTenantStorageScopeFromRuntime(true) === startedScope) {
       if (typeof resp.revision === 'number' && Number.isSafeInteger(resp.revision) && resp.revision >= 0) {
