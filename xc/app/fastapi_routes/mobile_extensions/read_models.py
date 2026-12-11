@@ -217,7 +217,12 @@ class MobileReadModels:
         with owned_tenant_scope(tenant), self.ports.database() as db:
             query = db.query(ShipmentRecord).filter(ShipmentRecord.tenant_id == tenant)
             total = query.count() if count_total else 0
-            rows = query.order_by(ShipmentRecord.id.desc()).offset(offset).limit(limit).all()
+            rows = (
+                query.order_by(ShipmentRecord.id.desc())
+                .offset(min(offset, 2**63 - 1))
+                .limit(limit)
+                .all()
+            )
             return [
                 {
                     "id": row.id,

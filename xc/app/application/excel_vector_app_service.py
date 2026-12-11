@@ -9,7 +9,9 @@ from typing import Any, cast
 
 import pandas as pd
 
+from app.application.excel_vector_access import excel_vector_denied, excel_vector_owner
 from app.domain.excel.ports import VectorStorePort
+from app.domain.excel.vector_scope import ScopedExcelVectorStore
 from app.domain.ports.embedder import EmbedderPort, HashEmbedder
 from app.infrastructure.persistence.pg_vector_store import PgVectorStore
 from app.infrastructure.persistence.sqlite_vector_store import SQLiteVectorStore
@@ -51,7 +53,7 @@ class ExcelVectorIngestApplicationService:
         embedder: EmbedderPort | None = None,
         chunk_window_size: int = 20,
     ) -> None:
-        self._vector_store = vector_store or get_vector_store()
+        self._vector_store = cast(ScopedExcelVectorStore, vector_store or get_vector_store())
         self._embedder = embedder or _get_default_embedder()
         self._chunk_window_size = max(5, int(chunk_window_size))
 
@@ -60,7 +62,18 @@ class ExcelVectorIngestApplicationService:
         file_path: str,
         index_name: str | None = None,
         index_id: str | None = None,
+        *,
+        runtime_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        params = {
+            "file_path": file_path,
+            "index_name": index_name or "",
+            "index_id": index_id or "",
+        }
+        try:
+            owner = excel_vector_owner(runtime_context, "execute", params)
+        except PermissionError:
+            return excel_vector_denied()
         path = Path(file_path)
         if not path.exists():
             return {"success": False, "message": f"文件不存在: {file_path}"}
@@ -96,9 +109,18 @@ class ExcelVectorIngestApplicationService:
                 }
             )
 
-        written = self._vector_store.replace_index(
-            index_id=target_index_id, name=name, source_file=path.name, chunks=store_payload
-        )
+        try:
+            if excel_vector_owner(runtime_context, "execute", params) != owner:
+                return excel_vector_denied()
+            written = self._vector_store.replace_index(
+                index_id=target_index_id,
+                name=name,
+                source_file=path.name,
+                chunks=store_payload,
+                owner=owner,
+            )
+        except PermissionError:
+            return excel_vector_denied()
         if written != len(store_payload):
             return {
                 "success": False,
@@ -198,17 +220,50 @@ class ExcelVectorSearchApplicationService:
         vector_store: VectorStorePort | None = None,
         embedder: EmbedderPort | None = None,
     ) -> None:
-        self._vector_store = vector_store or get_vector_store()
+        self._vector_store = cast(ScopedExcelVectorStore, vector_store or get_vector_store())
         self._embedder = embedder or _get_default_embedder()
 
-    def query(self, index_id: str, query_text: str, top_k: int = 5) -> dict[str, Any]:
+    def read_index_receipt(
+        self, index_id: str, *, runtime_context: dict[str, Any], action: str, params: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Read the original write target for the host verifier, without executing a tool."""
+        if action not in {"execute", "delete"}:
+            raise PermissionError("Excel readback requires its original operation")
+        owner = excel_vector_owner(runtime_context, action, params)
+        receipt = self._vector_store.read_index_receipt(index_id, owner=owner)
+        if excel_vector_owner(runtime_context, action, params) != owner:
+            raise PermissionError("Excel index authority changed during readback")
+        return receipt
+
+    def query(
+        self,
+        index_id: str,
+        query_text: str,
+        top_k: int = 5,
+        *,
+        runtime_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        params = {"index_id": index_id, "query": query_text, "top_k": top_k}
+        try:
+            owner = excel_vector_owner(runtime_context, "query", params)
+        except PermissionError:
+            return excel_vector_denied()
         if not index_id:
             return {"success": False, "message": "缺少 index_id"}
         if not query_text:
             return {"success": False, "message": "缺少 query"}
 
         query_vector = self._embedder.embed_query(query_text)
-        hits = self._vector_store.query(index_id=index_id, query_vector=query_vector, top_k=top_k)
+        try:
+            if excel_vector_owner(runtime_context, "query", params) != owner:
+                return excel_vector_denied()
+            hits = self._vector_store.query(
+                index_id=index_id, query_vector=query_vector, top_k=top_k, owner=owner
+            )
+            if excel_vector_owner(runtime_context, "query", params) != owner:
+                return excel_vector_denied()
+        except PermissionError:
+            return excel_vector_denied()
         return {
             "success": True,
             "index_id": index_id,
@@ -217,11 +272,24 @@ class ExcelVectorSearchApplicationService:
             "hits": hits,
         }
 
-    def list_indexes(self) -> dict[str, Any]:
-        return {"success": True, "indexes": self._vector_store.list_indexes()}
+    def list_indexes(self, *, runtime_context: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            owner = excel_vector_owner(runtime_context, "list", {})
+            indexes = self._vector_store.list_indexes(owner=owner)
+            if excel_vector_owner(runtime_context, "list", {}) != owner:
+                return excel_vector_denied()
+        except PermissionError:
+            return excel_vector_denied()
+        return {"success": True, "indexes": indexes}
 
-    def delete_index(self, index_id: str) -> dict[str, Any]:
-        deleted = self._vector_store.delete_index(index_id)
+    def delete_index(
+        self, index_id: str, *, runtime_context: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        try:
+            owner = excel_vector_owner(runtime_context, "delete", {"index_id": index_id})
+            deleted = self._vector_store.delete_index(index_id, owner=owner)
+        except PermissionError:
+            return excel_vector_denied()
         return {"success": deleted, "index_id": index_id}
 
 

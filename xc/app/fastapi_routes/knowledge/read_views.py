@@ -39,10 +39,14 @@ class DatasetViews:
         self._dataset_id = dataset_id
         self._logger = logger
 
-    def status_all(self, request: Request) -> dict[str, Any]:
+    def status_all(self, request: Request, include_documents: bool = True) -> dict[str, Any]:
         return cast(
             "dict[str, Any]",
-            _public_dataset_payload(self._service().status(access_context=self._access(request))),
+            _public_dataset_payload(
+                self._service().status(
+                    access_context=self._access(request), include_documents=include_documents
+                )
+            ),
         )
 
     def status(
@@ -57,6 +61,32 @@ class DatasetViews:
                     tenant_id=self._tenant_scope(access),
                     access_context=access,
                     include_documents=bool(include_documents),
+                )
+            ),
+        )
+
+    def document_directory(
+        self,
+        dataset_id: str,
+        request: Request,
+        *,
+        offset: int = 0,
+        limit: int = 50,
+        query: str = "",
+        tag: str = "",
+    ) -> dict[str, Any]:
+        access = self._access(request)
+        return cast(
+            "dict[str, Any]",
+            _public_dataset_payload(
+                self._service().document_directory(
+                    dataset_id,
+                    tenant_id=self._tenant_scope(access),
+                    access_context=access,
+                    offset=offset,
+                    limit=limit,
+                    query=query,
+                    tag=tag,
                 )
             ),
         )
@@ -295,11 +325,17 @@ class DatasetViews:
         )
 
     def overview(
-        self, request: Request, *, snapshot: Callable[[Request | None], dict[str, Any]]
+        self,
+        request: Request,
+        *,
+        snapshot: Callable[[Request | None], dict[str, Any]],
+        include_documents: bool = True,
     ) -> dict[str, Any]:
         """Admin/full-knowledge overview across all governed datasets."""
         access = self._access(request)
-        overview = self._service().status(access_context=access)
+        overview = self._service().status(
+            access_context=access, include_documents=include_documents
+        )
         snap = snapshot(request)
         datasets = overview.get("datasets") if isinstance(overview, dict) else {}
         return cast(

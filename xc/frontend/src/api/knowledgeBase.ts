@@ -445,23 +445,35 @@ function datasetPath(datasetId: string, suffix: string): string {
   return `/api/knowledge/v1/datasets/${encodeURIComponent(normalizeKnowledgeDatasetId(datasetId))}${suffix}`
 }
 
+export interface KnowledgeDocumentDirectory {
+  success: boolean
+  message?: string
+  error_code?: string
+  dataset_id: string
+  documents: KnowledgeBaseDocument[]
+  total: number
+  offset: number
+  limit: number
+  has_more: boolean
+}
+
 export const knowledgeBaseApi = {
   health(): Promise<KnowledgeRuntimeHealth> {
     return api.get<KnowledgeRuntimeHealth>('/api/knowledge/v1/health')
   },
 
-  listDatasets(): Promise<{
+  listDatasets(options: { includeDocuments?: boolean } = {}): Promise<{
     success: boolean
     datasets?: Record<string, KnowledgeBaseStatus>
     dataset_count?: number
     document_count?: number
     chunk_count?: number
   }> {
-    return api.get('/api/knowledge/v1/datasets')
+    return api.get(options.includeDocuments === false ? '/api/knowledge/v1/datasets?include_documents=false' : '/api/knowledge/v1/datasets')
   },
 
-  omniscient(): Promise<KnowledgeOmniscientOverview> {
-    return api.get<KnowledgeOmniscientOverview>('/api/knowledge/v1/omniscient')
+  omniscient(options: { includeDocuments?: boolean } = {}): Promise<KnowledgeOmniscientOverview> {
+    return api.get<KnowledgeOmniscientOverview>(options.includeDocuments === false ? '/api/knowledge/v1/omniscient?include_documents=false' : '/api/knowledge/v1/omniscient')
   },
 
   async omniscientQuery(payload: {
@@ -480,6 +492,13 @@ export const knowledgeBaseApi = {
     const includeDocuments = options.includeDocuments !== false
     const suffix = includeDocuments ? '/status' : '/status?include_documents=false'
     return api.get<KnowledgeBaseStatus>(datasetPath(datasetId, suffix))
+  },
+
+  documentDirectory(datasetId: string, options: { offset?: number; limit?: number; query?: string; tag?: string } = {}): Promise<KnowledgeDocumentDirectory> {
+    const params = new URLSearchParams({ offset: String(options.offset ?? 0), limit: String(options.limit ?? 50) })
+    if (options.query) params.set('query', options.query)
+    if (options.tag) params.set('tag', options.tag)
+    return api.get<KnowledgeDocumentDirectory>(datasetPath(datasetId, `/documents?${params}`))
   },
 
   async diffVersions(

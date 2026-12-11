@@ -11,7 +11,14 @@ logger = logging.getLogger(__name__)
 
 
 class ExcelContextSearch(Protocol):
-    def query(self, *, index_id: str, query_text: str, top_k: int) -> dict[str, Any]: ...
+    def query(
+        self,
+        *,
+        index_id: str,
+        query_text: str,
+        top_k: int,
+        runtime_context: dict[str, Any],
+    ) -> dict[str, Any]: ...
 
 
 class WechatContextResolver(Protocol):
@@ -31,6 +38,9 @@ def inject_excel_vector_context(
     """
     if not isinstance(context, dict):
         return {}
+    context = dict(context)
+    # Historical or caller-provided retrieval text is never current evidence.
+    context.pop("excel_vector_context", None)
     excel_index_id = str(
         context.get("excel_index_id") or context.get("excel_vector_index_id") or ""
     ).strip()
@@ -46,7 +56,9 @@ def inject_excel_vector_context(
             from app.application import get_excel_vector_search_app_service
 
             search_service = get_excel_vector_search_app_service()
-        result = search_service.query(index_id=excel_index_id, query_text=message, top_k=top_k)
+        result = search_service.query(
+            index_id=excel_index_id, query_text=message, top_k=top_k, runtime_context=context
+        )
         if result.get("success"):
             enriched = dict(context)
             enriched["excel_vector_context"] = {

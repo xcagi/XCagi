@@ -62,6 +62,33 @@ _FORM_VALUES = """elements => {
 }"""
 
 
+def _literal_alternation(values: list[str], depth: int = 0) -> str:
+    """Factor shared literal prefixes; longer matches must precede a prefix match."""
+    if len(values) == 1:
+        return re.escape(values[0])
+    # Bound regex nesting even for a sequence of increasingly long prefixes.
+    if depth >= 16 or len(values) <= 8:
+        return "(?:" + "|".join(re.escape(v) for v in sorted(values, key=len, reverse=True)) + ")"
+    first, last = min(values), max(values)
+    shared = 0
+    for left, right in zip(first, last):
+        if left != right:
+            break
+        shared += 1
+    groups: dict[str, list[str]] = {}
+    terminal = False
+    for value in values:
+        suffix = value[shared:]
+        if suffix:
+            groups.setdefault(suffix[0], []).append(suffix)
+        else:
+            terminal = True
+    branches = [_literal_alternation(group, depth + 1) for group in groups.values()]
+    if terminal:
+        branches.append("")
+    return re.escape(first[:shared]) + "(?:" + "|".join(branches) + ")"
+
+
 def redact_snapshot(snapshot: str, values: list[str]) -> str:
     """Parse YAML without constructing page-supplied objects, then mask values.
 
@@ -85,7 +112,7 @@ def redact_snapshot(snapshot: str, values: list[str]) -> str:
         if variant
     }
     pattern = (
-        re.compile("|".join(re.escape(value) for value in sorted(secrets, key=len, reverse=True)))
+        re.compile(_literal_alternation(sorted(secrets)))
         if secrets
         else None
     )

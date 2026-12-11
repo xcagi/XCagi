@@ -565,6 +565,34 @@ jobs:
             exit 1
           fi
           tail -n 2 "$RUNNER_TEMP/test-collection.log"
+      - name: Verify native Excel ownership in SQLite and PostgreSQL
+        env:
+          XCAGI_EXCEL_VECTOR_REQUIRE_PG: '1'
+          XCAGI_EXCEL_VECTOR_TEST_PG_URL: postgresql+psycopg://xcagi_ci:local_ci_only@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/xcagi_migration_test
+        run: |
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$RUNNER_TEMP/excel-vector-ownership.xml" \
+            tests/test_application/test_excel_vector_ownership.py
+          python - <<'PYTEST'
+          import os
+          from xml.etree import ElementTree
+          report = ElementTree.parse(os.environ["RUNNER_TEMP"] + "/excel-vector-ownership.xml")
+          suite, = report.findall("testsuite")
+          assert suite.get("name") == os.environ["GITHUB_SHA"]
+          cases = {case.get("name"): case for case in suite.findall("testcase")}
+          assert len(cases) >= 28
+          for backend in ("sqlite", "postgres"):
+              for name in (
+                  "test_native_services_reopen_and_enforce_actor_tenant_and_mod",
+                  "test_native_legacy_schema_migration_preserves_unbound_originals",
+                  "test_concurrent_new_owners_cannot_replace_each_other",
+                  "test_original_http_approval_and_read_paths_keep_object_ownership",
+                  "test_query_revocation_cannot_retain_old_chat_evidence",
+              ):
+                  assert f"{name}[{backend}]" in cases
+          for case in cases.values():
+              assert all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+          PYTEST
       - name: Verify PostgreSQL history and transactional recovery
         env:
           PGPORT: ${{ job.services.postgres.ports['5432'] }}
@@ -690,6 +718,7 @@ jobs:
           name: refund-employee-workbook-${{ github.sha }}
           path: |
             ${{ runner.temp }}/postgres-bootstrap.xml
+            ${{ runner.temp }}/excel-vector-ownership.xml
             ${{ runner.temp }}/refund-employee-workbook.xml
             ${{ runner.temp }}/task-scope-snapshot.xml
             ${{ runner.temp }}/learning-checkpoint.xml
@@ -870,6 +899,7 @@ jobs:
           tests/test_duty_graph_health_offload.py
           tests/application/test_local_duty_graph_health.py
           tests/test_application/test_write_preview.py
+          tests/test_application/test_write_preview_io.py
           tests/test_application/test_write_preview_publication.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_api.py
@@ -1237,3 +1267,70 @@ jobs:
         working-directory: xc/frontend
       - run: npm run build
         working-directory: xc/sunbird-console
+
+  source-directory-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: xc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: xc/frontend/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - run: npm ci --no-audit --no-fund
+        working-directory: xc/frontend
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
+      - run: npm test -- src/api/knowledgeBase.test.ts src/views/PersyKnowledgeView.test.ts src/views/persy-knowledge/usePersyKnowledgeInteractions.functions.test.ts src/composables/usePersySourceDirectory.test.ts src/composables/usePersyKnowledgeData.directory.test.ts src/components/persy/PersySourceList.directory.test.ts --maxWorkers=2
+        working-directory: xc/frontend
+      - name: Verify original authorized source directory in Chrome
+        env:
+          XCAGI_SOURCE_DIRECTORY_BROWSER: '1'
+          XCMAX_BROWSER_REQUIRE_REAL: '1'
+          XCAGI_SOURCE_DIRECTORY_EVIDENCE_DIR: ${{ runner.temp }}/source-directory
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          uv sync --locked --python 3.12 --extra server-api --extra dev --extra browser
+          export XCMAX_BROWSER_TEST_EXECUTABLE="$(command -v google-chrome)"
+          test -x "$XCMAX_BROWSER_TEST_EXECUTABLE"
+          mkdir -p "$XCAGI_SOURCE_DIRECTORY_EVIDENCE_DIR"
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$XCAGI_SOURCE_DIRECTORY_EVIDENCE_DIR/backend.xml" \
+            tests/test_application/test_document_directory.py tests/test_routes/test_dataset_access.py
+          uv run --no-sync pytest -q -o junit_suite_name="$GITHUB_SHA" \
+            --junitxml="$XCAGI_SOURCE_DIRECTORY_EVIDENCE_DIR/browser.xml" \
+            tests/test_browser_source_directory.py
+          python - <<'PYTHON'
+          import json, os
+          from pathlib import Path
+          from xml.etree import ElementTree
+          root = Path(os.environ["XCAGI_SOURCE_DIRECTORY_EVIDENCE_DIR"])
+          for name, minimum in (("backend", 28), ("browser", 1)):
+              suite, = ElementTree.parse(root / (name + ".xml")).findall("testsuite")
+              assert suite.get("name") == os.environ["GITHUB_SHA"]
+              assert len(suite.findall("testcase")) >= minimum
+              assert all(suite.get(key) == "0" for key in ("failures", "errors", "skipped"))
+          receipt = json.loads((root / "source-directory-native-browser.json").read_text())
+          assert receipt["source_sha"] == os.environ["GITHUB_SHA"]
+          assert receipt["uncommitted_candidate"] is False
+          assert len(list(root.glob("*.png"))) == 3
+          PYTHON
+      - name: Preserve original source directory evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-directory-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/source-directory/
+          if-no-files-found: error
+          retention-days: 7
