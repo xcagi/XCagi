@@ -226,7 +226,7 @@ it('reuses an empty normalized target and retains failed/saving fallback order',
   const html = vi.fn((text: string) => text)
   const { saveMessage } = useChatMessagePersistence({
     messages, sessionId: ref('session-a'), scope: () => 'owner-a', read: () => messages.value,
-    persist: vi.fn(), plainText: text => text.replace(/<[^>]*>/g, ''), html,
+    persist: vi.fn(), plainText: text => new DOMParser().parseFromString(text, 'text/html').body.textContent || '', html,
   })
   save.mockResolvedValueOnce({ success: true, saved: true, durable: true })
   await saveMessage('user', '<b></b>')
