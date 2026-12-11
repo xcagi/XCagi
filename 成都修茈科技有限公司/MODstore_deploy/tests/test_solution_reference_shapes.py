@@ -100,6 +100,7 @@ async def test_duplicate_plan_resets_preview_and_only_retries_once(
     catalogue, monkeypatch, stream, recover
 ):
     from fastapi import HTTPException
+
     from modstore_server import agent_butler_api as facade
     from modstore_server import agent_butler_api_merged as routes
 
@@ -156,7 +157,7 @@ async def test_duplicate_plan_resets_preview_and_only_retries_once(
         r',"\u0073teps":[]}',
         ',"unexpected":0}',
         ',"steps"',
-        '}{}',
+        "}{}",
     ],
 )
 def test_preview_checks_entire_frame_after_last_step(tail):
