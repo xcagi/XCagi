@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import copy
 import json
-import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -37,7 +36,6 @@ from app.application.employee_runtime.scheduler_discovery import (
 from app.domain.employee.registration_window import (
     registered_schedule_matches,
     weekdays_match,
-    window_fields,
     window_state,
 )
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES
@@ -96,10 +94,16 @@ def cron_task_correlation(run: AgentRun, context: dict[str, Any], plan: Any) -> 
         and plan.plan_id == run.plan_id == f"employee-cron-{key}"
         and original.get("turn_id") == original.get("idempotency_key") == key
         and (
-            all(original.get(field) == context.get(field) == identity for field in ("conversation_id", "session_id"))
+            all(
+                original.get(field) == context.get(field) == identity
+                for field in ("conversation_id", "session_id")
+            )
             or (
                 run.metadata.get("management_cron_dispatch") == canonical_hash(node.params)
-                and all(not original.get(field) and not context.get(field) for field in ("conversation_id", "session_id"))
+                and all(
+                    not original.get(field) and not context.get(field)
+                    for field in ("conversation_id", "session_id")
+                )
             )
         )
         and (node.node_id, node.tool_id, node.action) == ("employee", "employee", "execute")
@@ -172,9 +176,7 @@ def _occurrence_records(db, series, tenant, owner, slot):
     plan_id = f"employee-cron-{canonical_hash([series, slot])}"
     return (
         db.query(AgentRunRecord, AgentTaskExecutionRecord)
-        .join(
-            AgentTaskExecutionRecord, AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id
-        )
+        .join(AgentTaskExecutionRecord, AgentTaskExecutionRecord.run_id == AgentRunRecord.run_id)
         .join(AgentTaskRecord, AgentTaskRecord.task_id == AgentTaskExecutionRecord.task_id)
         .filter(
             AgentTaskRecord.task_id == series,
@@ -414,8 +416,14 @@ def submit_occurrence(
             return receipt(observed, replay=True)
     try:
         return _publish_occurrence(
-            job, context, candidate, scheduled_for, repository, queue,
-            automatic=automatic, registration_generation=registration_generation,
+            job,
+            context,
+            candidate,
+            scheduled_for,
+            repository,
+            queue,
+            automatic=automatic,
+            registration_generation=registration_generation,
         )
     except OperationalError as exc:
         if is_database_transaction_conflict(exc):
@@ -440,7 +448,8 @@ def _legacy_daily_run(run: AgentRun, job: EmployeeCronJob) -> bool:
     """Infer daily opt-in only from an unchanged, digest-bound daily occurrence."""
     daily = (1, 2, 3, 4, 5, 6, 7)
     return (
-        not job.monthdays and job.weekdays == daily
+        not job.monthdays
+        and job.weekdays == daily
         and "cron_monthdays" not in run.metadata
         and "cron_monthly_rule" not in run.metadata
         and weekdays_match(run.metadata.get("cron_weekdays", list(daily)), daily)
@@ -474,12 +483,19 @@ def _publish_occurrence(
                 )
 
                 _lock_preference_write(
-                    db, _REGISTRATION_PREFIX + task_id(job, context), _REGISTRATION_KEY,
+                    db,
+                    _REGISTRATION_PREFIX + task_id(job, context),
+                    _REGISTRATION_KEY,
                 )
             registration = _registration_record(db, job, context, lock=True)
             if registration is not None:
                 _assert_registration_matches(
-                    registration, context, scheduled_for, registration_generation, job=job, new_admission=True,
+                    registration,
+                    context,
+                    scheduled_for,
+                    registration_generation,
+                    job=job,
+                    new_admission=True,
                 )
         query = db.query(AgentTaskRecord).filter_by(
             tenant_id=descriptor.tenant_id,
@@ -488,8 +504,15 @@ def _publish_occurrence(
         )
         observed = query.one_or_none()
         original_id = str(observed.active_run_id or "") if observed is not None else ""
-        if automatic and registration is None and (
-            registration_generation or not original_id or job.monthdays or job.weekdays != (1, 2, 3, 4, 5, 6, 7)
+        if (
+            automatic
+            and registration is None
+            and (
+                registration_generation
+                or not original_id
+                or job.monthdays
+                or job.weekdays != (1, 2, 3, 4, 5, 6, 7)
+            )
         ):
             raise UnifiedTaskConflictError("首次或受限星期、月内日期自动执行需要账号明确登记")
         # Existing approval and worker transactions use different lock orders.
@@ -558,11 +581,13 @@ def _publish_occurrence(
         elif original_id or str(locked.active_run_id or "") != candidate.run_id:
             raise UnifiedTaskConflictError("原定时执行缺失，不能用新轮次替代")
         if automatic and registration is not None:
-            grant = _registration_payload(registration).get("failure_notice_grant")
-            if grant:
-                candidate.metadata["cron_failure_notice_grant"] = {
-                    "registration_generation": registration_generation, "grant": grant,
-                }
+            for kind in ("failure", "result"):
+                grant = _registration_payload(registration).get(f"{kind}_notice_grant")
+                if grant:
+                    candidate.metadata[f"cron_{kind}_notice_grant"] = {
+                        "registration_generation": registration_generation,
+                        "grant": grant,
+                    }
         repository.save_in_session(db, candidate)
         if candidate.status == "queued":
             queue.enqueue_in_session(db, candidate, requested_by=str(context["user_id"]))
@@ -573,10 +598,18 @@ def _publish_occurrence(
                 requested_by=str(context["user_id"]),
                 approver=str(context["user_id"]),
             )
+        if candidate.metadata.get("cron_result_notice_grant"):
+            from app.application.employee_runtime.scheduler_failure_notice import (
+                mark_result_notice_pending,
+            )
+
+            mark_result_notice_pending(db, candidate)
     return receipt(candidate, replay=False)
 
 
-def occurrence_stats(job: EmployeeCronJob, context: dict[str, Any], repository: SQLAlchemyAgentRunRepository) -> dict[str, Any]:
+def occurrence_stats(
+    job: EmployeeCronJob, context: dict[str, Any], repository: SQLAlchemyAgentRunRepository
+) -> dict[str, Any]:
     """Project counters from the existing tenant-owned queue, never global cron memory."""
     from sqlalchemy import func
 
@@ -584,16 +617,26 @@ def occurrence_stats(job: EmployeeCronJob, context: dict[str, Any], repository: 
 
     _assert_context(context)
     with repository.transaction(read_only=True) as db:
-        rows = db.query(
-            AgentTaskExecutionRecord.state, func.count(), func.max(AgentTaskExecutionRecord.created_at)
-        ).filter_by(
-            task_id=task_id(job, context), user_id=str(context["user_id"]),
-            tenant_id=str(context["tenant_id"]),
-        ).group_by(AgentTaskExecutionRecord.state).all()
+        rows = (
+            db.query(
+                AgentTaskExecutionRecord.state,
+                func.count(),
+                func.max(AgentTaskExecutionRecord.created_at),
+            )
+            .filter_by(
+                task_id=task_id(job, context),
+                user_id=str(context["user_id"]),
+                tenant_id=str(context["tenant_id"]),
+            )
+            .group_by(AgentTaskExecutionRecord.state)
+            .all()
+        )
     return {
         "runs_total": sum(row[1] for row in rows),
         "success_count": sum(row[1] for row in rows if row[0] in {"succeeded", "completed"}),
-        "failure_count": sum(row[1] for row in rows if row[0] in {"failed", "timed_out", "rejected", "cancelled"}),
+        "failure_count": sum(
+            row[1] for row in rows if row[0] in {"failed", "timed_out", "rejected", "cancelled"}
+        ),
         "last_run_at": max((row[2] for row in rows if row[2]), default=None),
     }
 
@@ -615,30 +658,46 @@ def renew_registered_context(context: dict[str, Any]) -> dict[str, Any]:
     if validate_actor_context(context) is None:
         return context
     previous = context.get("_actor_authorization")
-    if (not isinstance(previous, dict) or not actor_binding_is_sealed(previous)
-            or "_credential_authorization" in context):
+    if (
+        not isinstance(previous, dict)
+        or not actor_binding_is_sealed(previous)
+        or "_credential_authorization" in context
+    ):
         return context
     if str(previous.get("user_id")) != str(context.get("user_id")):
         return context
     try:
         with HostSessionLocal() as db:
-            candidates = [row.session_id for row in db.query(Session).filter_by(
-                user_id=int(context["user_id"])
-            ).order_by(Session.id.desc()).limit(20)]
+            candidates = [
+                row.session_id
+                for row in db.query(Session)
+                .filter_by(user_id=int(context["user_id"]))
+                .order_by(Session.id.desc())
+                .limit(20)
+            ]
         original_scope = authorization_scope_hash(context)
         mod_id = str(previous.get("mod_id") or "")
         for sid in candidates:
             try:
-                renewed = {**context, "_actor_authorization": bind_agent_actor_scope(
-                    session_id=sid, user_id=str(context["user_id"]),
-                    execution_tenant_id=str(context["tenant_id"]), mod_id=mod_id,
-                )}
+                renewed = {
+                    **context,
+                    "_actor_authorization": bind_agent_actor_scope(
+                        session_id=sid,
+                        user_id=str(context["user_id"]),
+                        execution_tenant_id=str(context["tenant_id"]),
+                        mod_id=mod_id,
+                    ),
+                }
                 if mod_id:
                     renewed["_mod_authorization"] = bind_agent_mod_scope(
-                        session_id=sid, user_id=str(context["user_id"]), mod_id=mod_id,
+                        session_id=sid,
+                        user_id=str(context["user_id"]),
+                        mod_id=mod_id,
                     )
-                if (authorization_scope_hash(renewed) == original_scope
-                        and validate_actor_context(renewed) is None):
+                if (
+                    authorization_scope_hash(renewed) == original_scope
+                    and validate_actor_context(renewed) is None
+                ):
                     return renewed
             except (AgentModAuthorizationError, *RECOVERABLE_ERRORS):
                 continue
@@ -664,13 +723,21 @@ def _registration_payload(row) -> dict[str, Any]:
 
 
 def _registration_generation(record: dict[str, Any]) -> str:
-    return str(record.get("generation") or canonical_hash([
-        record.get("registered_at"), record.get("scope_hash")
-    ]))
+    return str(
+        record.get("generation")
+        or canonical_hash([record.get("registered_at"), record.get("scope_hash")])
+    )
 
 
-def _assert_registration_matches(row, context: dict[str, Any], scheduled_for: datetime,
-                                 generation: str, *, job: EmployeeCronJob, new_admission: bool = False) -> None:
+def _assert_registration_matches(
+    row,
+    context: dict[str, Any],
+    scheduled_for: datetime,
+    generation: str,
+    *,
+    job: EmployeeCronJob,
+    new_admission: bool = False,
+) -> None:
     from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
 
     record = _registration_payload(row)
@@ -699,96 +766,52 @@ def registration_details(job, context, repository):
             return {}
         record = _registration_payload(row)
         enabled = record.get("enabled") is True and registered_schedule_matches(record, job)
-        return {"registration_enabled": enabled, "notify_on_execution_failure": enabled and bool(record.get("failure_notice_grant")),
-                "effective_start": record.get("effective_start"),
-                "effective_end": record.get("effective_end"),
-                "registration_status": (
-                    window_state(record, datetime.now(UTC)) if enabled
-                    else "confirmation_required" if record.get("enabled") is True else "disabled"
-                )}
+        return {
+            "registration_enabled": enabled,
+            "notify_on_execution_failure": enabled and bool(record.get("failure_notice_grant")),
+            "notify_on_result_ready": enabled and bool(record.get("result_notice_grant")),
+            "effective_start": record.get("effective_start"),
+            "effective_end": record.get("effective_end"),
+            "registration_status": (
+                window_state(record, datetime.now(UTC))
+                if enabled
+                else "confirmation_required"
+                if record.get("enabled") is True
+                else "disabled"
+            ),
+        }
 
 
 def registration_enabled(job, context, repository):
     return registration_details(job, context, repository).get("registration_enabled")
 
 
-def set_registration(job: EmployeeCronJob, context: dict[str, Any], *,
-                     enabled: bool, repository: SQLAlchemyAgentRunRepository, window: dict | None = None,
-                     notify_on_execution_failure: bool | None = None) -> None:
-    """Persist opt-in/out in the existing reserved host preference table; no task is executed."""
-    from app.application.agent_orchestrator.approval_grant import authorization_scope_hash
-    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
-    from app.db.models import UserPreference
-    from app.domain.employee.cron_failure_notice import registration_notice_grant
-    from app.domain.shared_services.user_preference_service import _lock_preference_write
+def set_registration(
+    job: EmployeeCronJob,
+    context: dict[str, Any],
+    *,
+    enabled: bool,
+    repository: SQLAlchemyAgentRunRepository,
+    window: dict | None = None,
+    notify_on_execution_failure: bool | None = None,
+    notify_on_result_ready: bool | None = None,
+) -> None:
+    from app.application.employee_runtime.scheduler_registration import set_registration as persist
 
-    _assert_context(context)
-    from app.application.admin_control.duty_dispatch import (
-        management_dispatch_target,
-        platform_employee_actor,
+    persist(
+        job,
+        context,
+        enabled=enabled,
+        repository=repository,
+        window=window,
+        notify_on_execution_failure=notify_on_execution_failure,
+        notify_on_result_ready=notify_on_result_ready,
     )
-
-    if (
-        management_dispatch_target(job.employee_id) and job.employee_id != "user-customer-service-officer"
-        and not platform_employee_actor(context)
-    ):
-        raise UnifiedTaskConflictError("管理定时作业需要当前平台管理员授权")
-    if enabled and (not job.enabled or "_credential_authorization" in context):
-        raise UnifiedTaskConflictError("定时登记需要已启用任务及非委托授权")
-    if enabled and actor_tool_denial("employee", "execute", context, {
-        "employee_id": job.employee_id, "task": job.task, "input": {},
-    }) is not None:
-        raise UnifiedTaskConflictError("当前账号未获定时员工执行权限")
-    safe = {
-        key: copy.deepcopy(context[key]) for key in (
-            "user_id", "tenant_id", "actor_id", "mod_id", "active_mod_id",
-            "employee_id", "employee_tool_allowlist", "mutation_policy",
-            "workspace_root", "workspace_id", "workspace_path", "service_source",
-            "template_base_dir", "route_module", "_actor_authorization", "_mod_authorization",
-        ) if key in context
-    }
-    scope_hash = authorization_scope_hash(context)
-    if enabled and authorization_scope_hash(safe) != scope_hash:
-        raise UnifiedTaskConflictError("当前授权包含不可持续的单次任务凭据")
-    owner = _REGISTRATION_PREFIX + task_id(job, context)
-    with repository.transaction() as db:
-        _lock_preference_write(db, owner, _REGISTRATION_KEY)
-        row = _registration_record(db, job, context, lock=True)
-        old = _registration_payload(row)
-        bounds = window_fields(old, window) if enabled else {k: old.get(k) for k in ("effective_start", "effective_end")}
-        # Renewing the same enrollment must not erase an already due occurrence.
-        unchanged = (
-            enabled and old.get("enabled") is True
-            and all(old.get(key) == value for key, value in bounds.items())
-            and old.get("scope_hash") == scope_hash
-            and registered_schedule_matches(old, job)
-            and isinstance(old.get("registered_at"), str)
-        )
-        registered_at = old["registered_at"] if unchanged else datetime.now(UTC).isoformat()
-        generation = _registration_generation(old) if unchanged else uuid.uuid4().hex
-        if notify_on_execution_failure is not None and type(notify_on_execution_failure) is not bool:
-            raise UnifiedTaskConflictError("失败提醒需要登记负责人明确选择")
-        notice_grant = registration_notice_grant(enabled=enabled, same_enrollment=unchanged,
-            previous=old.get("failure_notice_grant"), requested=notify_on_execution_failure)
-        value = json.dumps({
-            "enabled": enabled, "job_id": job.job_id, "employee_id": job.employee_id,
-            "registered_at": registered_at, "scope_hash": scope_hash, "generation": generation,
-            "weekdays": list(job.weekdays),
-            "schedule_rule": job.schedule_rule,
-            **({"monthdays": list(job.monthdays), "monthly_rule": job.monthly_rule}
-               if job.monthdays else {}),
-            "context": safe if enabled else {}, **bounds,
-            **({"failure_notice_grant": notice_grant} if notice_grant else {}),
-        }, allow_nan=False)
-        if row is None:
-            db.add(UserPreference(user_id=owner, preference_key=_REGISTRATION_KEY,
-                                  preference_value=value))
-        else:
-            row.preference_value = value
 
 
 def registered_contexts(
-    job: EmployeeCronJob, repository: SQLAlchemyAgentRunRepository,
+    job: EmployeeCronJob,
+    repository: SQLAlchemyAgentRunRepository,
     candidates: CronDiscoveryCandidates | None = None,
 ) -> list[dict[str, Any]]:
     """Recover server-admitted owners, never an owner named in a pack manifest."""
@@ -811,7 +834,8 @@ def registered_contexts(
             if item.get("job_id") != job.job_id or item.get("employee_id") != job.employee_id:
                 continue
             if (
-                item.get("enabled") is True and job.next_run_at is not None
+                item.get("enabled") is True
+                and job.next_run_at is not None
                 and registered_schedule_matches(item, job)
                 and window_state(item, job.next_run_at) == "active"
                 and window_state(item, datetime.now(UTC)) == "active"
@@ -826,10 +850,12 @@ def registered_contexts(
                 except (TypeError, ValueError, KeyError):
                     matches = False
                 if matches:
-                    contexts.append({
-                        **copy.deepcopy(context),
-                        "_cron_registration_generation": _registration_generation(item),
-                    })
+                    contexts.append(
+                        {
+                            **copy.deepcopy(context),
+                            "_cron_registration_generation": _registration_generation(item),
+                        }
+                    )
         records = (
             db.query(AgentRunRecord)
             .join(AgentTaskRecord, AgentTaskRecord.active_run_id == AgentRunRecord.run_id)
@@ -849,14 +875,19 @@ def registered_contexts(
                 recheck_legacy |= has_enrollments
             else:
                 record = row
-            run = repository._record_to_run(record, metadata_match=(
-                "cron_occurrence", {"job_id": job.job_id, "employee_id": job.employee_id},
-            ))
+            run = repository._record_to_run(
+                record,
+                metadata_match=(
+                    "cron_occurrence",
+                    {"job_id": job.job_id, "employee_id": job.employee_id},
+                ),
+            )
             if run is None:
                 continue
             occurrence = run.metadata.get("cron_occurrence") or {}
             if (occurrence.get("job_id"), occurrence.get("employee_id")) == (
-                job.job_id, job.employee_id,
+                job.job_id,
+                job.employee_id,
             ):
                 context = run.metadata["runtime_context"]
                 if _legacy_daily_run(run, job):

@@ -1,0 +1,406 @@
+"""Original SQL enrollment, verified artifact and inbox projection stay one chain."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from sqlalchemy import event
+
+from app.application.agent_orchestrator import AgentOrchestrator
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.employee_runtime import scheduler
+from app.application.employee_runtime.scheduler_failure_notice import reconcile_cron_failure_notices
+from app.db.models import NeuroEventLog
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+from app.db.models.mobile_notification import MobileNotificationOutbox
+from app.db.models.user import Session as UserSession
+from app.domain.task_lifecycle.control import SessionBook
+from tests.application.test_employee_cron_failure_notice import trusted_actor as trusted_actor
+from tests.application.test_employee_cron_scoped_admission import enrolled
+from tests.application.test_employee_runtime_scheduler import _reset_scheduler as _reset_scheduler
+from tests.application.test_employee_runtime_scheduler import canonical_cron as canonical_cron
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "ready",
+        "default_off",
+        "late_opt_in",
+        "withdraw_reopen",
+        "disabled",
+        "expired_session",
+        "unknown_effect",
+        "unverified",
+        "active_lease",
+        "rollback",
+        "restart",
+        "tenant_changed",
+        "inactive_owner",
+        "tampered_grant",
+        "settlement_later",
+        "large_history",
+    ],
+)
+def test_only_new_opted_in_verified_original_result_notifies(
+    canonical_cron,
+    monkeypatch,
+    local_tools,
+    tmp_path,
+    scenario,
+):
+    case = canonical_cron
+    actor = case.actor
+    scheduler._jobs["daily-orchestrator"].employee_id = "csv-generate-employee"
+    job, _ = enrolled(case, monkeypatch)
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path / "data"))
+    executions = []
+
+    def execute(*args, **kwargs):
+        from app.application.tools.workflow_spreadsheet_scope import store_employee_output
+
+        context = kwargs["runtime_context"]
+        executions.append(context["run_id"])
+        artifact = store_employee_output(
+            context["run_id"],
+            tmp_path / "result.csv",
+            b"count\n1\n",
+            context,
+        )
+        return {"success": True, "artifacts": [artifact]}
+
+    monkeypatch.setattr(
+        "app.application.employee_runtime.executor.execute_employee_task_local", execute
+    )
+
+    def opt(value):
+        assert scheduler.set_employee_cron_registration(
+            job.job_id,
+            enabled=True,
+            runtime_context=actor.context,
+            notify_on_result_ready=value,
+        )["success"]
+
+    if scenario not in {"default_off", "late_opt_in"}:
+        opt(True)
+    assert scheduler.run_employee_cron_job(job.job_id, source="cron")["admitted"] == 1
+    with actor.factory() as db:
+        run_id = db.query(AgentRunRecord.run_id).one()[0]
+        assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending is (
+            scenario not in {"default_off", "late_opt_in"}
+        )
+    case.queue.resolve_approval(run_id, "approve", str(actor.user_id))
+    claimed = case.queue.claim("result-worker", run_id=run_id, lease_seconds=60)
+    assert claimed
+    completed = AgentOrchestrator(repository=case.repository).continue_run(
+        run_id,
+        approved_by=str(actor.user_id),
+        runtime_context=actor.context,
+    )
+    assert completed.status == "completed", completed.error
+    assert completed.to_dict()["verification_status"] == "passed"
+    case.queue.finish(run_id, "result-worker", "succeeded", execution_count=claimed.execution_count)
+    original = case.repository.get(run_id).to_dict()
+    if scenario == "late_opt_in":
+        opt(True)
+    if scenario == "withdraw_reopen":
+        opt(False)
+        opt(True)
+    if scenario == "disabled":
+        assert scheduler.set_employee_cron_registration(
+            job.job_id,
+            enabled=False,
+            runtime_context=actor.context,
+        )["success"]
+    if scenario == "expired_session":
+        with actor.factory.begin() as db:
+            db.delete(db.query(UserSession).filter_by(session_id=actor.session_id).one())
+    if scenario in {"tenant_changed", "inactive_owner"}:
+        from app.db.models.user import User
+
+        with actor.factory.begin() as db:
+            owner = db.get(User, actor.user_id)
+            if scenario == "tenant_changed":
+                owner.tenant_id = 99
+            else:
+                owner.is_active = False
+    if scenario == "tampered_grant":
+        with case.repository.transaction() as db:
+            run = case.repository._record_to_run(db.get(AgentRunRecord, run_id))
+            run.metadata["cron_result_notice_grant"]["grant"] = "different-original-grant"
+            case.repository.save_in_session(db, run)
+        original = case.repository.get(run_id).to_dict()
+    if scenario in {"unknown_effect", "settlement_later"}:
+        with case.repository.transaction() as db:
+            book = SessionBook(db)
+            history = book.get("agent", str(actor.tenant_id), run_id)
+            history["effects"] = ["unresolved-original-call"]
+            book.put("agent", str(actor.tenant_id), run_id, history)
+    if scenario == "active_lease":
+        with actor.factory.begin() as db:
+            db.get(AgentTaskExecutionRecord, run_id).lease_owner = "still-running"
+    if scenario == "unverified":
+        with case.repository.transaction() as db:
+            run = case.repository._record_to_run(db.get(AgentRunRecord, run_id))
+            run.metadata["runtime_goal_verification_task"] = {"state": "pending"}
+            case.repository.save_in_session(db, run)
+        original = case.repository.get(run_id).to_dict()
+
+    def scan():
+        reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+        return reconcile_cron_failure_notices(repository=reopened, stopped=lambda: False, cursor={})
+
+    if scenario == "settlement_later":
+        assert scan() == 0
+        with actor.factory() as db:
+            assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
+        # The original unsettled call is reconciled; the observer never reruns work.
+        with case.repository.transaction() as db:
+            book = SessionBook(db)
+            history = book.get("agent", str(actor.tenant_id), run_id)
+            history["effects"] = []
+            book.put("agent", str(actor.tenant_id), run_id, history)
+    if scenario == "rollback":
+
+        def reject(mapper, connection, target):
+            if target.event_type == "cron.execution.result_notice_queued":
+                raise RuntimeError("original notice transaction interrupted")
+
+        event.listen(NeuroEventLog, "before_insert", reject)
+        try:
+            with pytest.raises(RuntimeError, match="transaction interrupted"):
+                scan()
+        finally:
+            event.remove(NeuroEventLog, "before_insert", reject)
+        with actor.factory() as db:
+            assert (
+                db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").count()
+                == 0
+            )
+            assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
+    restarted = 0
+    if scenario == "large_history":
+        from app.utils.time import utc_now_naive
+
+        stamp = utc_now_naive().isoformat()
+        with actor.factory.begin() as db:
+            db.add_all(
+                AgentTaskExecutionRecord(
+                    run_id=f"!old-{n:05}",
+                    task_id="old-series",
+                    user_id=str(actor.user_id),
+                    tenant_id=str(actor.tenant_id),
+                    state="succeeded",
+                    available_at=stamp,
+                    created_at=stamp,
+                    updated_at=stamp,
+                    result_notice_pending=n < 8,
+                )
+                for n in range(2000)
+            )
+        observer_cursor = {}
+        for expected in (0, 1):
+            assert (
+                reconcile_cron_failure_notices(
+                    repository=case.repository,
+                    stopped=lambda: False,
+                    cursor=observer_cursor,
+                )
+                == expected
+            )
+        restarted = 1
+    if scenario == "restart":
+        import os
+        import subprocess
+        import sys
+
+        child_env = os.environ.copy()
+        with actor.factory() as db:
+            child_env["DATABASE_URL"] = db.get_bind().url.render_as_string(hide_password=False)
+        code = """
+import os
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from app import db
+from app.db import session
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.employee_runtime import scheduler
+from app.application.employee_runtime.scheduler_failure_notice import reconcile_cron_failure_notices
+from app.application.facades import session_facade
+from app.domain.shared_services.session_service import SessionService
+factory = sessionmaker(bind=create_engine(os.environ["DATABASE_URL"]))
+db.HostSessionLocal = session.SessionLocal = factory
+session_facade.get_session_service = SessionService
+scheduler._discover_manifest_jobs = lambda: {}
+scheduler.refresh_employee_scheduler_jobs()
+scheduler._jobs["daily-orchestrator"].employee_id = "csv-generate-employee"
+repo = SQLAlchemyAgentRunRepository(session_factory=factory)
+count = reconcile_cron_failure_notices(repository=repo, stopped=lambda: False, cursor={})
+assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
+"""
+        for expected in (1, 0):
+            child_env["EXPECTED_NOTICE_COUNT"] = str(expected)
+            subprocess.run(
+                [sys.executable, "-c", code],
+                env=child_env,
+                check=True,
+                timeout=40,
+                capture_output=True,
+                text=True,
+            )
+        restarted = 1
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        counts = list(workers.map(lambda _: scan(), range(2)))
+    ready = scenario in {"ready", "rollback", "restart", "settlement_later", "large_history"}
+    assert sum(counts) + restarted == int(ready)
+    assert scan() == 0
+    with actor.factory() as db:
+        assert db.query(MobileNotificationOutbox).filter_by(
+            title="定时任务结果已就绪"
+        ).count() == int(ready)
+        assert db.query(NeuroEventLog).filter_by(
+            event_type="cron.execution.result_notice_queued",
+        ).count() == int(ready)
+        if ready:
+            notice = db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").one()
+            assert notice.user_id == actor.user_id
+            assert notice.title == "定时任务结果已就绪"
+            assert json.loads(notice.data_json) == {
+                "task_id": case.queue.get(run_id).task_id,
+                "run_id": run_id,
+            }
+            assert not db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
+    if ready:
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from app.fastapi_routes.mobile_extensions.routes_devices import (
+            DeviceRoutes,
+            DeviceRoutesPorts,
+        )
+        from app.infrastructure.auth.dependencies import resolve_session_user
+        from app.utils.time import utc_now_naive
+
+        app = FastAPI()
+        app.include_router(
+            DeviceRoutes(
+                DeviceRoutesPorts(
+                    database=actor.factory.begin,
+                    warning=lambda *_: None,
+                    ensure_outbox_table=lambda: None,
+                    ensure_mobile_device_table=lambda: None,
+                    now=utc_now_naive,
+                ),
+                resolve_session_user,
+            ).router
+        )
+        notice_id = notice.id
+        with TestClient(app) as client:
+            pending = "/notifications/pending/ack-required"
+            ack = f"/notifications/{notice_id}/delivered"
+            for foreign in (
+                case.create_actor(tenant_id=99),
+                case.create_actor(tenant_id=actor.tenant_id),
+            ):
+                rows = client.get(pending, headers=foreign.headers).json()["data"]["notifications"]
+                assert notice_id not in {row["id"] for row in rows}
+                assert client.post(ack, headers=foreign.headers).status_code == 404
+            rows = client.get(pending, headers=actor.headers).json()["data"]["notifications"]
+            assert notice_id in {row["id"] for row in rows}
+            for _ in range(2):
+                assert client.post(ack, headers=actor.headers).json()["data"]["delivered"] is True
+        assert scan() == 0
+        with actor.factory() as db:
+            saved = db.get(MobileNotificationOutbox, notice_id)
+            assert saved.delivered and saved.read_at is None
+    assert case.repository.get(run_id).to_dict() == original
+    assert executions == [run_id]
+    assert case.queue.get(run_id).execution_count == 1
+
+
+def test_result_notice_migration_keeps_history_off_and_reuses_queue(
+    admission_sessions, monkeypatch
+):
+    import importlib.util
+    from pathlib import Path
+
+    import sqlalchemy as sa
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).parents[2] / "alembic/versions/2026_12_12_employee_cron_result_notice.py"
+    spec = importlib.util.spec_from_file_location("cron_result_notice_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    with admission_sessions() as db:
+        engine = db.get_bind()
+    # An actual pre-migration queue containing many old successful occurrences.
+    metadata = sa.MetaData()
+    legacy = sa.Table(
+        "agent_task_executions",
+        metadata,
+        sa.Column("run_id", sa.String(128), primary_key=True),
+        sa.Column("state", sa.String(32), nullable=False),
+    )
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(
+            legacy.insert(),
+            [{"run_id": f"history-{n:05}", "state": "succeeded"} for n in range(2000)],
+        )
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+        migration.upgrade()
+        queue = sa.Table("agent_task_executions", sa.MetaData(), autoload_with=connection)
+        assert (
+            connection.scalar(
+                sa.select(sa.func.count())
+                .select_from(queue)
+                .where(queue.c.result_notice_pending.is_(True))
+            )
+            == 0
+        )
+        connection.execute(
+            queue.insert().values(
+                run_id="new-opted-in", state="succeeded", result_notice_pending=True
+            )
+        )
+        assert list(
+            connection.scalars(
+                sa.select(queue.c.run_id)
+                .where(
+                    queue.c.result_notice_pending.is_(True),
+                    queue.c.state == "succeeded",
+                )
+                .order_by(queue.c.run_id)
+                .limit(8)
+            )
+        ) == ["new-opted-in"]
+        indices = sa.inspect(connection).get_indexes("agent_task_executions")
+        assert next(i for i in indices if i["name"] == migration.INDEX)["column_names"] == [
+            "result_notice_pending",
+            "state",
+            "run_id",
+        ]
+        if connection.dialect.name == "sqlite":
+            plan = connection.exec_driver_sql(
+                "EXPLAIN QUERY PLAN SELECT run_id FROM agent_task_executions "
+                "WHERE result_notice_pending IS 1 AND state='succeeded' "
+                "AND run_id > '' ORDER BY run_id LIMIT 8"
+            ).all()
+            assert migration.INDEX in str(plan)
+        migration.downgrade()
+        assert "result_notice_pending" not in {
+            c["name"] for c in sa.inspect(connection).get_columns("agent_task_executions")
+        }
+        assert connection.scalar(sa.select(sa.func.count()).select_from(legacy)) == 2001
+        migration.upgrade()
+        assert (
+            connection.scalar(
+                sa.text(
+                    "SELECT COUNT(*) FROM agent_task_executions WHERE result_notice_pending = true"
+                )
+            )
+            == 0
+        )

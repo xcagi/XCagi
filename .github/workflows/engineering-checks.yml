@@ -676,6 +676,32 @@ jobs:
               assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
               print(f"PASS: {name}")
           PY
+          uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/cron-result-notice.xml" \
+            tests/application/test_employee_cron_result_notice.py \
+            tests/application/test_employee_cron_failure_notice.py \
+            tests/application/test_employee_cron_trusted_context.py \
+            tests/application/test_employee_runtime_scheduler.py
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(
+              Path(os.environ["RUNNER_TEMP"]) / "cron-result-notice.xml"
+          ).iter("testcase"))
+          assert cases and all(
+              all(case.find(tag) is None for tag in ("skipped", "failure", "error"))
+              for case in cases
+          ), "Original cron notification scenarios must execute without skips"
+          names = {case.attrib["name"] for case in cases}
+          for backend in ("sqlite", "postgres"):
+              for scenario in ("ready", "default_off", "late_opt_in", "withdraw_reopen",
+                               "disabled", "expired_session", "unknown_effect", "unverified",
+                               "active_lease", "rollback", "restart", "tenant_changed",
+                               "inactive_owner", "tampered_grant", "settlement_later", "large_history"):
+                  assert f"test_only_new_opted_in_verified_original_result_notifies[{backend}-{scenario}]" in names
+              assert f"test_result_notice_migration_keeps_history_off_and_reuses_queue[{backend}]" in names
+          PYTHON
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/learning-checkpoint.xml" \
             tests/test_neuro_bus/test_replanning_experience.py::test_native_original_decision_is_durable_unknown_context_not_processor_credit \
             tests/test_neuro_bus/test_replanning_experience.py::test_conditional_verified_root_advice_remains_uncredited_scoped_and_revocable \
@@ -760,6 +786,7 @@ jobs:
             ${{ runner.temp }}/task-scope-snapshot.xml
             ${{ runner.temp }}/learning-checkpoint.xml
             ${{ runner.temp }}/selection-delivery.xml
+            ${{ runner.temp }}/cron-result-notice.xml
           if-no-files-found: error
       - name: Verify NeuroBus delivery and recovery on Redis
         env:

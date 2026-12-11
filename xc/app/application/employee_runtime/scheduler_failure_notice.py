@@ -6,7 +6,9 @@ import json
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.application.agent_orchestrator.run_models import AgentRun
 from app.application.agent_orchestrator.task_execution_models import same_execution_run
 from app.application.employee_runtime import scheduler
 from app.application.employee_runtime import scheduler_canonical as cron
@@ -16,30 +18,62 @@ from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox, notification_recipient_scope
 from app.db.models.user import Session as UserSession
 from app.db.models.user import User
-from app.domain.employee.cron_failure_notice import failure_receipt_key
+from app.domain.employee.cron_failure_notice import failure_receipt_key, result_receipt_key
 from app.domain.shared_services.user_preference_service import _lock_preference_write
 from app.domain.task_lifecycle.control import SessionBook
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 from app.utils.time import utc_now_naive
 
 _MARKER = "cron_failure_notice_grant"
+_RESULT_MARKER = "cron_result_notice_grant"
 
 
-def _project(repository, snapshot):
-    occurrence = snapshot.metadata.get("cron_occurrence") or {}
-    grant = snapshot.metadata.get(_MARKER) or {}
-    if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
+class _NoticeRevoked(ValueError):
+    """This original enrollment no longer permits a result notice."""
+
+
+def mark_result_notice_pending(db: Session, run: AgentRun) -> None:
+    """Freeze the new opted-in occurrence in the original admission transaction."""
+    queue = db.get(AgentTaskExecutionRecord, run.run_id)
+    if queue is None or not same_execution_run(run, queue):
+        raise cron.UnifiedTaskConflictError("原定时通知缺少对应执行队列")
+    queue.result_notice_pending = True
+
+
+def _forget_result_notice(repository, snapshot):
+    context = snapshot.metadata.get("runtime_context") or {}
+    with repository.transaction() as db:
+        queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
+        if (
+            queue is not None
+            and queue.user_id == snapshot.user_id
+            and queue.tenant_id == str(context.get("tenant_id") or "")
+        ):
+            # A notification projection is not execution, verification or read state.
+            queue.result_notice_pending = False
+
+
+def _project(repository, snapshot, *, result_ready=False):
+    def reject():
+        if result_ready:
+            raise _NoticeRevoked()
         return False
+
+    marker = _RESULT_MARKER if result_ready else _MARKER
+    occurrence = snapshot.metadata.get("cron_occurrence") or {}
+    grant = snapshot.metadata.get(marker) or {}
+    if not isinstance(occurrence, dict) or not isinstance(grant, dict) or not grant.get("grant"):
+        return reject()
     original = snapshot.metadata.get("runtime_context") or {}
     if not isinstance(original, dict) or not cron.cron_task_correlation(
         snapshot, original, plan_from_dict(snapshot.metadata.get("plan"))
     ):
-        return False
+        return reject()
     with scheduler._lock:
         scheduler._ensure_jobs_locked()
         job = scheduler._jobs.get(occurrence.get("job_id"))
         if job is None or not job.enabled or job.employee_id != occurrence.get("employee_id"):
-            return False
+            return reject()
     with repository.transaction() as db:
         # Revocation and opting in share this exact enrollment fence. A failure
         # predating this grant can never become eligible by a later enrollment.
@@ -48,8 +82,9 @@ def _project(repository, snapshot):
         )
         registration = cron._registration_record(db, job, original, lock=True)
         saved = cron._registration_payload(registration)
-        if saved.get("failure_notice_grant") != grant["grant"] or not saved.get("enabled"):
-            return False
+        grant_field = "result_notice_grant" if result_ready else "failure_notice_grant"
+        if saved.get(grant_field) != grant["grant"] or not saved.get("enabled"):
+            return reject()
         context = cron.renew_registered_context(saved["context"])
         cron._assert_registration_matches(
             registration,
@@ -57,7 +92,7 @@ def _project(repository, snapshot):
             datetime.fromisoformat(occurrence["scheduled_for"]),
             grant.get("registration_generation", ""),
             job=job,
-            new_admission=True,
+            new_admission=not result_ready,
         )
         owner = db.get(User, int(snapshot.user_id), with_for_update=True)
         session_id = (context.get("_actor_authorization") or {}).get("session_row_id")
@@ -65,11 +100,11 @@ def _project(repository, snapshot):
             type(session_id) is not int
             or db.get(UserSession, session_id, with_for_update=True) is None
         ):
-            return False
+            return reject()
         actor = _bound_actor(context, session=db)
         scope = notification_recipient_scope(owner)
         if str(actor.id) != snapshot.user_id or scope != "tenant:" + str(original.get("tenant_id")):
-            return False
+            return reject()
         queue = db.get(AgentTaskExecutionRecord, snapshot.run_id, with_for_update={"nowait": True})
         record = db.get(AgentRunRecord, snapshot.run_id, with_for_update={"nowait": True})
         run = repository._record_to_run(record) if record else None
@@ -78,27 +113,37 @@ def _project(repository, snapshot):
             or not same_execution_run(run, queue)
             or record.user_id != run.user_id
             or run.status != record.status
-            or run.metadata.get(_MARKER) != grant
+            or run.metadata.get(marker) != grant
+            or (result_ready and not queue.result_notice_pending)
             or run.metadata.get("cron_occurrence") != occurrence
             or not cron.cron_task_correlation(
                 run, original, plan_from_dict(run.metadata.get("plan"))
             )
         ):
-            return False
+            return reject()
         # Includes original identity binding and live permission for each original tool.
         cron._assert_original(run, job, context)
-        receipt = failure_receipt_key(
-            queue=queue,
-            run=run,
-            result_state=cron.child_result_state(run),
-            open_effects=SessionBook(db)
+        facts = {
+            "queue": queue,
+            "run": run,
+            "result_state": cron.child_result_state(run),
+            "open_effects": SessionBook(db)
             .get("agent", str(queue.tenant_id), run.run_id)
             .get("effects"),
-            recipient_scope=scope,
+            "recipient_scope": scope,
+        }
+        receipt = (
+            result_receipt_key(
+                **facts, verification_state=cron.run_state_dimensions(run)["verification_status"]
+            )
+            if result_ready
+            else failure_receipt_key(**facts)
         )
         if receipt is None:
             return False
         if db.query(NeuroEventLog.id).filter_by(audit_key=receipt).first() is not None:
+            if result_ready:
+                queue.result_notice_pending = False
             return False
         display = {"task_id": queue.task_id, "run_id": run.run_id}
         notice = MobileNotificationOutbox(
@@ -106,8 +151,10 @@ def _project(repository, snapshot):
             recipient_scope=scope,
             channel="employee_cron",
             route="",
-            title="定时任务执行失败",
-            body="请打开任务工作区核对本次执行。",
+            title="定时任务结果已就绪" if result_ready else "定时任务执行失败",
+            body="请打开任务工作区查看本次已核验结果。"
+            if result_ready
+            else "请打开任务工作区核对本次执行。",
             data_json=json.dumps(display),
         )
         db.add(notice)
@@ -117,7 +164,9 @@ def _project(repository, snapshot):
                 created_at=utc_now_naive(),
                 domain="employee_cron_execution",
                 source="employee_scheduler",
-                event_type="cron.execution.failure_notice_queued",
+                event_type="cron.execution.result_notice_queued"
+                if result_ready
+                else "cron.execution.failure_notice_queued",
                 correlation_id=receipt,
                 audit_key=receipt,
                 side_effect="queued",
@@ -130,6 +179,8 @@ def _project(repository, snapshot):
                 ),
             )
         )
+        if result_ready:
+            queue.result_notice_pending = False
     return True
 
 
@@ -150,7 +201,7 @@ def reconcile_cron_failure_notices(*, repository, stopped, cursor):
             )
         )
     if not rows:
-        cursor.clear()
+        cursor.pop("after", None)
     queued = 0
     for run_id in rows:
         if stopped():
@@ -164,4 +215,37 @@ def reconcile_cron_failure_notices(*, repository, stopped, cursor):
         except (AgentModAuthorizationError, cron.UnifiedTaskConflictError):
             # An expired/revoked grant or changed enrollment cannot emit a notice.
             continue
+    return queued + _reconcile_result_notices(repository=repository, stopped=stopped, cursor=cursor)
+
+
+def _reconcile_result_notices(*, repository, stopped, cursor):
+    if stopped():
+        return 0
+    with repository.transaction(read_only=True) as db:
+        rows = list(
+            db.scalars(
+                select(AgentTaskExecutionRecord.run_id)
+                .where(
+                    AgentTaskExecutionRecord.result_notice_pending.is_(True),
+                    AgentTaskExecutionRecord.state.in_(("completed", "succeeded")),
+                    AgentTaskExecutionRecord.run_id > cursor.get("result_after", ""),
+                )
+                .order_by(AgentTaskExecutionRecord.run_id)
+                .limit(8)
+            )
+        )
+    if not rows:
+        cursor.pop("result_after", None)
+    queued = 0
+    for run_id in rows:
+        if stopped():
+            break
+        cursor["result_after"] = run_id
+        run = repository.get(run_id)
+        if run is None:
+            continue
+        try:
+            queued += _project(repository, run, result_ready=True)
+        except (_NoticeRevoked, AgentModAuthorizationError, cron.UnifiedTaskConflictError):
+            _forget_result_notice(repository, run)
     return queued
