@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import logging
 import os
+import stat
 
-from fastapi import FastAPI
-from fastapi.responses import FileResponse, JSONResponse
+import anyio
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers
+from starlette.types import Receive, Scope, Send
 
 from app.fastapi_app.dashboard_assets import DASHBOARD_FILES, dashboard_root
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -99,6 +104,58 @@ def mount_xcmax_dashboard_static(app: FastAPI) -> None:
         logger.warning("挂载 /xcmax-dashboard 失败: %s", e)
 
 
+# Starlette normally uses the same AnyIO limiter for static file stats, reads
+# and synchronous API handlers. Keep small console builds readable even when
+# a burst of blocked business requests occupies every default thread token.
+def _admin_file_body(response: Response, scope: Scope) -> Response:
+    if not isinstance(response, FileResponse) or "range" in Headers(scope=scope):
+        return response
+    if scope["method"] == "HEAD":
+        return Response(headers=response.headers)
+    # Large files and partial reads keep Starlette's streaming implementation.
+    limit = 8 * 1024 * 1024
+    if response.stat_result is None or response.stat_result.st_size > limit:
+        return response
+    with open(response.path, "rb") as stream:
+        data = stream.read(response.stat_result.st_size + 1)
+    if len(data) != response.stat_result.st_size:
+        # A deployment replaced the file between lookup and open.
+        return FileResponse(response.path, headers={"Cache-Control": "no-store"})
+    return Response(data, headers=response.headers)
+
+
+class _AdminAssets(StaticFiles):
+    def __init__(self, directory: str, limiter: anyio.CapacityLimiter) -> None:
+        super().__init__(directory=directory)
+        self._limiter = limiter
+
+    def _bundle(self, path: str, scope: Scope) -> Response:
+        try:
+            full_path, info = self.lookup_path(path)
+            if not info or not stat.S_ISREG(info.st_mode):
+                raise HTTPException(status_code=404)
+            # Use Starlette's own conditional request, MIME and ETag handling.
+            return _admin_file_body(self.file_response(full_path, info, scope), scope)
+        except PermissionError as exc:
+            raise HTTPException(status_code=401) from exc
+        except (FileNotFoundError, NotADirectoryError, ValueError) as exc:
+            raise HTTPException(status_code=404) from exc
+        except OSError as exc:
+            if exc.errno == errno.ENAMETOOLONG:
+                raise HTTPException(status_code=404) from exc
+            raise
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = self.get_path(scope)
+        if scope.get("method") in {"GET", "HEAD"} and path.endswith((".js", ".css")):
+            response = await anyio.to_thread.run_sync(
+                self._bundle, path, scope, limiter=self._limiter
+            )
+            await response(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 def mount_admin_console_static(app: FastAPI) -> None:
     """挂载管理端 Vite 产物到 ``/admin``，避免未启动 dev server 时落入企业端 SPA。
 
@@ -118,6 +175,7 @@ def mount_admin_console_static(app: FastAPI) -> None:
         _note_missing_dist("Admin console dist 目录不存在，跳过 /admin 挂载: %s", admin_dist)
         return
 
+    files = anyio.CapacityLimiter(4)
     for sub in (
         "assets",
         "data-sources",
@@ -133,15 +191,37 @@ def mount_admin_console_static(app: FastAPI) -> None:
             continue
         mount_path = f"/admin/{sub}"
         try:
-            app.mount(mount_path, StaticFiles(directory=directory), name=f"admin-console-{sub}")
+            static = (
+                _AdminAssets(directory, files)
+                if sub == "assets"
+                else StaticFiles(directory=directory)
+            )
+            app.mount(mount_path, static, name=f"admin-console-{sub}")
+            if sub == "assets":
+                app.state.admin_console_assets_mounted = True
             logger.info("Mounted admin console static: %s -> %s", mount_path, directory)
         except RECOVERABLE_ERRORS as e:
             logger.warning("挂载 %s 失败: %s", mount_path, e)
 
-    def _admin_index() -> FileResponse | JSONResponse:
-        index = os.path.join(admin_dist, "index.html")
-        if os.path.isfile(index):
-            return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-store"})
+    def _entry(scope: Scope, fallback: str) -> Response:
+        root = os.path.abspath(admin_dist)
+        index = os.path.join(root, "index.html")
+        candidate = os.path.abspath(os.path.join(root, fallback))
+        if candidate != index and candidate.startswith(root + os.sep) and os.path.isfile(candidate):
+            return FileResponse(candidate)
+        # Explicit index URLs and SPA history URLs share the no-store policy.
+        try:
+            info = os.stat(index)
+            if stat.S_ISREG(info.st_mode):
+                response = FileResponse(
+                    index,
+                    media_type="text/html",
+                    headers={"Cache-Control": "no-store"},
+                    stat_result=info,
+                )
+                return _admin_file_body(response, scope)
+        except FileNotFoundError:
+            pass
         return JSONResponse(
             {"success": False, "message": "管理端构建产物缺少 index.html"},
             status_code=404,
@@ -150,20 +230,12 @@ def mount_admin_console_static(app: FastAPI) -> None:
 
     @app.get("/admin", include_in_schema=False)
     @app.get("/admin/", include_in_schema=False)
-    def admin_console_index():
-        return _admin_index()
+    async def admin_console_index(request: Request) -> Response:
+        return await anyio.to_thread.run_sync(_entry, request.scope, "", limiter=files)
 
     @app.get("/admin/{fallback:path}", include_in_schema=False)
-    def admin_console_history_fallback(fallback: str):
-        root = os.path.abspath(admin_dist)
-        candidate = os.path.abspath(os.path.join(root, fallback))
-        # Explicit index URLs and SPA entry URLs share the release cache policy.
-        # Hashed assets retain the existing StaticFiles behavior.
-        if candidate == os.path.join(root, "index.html"):
-            return _admin_index()
-        if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
-            return FileResponse(candidate)
-        return _admin_index()
+    async def admin_console_history_fallback(request: Request, fallback: str) -> Response:
+        return await anyio.to_thread.run_sync(_entry, request.scope, fallback, limiter=files)
 
 
 def mount_vue_dist_public_static(app: FastAPI) -> None:

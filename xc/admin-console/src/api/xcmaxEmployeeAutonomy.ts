@@ -7,7 +7,7 @@ const PREFIX = PROXY + AUTONOMY
 
 async function loadAdminData(path: string, params?: Record<string, unknown>, signal?: AbortSignal) {
   const get = (url: string) => {
-    if (signal) return api.get<Record<string, unknown>>(url, params, { signal, quiet: true })
+    if (signal) return api.get<Record<string, unknown>>(url, params, { signal, quiet: true, retry: false })
     return params ? api.get<Record<string, unknown>>(url, params) : api.get<Record<string, unknown>>(url)
   }
   try {

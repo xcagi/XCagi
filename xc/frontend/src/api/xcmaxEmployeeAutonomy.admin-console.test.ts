@@ -58,7 +58,10 @@ describe('admin employee autonomy API', () => {
     const missing = Object.assign(new Error('missing'), { status: 404 })
     mockApi.get.mockRejectedValueOnce(missing).mockResolvedValueOnce({ items: [] })
     await xcmaxEmployeeAutonomyApi.listQuestions({}, controller.signal)
-    for (const call of mockApi.get.mock.calls) expect(call[2].signal).toBe(controller.signal)
+    for (const call of mockApi.get.mock.calls) {
+      expect(call[2].signal).toBe(controller.signal)
+      expect(call[2].retry).toBe(false)
+    }
     mockApi.get.mockImplementationOnce(async () => { controller.abort(); throw missing })
     await expect(xcmaxEmployeeAutonomyApi.runtime(controller.signal)).rejects.toBe(missing)
     expect(mockApi.get).toHaveBeenCalledTimes(3)

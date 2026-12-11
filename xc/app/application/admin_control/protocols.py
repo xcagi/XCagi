@@ -63,6 +63,7 @@ class MarketTransport:
     resolve_authorization: Callable[[Request, JsonObject], Awaitable[str]]
     request: UpstreamRequest
     error_message: Callable[[object, int], str]
+    resolve_read_authorization: Callable[[Request, JsonObject], Awaitable[str]] | None = None
 
 
 class SyncStore(Protocol):

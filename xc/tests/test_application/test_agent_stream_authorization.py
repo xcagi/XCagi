@@ -123,3 +123,35 @@ async def test_terminal_stream_drains_final_event_before_closing(monkeypatch, st
     assert [call.args[2] for call in reads.call_args_list] == [None, "last"]
     assert len(owners) == 3  # preflight and one read per poll, including final drain
     assert loop_thread not in owners
+
+
+@pytest.mark.parametrize("kind", ["tasks", "events"])
+async def test_idle_stream_keeps_connection_without_fabricating_progress(monkeypatch, kind):
+    from app.fastapi_routes.domains.agent import event_routes, task_routes
+
+    principal = AgentPrincipal(user_id="owner")
+    if kind == "tasks":
+        monkeypatch.setattr(task_routes, "_STREAM_HEARTBEAT_SECONDS", 0)
+        monkeypatch.setattr(task_routes, "_STREAM_INTERVAL_SECONDS", 0)
+        monkeypatch.setattr(task_routes, "get_agent_run_repository", object)
+        monkeypatch.setattr(task_routes, "_task_view_key", lambda *args: ("repo", "db", "user"))
+        monkeypatch.setattr(task_routes, "_cached_task_snapshot", lambda *args: "[]")
+        response = await task_routes.stream_agent_tasks(
+            once=False,
+            principal=principal,
+            authorize=AsyncMock(side_effect=[True, True, True, False]),
+        )
+    else:
+        monkeypatch.setattr(event_routes, "_STREAM_HEARTBEAT_SECONDS", 0)
+        monkeypatch.setattr(event_routes, "AgentOrchestrator", object)
+        run = SimpleNamespace(status="running", events=[])
+        monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+        response = await event_routes.stream_agent_run_events(
+            "run",
+            after_event_id=None,
+            principal=principal,
+            authorize=AsyncMock(side_effect=[True, False]),
+        )
+    chunks = [chunk async for chunk in response.body_iterator]
+    expected = ["event: task.snapshot\ndata: []\n\n"] if kind == "tasks" else []
+    assert chunks == [*expected, ": keep-alive\n\n", "event: stream.closed\ndata: {}\n\n"]

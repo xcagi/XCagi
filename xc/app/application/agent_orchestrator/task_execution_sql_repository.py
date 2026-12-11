@@ -528,6 +528,7 @@ class SQLAlchemyTaskExecutionRepository:
         current = str(now or utc_now_iso())
         from app.application.agent_orchestrator.subtask_contract_migration import (
             block_unmigrated_candidate,
+            defer_queue_candidate,
             migrate_queued_subtasks,
         )
 
@@ -538,6 +539,8 @@ class SQLAlchemyTaskExecutionRepository:
             from sqlalchemy import inspect
 
             from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+            from app.db.models.task_lifecycle import TaskLifecycleRecord as Lifecycle
+            from app.domain.task_lifecycle.control import SessionBook, TaskLifecycleError, remember
 
             has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
 
@@ -555,8 +558,17 @@ class SQLAlchemyTaskExecutionRepository:
                 candidate_filter.append(AgentTaskExecutionRecord.run_id == wanted)
             if tenant_id is not None:
                 candidate_filter.append(AgentTaskExecutionRecord.tenant_id == str(tenant_id))
+
             candidates = (
-                db.query(AgentTaskExecutionRecord)
+                db.query(AgentTaskExecutionRecord, Lifecycle.body_json)
+                .outerjoin(
+                    Lifecycle,
+                    and_(
+                        Lifecycle.module == "agent",
+                        Lifecycle.tenant_id == AgentTaskExecutionRecord.tenant_id,
+                        Lifecycle.task_id == AgentTaskExecutionRecord.run_id,
+                    ),
+                )
                 .filter(*candidate_filter)
                 .order_by(
                     AgentTaskExecutionRecord.priority.asc(),
@@ -567,13 +579,23 @@ class SQLAlchemyTaskExecutionRepository:
                 .limit(8)
                 .all()
             )
-            from app.domain.task_lifecycle.control import SessionBook, remember
-
             book = SessionBook(db)
             self._expire_approvals(db, book, current)
             if candidates:
                 _begin_queue_write(db)
-            for candidate in candidates:
+            for candidate, payload in candidates:
+                # Invalid history must not abort an entire poll or erase a
+                # possible side effect. Re-read the authoritative receipt after
+                # fencing, as before. This snapshot only disqualifies candidates.
+                try:
+                    receipt = SessionBook.decode_body(payload, strict=True)
+                    if not isinstance(receipt.get("effects", []), list):
+                        raise TaskLifecycleError("原执行回执格式异常")
+                except TaskLifecycleError:
+                    defer_queue_candidate(
+                        db, candidate, current=str(now or utc_now_iso()), reason="invalid_receipt"
+                    )
+                    continue
                 if (
                     candidate.state == "queued"
                     and has_runs

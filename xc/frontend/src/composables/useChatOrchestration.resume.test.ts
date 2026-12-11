@@ -238,6 +238,60 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   })
 
+  it.each(['queued', 'stalled'])('recovers a saved answer when the run stream is silent and the task list is %s', async state => {
+    const { turnId, reply } = await beginQueuedTurn('stream')
+    if (state === 'stalled') {
+      const originalFetch = fetchMock.getMockImplementation()!
+      fetchMock.mockImplementation(async (input, init) => {
+        if (new URL(String(input), window.location.origin).pathname === '/api/agent/tasks')
+          return new Promise<Response>(() => {})
+        return originalFetch(input, init)
+      })
+      void api.refreshTasks()
+    }
+    readReceipt = async () => terminalHistory('completed', 'fresh', turnId)
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(reply).toMatchObject({ workflowAction: 'completed', content: '原文件交付已恢复' })
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes(`/conversations/fresh?turn_id=${turnId}`))).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
+  })
+
+  it('keeps following the original run across a failed task refresh', async () => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      if (['/api/agent/tasks', '/api/agent/runs'].includes(new URL(String(input), window.location.origin).pathname))
+        return Response.json({ success: false }, { status: 503 })
+      return originalFetch(input, init)
+    })
+    readReceipt = async () => conversation()
+    await api.refreshTasks()
+    await flushPromises()
+    expect(originalReply().workflowAction).toBe('running')
+    readReceipt = async () => terminalHistory()
+    await vi.advanceTimersByTimeAsync(5000)
+    await flushPromises()
+    expect(originalReply()).toMatchObject({ workflowAction: 'completed', content: '原文件交付已恢复' })
+  })
+
+  it('keeps pending progress and ignores a late idle read after timeout', async () => {
+    let release!: (value: unknown) => void
+    readReceipt = () => new Promise(resolve => { release = resolve })
+    await vi.advanceTimersByTimeAsync(13_000)
+    expect(receiptReads()).toHaveLength(1)
+    expect(receiptReads()[0][1]?.signal?.aborted).toBe(true)
+    expect(originalReply().workflowAction).toBe('running')
+    readReceipt = async () => terminalHistory()
+    await vi.advanceTimersByTimeAsync(10_000)
+    await flushPromises()
+    expect(originalReply().workflowAction).toBe('completed')
+    release(terminalHistory('failed'))
+    await flushPromises()
+    expect(originalReply().workflowAction).toBe('completed')
+    expect(receiptReads()).toHaveLength(2)
+  })
+
   it.each(['processing', 'not_saved', 'queued_copy'])('rechecks a terminal event while history is %s and the task feed stalls', async pending => {
     const { turnId, reply } = await beginQueuedTurn('stream')
     const originalFetch = fetchMock.getMockImplementation()!

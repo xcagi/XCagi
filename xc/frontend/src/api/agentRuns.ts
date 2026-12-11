@@ -462,8 +462,10 @@ export const agentRunsApi = {
       ...(Object.keys(headers).length ? { headers } : {}), ...(signal ? { signal } : {}) })
   },
 
-  listRuns(params: { limit?: number } = {}): Promise<ApiResponse<AgentRun[]>> {
-    return api.get<ApiResponse<AgentRun[]>>('/api/agent/runs', params, { timeoutMs: 30_000, quiet: true })
+  listRuns(params: { limit?: number } = {}, signal?: AbortSignal): Promise<ApiResponse<AgentRun[]>> {
+    return api.get<ApiResponse<AgentRun[]>>('/api/agent/runs', params, {
+      timeoutMs: 30_000, quiet: true, ...(signal ? { signal, retry: false } : {}),
+    })
   },
 
   listEvents(runId: string, params: { after_event_id?: string } = {}): Promise<AgentRunEventsResponse> {

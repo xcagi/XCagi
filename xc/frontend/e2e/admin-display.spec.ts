@@ -744,6 +744,8 @@ test('admin opens engineering and reloads the ecosystem with stalled health and 
     await sidebar.getByRole('button', { name: '工程', exact: true }).click()
     await sidebar.locator('[data-view="employee-autonomy"]').click()
     await expect(page.locator('#view-employee-autonomy .metric-card').first()).toContainText('失败 2 · 停摆 1')
+    await expect(page.locator('#view-employee-autonomy .page-header button').first()).toBeEnabled()
+    await page.locator('#view-employee-autonomy .tabs').getByRole('button', { name: '成绩单' }).click()
     await expect(page.locator('#view-employee-autonomy .page-header')).toContainText('刷新中')
     await sidebar.locator('[data-view="ai-ecosystem"]').click()
     await expect(page.locator('#view-ai-ecosystem')).toContainText('智慧分析')
