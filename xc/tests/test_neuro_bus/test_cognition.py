@@ -220,7 +220,7 @@ class TestWorkingMemory:
             ("id2", "sess1", "2024-01-01", "assistant", "你好，有什么可以帮你？", "", ""),
             ("id3", "sess1", "2024-01-01", "user", "查询订单", "", ""),
         ]
-        wm = WorkingMemory(session_id="sess1", user_id="")
+        wm = WorkingMemory(session_id="sess1", user_id="1")
         with patch(
             "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
             return_value=mock_rows,
@@ -237,7 +237,7 @@ class TestWorkingMemory:
             ("id1", "sess1", "2024-01-01", "user", "", "", ""),
             ("id2", "sess1", "2024-01-01", "assistant", "有内容", "", ""),
         ]
-        wm = WorkingMemory(session_id="sess1")
+        wm = WorkingMemory(session_id="sess1", user_id="1")
         with patch(
             "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
             return_value=mock_rows,
@@ -251,7 +251,7 @@ class TestWorkingMemory:
         mock_rows = [
             (f"id{i}", "sess1", "2024-01-01", "user", f"msg{i}", "", "") for i in range(20)
         ]
-        wm = WorkingMemory(session_id="sess1")
+        wm = WorkingMemory(session_id="sess1", user_id="1")
         with patch(
             "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
             return_value=mock_rows,
@@ -263,13 +263,31 @@ class TestWorkingMemory:
 
     def test_recall_swallows_exceptions(self):
         """ConversationService 异常时返回空。"""
-        wm = WorkingMemory(session_id="sess1")
+        wm = WorkingMemory(session_id="sess1", user_id="1")
         with patch(
             "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
             side_effect=OperationalError(None, None, OSError("db down")),
         ):
             snapshot = wm.recall()
         assert snapshot.is_empty
+
+    def test_recall_short_term_passes_owner_to_authoritative_reader(self):
+        wm = WorkingMemory(session_id="sess1", user_id="17", enable_long_term=False)
+        with patch(
+            "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
+            return_value=[],
+        ) as read:
+            assert wm.recall().is_empty
+        read.assert_called_once_with("sess1", limit=50, user_id="17")
+
+    def test_recall_short_term_does_not_read_without_owner(self):
+        wm = WorkingMemory(session_id="sess1", user_id="", enable_long_term=False)
+        with patch(
+            "app.domain.shared_services.conversation_service.ConversationService.get_session_messages",
+            return_value=[("id", "sess1", "17", "user", "private", "", "")],
+        ) as read:
+            assert wm.recall().is_empty
+        read.assert_not_called()
 
     def test_recall_long_term_enabled_by_default(self):
         """默认启用长期记忆。"""
