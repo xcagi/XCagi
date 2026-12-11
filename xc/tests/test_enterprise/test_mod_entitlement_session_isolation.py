@@ -142,7 +142,7 @@ async def test_concurrent_session_requests_share_one_market_refresh(monkeypatch)
         return True
 
     monkeypatch.setattr(entitlements, "restore_entitlements_from_session_row", restore)
-    reload_mods = AsyncMock()
+    reload_mods = AsyncMock(return_value=True)
     monkeypatch.setattr(entitlements, "reload_enterprise_mods_after_login", reload_mods)
 
     async def request():
