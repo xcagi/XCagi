@@ -1037,11 +1037,6 @@ const {
   askAboutSelectedNode, handleOnboardingAction, resetGraphView,
 } = usePersyKnowledgeInteractions({ ui, data, recall, governance, selectNode, selectMemory })
 
-watch(viewMode, (mode) => {
-  if (mode !== 'sources') return
-  void refreshSources()
-})
-
 onMounted(() => {
   void refreshAll()
 })
