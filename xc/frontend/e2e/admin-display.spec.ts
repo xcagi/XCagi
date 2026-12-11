@@ -717,6 +717,62 @@ test('admin sidebar can leave a stalled graph and reload the market at the commi
   }
 })
 
+test('admin opens engineering and reloads the ecosystem with stalled health and scorecard reads', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let validations = 0
+  await page.route('**/api/auth/session/validate', async route => {
+    if (++validations === 1) return route.fallback()
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route(/\/api\/(?:health|xcmax\/market-proxy\/admin\/employee-autonomy\/scorecard)(?:\?.*)?$/, async route => {
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route('**/api/xcmax/market-proxy/scheduler/runtime', route => route.fulfill({ json: {
+    ok: false, status: 'degraded', jobs: [], summary: { actionable_failing: 2, actionable_stale: 1 },
+  } }))
+  try {
+    await page.goto('/admin/', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    const sidebar = page.locator('.sidebar')
+    await expect(sidebar).toContainText('服务可连接，状态待确认')
+    await sidebar.getByRole('button', { name: '工程', exact: true }).click()
+    await sidebar.locator('[data-view="employee-autonomy"]').click()
+    await expect(page.locator('#view-employee-autonomy .metric-card').first()).toContainText('失败 2 · 停摆 1')
+    await expect(page.locator('#view-employee-autonomy .page-header')).toContainText('刷新中')
+    await sidebar.locator('[data-view="ai-ecosystem"]').click()
+    await expect(page.locator('#view-ai-ecosystem')).toContainText('智慧分析')
+    await expect(page).toHaveURL(/\/admin\/ai-ecosystem$/)
+    validations = 0
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    await expect(page.locator('#view-ai-ecosystem')).toContainText('智慧分析')
+    await expect(page.locator('[data-testid="startup-readiness"]')).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
+test('admin keeps the retry control on a failed initial profile and preserves the destination on recovery', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  let unavailable = true
+  await page.route('**/api/auth/me', route => unavailable
+    ? route.fulfill({ status: 503, json: { success: false } })
+    : route.fallback())
+  await page.goto('/admin/employee-autonomy', { waitUntil: 'domcontentloaded' })
+  const reload = page.getByRole('button', { name: '重新加载' })
+  await expect(reload).toBeVisible()
+  await expect(page.locator('.app-shell')).toHaveCount(0)
+  unavailable = false
+  await reload.click()
+  await expect(page).toHaveURL(/\/admin\/employee-autonomy$/)
+  await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+  await expect(page.locator('#view-employee-autonomy')).toBeVisible()
+})
+
 test('admin offers an independent retry when the entry module cannot load', async ({ page }) => {
   await page.route(/\/admin\/(?:assets\/js\/index-[^/]+\.js|src\/main\.ts)$/, route => route.abort())
   await page.goto('/admin/employee-workbench?task=one', { waitUntil: 'domcontentloaded' })

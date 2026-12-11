@@ -25,7 +25,7 @@ def _facade():
 
 
 def _is_workflow_control(message: str) -> bool:
-    from app.application.workflow.clarification_selection import CANCEL_WORDS, CONFIRM_WORDS
+    from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
 
     text = str(message or "").strip().lower().rstrip("。.!！")
     return text in CONFIRM_WORDS or text in CANCEL_WORDS
@@ -111,6 +111,7 @@ def _heartbeats(
     deltas: _StreamNoteQueue | None = None,
     streamed: list[str] | None = None,
     model_activity: _StreamNoteQueue | None = None,
+    queued_runs: _StreamNoteQueue | None = None,
 ) -> Iterator[bytes]:
     """Run blocking local work off the producer and keep the stream observably alive."""
     box: dict = {}
@@ -118,18 +119,21 @@ def _heartbeats(
     delivered = streamed if streamed is not None else []
     wakeup = threading.Event()
     finished = threading.Event()
-    for queue in (tool_records, notes, deltas, model_activity):
+    for queue in (tool_records, notes, deltas, model_activity, queued_runs):
         if queue is not None:
             queue.bind_wakeup(wakeup)
 
     def run() -> None:
+        from app.application.agent_task_context import queued_chat_observer
         from app.utils.operational_errors import BOUNDARY_ERRORS
 
+        token = queued_chat_observer.set(queued_runs.push if queued_runs is not None else None)
         try:
             box["value"] = fn()
         except BOUNDARY_ERRORS as exc:
             box["error"] = exc
         finally:
+            queued_chat_observer.reset(token)
             finished.set()
             wakeup.set()
 
@@ -146,6 +150,14 @@ def _heartbeats(
         for note in notes.drain():
             note_sequence += 1
             yield encode({"type": "thinking", "id": f"think-{note_sequence}", "delta": note})
+
+    def queue_lines() -> Iterator[bytes]:
+        if queued_runs is not None:
+            for run_id in queued_runs.drain():
+                yield encode({
+                    "type": "tool_progress", "phase": "queued", "run_id": run_id,
+                    "agent_run_id": run_id, "label": "任务已入队，等待执行",
+                })
 
     def delta_lines() -> Iterator[bytes]:
         if deltas is None:
@@ -169,6 +181,7 @@ def _heartbeats(
         wakeup.clear()
         yield from tool_lines()
         yield from note_lines()
+        yield from queue_lines()
         yield from model_lines()
         yield from delta_lines()
         if finished.is_set():
@@ -180,6 +193,7 @@ def _heartbeats(
         wakeup.wait(max(0.0, next_heartbeat - time.monotonic()))
     yield from tool_lines()
     yield from note_lines()
+    yield from queue_lines()
     yield from model_lines()
     yield from delta_lines()
     if "error" in box:
@@ -232,6 +246,12 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
         yield from _token_events(encode, str(payload["response"] or ""))
         yield encode({"type": "done", "result": payload})
         return
+    sse_event_line = encode
+    if control:
+        yield _progress(encode, "running", "正在执行已确认的任务")
+    else:
+        yield _progress(encode, "started", "正在处理任务")
+
     from app.application import get_ai_chat_app_service
     from app.application.agent_task_context import scoped_conversation_user_id
     from app.application.ai_chat.compat.runtime import resolve_file_context
@@ -241,11 +261,6 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
     from app.infrastructure.llm.client import llm_client_factory_scope
     from app.infrastructure.tenant_scope import tenant_scope
 
-    sse_event_line = encode
-    if control:
-        yield _progress(encode, "running", "正在执行已确认的任务")
-    else:
-        yield _progress(encode, "started", "正在处理任务")
     runtime_context, _ = facade._merge_runtime_context_with_message_paths(
         body.context, body.message
     )
@@ -361,6 +376,7 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
             deltas,
             streamed,
             model_activity,
+            queued_runs=_StreamNoteQueue(),
         )
         payload = sink["value"]
     except facade.RECOVERABLE_ERRORS as exc:
@@ -388,7 +404,10 @@ def _xcagi_planner_stream_bytes(request: Request, body: XcagiCompatChatBody, *, 
             channel="compat_chat_stream_langgraph",
         )
     response_text = str(payload.get("response") or payload.get("message") or "")
-    if response_text:
+    # A queue receipt remains available in done for older clients. It is
+    # never a model token, a tool call, or a completed answer.
+    queued = payload.get("runtime") == "xiaox" and payload.get("execution_state") == "queued"
+    if response_text and not queued:
         streamed_text = "".join(streamed)
         if streamed_text and not response_text.startswith(streamed_text):
             logger.warning(

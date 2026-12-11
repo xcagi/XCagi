@@ -72,7 +72,7 @@ function stageOf(raw: string): string {
     waiting_auth: '等待授权',
     accepted: '已受理，等待执行',
     unknown: '结果待核对，请查看原任务回执',
-    blocked: '等待依赖解除',
+    blocked: '任务已阻塞，请核对原因',
     paused: '已暂停，可继续',
     completed: '任务完成',
     succeeded: '任务完成',
@@ -225,9 +225,9 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           ? '正在请求暂停'
           : pendingControl === 'cancel'
             ? '正在请求取消'
-            : summary.progress?.stage || stageOf(rawStatus)
+            : summary.progress?.stage === '等待依赖解除' ? stageOf(rawStatus) : summary.progress?.stage || stageOf(rawStatus)
       const updatedAt = timestamp(summary.updated_at || activeRun?.updated_at) || Date.now()
-      const canonicalProgress = Number(summary.progress?.percent)
+      const canonicalProgress = summary.progress?.percent
       const hasCanonicalProgress = Number.isFinite(canonicalProgress)
       const summaryMetadata = asRecord(summary.metadata)
       const summaryArtifacts = asArray<AgentArtifact>(summaryMetadata.artifacts)
@@ -239,7 +239,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
           source: 'agent' as const,
           title: asString(summary.title || summary.task_id),
           status: displayStatus(rawStatus),
-          progress: hasCanonicalProgress ? canonicalProgress : undefined,
+          progress: !summary.progress?.indeterminate && hasCanonicalProgress ? canonicalProgress : undefined,
           stage: taskStage,
           summary: `${Number(summary.run_count || 0)} 次运行`,
           startedAt: timestamp(summary.created_at) || updatedAt,
@@ -270,7 +270,7 @@ export function taskSummariesToTaskItems(tasks: AgentTaskSummary[]): TaskItem[] 
         id: `agent_task_${summary.task_id}`,
         title: asString(summary.title || base.title),
         status: displayStatus(rawStatus),
-        progress: hasCanonicalProgress ? canonicalProgress : base.progress,
+        progress: summary.progress?.indeterminate ? undefined : hasCanonicalProgress ? canonicalProgress : base.progress,
         stage: taskStage,
         updatedAt,
         payload: {

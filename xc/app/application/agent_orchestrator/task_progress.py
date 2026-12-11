@@ -19,7 +19,7 @@ _STATUS_LABELS = {
     "retrying": "正在重试",
     "waiting_user": "等待审批或用户确认",
     "paused": "已暂停，可继续",
-    "blocked": "等待依赖解除",
+    "blocked": "任务已阻塞，请核对原因",
     "completed": "任务完成",
     "failed": "执行失败",
     "cancelled": "已取消",
@@ -432,6 +432,14 @@ def task_progress_snapshot(
         stage = "正在请求取消"
     else:
         stage = _STATUS_LABELS.get(status, "状态待同步")
+
+    if status == "blocked" and control_action not in {"pause", "cancel"}:
+        result = run.final_output.get("xiaox_result")
+        if isinstance(result, dict):
+            if result.get("reconciliation_required") is True or result.get("requires_reconciliation") is True:
+                stage = "结果待核对"
+            elif result.get("failure_stage") == "runtime_setup":
+                stage = "运行准备受阻，请核对模型与服务配置"
 
     step_label = ""
     if current is not None:

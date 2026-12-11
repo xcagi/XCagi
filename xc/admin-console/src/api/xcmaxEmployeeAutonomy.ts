@@ -1,16 +1,20 @@
 import api from '@/api/core'
 
 /** MODstore employee-autonomy surface (proxied via FHD market admin when needed). */
-const PREFIX = '/api/xcmax/market-proxy/admin/employee-autonomy'
+const PROXY = '/api/xcmax/market-proxy'
+const AUTONOMY = '/admin/employee-autonomy'
+const PREFIX = PROXY + AUTONOMY
 
-async function empGet<T = Record<string, unknown>>(path: string, params?: Record<string, unknown>) {
+async function loadAdminData(path: string, params?: Record<string, unknown>, signal?: AbortSignal) {
+  const get = (url: string) => {
+    if (signal) return api.get<Record<string, unknown>>(url, params, { signal, quiet: true })
+    return params ? api.get<Record<string, unknown>>(url, params) : api.get<Record<string, unknown>>(url)
+  }
   try {
-    return await api.get<T>(`${PREFIX}${path}`, params)
+    return await get(PROXY + path)
   } catch (e: unknown) {
     const err = e as { status?: number }
-    if (err?.status === 404) {
-      return api.get<T>(`/api/admin/employee-autonomy${path}`, params)
-    }
+    if (err?.status === 404 && !signal?.aborted) return get('/api' + path)
     throw e
   }
 }
@@ -27,24 +31,12 @@ async function empPost<T = Record<string, unknown>>(path: string, body?: Record<
   }
 }
 
-async function runtimeGet<T = Record<string, unknown>>() {
-  try {
-    return await api.get<T>('/api/xcmax/market-proxy/scheduler/runtime')
-  } catch (e: unknown) {
-    const err = e as { status?: number }
-    if (err?.status === 404) {
-      return api.get<T>('/api/scheduler/runtime')
-    }
-    throw e
-  }
-}
-
 export const xcmaxEmployeeAutonomyApi = {
   dashboard() {
-    return empGet('/dashboard')
+    return loadAdminData(AUTONOMY + '/dashboard')
   },
-  listSuggestions(params: Record<string, unknown> = {}) {
-    return empGet('/suggestions', params)
+  listSuggestions(params: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return loadAdminData(AUTONOMY + '/suggestions', params, signal)
   },
   approveSuggestion(id: string | number) {
     return empPost(`/suggestions/${encodeURIComponent(String(id))}/approve`)
@@ -60,8 +52,8 @@ export const xcmaxEmployeeAutonomyApi = {
   }) {
     return empPost('/suggestions/batch-review', payload)
   },
-  listQuestions(params: Record<string, unknown> = {}) {
-    return empGet('/questions', params)
+  listQuestions(params: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return loadAdminData(AUTONOMY + '/questions', params, signal)
   },
   answerQuestion(
     id: string | number,
@@ -73,16 +65,16 @@ export const xcmaxEmployeeAutonomyApi = {
     if (answers && Object.keys(answers).length) body.answers = answers
     return empPost(`/questions/${encodeURIComponent(String(id))}/answer`, body)
   },
-  scorecard(params: Record<string, unknown> = {}) {
-    return empGet('/scorecard', params)
+  scorecard(params: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return loadAdminData(AUTONOMY + '/scorecard', params, signal)
   },
-  executionCoverage(params: Record<string, unknown> = {}) {
-    return empGet('/execution-coverage', params)
+  executionCoverage(params: Record<string, unknown> = {}, signal?: AbortSignal) {
+    return loadAdminData(AUTONOMY + '/execution-coverage', params, signal)
   },
-  runtime() {
-    return runtimeGet()
+  runtime(signal?: AbortSignal) {
+    return loadAdminData('/scheduler/runtime', undefined, signal)
   },
   employeeScorecard(employeeId: string, params: Record<string, unknown> = {}) {
-    return empGet(`/scorecard/${encodeURIComponent(employeeId)}`, params)
+    return loadAdminData(AUTONOMY + `/scorecard/${encodeURIComponent(employeeId)}`, params)
   },
 }

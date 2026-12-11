@@ -396,10 +396,39 @@ def block_unmigrated_candidate(
             if candidate.execution_count or candidate.recovery_count
             else ""
         )
-        if code and code not in {
+        if code in {
             "subtask_migration_unavailable",
             "subtask_migration_conflict",
         }:
+            # Preflight and claim both read a bounded queue window. Rotate a
+            # temporarily ineligible child out of both scans, without granting
+            # a lease, spending a retry or altering the original run/receipts.
+            from app.application.agent_orchestrator.task_execution_models import _deadline
+
+            if candidate.lease_owner:
+                return True
+            db.query(AgentTaskExecutionRecord).filter_by(
+                run_id=candidate.run_id,
+                task_id=candidate.task_id,
+                user_id=candidate.user_id,
+                tenant_id=candidate.tenant_id,
+                state="queued",
+                execution_count=0,
+                recovery_count=0,
+                lease_owner=candidate.lease_owner,
+                lease_expires_at=None,
+                heartbeat_at=None,
+                finished_at=None,
+                updated_at=candidate.updated_at,
+                available_at=candidate.available_at,
+            ).update(
+                {
+                    AgentTaskExecutionRecord.available_at: _deadline(current, 5),
+                    AgentTaskExecutionRecord.updated_at: current,
+                },
+                synchronize_session=False,
+            )
+        elif code:
             changed = (
                 db.query(AgentTaskExecutionRecord)
                 .filter_by(

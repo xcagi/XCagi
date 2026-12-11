@@ -436,6 +436,11 @@ def _persist_compat_chat_turn(body: XcagiCompatChatBody, payload: dict[str, Any]
         logger.warning("compat chat memory capture failed", exc_info=True)
 
 
+def _record_stream_result(body: XcagiCompatChatBody, result: Payload, status: str) -> None:
+    _persist_compat_chat_turn(body, result)
+    _settle_dialogue_turn(body, result, status)
+
+
 async def execute_compat_chat(request: Request, body: XcagiCompatChatBody) -> Payload:
     from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
 
@@ -508,10 +513,19 @@ async def execute_compat_chat_batch(request: Request, body: XcagiCompatChatBatch
 async def compat_chat_stream_async(
     request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
 ) -> AsyncGenerator[bytes, None]:
+    prepared = await asyncio.to_thread(_prepare_compat_chat_body, request, body)
+    async with aclosing(_prepared_chat_stream(request, prepared, ai_tier=ai_tier)) as stream:
+        async for chunk in stream:
+            yield chunk
+
+
+async def _prepared_chat_stream(
+    request: Request, body: XcagiCompatChatBody, *, ai_tier: str | None = None
+) -> AsyncGenerator[bytes, None]:
+    """Keep the server-bound revision used to reserve this replay stream."""
     from app.application.agent_runtime.chat import is_offline
     from app.application.agent_runtime.runtime_error_surface import redact_chat_database_errors
 
-    body = await asyncio.to_thread(_prepare_compat_chat_body, request, body)
     assert_p2_elevated_claim_or_raise(request)
     stream = CompatStream(
         _admission(),
@@ -533,6 +547,24 @@ async def compat_chat_stream_async(
     last_metadata: dict[str, Any] = {}
     last_run_id = ""
     settled = False
+
+    async def record_result(payload: Payload, status: str) -> None:
+        nonlocal settled
+        # A cancelled replay cannot cancel an SQL write already in a thread.
+        # Drain it before releasing the producer or settling an interruption.
+        worker = asyncio.create_task(asyncio.to_thread(_record_stream_result, body, payload, status))
+        try:
+            await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+            settled = not worker.cancelled() and worker.exception() is None
+            raise
+        settled = True
+
     try:
         with (
             request_llm_mode(body.mode),
@@ -589,13 +621,19 @@ async def compat_chat_stream_async(
                             )
                             if observed_run_id and not last_run_id:
                                 last_run_id = observed_run_id
-                                if item.get("type") not in {
+                                # A queued progress event is observational. Settling
+                                # the turn here could release its original write fence.
+                                queued_event = (
+                                    item.get("type") == "tool_progress"
+                                    and item.get("phase") == "queued"
+                                )
+                                if not queued_event and item.get("type") not in {
                                     "done",
                                     "error",
                                     "requires_token",
                                 }:
-                                    _settle_dialogue_turn(
-                                        body,
+                                    await asyncio.to_thread(
+                                        _settle_dialogue_turn, body,
                                         {
                                             "success": False,
                                             "run_id": last_run_id,
@@ -642,9 +680,7 @@ async def compat_chat_stream_async(
                                         requires_reconciliation=True,
                                     )
                                     status = "unknown"
-                                _persist_compat_chat_turn(body, result)
-                                _settle_dialogue_turn(body, result, status)
-                                settled = True
+                                await record_result(result, status)
                             elif item.get("type") == "requires_token":
                                 if last_run_id:
                                     item.setdefault("run_id", last_run_id)
@@ -658,9 +694,7 @@ async def compat_chat_stream_async(
                                     ),
                                 }
                                 result.pop("type", None)
-                                _persist_compat_chat_turn(body, result)
-                                _settle_dialogue_turn(body, result, "waiting_approval")
-                                settled = True
+                                await record_result(result, "waiting_approval")
                             elif item.get("type") == "error":
                                 if last_run_id:
                                     item.setdefault("run_id", last_run_id)
@@ -677,17 +711,15 @@ async def compat_chat_stream_async(
                                     },
                                 }
                                 failure.pop("type", None)
-                                _persist_compat_chat_turn(body, failure)
-                                _settle_dialogue_turn(body, failure, "failed")
-                                settled = True
+                                await record_result(failure, "failed")
                             encoded = _sse_event(item)
                         yield encoded
         if pending:
             yield pending
     finally:
         if not settled:
-            _settle_dialogue_turn(
-                body,
+            await asyncio.to_thread(
+                _settle_dialogue_turn, body,
                 {
                     "success": False,
                     "run_id": last_run_id,

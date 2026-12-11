@@ -11,8 +11,14 @@ import { useStartupSplash } from '@/composables/useStartupSplash'
 vi.mock('@/api/auth', () => ({
   authApi: {
     validateSession: vi.fn(),
+    getCurrentUser: vi.fn().mockResolvedValue({ success: true, data: {} }),
   },
 }))
+
+vi.mock('@/utils/refreshTenantScopedClientStores', async () => {
+  const { updateProductReadAccountScope } = await import('@/utils/productReadAccountScope')
+  return { refreshTenantScopedClientStores: vi.fn(async input => updateProductReadAccountScope(input)) }
+})
 
 vi.mock('@/api/marketAccount', () => ({
   fetchSessionMarketHandoff: vi.fn().mockResolvedValue({}),
@@ -52,7 +58,7 @@ describe('useStartupAuth', () => {
     vi.clearAllMocks()
     vi.mocked(fetchSessionMarketHandoff).mockResolvedValue(null)
   })
-  afterEach(() => { vi.useRealTimers() })
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
 
   function getComposable() {
     return useStartupAuth({
@@ -61,6 +67,67 @@ describe('useStartupAuth', () => {
       dismissStartupSplashImmediate: mockDismiss,
     })
   }
+
+  async function loadInitialAdminProfile() {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    const profile = useAccountProfileStore()
+    vi.mocked(authApi.validateSession).mockResolvedValueOnce({
+      success: true, data: { valid: true, username: 'operator', entitled_mod_ids: ['owned'] },
+    })
+    const data = {
+      account_kind: 'admin', market_is_admin: true, local_user_id: 7, permissions: [],
+      user: { id: 7, username: 'operator', display_name: 'Operator', email: '', role: 'admin', is_active: true },
+    }
+    vi.mocked(authApi.getCurrentUser).mockResolvedValueOnce({ success: true, data })
+    await profile.refreshFromServer({ initialAdmin: true })
+    expect(profile.workspaceHydrationReady).toBe(true)
+    return profile
+  }
+
+  it('opens a cold admin workspace from the guard exactly once without repeating server reads', async () => {
+    await loadInitialAdminProfile()
+    vi.mocked(authApi.validateSession).mockRejectedValueOnce(new Error('second validation is unavailable'))
+    const { ensureStartupAuthenticated } = getComposable()
+    await expect(ensureStartupAuthenticated()).resolves.toEqual({
+      ok: true, entitledModIds: ['owned'], accountUsername: 'operator',
+    })
+    expect(authApi.validateSession).toHaveBeenCalledOnce()
+    expect(authApi.getCurrentUser).toHaveBeenCalledOnce()
+    expect(fetchSessionMarketHandoff).toHaveBeenCalledOnce()
+    await expect(ensureStartupAuthenticated()).resolves.toMatchObject({ ok: false, unavailable: true })
+    expect(authApi.validateSession).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['account', 'login', 'hydration', 'expired', 'unavailable', 'revoked'])(
+    'never reuses a cold admin profile after a change in %s', async reason => {
+      vi.useFakeTimers()
+      const profile = await loadInitialAdminProfile()
+      if (reason === 'account') productReadAccountEpoch.value++
+      if (reason === 'login') invalidateEnterpriseSessionCache()
+      if (reason === 'hydration') profile.workspaceHydrationReady = false
+      if (reason === 'expired') vi.advanceTimersByTime(15_000)
+      if (reason === 'unavailable') profile.sessionCheckUnavailable = true
+      if (reason === 'revoked') profile.marketIsAdmin = false
+      vi.mocked(authApi.validateSession).mockResolvedValueOnce({ success: true, data: { valid: false } })
+      await expect(getComposable().ensureStartupAuthenticated()).resolves.toMatchObject({ ok: false })
+      expect(mockRouter.replace).toHaveBeenCalledOnce()
+      expect(fetchSessionMarketHandoff).not.toHaveBeenCalled()
+    },
+  )
+
+  it('bounds an unresponsive admin guard without admitting a workspace or claiming logout', async () => {
+    vi.useFakeTimers()
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    vi.mocked(authApi.validateSession).mockImplementationOnce(() => new Promise(() => {}))
+    const profile = useAccountProfileStore()
+    const pending = profile.refreshFromServer({ initialAdmin: true })
+    await vi.advanceTimersByTimeAsync(12_000)
+    await pending
+    expect(profile.sessionCheckUnavailable).toBe(true)
+    expect(profile.takeInitialAdminSession()).toBeUndefined()
+    expect(profile.workspaceReady).toBe(false)
+    expect(authApi.getCurrentUser).not.toHaveBeenCalled()
+  })
 
   it('ensureStartupAuthenticated returns ok on valid session', async () => {
     ;(authApi.validateSession as any).mockResolvedValue({

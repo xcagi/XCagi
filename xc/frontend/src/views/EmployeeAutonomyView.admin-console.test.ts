@@ -20,6 +20,46 @@ vi.mock('../../../admin-console/src/api/xcmaxEmployeeAutonomy', () => ({ xcmaxEm
   ] }),
 } }))
 
+it('renders completed panels while another read hangs, bounds it, and ignores its late response after retry', async () => {
+  vi.useFakeTimers()
+  let late!: (data: Record<string, unknown>) => void
+  const score = vi.spyOn(xcmaxEmployeeAutonomyApi, 'scorecard')
+    .mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    const signal = score.mock.calls[0][1]!
+    expect(wrapper.findAll('.metric-card strong')[0].text()).toBe('降级')
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('0 / 2')
+    expect(wrapper.text()).toContain('正在读取成绩单')
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toContain('成绩单：读取超时')
+    expect(wrapper.text()).not.toContain('暂无成绩单数据')
+    await wrapper.get('.page-header button').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    late({ items: [{ name: '过期成绩单' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('过期成绩单')
+    expect(wrapper.text()).toContain('外部审核员')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    score.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('releases pending reads when navigating away from employee autonomy', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockImplementationOnce(() => new Promise(() => {}))
+  const wrapper = mount(EmployeeAutonomyView)
+  const signal = runtime.mock.calls[0][0]!
+  expect(signal.aborted).toBe(false)
+  wrapper.unmount()
+  expect(signal.aborted).toBe(true)
+  runtime.mockRestore()
+})
+
 it('uses the real suggestion source/target contract and keeps unknown employee identities', async () => {
   const wrapper = mount(EmployeeAutonomyView)
   await flushPromises()

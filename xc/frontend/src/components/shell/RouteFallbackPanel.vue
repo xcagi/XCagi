@@ -7,7 +7,8 @@
       <p v-else-if="mode === 'chunk-error'">打开 <code>{{ path }}</code> 时页面文件没有加载成功，可能是网络中断或刚发布了新版本。刷新后会重新加载。</p>
       <p v-else>打开 <code>{{ path }}</code> 时页面内容没有显示出来，可能是返回的数据和页面预期不一致。可以刷新重试，或先去其他页面。</p>
       <div class="route-fallback__actions">
-        <button v-if="mode !== 'not-found'" type="button" class="route-fallback__btn is-primary" @click="reload">刷新页面</button>
+        <button v-if="retryPage" type="button" class="route-fallback__btn is-primary" @click="retryPage">重试打开</button>
+        <button v-if="mode !== 'not-found'" type="button" class="route-fallback__btn" :class="{ 'is-primary': !retryPage }" @click="reload">刷新页面</button>
         <button type="button" class="route-fallback__btn" :class="{ 'is-primary': mode === 'not-found' }" @click="goHome">回到首页</button>
         <button type="button" class="route-fallback__btn" @click="goBack">返回上一页</button>
       </div>
@@ -18,7 +19,7 @@
 <script setup lang="ts">
 import { useRouter } from 'vue-router'
 
-const props = withDefaults(defineProps<{ mode?: 'not-found' | 'chunk-error' | 'render-error'; path?: string }>(), { mode: 'not-found', path: '' })
+const props = withDefaults(defineProps<{ mode?: 'not-found' | 'chunk-error' | 'render-error'; path?: string; retryPage?: () => void }>(), { mode: 'not-found', path: '' })
 const TITLES = { 'not-found': '没有找到这个页面', 'chunk-error': '页面资源加载失败', 'render-error': '页面显示出错' } as const
 const emit = defineEmits<{ dismiss: [] }>()
 const router = useRouter()

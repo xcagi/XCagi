@@ -6,7 +6,6 @@ import asyncio
 import copy
 import json
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -470,13 +469,9 @@ def test_invalid_http_cursor_and_sse_request_resync_without_events(monkeypatch):
     from app.fastapi_routes.domains.agent import event_routes
     from app.infrastructure.auth.agent_principal import AgentPrincipal
 
-    def invalid(run_id, **kwargs):
-        raise EventCursorExpired(run_id, kwargs["after_event_id"])
-
-    monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (object(), None))
-    monkeypatch.setattr(
-        event_routes, "AgentOrchestrator", lambda: SimpleNamespace(list_events=invalid)
-    )
+    run = AgentRun(user_id="owner", message="read", run_id="run")
+    monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+    monkeypatch.setattr(event_routes, "AgentOrchestrator", object)
     principal = AgentPrincipal(user_id="owner")
     response = event_routes.list_agent_run_events("run", after_event_id="lost", principal=principal)
     assert response.status_code == 409

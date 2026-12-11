@@ -27,6 +27,22 @@ describe('durable runtime events in chat', () => {
     expect(body).not.toContain('private-route')
   })
 
+  it('distinguishes queue, worker and tool failures without displaying private event details', () => {
+    const body = runtimeRunFeedbackText([
+      event('runtime.queued'), event('runtime.xiaox.started'), event('tool.started', {
+        step_id: 'one', tool_id: 'health', action: 'read', params: { body: 'private-payload' },
+      }),
+      event('tool.failed', { error: 'private-provider' }), event('runtime.execution.uncertain'),
+    ], 'run-1', '核对进度')
+    expect(body).toContain('任务已入队')
+    expect(body).toContain('后台已开始执行')
+    expect(body).toContain('工具调用失败')
+    expect(body).toContain('后台执行结果尚未确认')
+    expect(body).not.toMatch(/private-|执行成功/)
+    expect(runtimeRunChatEvents(event('runtime.admission.failed', { error_code: 'private-error' })))
+      .toEqual([{ type: 'thinking', delta: '任务未能启动，正在读取失败回执。' }])
+  })
+
   it('keeps tool completion pending until a business receipt is verified', () => {
     expect(runtimeRunChatEvents(event('runtime.xiaox.item.started', {
       item_type: 'mcpToolCall', item_id: 'call-1', tool_id: 'excel_analysis', action: 'read',

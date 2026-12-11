@@ -6,10 +6,9 @@ from typing import Any, Literal
 from langchain_core.output_parsers import PydanticOutputParser
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 
-from .clarification_lifecycle import option_letter_ordinal, resolve_confirmed_target
+from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
 
-CONFIRM_WORDS = {"确认", "是", "是的", "好的", "好", "继续", "执行", "确认执行", "ok", "yes"}
-CANCEL_WORDS = {"取消", "否", "不要", "停止", "no"}
+from .clarification_lifecycle import option_letter_ordinal, resolve_confirmed_target
 
 
 def looks_like_continuation_reply(text: str) -> bool:
