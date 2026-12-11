@@ -177,9 +177,14 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
         raise
     except OSError:
         return _target_write_io_unknown(prepared)
-    preview = snapshot_payload(
-        rel_path, before, after, target=target, context=ctx, prepared=prepared
-    )
+    try:
+        preview = snapshot_payload(
+            rel_path, before, after, target=target, context=ctx, prepared=prepared
+        )
+    except SnapshotPublicationUnknown:
+        raise
+    except OSError:
+        return _target_write_io_unknown(prepared, reason="write_post_write_io_failed")
     return _ok(
         f"已写入 {rel_path}（{len(content)} 字符）",
         path=rel_path,
