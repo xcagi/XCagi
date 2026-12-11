@@ -15,7 +15,7 @@ python scripts/sync_recovery_audit.py --source /private/source-copy.db \
   --paired-snapshots-verified --limit 200 > /private/page-0.json
 ```
 
-使用输出 next_after_id 作为下一页 --after-id，同时传回两份 SHA256（--expected-source-sha256 / --expected-peer-sha256）。保持同一 peer-kind 和 peer-host；不同分组单独从 0 开始。每页最多 1000，直到 has_more=false。每页结果只含状态、局部行编号与快照摘要，仍属内部数据，不公开。非零退出时不采用该页。
+使用输出 next_after_id 作为下一页 --after-id，同时传回两份 SHA256（--expected-source-sha256 / --expected-peer-sha256），以及 scope_sha256（--expected-scope-sha256）。保持同一 peer-kind 和 peer-host；不同分组单独从 0 开始。每页最多 1000，直到 has_more=false。每页结果只含状态、局部行编号与快照摘要，仍属内部数据，不公开。非零退出时不采用该页。
 
 ## 证据与恢复动作
 
