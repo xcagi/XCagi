@@ -19,13 +19,29 @@ export type OfficeSeat = { empId: string; id: number; seatId: string; col: numbe
 type Rect = { x: number; y: number; width: number; height: number }
 let assetsReady: Promise<void> | null = null
 
+async function loadAtlasImage(): Promise<HTMLImageElement> {
+  const image = new Image()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    // The load event also works in WebViews without HTMLImageElement.decode().
+    await new Promise<void>((resolve, reject) => {
+      image.onload = () => resolve()
+      image.onerror = () => reject(new Error('办公室图像加载失败'))
+      timer = setTimeout(() => reject(new Error('办公室图像加载超时')), 5_000)
+      image.src = atlasUrl
+    })
+    return image
+  } finally {
+    clearTimeout(timer)
+    image.onload = image.onerror = null
+  }
+}
+
 /** One local sprite atlas, decoded once; no external services or telemetry. */
 export function loadOfficeAssets(): Promise<void> {
   if (assetsReady) return assetsReady
   assetsReady = (async () => {
-    const image = new Image()
-    image.src = atlasUrl
-    await image.decode()
+    const image = await loadAtlasImage()
     const canvas = document.createElement('canvas')
     canvas.width = image.width
     canvas.height = image.height

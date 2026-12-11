@@ -362,9 +362,7 @@ def test_manual_controller_needs_immutable_native_checkout_proof(native_build, c
 def test_content_addressed_artifact_name_is_accepted(native_build):
     state = native_build
     state["package"](content_hash="")
-    assert state["manifest"]["artifact"].endswith(
-        state["manifest"]["sha256"][:12] + ".tar.gz"
-    )
+    assert state["manifest"]["artifact"].endswith(state["manifest"]["sha256"][:12] + ".tar.gz")
     result = state["reader"].observe_source_step("P4", state["context"])["result"]
     assert result["status"] == "completed", result
     assert result["evidence"]["artifact_sha256"] == state["manifest"]["sha256"]

@@ -29,6 +29,7 @@ import { ADMIN_HOST_ROUTE_RECORDS } from '@admin-console-inject/adminHostRoutes'
 import { ADMIN_OPERATOR_BLOCKED_ROUTE_NAMES, ADMIN_OPERATOR_HOME_ROUTE } from '@/constants/adminOperatorNav'
 import { buildRoleMenuProfile, canShowCoreMenuKey, tenantScopedBusinessPath, UNSCOPED_HOST_BUSINESS_KEYS } from '@/utils/roleMenuProfile'
 import { isClientErpSidebarContext } from '@/constants/genericModPack'
+import { withAdminPage } from './adminPage'
 import { resolveInitialRoutes } from './initialRouteSelection'
 import { retireStaleRuntimeRoutes } from './registerModRoutes'
 import { CORE_ROUTES } from './routes/core'
@@ -65,7 +66,7 @@ const routes = resolveInitialRoutes(allRoutes)
 
 const router = createRouter({
   history: createWebHistory(getAppBase()),
-  routes,
+  routes: import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1' ? routes.map(withAdminPage) : routes,
 })
 let latestRouteAttempt: { target: unknown; sidebarGeneration: number } | null = null
 router.beforeEach(async (to, _from, finish) => {
@@ -95,6 +96,7 @@ router.beforeEach(async (to, _from, finish) => {
     void profile.refreshFromServer().catch(() => undefined)
   }
   let provisionalDesktopEntry = false
+  let verifiedAdminWorkspace = false
   if (to.name === 'duty-roster-graph') {
     const nextView = normalizeDutyRosterGraphView(to.query.view)
     const currentView = String(Array.isArray(to.query.view) ? to.query.view[0] : to.query.view || '')
@@ -132,6 +134,7 @@ router.beforeEach(async (to, _from, finish) => {
       if (!profile.loaded) await profile.refreshFromServer()
       else if (profile.sessionCheckUnavailable) refreshSignedInProfile(profile)
       if (profile.sessionCheckUnavailable && !profile.loaded) { unavailable(); return }
+      verifiedAdminWorkspace = !!(profile.loaded && profile.workspaceReady && profile.workspaceHydrationReady)
       if (!profile.isAdminAccount) {
         next({
           name: 'login',
@@ -356,7 +359,10 @@ router.beforeEach(async (to, _from, finish) => {
     }
   }
 
-  if (!to.meta?.publicAccess) {
+  // A loaded admin workspace has already passed the administrator check
+  // above. Re-reading the enterprise product catalog must not stall every
+  // page change. Incomplete workspaces still run the full session check.
+  if (!to.meta?.publicAccess && !verifiedAdminWorkspace) {
     try {
       const sku = await fetchProductSku()
       if (isEnterpriseEdition(sku)) {

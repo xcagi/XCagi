@@ -253,8 +253,15 @@ export default ({ command }) => ({
     outDir: path.resolve(hostRoot, '../templates/admin-vue-dist'),
     emptyOutDir: true,
     assetsDir: 'assets',
+    // Keep the 15 KB sprite sheet in the lazy office chunk, including across rolling deploys.
+    assetsInlineLimit: file => file.endsWith('/third_party/pixel-agents/atlas.png') ? true : undefined,
     rollupOptions: {
       output: {
+        // Group the static startup graph only. A cold admin load should not depend
+        // on dozens of independent module downloads. Page imports remain lazy.
+        codeSplitting: {
+          groups: [{ name: 'admin-shell', test: /\/admin-console\/src\/main\.ts$/ }],
+        },
         chunkFileNames: 'assets/js/[name]-[hash].js',
         entryFileNames: 'assets/js/[name]-[hash].js',
       },

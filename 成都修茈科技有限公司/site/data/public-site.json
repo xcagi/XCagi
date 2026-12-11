@@ -1,0 +1,39 @@
+{
+  "product": {
+    "version": "1.0.1.3"
+  },
+  "cases": [],
+  "pricing": {
+    "all_plans": [
+      {
+        "id": "saas-personal-free",
+        "amount_display": "¥0",
+        "quota_display": "¥5"
+      },
+      {
+        "id": "saas-trial-30",
+        "amount_display": "¥99",
+        "quota_display": "¥100"
+      },
+      {
+        "id": "saas-permanent-standard",
+        "amount_display": "¥3,000",
+        "quota_display": "¥0"
+      }
+    ],
+    "trial": {
+      "id": "saas-trial-30",
+      "amount_display": "¥99",
+      "quota_display": "¥100"
+    },
+    "commercial_terms": {
+      "customization_from_display": "¥999",
+      "launch_campaign": {
+        "enabled": false,
+        "starts_at": null,
+        "ends_at": null,
+        "benefits": []
+      }
+    }
+  }
+}

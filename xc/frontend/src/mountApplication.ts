@@ -169,9 +169,17 @@ export async function mountApplication(reportError?: (error: unknown, source?: s
     () => import('./i18n').then(module => module.default),
     () => router.isReady(),
   )
+  // A rejected first navigation can leave the router at START_LOCATION.
+  // Keep the static retry UI instead of mounting an unverified admin shell.
+  if (import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1' && !router.currentRoute.value.matched.length) {
+    throw new Error('管理端初始页面未就绪')
+  }
   app.use(i18n)
   // Speculative chunks must not compete with the current workspace's critical resources.
   window.addEventListener('xcagi:startup-ready', () => {
+    // The admin has its own menu. Do not download unrelated ERP pages
+    // in parallel with the current operator's requests and imports.
+    if (import.meta.env.VITE_XCMAX_ADMIN_CONSOLE === '1') return
     prefetchShellRouteChunks(router)
     const host = window.location.hostname
     if (import.meta.env.DEV || host === '127.0.0.1' || host === 'localhost') prefetchStaticRouteChunks()

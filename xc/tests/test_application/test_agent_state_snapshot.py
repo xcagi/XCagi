@@ -263,6 +263,62 @@ def test_task_center_does_not_mix_states_while_a_worker_commits(state_book, monk
     assert runs.get(run.run_id).status == "failed"
 
 
+def test_list_batches_run_and_command_reads_and_detail_skips_unrelated_payloads(state_book, monkeypatch):
+    from app.fastapi_routes.domains.agent import task_routes
+    from app.infrastructure.auth.agent_principal import AgentPrincipal
+
+    runs, queue, first = state_book
+    other = AgentRun(user_id="owner", message="other", status="running")
+    other.metadata = {
+        "runtime_context": {"tenant_id": "tenant"},
+        "task_context": {"task_id": "other-task"},
+    }
+    runs.save(other)
+    with runs.transaction() as db:
+        for command_id in ["a", "b"]:
+            db.add(
+                AgentTaskCommandRecord(
+                    command_id=command_id,
+                    task_id="task",
+                    run_id=first.run_id,
+                    action="pause",
+                    status="requested",
+                    created_at=first.updated_at,
+                )
+            )
+    monkeypatch.setattr(task_routes, "get_agent_run_repository", lambda: runs)
+    monkeypatch.setattr(task_routes, "get_task_execution_repository", lambda: queue)
+
+    def forbid_per_row_read(*args, **kwargs):
+        pytest.fail("task list read a run or command separately")
+
+    with monkeypatch.context() as listing:
+        listing.setattr(SQLAlchemyAgentRunRepository, "get", forbid_per_row_read)
+        listing.setattr(SQLAlchemyAgentRunRepository, "latest_task_control", forbid_per_row_read)
+        response = task_routes.list_agent_tasks(
+            limit=200,
+            include_archived=False,
+            principal=AgentPrincipal(user_id="owner", tenant_id="tenant"),
+        )
+    tasks = {task["task_id"]: task for task in response["data"]}
+    assert tasks["task"]["control_command"]["command_id"] == "b"
+    assert tasks["other-task"]["control_command"] is None
+    assert tasks["other-task"]["active_run"]["run_id"] == other.run_id
+
+    mapped = []
+    original = runs._record_to_run
+
+    def record_decode(row):
+        mapped.append(row.run_id)
+        return original(row)
+
+    monkeypatch.setattr(runs, "_record_to_run", record_decode)
+    assert [run.run_id for run in runs.list_task_runs(user_id="owner", task_id="task")] == [
+        first.run_id
+    ]
+    assert mapped == [first.run_id]
+
+
 def test_snapshot_leaves_a_caller_connection_reusable(state_book):
     runs, _, run = state_book
     with runs.storage_identity().connect() as connection:
