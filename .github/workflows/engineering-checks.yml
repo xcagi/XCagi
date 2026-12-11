@@ -866,6 +866,7 @@ jobs:
           tests/test_duty_graph_health_offload.py
           tests/application/test_local_duty_graph_health.py
           tests/test_application/test_write_preview.py
+          tests/test_application/test_write_preview_io.py
           tests/test_application/test_write_preview_publication.py
           tests/test_application/test_xiaox_model_routing.py
           tests/test_services/test_conversation_api.py
