@@ -366,8 +366,8 @@ async def test_uncertain_attempt_never_reexecutes_or_releases_its_hold(billed, d
         }
         billed["status"] = 429
         billed["error_message"] = (
-            "AnthropicException - b'{\"error\":{\"type\":\"rate_limit_error\","
-            "\"message\":\"unrelated resource limit (2056)\"}}'"
+            'AnthropicException - b\'{"error":{"type":"rate_limit_error",'
+            '"message":"unrelated resource limit (2056)"}}\''
         )
     elif failure == "other-vendor-2056":
         billed["status"] = 429
@@ -621,7 +621,7 @@ async def test_proxy_quota_denial_requires_native_single_attempt_counters(
             "minimax",
             429,
             "CODEX_UPSTREAM_QUOTA_EXHAUSTED",
-            "litellm.RateLimitError: AnthropicException - b'{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)\"},\"request_id\":\"076a1dc3903b835b6ce368acdcba11e9\"}'",
+            'litellm.RateLimitError: AnthropicException - b\'{"type":"error","error":{"type":"rate_limit_error","message":"已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)"},"request_id":"076a1dc3903b835b6ce368acdcba11e9"}\'',
         ),
     ],
 )
