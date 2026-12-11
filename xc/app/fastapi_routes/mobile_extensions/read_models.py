@@ -134,6 +134,71 @@ class MobileReadModels:
                         "applicant_id": row.applicant_id,
                     }
 
+    def approval_page(
+        self, scope: tuple[int, int], status: str | None, offset: int, limit: int
+    ) -> tuple[list[dict[str, Any]], int]:
+        from app.application.approval_workspace.access import FINAL_STATUSES
+
+        if status not in FINAL_STATUSES:
+            items = []
+            total = 0
+            with closing(self.approval_rows(scope, status)) as rows:
+                for row in rows:
+                    if offset <= total < offset + limit:
+                        items.append(row)
+                    total += 1
+            return items, total
+
+        from sqlalchemy import func, true
+
+        from app.application.approval_workspace.repository import general_approval_scope
+        from app.db.models.approval import ApprovalRequest
+        from app.infrastructure.tenant_scope import owned_tenant_scope
+
+        uid, tenant = scope
+        with owned_tenant_scope(tenant), self.ports.database() as db:
+            # A terminal request is visible only to its applicant. Keep count and
+            # page in one SQL statement, including when the page is empty.
+            query = db.query(ApprovalRequest).filter(
+                ApprovalRequest.tenant_id == tenant,
+                general_approval_scope(ApprovalRequest),
+                ApprovalRequest.applicant_id == uid,
+                ApprovalRequest.status == status,
+            )
+            count = query.with_entities(func.count(ApprovalRequest.id).label("total")).subquery()
+            page = (
+                query.with_entities(
+                    ApprovalRequest.id,
+                    ApprovalRequest.title,
+                    ApprovalRequest.status,
+                    ApprovalRequest.request_no,
+                    ApprovalRequest.applicant_id,
+                    ApprovalRequest.created_at,
+                )
+                .order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+                .offset(min(offset, 2**63 - 1))
+                .limit(limit)
+                .subquery()
+            )
+            rows = (
+                db.query(count.c.total, page)
+                .select_from(count)
+                .outerjoin(page, true())
+                .order_by(page.c.created_at.desc(), page.c.id.desc())
+                .all()
+            )
+            return [
+                {
+                    "id": row.id,
+                    "title": row.title,
+                    "status": row.status,
+                    "request_no": row.request_no,
+                    "applicant_id": row.applicant_id,
+                }
+                for row in rows
+                if row.id is not None
+            ], rows[0].total
+
     def _approval_items(self, user: object, limit: int = 100) -> list[dict[str, Any]]:
         scope = self.worklist_scope(user)
         if scope is None:

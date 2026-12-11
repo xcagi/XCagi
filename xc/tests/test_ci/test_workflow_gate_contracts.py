@@ -527,8 +527,14 @@ def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch,
     assert stage["env"]["CANDIDATE_ARCH"] == arch
     assert stage["env"]["PRODUCT_VERSION"] == "${{ needs.candidate-version.outputs.version }}"
     uploads = [step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@")]
-    assert len(uploads) == 2
-    published, originals = uploads
+    assert len(uploads) == 3
+    state = next(step for step in uploads if step.get("name") == "Preserve original Apple submission state")
+    assert state["if"] == "always()" and not state.get("continue-on-error")
+    assert state["with"]["name"] == f"xcagi-macos-{arch}-notarization-state"
+    assert state["with"]["path"] == "xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/" + f"mac-{arch}-notarization.json"
+    assert state["with"]["if-no-files-found"] == "ignore"
+    assert state["with"]["retention-days"] == 7
+    published, originals = [step for step in uploads if step is not state]
     sequence = (build, verify, stage, published, originals)
     positions = [steps.index(step) for step in sequence]
     assert positions == sorted(positions)
@@ -536,7 +542,7 @@ def test_finalized_mac_candidate_archive_uses_exact_source_files(tmp_path, arch,
     assert published["with"]["path"] == f"${{{{ runner.temp }}}}/macos-{arch}-receipt/"
     assert originals["with"]["name"] == f"xcagi-desktop-macos-{arch}"
     assert originals["with"]["path"] == "xc/release/xcagi-v${{ needs.candidate-version.outputs.version }}/enterprise/**"
-    assert all(step["with"]["if-no-files-found"] == "error" for step in uploads)
+    assert all(step["with"]["if-no-files-found"] == "error" for step in (published, originals))
     version = "1.0.0.8"
     root = tmp_path / f"release/xcagi-v{version}/enterprise"
     root.mkdir(parents=True)

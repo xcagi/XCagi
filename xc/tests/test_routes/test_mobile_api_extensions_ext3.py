@@ -118,9 +118,9 @@ class TestMobileApprovalListAdditional:
             ) as rows,
         ):
             result = await mobile_api.mobile_approval_list(
-                request=MagicMock(), status="approved", page=2, page_size=50, user=member
+                request=MagicMock(), status="pending", page=2, page_size=50, user=member
             )
-        rows.assert_called_once_with((71, 11), "approved")
+        rows.assert_called_once_with((71, 11), "pending")
         assert [item["id"] for item in result["data"]["items"]] == list(range(50, 60))
         assert result["data"]["pagination"]["total"] == 60
 

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from starlette.requests import Request
 
 
 @pytest.fixture(autouse=True, scope="module")
@@ -32,11 +33,11 @@ def ext_mod():
 
 
 def _mock_pairing_request(host_header: str = "127.0.0.1:5112", hostname: str = "127.0.0.1"):
-    return SimpleNamespace(
-        headers={"host": host_header},
-        url=SimpleNamespace(hostname=hostname),
-        client=SimpleNamespace(host="127.0.0.1"),
-    )
+    return Request({
+        "type": "http", "method": "POST", "scheme": "http", "path": "/", "query_string": b"",
+        "headers": [(b"host", host_header.encode("ascii"))],
+        "server": (hostname, 5112), "client": ("127.0.0.1", 12345),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -761,10 +762,11 @@ class TestAiEmployeeMarketProfiles:
         assert roster_ids == set(all_planned_duty_employee_ids())
         assert len(items) == len(roster_ids)
         assert ids == roster_ids
-        assert "llm-ops-engineer" in ids
-        assert "mobile-android-release-officer" in ids
-        assert "mobile-ios-release-officer" in ids
-        assert "mobile-harmony-release-officer" not in ids
+        assert "deploy-release-officer" in ids
+        assert not ids.intersection({
+            "llm-ops-engineer", "mobile-android-release-officer",
+            "mobile-ios-release-officer", "mobile-harmony-release-officer",
+        })
 
 
 # ---------------------------------------------------------------------------

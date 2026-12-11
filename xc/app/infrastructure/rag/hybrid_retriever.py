@@ -6,7 +6,9 @@ import hashlib
 import logging
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable
+from concurrent.futures import Future
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, SupportsFloat
 
@@ -113,18 +115,21 @@ class BM25:
 
 
 class BM25IndexCache:
-    """Keep one immutable index per retrieval service, keyed by its exact ordered input."""
+    """Reuse immutable indexes by exact scope and ordered input within one total budget."""
 
     MAX_DOCUMENTS = 10_000
     MAX_CHARACTERS = 2_000_000
+    MAX_ENTRIES = 8
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._key: tuple[tuple, bytes] | None = None
-        self._index: BM25 | None = None
+        self._build_slots = threading.BoundedSemaphore(2)
+        self._entries: OrderedDict[tuple[tuple, bytes], tuple[BM25, int, int]] = OrderedDict()
+        self._pending: dict[tuple[tuple, bytes], Future[BM25]] = {}
 
     def get(self, scope: tuple, texts: list[str]) -> BM25:
-        if len(texts) > self.MAX_DOCUMENTS or sum(map(len, texts)) > self.MAX_CHARACTERS:
+        documents, characters = len(texts), sum(map(len, texts))
+        if documents > self.MAX_DOCUMENTS or characters > self.MAX_CHARACTERS:
             index = BM25()
             index.fit(texts)
             return index
@@ -135,12 +140,38 @@ class BM25IndexCache:
             digest.update(data)
         key = (scope, digest.digest())
         with self._lock:
-            if self._key == key and self._index is not None:
-                return self._index
-            index = BM25()
-            index.fit(texts)
-            self._key, self._index = key, index
-            return index
+            cached = self._entries.get(key)
+            if cached is not None:
+                self._entries.move_to_end(key)
+                return cached[0]
+            pending = self._pending.get(key)
+            owner = pending is None
+            if pending is None:
+                pending = Future()
+                self._pending[key] = pending
+        if not owner:
+            return pending.result()
+        try:
+            with self._build_slots:
+                index = BM25()
+                index.fit(texts)
+        except BaseException as exc:
+            # Wake all same-key callers, propagate the failure, and permit retry.
+            with self._lock:
+                self._pending.pop(key)
+                pending.set_exception(exc)
+            raise
+        with self._lock:
+            self._entries[key] = (index, documents, characters)
+            while (
+                len(self._entries) > self.MAX_ENTRIES
+                or sum(item[1] for item in self._entries.values()) > self.MAX_DOCUMENTS
+                or sum(item[2] for item in self._entries.values()) > self.MAX_CHARACTERS
+            ):
+                self._entries.popitem(last=False)
+            self._pending.pop(key)
+            pending.set_result(index)
+        return index
 
 
 class HybridRetriever:

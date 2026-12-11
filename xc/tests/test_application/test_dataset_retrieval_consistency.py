@@ -376,11 +376,12 @@ def test_scoped_keyword_index_reuse_and_invalidation(tmp_path, monkeypatch):
     assert query(tenant="t2") == ["tenant two needle"]
     assert len(fits) == 3
     assert query() == ["tenant one needle"]
+    assert len(fits) == 3
     ingest("t1", "extra", "additional needle")
     assert set(query()) == {"tenant one needle", "additional needle"}
     assert service.delete_document("kb", doc)["success"]
     assert query() == ["additional needle"]
-    assert len(fits) == 6
+    assert len(fits) == 5
 
 
 def test_keyword_cache_is_bounded_and_coalesces_identical_builds(monkeypatch):
@@ -396,3 +397,79 @@ def test_keyword_cache_is_bounded_and_coalesces_identical_builds(monkeypatch):
     assert cache.get(("scope",), ["ab", "c"]) is not indexes[0]
     monkeypatch.setattr(cache, "MAX_CHARACTERS", 2)
     assert cache.get(("scope",), ["abc"]) is not cache.get(("scope",), ["abc"])
+
+def test_keyword_cache_hot_scope_does_not_wait_for_other_build(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from app.infrastructure.rag.hybrid_retriever import BM25, BM25IndexCache
+
+    cache = BM25IndexCache()
+    original = BM25.fit
+    entered, release = Event(), Event()
+
+    def fit(index, texts):
+        if texts == ["cold shipment"]:
+            entered.set()
+            assert release.wait(10)
+        original(index, texts)
+
+    monkeypatch.setattr(BM25, "fit", fit)
+    hot = cache.get(("tenant-a",), ["hot refund"])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        cold = pool.submit(cache.get, ("tenant-b",), ["cold shipment"])
+        try:
+            assert entered.wait(5)
+            assert pool.submit(cache.get, ("tenant-a",), ["hot refund"]).result(timeout=2) is hot
+        finally:
+            release.set()
+        assert cold.result(timeout=5) is not hot
+    assert cache.get(("tenant-a",), ["hot refund"]) is hot
+
+
+def test_keyword_cache_uses_one_total_budget_and_lru(monkeypatch):
+    from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
+
+    cache = BM25IndexCache()
+    monkeypatch.setattr(cache, "MAX_DOCUMENTS", 3)
+    monkeypatch.setattr(cache, "MAX_CHARACTERS", 8)
+    a = cache.get(("a",), ["aa"])
+    b = cache.get(("b",), ["bb"])
+    assert cache.get(("a",), ["aa"]) is a
+    c = cache.get(("c",), ["cc", "dd"])
+    assert cache.get(("a",), ["aa"]) is a
+    assert cache.get(("c",), ["cc", "dd"]) is c
+    assert cache.get(("b",), ["bb"]) is not b
+    assert sum(item[1] for item in cache._entries.values()) <= 3
+    assert sum(item[2] for item in cache._entries.values()) <= 8
+
+
+def test_keyword_cache_empty_scope_entries_are_bounded(monkeypatch):
+    from app.infrastructure.rag.hybrid_retriever import BM25IndexCache
+
+    cache = BM25IndexCache()
+    monkeypatch.setattr(cache, "MAX_ENTRIES", 2)
+    a = cache.get(("a",), [])
+    b = cache.get(("b",), [])
+    assert cache.get(("a",), []) is a
+    cache.get(("c",), [])
+    assert cache.get(("a",), []) is a
+    assert cache.get(("b",), []) is not b
+    assert len(cache._entries) == 2
+
+
+def test_keyword_cache_build_failure_allows_same_scope_retry(monkeypatch):
+    from app.infrastructure.rag.hybrid_retriever import BM25, BM25IndexCache
+
+    cache = BM25IndexCache()
+    original = BM25.fit
+
+    def fail(index, texts):
+        raise ValueError("index build failed")
+
+    monkeypatch.setattr(BM25, "fit", fail)
+    with pytest.raises(ValueError, match="index build failed"):
+        cache.get(("a",), ["needle"])
+    assert not cache._pending
+    monkeypatch.setattr(BM25, "fit", original)
+    assert cache.get(("a",), ["needle"]).score("needle")

@@ -199,6 +199,63 @@ def _table_context(texts: list[str], *, max_chars: int = 4000) -> str:
     return "\n".join(part for part in parts if part).strip()
 
 
+def _join_adjacent(left_start: int, left: str, right_start: int, right: str) -> str | None:
+    """Join only a contiguous or text-consistent overlapping chunk."""
+    offset = right_start - left_start
+    if offset < 0 or offset > len(left) + 1:
+        return None
+    if offset == len(left) + 1:
+        if not left.rstrip().endswith("|") or not right.lstrip().startswith("|"):
+            return None
+        return left + "\n" + right
+    overlap = min(len(right), len(left) - offset)
+    if left[offset : offset + overlap] != right[:overlap]:
+        return None
+    return left + right[overlap:]
+
+
+def _table_context_for_hit(window: list[tuple[int, str]], hit: int) -> str:
+    """Bind the table to the hit, not the first marker in its neighborhood."""
+    start, text = window[hit]
+    markers = list(_TABLE_MARKER.finditer(text))
+    tables = [marker for marker in markers if marker.group(1) == "table"]
+    if len(tables) > 1:
+        return ""
+    if tables:
+        marker = tables[0]
+        # A row before this marker or a later page boundary makes the hit ambiguous.
+        if re.search(r"(?m)^\s*\|", text[: marker.start()]) or any(
+            other.start() > marker.start() for other in markers
+        ):
+            return ""
+        anchor = marker.start()
+    else:
+        if markers or hit == 0 or not text.lstrip().startswith("|"):
+            return ""
+        previous_start, previous = window[hit - 1]
+        previous_markers = list(_TABLE_MARKER.finditer(previous))
+        if not previous_markers or previous_markers[-1].group(1) != "table":
+            return ""
+        anchor = previous_markers[-1].start()
+        if previous_start + anchor >= start:
+            return ""
+        joined = _join_adjacent(previous_start, previous, start, text)
+        if joined is None:
+            return ""
+        # Do not extend a prior table across prose or an unrecognized boundary.
+        if any(line.strip() and not line.lstrip().startswith("|") for line in joined[anchor:].splitlines()[1:]):
+            return ""
+        start, text = previous_start, joined
+    for next_start, following in window[hit + 1 :]:
+        if _TABLE_MARKER.search(text, anchor + 1) or len(text) - anchor >= 4000:
+            break
+        joined = _join_adjacent(start, text, next_start, following)
+        if joined is None:
+            break
+        text = joined
+    return _table_context([text[anchor:]])
+
+
 def _attach_document_contexts(
     rows: list[dict[str, Any]], scoped_chunks: list[RetrievedChunk]
 ) -> None:
@@ -234,8 +291,11 @@ def _attach_document_contexts(
         sheet_starts = sorted(sheets)
         siblings.sort(key=lambda item: item.char_start)
         first_position: dict[int, int] = {}
+        positioned: list[tuple[int, str]] = []
         for index, chunk in enumerate(siblings):
-            first_position.setdefault(chunk.char_start, index)
+            offset = chunk.char_start
+            first_position.setdefault(offset, index)
+            positioned.append((offset, chunk.text))
 
         for row in document_rows:
             meta = row["metadata"]
@@ -247,8 +307,11 @@ def _attach_document_contexts(
                 previous = bisect_right(sheet_starts, start) - 1
                 if previous >= 0:
                     meta["sheet_context"] = sheets[sheet_starts[previous]]
-            pos = first_position.get(start, 0)
-            table = _table_context([item.text for item in siblings[max(0, pos - 1) : pos + 3]])
+            pos = first_position.get(start)
+            if pos is None or positioned[pos][1] != (row.get("text") or ""):
+                continue
+            left = max(0, pos - 1)
+            table = _table_context_for_hit(positioned[left : pos + 3], pos - left)
             if table.startswith("[table"):
                 meta["table_context"] = table
 

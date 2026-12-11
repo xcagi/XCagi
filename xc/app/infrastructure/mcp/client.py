@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Coroutine, TypeVar
 
 from tenacity import (
@@ -386,9 +386,14 @@ async def _list_discovered_tools(session: Any) -> tuple[list[Any], tuple[str, ..
 
 def list_tools(config: McpServerConfig) -> list[McpToolInfo]:
     """列出一个 MCP 服务器暴露的工具（含分页）；失败时返回空列表。"""
+    discovery_config = (
+        config if config.discovery_timeout_seconds is None
+        else replace(config, timeout_seconds=config.discovery_timeout_seconds)
+    )
     try:
         raw_tools, resource_actions = _sync(
-            lambda: _with_session(config, _list_discovered_tools), config.timeout_seconds
+            lambda: _with_session(discovery_config, _list_discovered_tools),
+            discovery_config.timeout_seconds,
         )
     except (McpClientError, McpSessionError) as exc:
         logger.warning("MCP 服务器 %s 工具发现失败：%s", config.name, exc)
