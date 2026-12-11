@@ -176,3 +176,34 @@ def test_two_original_sql_series_keep_local_slots_and_frozen_receipts(canonical_
             == 2
         )
     assert case.queue.claim("forbidden-without-approval", lease_seconds=60) is None
+
+
+@pytest.mark.parametrize("old_digest", [None, "obsolete"])
+def test_legacy_inferred_owner_requires_current_plan_digest(canonical_cron, old_digest):
+    import json
+
+    case = canonical_cron
+    job = scheduler._jobs["daily-orchestrator"]
+    context = case.actor.context
+    original = case.invoke()["result"]
+    with case.actor.factory.begin() as db:
+        preference = cron._registration_record(db, job, context)
+        if preference is not None:
+            db.delete(preference)
+        row = db.get(AgentRunRecord, original["run_id"])
+        payload = json.loads(row.payload_json)
+        if old_digest is None:
+            payload["metadata"].pop("cron_schedule_rule", None)
+        else:
+            payload["metadata"]["cron_schedule_rule"] = old_digest
+        row.payload_json = json.dumps(payload)
+    listed = next(item for item in scheduler.get_employee_cron_jobs(runtime_context=context)
+                  if item["job_id"] == job.job_id)
+    assert listed["registration_enabled"] is False
+    assert listed["registration_required"] is True
+    assert listed["registration_status"] == "confirmation_required"
+    assert listed["result"]["run_id"] == original["run_id"]
+    assert cron.registered_contexts(job, case.repository) == []
+    assert scheduler.set_employee_cron_registration(
+        job.job_id, enabled=True, runtime_context=context, schedule_rule=job.schedule_rule
+    )["success"]

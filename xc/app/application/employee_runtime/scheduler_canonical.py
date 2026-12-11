@@ -437,13 +437,14 @@ def _assert_same_slot_input(original: AgentRun, candidate: AgentRun) -> bool:
 
 
 def _legacy_daily_run(run: AgentRun, job: EmployeeCronJob) -> bool:
-    """Never infer daily opt-in from a historical monthly occurrence."""
+    """Infer daily opt-in only from an unchanged, digest-bound daily occurrence."""
     daily = (1, 2, 3, 4, 5, 6, 7)
     return (
         not job.monthdays and job.weekdays == daily
         and "cron_monthdays" not in run.metadata
         and "cron_monthly_rule" not in run.metadata
         and weekdays_match(run.metadata.get("cron_weekdays", list(daily)), daily)
+        and run.metadata.get("cron_schedule_rule") == job.schedule_rule
     )
 
 
@@ -518,10 +519,7 @@ def _publish_occurrence(
             original = repository._record_to_run(saved) if saved is not None else None
         if original is not None:
             _assert_original(original, job, context)
-            if automatic and registration is None and (
-                not _legacy_daily_run(original, job)
-                or original.metadata.get("cron_schedule_rule") != job.schedule_rule
-            ):
+            if automatic and registration is None and not _legacy_daily_run(original, job):
                 raise UnifiedTaskConflictError("星期或月内日期范围已变更，需要账号重新登记")
             if automatic and (
                 original.metadata["cron_occurrence"]["scheduled_for"]

@@ -93,3 +93,15 @@ def test_manifest_explicit_timezone_isolated(tmp_path, monkeypatch, timezone, ba
     data = json.loads(_manifest("bad"))
     data["employee_config_v2"]["metadata"]["schedule"]["timezone"] = timezone
     _check_isolation(tmp_path, monkeypatch, json.dumps(data).encode(), None, bad_first)
+
+
+@pytest.mark.parametrize("field", ["task", "description", "depends_on"])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_manifest_invalid_plan_digest_isolated(tmp_path, monkeypatch, field, bad_first):
+    data = json.loads(_manifest("bad"))
+    schedule = data["employee_config_v2"]["metadata"]["schedule"]
+    if field == "description":
+        data[field] = "\ud800"
+    else:
+        schedule[field] = ["\ud800"] if field == "depends_on" else "\ud800"
+    _check_isolation(tmp_path, monkeypatch, json.dumps(data).encode(), None, bad_first)

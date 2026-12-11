@@ -373,6 +373,8 @@ def get_employee_cron_jobs(
             restricted |= bool(original.pop("requires_explicit_registration", False))
         if registered is None and restricted:
             registered = False
+            if original is not None:
+                registration["registration_status"] = "confirmation_required"
         if original is not None:
             stats = occurrence_stats(job, runtime_context, repository)
             job.runs_total = stats["runs_total"]

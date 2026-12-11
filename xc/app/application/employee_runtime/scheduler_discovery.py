@@ -188,8 +188,9 @@ def _job_from_manifest(
         monthdays=tuple(sorted(monthdays)),
         timezone_explicit="timezone" in schedule,
     )
+    # Validate every plan digest inside the per-pack error boundary.
+    _ = job.schedule_rule
     if monthdays:
-        # Validate the confirmed plan at discovery, inside the per-pack error boundary.
         _ = job.monthly_rule
     job.next_run_at = _facade()._initial_scheduled_run(now, hour, minute, job.weekdays, job.monthdays)
     return cast("EmployeeCronJob", job)
