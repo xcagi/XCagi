@@ -42,7 +42,11 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
     )
     from app.application.agent_orchestrator import AgentOrchestrator
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+    from app.application.dataset_rag.models import DatasetAccessContext
+    from app.application.persy_memory_app_service import PersyMemoryApplicationService
+    from app.application.persy_memory_utils import _memory_owner_id
     from app.db.models.tenant import Tenant
+    from app.domain.shared_services.user_memory_service import UserMemoryService, UserMemoryStore
     from tests.test_application.test_agent_user_decision_pause import _approve_and_execute
 
     service, host, _ = directory
@@ -62,6 +66,37 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
     monkeypatch.setenv("XCAGI_TOOL_IDEMPOTENCY_PATH", str(tmp_path / "claims.sqlite"))
     monkeypatch.setenv("DATASET_RAG_STORE_PATH", str(service._repository.storage_path))
     monkeypatch.setenv("DATASET_RAG_VECTOR_INDEX_PATH", str(tmp_path / "vectors.sqlite"))
+    monkeypatch.setattr(UserMemoryStore, "_instance", None)
+    monkeypatch.setattr(UserMemoryService, "_instance", None)
+    memory_store = UserMemoryService(storage_type="memory")
+    memory_service = PersyMemoryApplicationService(memory_store)
+    monkeypatch.setattr(
+        "app.fastapi_routes.knowledge_v1._persy_memory_service", lambda: memory_service
+    )
+    memory_access = DatasetAccessContext(
+        actor_id=str(owner.user_id),
+        tenant_id="7",
+        permissions=frozenset({"dataset.read", "dataset.write"}),
+    )
+
+    def seed_memory(statement, key):
+        result = memory_store.propose_memory_candidate(
+            _memory_owner_id(memory_access),
+            "preference",
+            key,
+            {"statement": statement},
+            source="native-synthetic-fixture",
+        )
+        assert result.get("created") is True, result
+        pending = memory_service.list_memories(access_context=memory_access, status="pending")
+        memory = next(row for row in pending["memories"] if row["statement"] == statement)
+        confirmed = memory_service.mutate(
+            access_context=memory_access, memory_id=memory["memory_id"], action="confirm"
+        )
+        assert confirmed["success"], confirmed
+        return memory["memory_id"]
+
+    original_memory = seed_memory("验收原记忆：每周二核对", "native-original-memory")
     # A second real, authorized snapshot exercises the original consumers after
     # Sources skips their graph requests; no API response is substituted.
     secondary = _DatasetState(dataset_id="projection-secondary")
@@ -188,6 +223,21 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
             expect(page.locator(".brain-inspector")).to_contain_text("合同-04999.pdf")
             page.get_by_role("button", name="清除筛选", exact=True).click()
             expect(page.locator(".source-row")).to_have_count(100)
+            page.locator(".dataset-switch select").select_option("persy-knowledge")
+            page.get_by_role("tab", name="记忆", exact=True).click()
+            expect(page.locator(".memory-row")).to_contain_text(["验收原记忆：每周二核对"])
+            page.get_by_role("tab", name="来源", exact=True).click()
+            removed_memory = page.request.delete(
+                f"http://127.0.0.1:{api_port}/api/knowledge/v1/datasets/persy-knowledge/memories/{original_memory}?reason=native-fixture",
+                headers=owner.headers,
+            )
+            assert removed_memory.status == 200 and removed_memory.json()["success"]
+            seed_memory("验收新记忆：每周三核对", "native-current-memory")
+            page.get_by_role("button", name="刷新知识网络", exact=True).click()
+            page.get_by_role("tab", name="记忆", exact=True).click()
+            expect(page.locator(".memory-row")).to_contain_text(["验收新记忆：每周三核对"])
+            expect(page.locator(".memory-row")).not_to_contain_text("验收原记忆")
+            page.get_by_role("tab", name="来源", exact=True).click()
             # Original Sources -> Cards must fetch this dataset's current graph.
             page.locator(".dataset-switch select").select_option(secondary.dataset_id)
             expect(page.locator(".source-row")).to_have_count(1)
@@ -262,6 +312,7 @@ def test_original_knowledge_view_pages_and_filters_native_sources(
                 "last_source_keyword_and_tag_filter": True,
                 "native_permission_revocation": True,
                 "current_projection_after_source_dataset_switch": True,
+                "native_governed_memory_refresh_after_source_mutation": True,
                 "native_ui_delete_reflected_in_cards_graph_and_memories": True,
                 "original_delete_approval_and_actor_bound_dispatch": True,
                 "formal_delete_result_verified": formal_delete_verified,
