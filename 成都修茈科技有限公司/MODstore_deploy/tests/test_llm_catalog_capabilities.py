@@ -102,7 +102,7 @@ async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_deg
         "litellm_params": {"model": "anthropic/MiniMax-M2.7"},
     }
     good = {
-        "data": [{"id": "gateway-code"}],
+        "data": [{"id": "gateway-code"}, {"id": "asset-a", "type": "embedding"}],
     }
 
     class DiscoveryClient:
@@ -116,6 +116,8 @@ async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_deg
                 return _Response(good)
             if self.phase == "degraded":
                 raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+            if self.phase == "removed":
+                return _Response({"data": []})
             return _Response({"data": [deployment]})
 
     monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("good"))
@@ -139,6 +141,31 @@ async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_deg
     row = next(item for item in second["models_detailed"] if item["id"] == "gateway-code")
     assert row["model_capabilities"] == verified
     assert codex_route_contract("litellm", "gateway-code", row["model_capabilities"])
+    embedding = next(item for item in second["models_detailed"] if item["id"] == "asset-a")
+    assert embedding["category"] == "embedding"
+    assert embedding["runtime_selectable"] is False
+    assert "asset-a" not in second["runtime_models"]
+
+    # A successful metadata response which removes the deployment must not
+    # be overridden by the old snapshot, including during the next outage.
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("removed")
+    )
+    removed = await llm_catalog.get_models_for_credentials(
+        17, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    removed_row = next(item for item in removed["models_detailed"] if item["id"] == "gateway-code")
+    assert (removed_row.get("model_capabilities") or {}).get("source") != "litellm_model_info"
+
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("degraded")
+    )
+    later = await llm_catalog.get_models_for_credentials(
+        18, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    later_row = next(item for item in later["models_detailed"] if item["id"] == "gateway-code")
+    assert (later_row.get("model_capabilities") or {}).get("source") != "litellm_model_info"
+    assert "asset-a" not in later["runtime_models"]
 
 
 @pytest.mark.asyncio

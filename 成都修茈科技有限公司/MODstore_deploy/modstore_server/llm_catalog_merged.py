@@ -123,30 +123,78 @@ def _credential_key(api_key: str) -> str:
     return fingerprint.finalize().hex()[:24]
 
 
-def _verified_for_credential(base_url: str, api_key: str) -> dict:
-    """Return only aliases previously visible to this exact credential."""
-    if not api_key or not _credential_key(api_key):
-        return {}
+def _verified_catalog_snapshot(base_url: str, api_key: str) -> tuple[dict, dict]:
+    """Read membership, verified facts and operational profiles from one snapshot."""
+    credential_key = _credential_key(api_key) if api_key else ""
+    if not credential_key:
+        return {}, {}
     snapshot = _read_verified_snapshot()
+    endpoint_key = _verified_endpoint_key(base_url)
     credentials = snapshot.get("credential_models")
     endpoint_credentials = (
-        credentials.get(_verified_endpoint_key(base_url)) if isinstance(credentials, dict) else None
+        credentials.get(endpoint_key) if isinstance(credentials, dict) else None
     )
     grant = (
-        endpoint_credentials.get(_credential_key(api_key))
+        endpoint_credentials.get(credential_key)
         if isinstance(endpoint_credentials, dict)
         else None
     )
     model_ids = grant.get("model_ids") if isinstance(grant, dict) else None
     if not isinstance(model_ids, list):
-        return {}
-    deployments = _verified_deployments(base_url)
-    return {
-        model: capabilities
+        return {}, {}
+    verified_ids = grant.get("verified_model_ids")
+    verified_ids = set(verified_ids) if isinstance(verified_ids, list) else set()
+    endpoints = snapshot.get("endpoints")
+    deployments = endpoints.get(endpoint_key) if isinstance(endpoints, dict) else None
+    deployments = deployments if isinstance(deployments, dict) else {}
+    profiles = grant.get("profiles")
+    profiles = profiles if isinstance(profiles, dict) else {}
+    facts = {
+        model: deployments.get(model) if model in verified_ids else None
         for model in model_ids
-        if model
-        for capabilities in [deployments.get(model)]
-        if isinstance(capabilities, dict) or capabilities is None
+        if isinstance(model, str) and model
+    }
+    return facts, {
+        model: profiles[model]
+        for model in facts
+        if isinstance(profiles.get(model), dict)
+        and isinstance(profiles[model].get("runtime_selectable"), bool)
+    }
+
+
+def _verified_for_credential(base_url: str, api_key: str) -> dict:
+    """Return only facts verified for this exact credential."""
+    return _verified_catalog_snapshot(base_url, api_key)[0]
+
+
+def _snapshot_profile(provider: str, record: dict) -> dict:
+    """Store only normalized operational facts, not raw provider metadata."""
+    from modstore_server.llm_model_taxonomy import discover_model_capabilities
+
+    if isinstance(record.get("runtime_selectable"), bool):
+        return {
+            key: record[key]
+            for key in (
+                "category",
+                "capabilities",
+                "runtime_selectable",
+                "capability_source",
+                "capability_confidence",
+                "capability_evidence",
+            )
+            if key in record
+        }
+    profile = discover_model_capabilities(provider, str(record["id"]), record)
+    return {
+        "category": profile["category"],
+        "capabilities": {
+            key: profile[key]
+            for key in ("input_modalities", "output_modalities", "operations")
+        },
+        "runtime_selectable": profile["runtime_selectable"],
+        "capability_source": profile["source"],
+        "capability_confidence": profile["confidence"],
+        "capability_evidence": profile["evidence"],
     }
 
 
@@ -163,12 +211,16 @@ def _catalog_error_allows_snapshot(error: str | None) -> bool:
     )
 
 
-def _apply_verified_capabilities(provider: str, base_url: str, records) -> None:
+def _apply_verified_capabilities(provider: str, base_url: str, api_key: str, records) -> None:
     if provider != "litellm" or not base_url:
         return
-    stored = _verified_deployments(base_url)
+    stored = _verified_for_credential(base_url, api_key)
     for record in records:
-        if not isinstance(record, dict) or record.get("model_capabilities"):
+        if (
+            not isinstance(record, dict)
+            or record.get("model_capabilities")
+            or record.get("_litellm_metadata_unavailable") is not True
+        ):
             continue
         capabilities = stored.get(str(record.get("id") or ""))
         if isinstance(capabilities, dict) and capabilities.get("source") == "litellm_model_info":
@@ -187,6 +239,12 @@ def _persist_verified_capabilities(
             updates[str(record["id"])] = capabilities
     credential_key = _credential_key(api_key)
     membership_supplied = visible_model_ids is not None
+    visible = {str(model) for model in (visible_model_ids or ()) if model}
+    profiles = {
+        str(record["id"]): _snapshot_profile(provider, record)
+        for record in records
+        if isinstance(record, dict) and str(record.get("id") or "") in visible
+    }
     if not updates and not (credential_key and membership_supplied):
         return
     import json
@@ -217,9 +275,9 @@ def _persist_verified_capabilities(
                 endpoint_credentials = {}
             if credential_key and membership_supplied:
                 endpoint_credentials[credential_key] = {
-                    "model_ids": sorted(
-                        {str(model) for model in (visible_model_ids or ()) if model}
-                    )
+                    "model_ids": sorted(visible),
+                    "verified_model_ids": sorted(visible.intersection(updates)),
+                    "profiles": profiles,
                 }
                 credentials[key] = endpoint_credentials
             fd, temporary = tempfile.mkstemp(prefix=".model-cap-", dir=path.parent)
@@ -259,12 +317,15 @@ async def _litellm_deployment_capabilities(client, base_url, api_key, items, tim
         )
         response.raise_for_status()
         payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        # An explicit client-side rejection is not a transport outage.
+        return False if exc.response.status_code >= 500 else None
     except RECOVERABLE_ERRORS as exc:
         logger.debug("LiteLLM capability discovery unavailable: %s", type(exc).__name__)
         return False
     rows = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(rows, list):
-        return False
+        return None
     visible = {
         item["id"] for item in items if isinstance(item, dict) and isinstance(item.get("id"), str)
     }
@@ -351,7 +412,12 @@ async def _fetch_openai_compatible_records(
         if items is None:
             return ([], "unexpected models response shape")
         if provider == "litellm":
-            await _litellm_deployment_capabilities(client, base_url, api_key, items, httpx_timeout)
+            discovered = await _litellm_deployment_capabilities(
+                client, base_url, api_key, items, httpx_timeout
+            )
+            for item in items:
+                if isinstance(item, dict):
+                    item["_litellm_metadata_unavailable"] = discovered is False
         if provider == "openrouter":
             try:
                 video_response = await client.get(
@@ -688,14 +754,18 @@ async def get_models_for_credentials(
             "error": "unknown",
             "from_cache": False,
         }
+    snapshot_profiles = {}
     if provider == "litellm":
-        _apply_verified_capabilities(provider, raw_base, remote_records)
-        if not remote_records and err and _catalog_error_allows_snapshot(err):
-            stored = _verified_for_credential(raw_base, api_key)
+        _apply_verified_capabilities(provider, raw_base, api_key, remote_records)
+        if raw_base and not remote_records and err and _catalog_error_allows_snapshot(err):
+            stored, snapshot_profiles = _verified_catalog_snapshot(raw_base, api_key)
             remote_records = [
                 {"id": model, "model_capabilities": capabilities}
                 for model, capabilities in stored.items()
+                if model in snapshot_profiles
             ]
+            if remote_records:
+                src = "fallback_after_error"
     remote = sorted(
         {
             _facade()._model_id(item)
@@ -707,6 +777,9 @@ async def get_models_for_credentials(
     if configured and configured["model"] not in merged:
         merged = [configured["model"], *merged]
     detailed = _facade()._models_detailed(provider, merged, remote_records)
+    for row in detailed:
+        if row["id"] in snapshot_profiles:
+            row.update(snapshot_profiles[row["id"]])
     runtime_models = _facade()._runtime_model_ids(detailed)
     if provider == "litellm" and (not err or err == "empty model list"):
         _persist_verified_capabilities(
