@@ -1,155 +1,75 @@
 #!/usr/bin/env node
-/**
- * 补全当前平台缺失的 npm optional native bindings。
- * 常见于 node_modules 从 Windows 拷贝到 macOS，或 npm optional 依赖未安装。
- *
- * 优先使用 npm install（若可用）；否则从 npmmirror 拉取 tarball 解压。
- *
- * Usage:
- *   node scripts/install-native-bindings.mjs
- *   npm run install:native
- */
-
+/** Repair optional bindings with npm, using this checkout's exact locked tool versions. */
 import { spawnSync } from 'node:child_process'
-import { mkdir, mkdtemp, rm, cp } from 'node:fs/promises'
-import { readdirSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { readFileSync, readdirSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const ROOT = join(__dirname, '..')
-const REGISTRY = process.env.NPM_REGISTRY || 'https://registry.npmmirror.com'
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const TOOLS = { rolldown: '@rolldown/binding-', rollup: '@rollup/rollup-', esbuild: '@esbuild/' }
 
-/** @type {Record<string, Array<{ name: string; version: string }>>} */
-const PLATFORM_PACKAGES = {
-  'darwin-arm64': [
-    { name: '@rolldown/binding-darwin-arm64', version: '1.2.3' },
-    { name: '@rollup/rollup-darwin-arm64', version: '4.60.2' },
-    { name: '@esbuild/darwin-arm64', version: '0.21.5' },
-  ],
-  'darwin-x64': [
-    { name: '@rolldown/binding-darwin-x64', version: '1.2.3' },
-    { name: '@rollup/rollup-darwin-x64', version: '4.60.2' },
-    { name: '@esbuild/darwin-x64', version: '0.21.5' },
-  ],
-  'linux-x64': [
-    { name: '@rolldown/binding-linux-x64-gnu', version: '1.2.3' },
-    { name: '@rollup/rollup-linux-x64-gnu', version: '4.60.2' },
-    { name: '@esbuild/linux-x64', version: '0.21.5' },
-  ],
-  'win32-x64': [
-    { name: '@rolldown/binding-win32-x64-msvc', version: '1.2.3' },
-    { name: '@rollup/rollup-win32-x64-msvc', version: '4.60.2' },
-    { name: '@esbuild/win32-x64', version: '0.21.5' },
-  ],
-}
-
-function detectPlatformKey() {
-  const { platform, arch } = process
-  if (platform === 'darwin') return arch === 'arm64' ? 'darwin-arm64' : 'darwin-x64'
-  if (platform === 'linux') return 'linux-x64'
-  if (platform === 'win32') return 'win32-x64'
-  return `${platform}-${arch}`
-}
-
-function pkgDir(packageName) {
-  if (packageName.startsWith('@')) {
-    const [scope, base] = packageName.split('/')
-    return join(ROOT, 'node_modules', scope, base)
-  }
-  return join(ROOT, 'node_modules', packageName)
-}
-
-function dirHasBinding(dir) {
-  try {
-    const names = readdirSync(dir)
-    if (names.some((n) => n.endsWith('.node') || n === 'esbuild' || n === 'esbuild.exe'))
+export function requiredBindings(lock, platform, arch, libc) {
+  if (lock.lockfileVersion < 2 || !lock.packages) throw Error('Run npm ci with the committed package-lock.json')
+  const selected = []
+  for (const [owner, prefix] of Object.entries(TOOLS)) {
+    const tool = lock.packages['node_modules/' + owner]
+    if (!tool) continue // Do not introduce tools absent from this project.
+    const matches = Object.keys(tool.optionalDependencies || {}).filter(name => {
+      const item = lock.packages['node_modules/' + name]
+      if (!name.startsWith(prefix) || !item?.os?.includes(platform) || !item.cpu?.includes(arch)) return false
+      if (platform === 'linux' && /-(?:musl|gnu|gnueabihf)$/.test(name)) {
+        return libc === 'musl' ? name.endsWith('-musl') : /-(?:gnu|gnueabihf)$/.test(name)
+      }
       return true
-    const binDir = join(dir, 'bin')
-    try {
-      const binNames = readdirSync(binDir)
-      if (binNames.some((n) => n === 'esbuild' || n === 'esbuild.exe')) return true
-    } catch {
-      /* no bin */
+    })
+    if (matches.length !== 1) throw Error(`No unambiguous locked ${owner} binding for ${platform}-${arch}`)
+    const name = matches[0]
+    const item = lock.packages['node_modules/' + name]
+    if (!/^@[a-z0-9-]+\/[a-z0-9-]+$/.test(name) || item.version !== tool.version ||
+        tool.optionalDependencies[name] !== item.version || !/^sha512-[A-Za-z0-9+/]+=*$/.test(item.integrity || '')) {
+      throw Error(`Locked ${owner} binding identity is inconsistent`)
     }
-    return false
-  } catch {
-    return false
+    selected.push({ name, version: item.version, owner })
   }
+  if (!selected.length) throw Error('No locked native tool found; run npm ci')
+  return selected
 }
 
-async function downloadTarball(name, version, destDir) {
-  const encoded = name.replace('/', '%2F')
-  const short = name.split('/').pop()
-  const url = `${REGISTRY}/${encoded}/-/${short}-${version}.tgz`
-  const tmpRoot = await mkdtemp(join(tmpdir(), 'native-bind-'))
-  const tgzPath = join(tmpRoot, 'pkg.tgz')
-  const extractDir = join(tmpRoot, 'extract')
-
-  console.log(`  fetch ${name}@${version}`)
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`)
-  const buf = Buffer.from(await res.arrayBuffer())
-  const { writeFile } = await import('node:fs/promises')
-  await writeFile(tgzPath, buf)
-
-  await mkdir(extractDir, { recursive: true })
-  const tar = spawnSync('tar', ['-xzf', tgzPath, '-C', extractDir], { encoding: 'utf8' })
-  if (tar.status !== 0) throw new Error(tar.stderr || 'tar extract failed')
-
-  await mkdir(destDir, { recursive: true })
-  await cp(join(extractDir, 'package'), destDir, { recursive: true, force: true })
-  await rm(tmpRoot, { recursive: true, force: true })
+function installed(root, binding) {
+  const dir = join(root, 'node_modules', binding.name)
+  try {
+    if (JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).version !== binding.version) return false
+    const files = readdirSync(dir)
+    return files.some(name => name.endsWith('.node')) ||
+      (binding.owner === 'esbuild' && (files.includes('esbuild.exe') || readdirSync(join(dir, 'bin')).includes('esbuild')))
+  } catch { return false }
 }
 
-function installViaNpm(packages) {
-  const specs = packages.map((p) => `${p.name}@${p.version}`)
-  const r = spawnSync('npm', ['install', '--no-save', '--include=optional', ...specs], {
-    cwd: ROOT,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  })
-  return r.status === 0 && !r.error
+export function repair(root = ROOT) {
+  const original = readFileSync(join(root, 'package-lock.json'))
+  const libc = process.platform === 'linux' && !process.report.getReport().header.glibcVersionRuntime ? 'musl' : 'glibc'
+  const bindings = requiredBindings(JSON.parse(original), process.platform, process.arch, libc)
+  for (const binding of bindings) {
+    const tool = JSON.parse(readFileSync(join(root, 'node_modules', binding.owner, 'package.json'), 'utf8'))
+    if (tool.version !== binding.version) throw Error(`Installed ${binding.owner} differs from lock; run npm ci`)
+  }
+  const missing = bindings.filter(binding => !installed(root, binding))
+  if (missing.length) {
+    // npm owns download/integrity checks. Ignore lifecycle scripts to avoid
+    // recursively running this project's postinstall; --no-save retains the lock.
+    const args = ['install', '--ignore-scripts', '--no-save', '--include=optional', '--no-audit', '--no-fund',
+      ...missing.map(binding => `${binding.name}@${binding.version}`)]
+    const cli = process.env.npm_execpath
+    const result = cli
+      ? spawnSync(process.execPath, [cli, ...args], { cwd: root, stdio: 'inherit' })
+      : spawnSync('npm', args, { cwd: root, stdio: 'inherit', shell: process.platform === 'win32' })
+    if (result.status !== 0 || result.error) throw Error('npm could not repair locked optional bindings; run npm ci --include=optional')
+  }
+  if (!readFileSync(join(root, 'package-lock.json')).equals(original)) throw Error('Package lock changed during optional binding repair; review before building')
+  if (bindings.some(binding => !installed(root, binding))) throw Error('Locked native binding is still missing')
+  console.log(`Native bindings verified: ${bindings.map(binding => `${binding.name}@${binding.version}`).join(', ')}`)
 }
 
-async function main() {
-  const key = detectPlatformKey()
-  const packages = PLATFORM_PACKAGES[key]
-  if (!packages) {
-    console.error(`Unsupported platform key: ${key}`)
-    process.exit(1)
-  }
-
-  console.log(`[install-native-bindings] platform=${key}`)
-
-  const missing = packages.filter((p) => !dirHasBinding(pkgDir(p.name)))
-  if (!missing.length) {
-    console.log('All native bindings already present.')
-    return
-  }
-
-  console.log(`Missing ${missing.length} binding(s): ${missing.map((p) => p.name).join(', ')}`)
-
-  if (!installViaNpm(missing)) {
-    console.log('npm unavailable or failed; falling back to tarball download…')
-    for (const p of missing) {
-      const dir = pkgDir(p.name)
-      if (dirHasBinding(dir)) continue
-      await downloadTarball(p.name, p.version, dir)
-    }
-  }
-
-  const stillMissing = packages.filter((p) => !dirHasBinding(pkgDir(p.name))).map((p) => p.name)
-  if (stillMissing.length) {
-    console.error('Still missing:', stillMissing.join(', '))
-    console.error('Try: cd market && rm -rf node_modules && npm ci && npm run install:native')
-    process.exit(1)
-  }
-  console.log('Native bindings OK.')
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { repair() } catch (error) { console.error(error.message); process.exitCode = 1 }
 }
-
-main().catch((err) => {
-  console.error(err)
-  process.exit(1)
-})
