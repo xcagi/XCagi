@@ -133,3 +133,43 @@ def test_nginx_redirects_only_console_links(tmp_path):
     finally:
         process.terminate()
         process.wait(timeout=5)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node is required for the browser event harness")
+def test_homepage_asset_retries_are_bounded_and_keep_the_version():
+    html = (SITE / "index.html").read_text()
+    tag = '<script id="site-asset-recovery">'
+    assert html.index(tag) < html.index('<link rel="stylesheet"')
+    script = html.split(tag, 1)[1].split("</script>", 1)[0]
+    harness = """
+    const assert = require('node:assert/strict')
+    const location = { origin: 'https://xiu-ci.com' }
+    class HTMLLinkElement { rel = 'stylesheet'; isConnected = true }
+    class HTMLImageElement { isConnected = true }
+    let onError, retry
+    const document = { addEventListener(name, fn, capture) {
+      assert.equal(name, 'error'); assert.equal(capture, true); onError = fn
+    }}
+    function setTimeout(fn) { retry = fn }
+    function failed(target) { retry = null; onError({ target }); return retry }
+    """
+    cases = """
+    const css = new HTMLLinkElement()
+    css.href = location.origin + '/styles.css?v=42'
+    failed(css)()
+    assert.equal(css.href, location.origin + '/styles.css?v=42&xc_retry=1')
+    failed(css)()
+    assert.equal(css.href, location.origin + '/styles.css?v=42&xc_retry=2')
+    assert.equal(failed(css), null)
+    const logo = new HTMLImageElement()
+    logo.src = 'https://example.org/assets/logo.png'
+    assert.equal(failed(logo), null)
+    logo.src = location.origin + '/assets/logo.png'
+    const late = failed(logo)
+    logo.src = location.origin + '/assets/new.png'
+    late()
+    assert.ok(logo.src.endsWith('/new.png'))
+    failed(logo)()
+    assert.ok(logo.src.endsWith('/new.png?xc_retry=1'))
+    """
+    subprocess.run(["node", "-e", harness + script + cases], check=True)
