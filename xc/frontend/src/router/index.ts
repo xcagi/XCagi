@@ -131,7 +131,7 @@ router.beforeEach(async (to, _from, finish) => {
     try {
       const { useAccountProfileStore } = await import('@/stores/accountProfile')
       const profile = useAccountProfileStore()
-      if (!profile.loaded) await profile.refreshFromServer()
+      if (!profile.loaded) await profile.refreshFromServer({ initialAdmin: _from.matched.length === 0 })
       else if (profile.sessionCheckUnavailable) refreshSignedInProfile(profile)
       if (profile.sessionCheckUnavailable && !profile.loaded) { unavailable(); return }
       verifiedAdminWorkspace = !!(profile.loaded && profile.workspaceReady && profile.workspaceHydrationReady)

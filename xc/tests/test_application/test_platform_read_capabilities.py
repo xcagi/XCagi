@@ -10,7 +10,8 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.mark.parametrize("tool,action", [
-    ("market", "overview"), ("market", "catalog_query"), ("delivery", "overview"),
+    ("market", "overview"), ("market", "catalog_query"), ("market", "operations_health"),
+    ("delivery", "overview"),
     ("delivery", "standard_query"), ("delivery", "trial_query"), ("delivery", "custom_query"),
 ])
 def test_registered_read_only_and_unbound_denied(tool, action):
@@ -75,7 +76,100 @@ def test_platform_catalog_requires_live_market_admin(trusted_actor, monkeypatch)
     specs = authorized_tool_specs(context)
     assert ("market", "overview") in specs
     assert ("delivery", "overview") in specs
+    assert ("market", "operations_health") in specs
     with actor.factory.begin() as db:
         row = db.get(UserSession, actor.session_row_id)
         row.market_is_admin = False
-    assert ("market", "overview") not in authorized_tool_specs(context)
+    after = authorized_tool_specs(context)
+    assert ("market", "overview") not in after
+    assert ("market", "operations_health") not in after
+
+
+def test_operations_question_discovers_original_read_contract():
+    from jsonschema import Draft202012Validator
+
+    from app.application.capability_catalog import capability_search_score
+    from app.infrastructure.xiaox.tool_schemas import (
+        mcp_tool_definitions,
+        project_task_tool_definitions,
+    )
+
+    question = "请帮我检查当前服务器运行状态、自治健康和待审变更申请，并说明你能帮我执行哪些核心操作"
+    spec = get_tool_action_spec("market", "operations_health")
+    market = get_tool_action_spec("market", "overview")
+    assert capability_search_score(
+        question, "market.operations_health", spec.description
+    ) > capability_search_score(question, "market.overview", market.description)
+    tools = project_task_tool_definitions(mcp_tool_definitions(), [spec])
+    validator = Draft202012Validator(next(t.input_schema for t in tools if t.name == "execute_read"))
+    call = {"tool_id": "market", "action": "operations_health", "params": {}}
+    assert validator.is_valid(call)
+    assert not validator.is_valid({**call, "params": {"tenant_id": "other"}})
+
+
+@pytest.fixture
+def health_ledgers(monkeypatch):
+    runtime = {
+        "ok": False, "status": "degraded", "jobs": [{"raw": "private"}],
+        "summary": {"actionable_failing": 2, "actionable_stale": 1, "actionable_never_run": 0},
+    }
+    duty = {"ok": True, "change_requests": {"pending": 3, "failed": 1}, "staffing": {"raw": "private"}}
+
+    async def read(path, authorization):
+        assert authorization == "Bearer fixture"
+        return {"/api/scheduler/runtime": runtime, "/api/admin/duty-graph/health": duty}[path]
+
+    monkeypatch.setattr(platform_read, "_read", read)
+    return runtime, duty
+
+
+def test_operations_health_projected_from_bound_admin_session(
+    health_ledgers, trusted_actor, monkeypatch
+):
+    from app.db.models.user import Session as UserSession
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+
+    monkeypatch.setattr("app.application.desktop_admin_gate.is_desktop_runtime", lambda: False)
+    actor = trusted_actor(tenant_id=None, role="admin", tier="admin")
+    with actor.factory.begin() as db:
+        row = db.get(UserSession, actor.session_row_id)
+        row.account_kind = "admin"
+        row.market_is_admin = True
+        row.market_user_id = 41
+    context = dict(actor.context)
+    context["_actor_authorization"] = bind_agent_actor_scope(
+        session_id=actor.session_id, user_id=str(actor.user_id),
+    )
+    resolve = AsyncMock(return_value="fixture")
+    monkeypatch.setattr("app.fastapi_routes.market_account.resolve_valid_market_access_token", resolve)
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+
+    result = execute_registered_workflow_tool("market", "operations_health", {"_runtime_context": context})
+    assert result["success"], result
+    resolve.assert_awaited_once_with(actor.session_id, allow_latest=False)
+    data = result["data"]
+    assert data["change_requests"] == {"source": "duty_graph_health", "pending": 3, "failed": 1}
+    assert data["autonomy"] == {
+        "source": "scheduler_runtime", "status": "degraded", **health_ledgers[0]["summary"]
+    }
+    assert set(data["server"]["dispatcher"]) == {"running", "active_count", "max_workers", "draining"}
+    assert 0 <= data["server"]["memory_percent"] <= 100
+    assert "private" not in str(data) and "fixture" not in str(data)
+
+
+@pytest.mark.parametrize("defect", ["local", "missing", "invalid", "failed_read", "contradiction"])
+async def test_operations_health_never_interprets_unknown_as_zero(health_ledgers, defect, monkeypatch):
+    runtime, duty = health_ledgers
+    monkeypatch.setattr(platform_read, "_execution_host_status", dict)
+    if defect == "local":
+        duty.update(source="local", change_requests={"pending": 0, "failed": 0})
+    elif defect == "missing":
+        del duty["change_requests"]["pending"]
+    elif defect == "invalid":
+        duty["change_requests"]["pending"] = False
+    elif defect == "failed_read":
+        runtime["summary"].update(error="unavailable", actionable_failing=0, actionable_stale=0)
+    else:
+        runtime.update(ok=True, status="healthy")
+    with pytest.raises(platform_read.ReadFailure):
+        await platform_read._operations_health("Bearer fixture")

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -23,6 +25,17 @@ from .common import read_json_object
 _DASHBOARD_MARKET_PATHS = {
     "/api/admin/production-line/operations-health",
     "/api/admin/production-line/webhook-outbox/process",
+}
+
+# Keep the host's complete read below the view's 12-second deadline. Only
+# these GET routes accept the corresponding MODstore filter parameters.
+_AUTONOMY_READ_SECONDS = 10.0
+_AUTONOMY_READ_FILTERS = {
+    "/api/scheduler/runtime": {"stale_after_seconds"},
+    "/api/admin/employee-autonomy/execution-coverage": {"window_hours", "production_window_hours"},
+    "/api/admin/employee-autonomy/suggestions": {"status", "risk_level", "limit", "offset"},
+    "/api/admin/employee-autonomy/questions": {"include_history", "limit"},
+    "/api/admin/employee-autonomy/scorecard": {"days", "sort_by", "top_n"},
 }
 
 
@@ -88,15 +101,27 @@ class MarketGateway:
         """Proxy server-function calls through the market token bound to the local session."""
         sensitive = _platform_config_path(path)
         dashboard_market = path.partition("?")[0] in _DASHBOARD_MARKET_PATHS
+        autonomy_read = (
+            require_admin_session
+            and method.upper() == "GET"
+            and path.partition("?")[0] in _AUTONOMY_READ_FILTERS
+        )
         session_bound = (
-            sensitive or dashboard_market or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
+            sensitive
+            or dashboard_market
+            or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
         if session_bound:
             gate = require_live_market_admin_session(request)
             if gate is not None:
                 return _platform_config_response(gate) if sensitive else gate
         elif require_admin_session:
-            gate = self._gate(request)
+            # The gate reads the live local session from the database.
+            gate = (
+                await asyncio.to_thread(self._gate, request)
+                if autonomy_read
+                else self._gate(request)
+            )
             if gate is not None:
                 return gate
         if path in {"/api/admin/yuangon-onboard/status", "/api/admin/yuangon-onboard/run"}:
@@ -133,12 +158,17 @@ class MarketGateway:
             except self._errors.recoverable():
                 if sensitive:
                     return _platform_config_response(None, 503)
-                return JSONResponse({"success": False, "message": "市场会话暂时不可用"}, status_code=503)
+                return JSONResponse(
+                    {"success": False, "message": "市场会话暂时不可用"}, status_code=503
+                )
         else:
             body_for_auth = json_body if isinstance(json_body, dict) else {}
             authorization = transport.authorization_header(authorization_override)
             if not authorization:
-                authorization = await transport.resolve_authorization(request, body_for_auth)
+                resolver = transport.resolve_authorization
+                if autonomy_read and transport.resolve_read_authorization is not None:
+                    resolver = transport.resolve_read_authorization
+                authorization = await resolver(request, body_for_auth)
         # The monitor endpoint is read-only on MODstore. A verified local admin can
         # inspect it without a separate market login; commands still require binding.
         monitor_read = (
@@ -169,8 +199,9 @@ class MarketGateway:
             except self._errors.recoverable():
                 return _platform_config_response(None, 502)
             return _platform_config_response(payload)
-        single_attempt = method.upper() == "POST" and (
-            path.startswith("/api/ops/self-maintenance/") or dashboard_market
+        single_attempt = autonomy_read or (
+            method.upper() == "POST"
+            and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
         )
         payload = await transport.request(
             method,
@@ -236,6 +267,23 @@ class MarketGateway:
             if request.url.query:
                 api_path += "?" + request.url.query
             return await self._maintenance(request, method, api_path, json_body=json_body)
-        if request.url.query and (api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS):
+        if method == "GET" and api_path in _AUTONOMY_READ_FILTERS:
+            allowed = _AUTONOMY_READ_FILTERS[api_path]
+            query = urlencode(
+                [(k, v) for k, v in request.query_params.multi_items() if k in allowed]
+            )
+            if query:
+                api_path += "?" + query
+            try:
+                async with asyncio.timeout(_AUTONOMY_READ_SECONDS):
+                    return await self._proxy(request, method, api_path, json_body=None)
+            except TimeoutError:
+                return JSONResponse(
+                    {"success": False, "message": "员工自治服务读取超时，请重试"},
+                    status_code=504,
+                )
+        if request.url.query and (
+            api_path == "/api/admin/catalog" or api_path in _DASHBOARD_MARKET_PATHS
+        ):
             api_path += "?" + request.url.query
         return await self._proxy(request, method, api_path, json_body=json_body)

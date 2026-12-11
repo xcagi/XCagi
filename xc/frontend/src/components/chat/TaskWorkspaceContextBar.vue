@@ -64,16 +64,17 @@ function can(action: 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'): boole
     <div class="chat-workspace-context__state">
       <div>
         <strong>{{ stage || '正在同步任务' }}</strong
-        ><span>{{ progress ?? 0 }}%</span>
+        ><span v-if="progress !== undefined">{{ progress }}%</span>
       </div>
       <span
+        v-if="progress !== undefined"
         class="chat-workspace-context__track"
         role="progressbar"
         :aria-label="`${title}任务统一进度`"
-        :aria-valuenow="progress ?? 0"
+        :aria-valuenow="progress"
         aria-valuemin="0"
         aria-valuemax="100"
-        ><span :style="{ width: `${progress ?? 0}%` }"
+        ><span :style="{ width: `${progress}%` }"
       /></span>
       <p v-if="detail" class="chat-workspace-context__detail">{{ detail }}</p>
       <div v-if="can('approve') || can('pause') || can('cancel') || can('resume') || can('retry')" class="chat-workspace-context__actions">

@@ -560,6 +560,8 @@ test.describe('admin mobile shell and chat', () => {
     await page.mouse.click(388, 420)
     await expect(navigation).not.toBeVisible()
     await menu.click()
+    const system = navigation.getByRole('button', { name: '系统', exact: true })
+    if (await system.getAttribute('aria-expanded') !== 'true') await system.click()
     await navigation.getByRole('button', { name: '系统设置', exact: true }).click()
     await expect(page).toHaveURL(/\/settings$/)
     await expect(navigation).not.toBeVisible()
@@ -717,6 +719,64 @@ test('admin sidebar can leave a stalled graph and reload the market at the commi
   }
 })
 
+test('admin opens engineering and reloads the ecosystem with stalled health and scorecard reads', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  let validations = 0
+  await page.route('**/api/auth/session/validate', async route => {
+    if (++validations === 1) return route.fallback()
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route(/\/api\/(?:health|xcmax\/market-proxy\/admin\/employee-autonomy\/scorecard)(?:\?.*)?$/, async route => {
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route('**/api/xcmax/market-proxy/scheduler/runtime', route => route.fulfill({ json: {
+    ok: false, status: 'degraded', jobs: [], summary: { actionable_failing: 2, actionable_stale: 1 },
+  } }))
+  try {
+    await page.goto('/admin/', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    const sidebar = page.locator('.sidebar')
+    await expect(sidebar).toContainText('服务可连接，状态待确认')
+    await sidebar.getByRole('button', { name: '工程', exact: true }).click()
+    await sidebar.locator('[data-view="employee-autonomy"]').click()
+    await expect(page.locator('#view-employee-autonomy .metric-card').first()).toContainText('失败 2 · 停摆 1')
+    await expect(page.locator('#view-employee-autonomy .page-header button').first()).toBeEnabled()
+    await page.locator('#view-employee-autonomy .tabs').getByRole('button', { name: '成绩单' }).click()
+    await expect(page.locator('#view-employee-autonomy .page-header')).toContainText('刷新中')
+    await sidebar.locator('[data-view="ai-ecosystem"]').click()
+    await expect(page.locator('#view-ai-ecosystem')).toContainText('智慧分析')
+    await expect(page).toHaveURL(/\/admin\/ai-ecosystem$/)
+    validations = 0
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    await expect(page.locator('#view-ai-ecosystem')).toContainText('智慧分析')
+    await expect(page.locator('[data-testid="startup-readiness"]')).toHaveCount(0)
+  } finally {
+    release()
+  }
+})
+
+test('admin keeps the retry control on a failed initial profile and preserves the destination on recovery', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  let unavailable = true
+  await page.route('**/api/auth/me', route => unavailable
+    ? route.fulfill({ status: 503, json: { success: false } })
+    : route.fallback())
+  await page.goto('/admin/employee-autonomy', { waitUntil: 'domcontentloaded' })
+  const reload = page.getByRole('button', { name: '重新加载' })
+  await expect(reload).toBeVisible()
+  await expect(page.locator('.app-shell')).toHaveCount(0)
+  unavailable = false
+  await reload.click()
+  await expect(page).toHaveURL(/\/admin\/employee-autonomy$/)
+  await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+  await expect(page.locator('#view-employee-autonomy')).toBeVisible()
+})
+
 test('admin offers an independent retry when the entry module cannot load', async ({ page }) => {
   await page.route(/\/admin\/(?:assets\/js\/index-[^/]+\.js|src\/main\.ts)$/, route => route.abort())
   await page.goto('/admin/employee-workbench?task=one', { waitUntil: 'domcontentloaded' })
@@ -761,6 +821,84 @@ test('admin task and office panels work while runtime and a previous detail are 
     await expect.poll(() => page.locator('.pixel-office-world canvas').evaluate((canvas: HTMLCanvasElement) =>
       canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value > 0)
     )).toBe(true)
+  } finally {
+    release()
+  }
+})
+
+test('admin chat follows one original run when the task feed stalls and history lags behind completion', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  const runId = 'admin-health-run'
+  let turnId = ''
+  let submits = 0
+  let receiptReads = 0
+  let feedStalled = false
+  let saved = false
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/agent\/tasks(?:\?.*)?$/, async route => {
+    if (!turnId || route.request().method() !== 'GET') return route.fallback()
+    feedStalled = true
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route('**/api/ai/chat/stream', async route => {
+    submits++
+    turnId = route.request().postDataJSON().context.turn_id
+    const events = [
+      { type: 'tool_progress', phase: 'accepted', turn_id: turnId, label: '已收到请求，正在准备对话' },
+      { type: 'tool_progress', phase: 'queued', turn_id: turnId, run_id: runId, label: '任务已入队，等待执行' },
+      { type: 'done', turn_id: turnId, result: {
+        success: false, runtime: 'xiaox', run_id: runId, execution_state: 'queued', response: '任务已受理，正在等待后台执行。',
+        history_persistence: { status: 'saved', turn_id: turnId, revision: 1, message_ids: [7, 8] },
+      } },
+    ]
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map(row => `data: ${JSON.stringify(row)}\n\n`).join('') })
+  })
+  await page.route(`**/api/agent/runs/${runId}`, route => route.fulfill({
+    json: { success: true, data: { run_id: runId, status: 'queued', events: [] } },
+  }))
+  await page.route(`**/api/agent/runs/${runId}/events/stream*`, async route => {
+    const tool = { tool_id: 'market', action: 'operations_health', node_id: 'health' }
+    const events = [
+      { event_type: 'runtime.xiaox.started', data: {} },
+      { event_type: 'tool.started', data: tool },
+      { event_type: 'tool.completed', data: tool },
+      { event_type: 'run.state_changed', data: { to_status: 'completed' } },
+    ]
+    const body = events.map((row, index) => {
+      const event = { ...row, run_id: runId, event_id: `event-${index}` }
+      return `id: ${event.event_id}\nevent: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`
+    }).join('')
+    await route.fulfill({ contentType: 'text/event-stream', body })
+  })
+  await page.route('**/api/conversations/**', async route => {
+    const url = new URL(route.request().url())
+    if (!turnId || url.searchParams.get('turn_id') !== turnId) return route.fallback()
+    receiptReads++
+    await route.fulfill({ json: {
+      success: true, durable: true, id: url.pathname.split('/').pop(), revision: 1,
+      turn_receipt: saved
+        ? { turn_id: turnId, run_id: runId, message_id: 8, status: 'completed' }
+        : { turn_id: turnId, run_id: '', receipt_kind: 'turn', status: 'running' },
+      messages: saved ? [{ id: 8, role: 'assistant', content: '本轮已核实待审变更 3 项',
+        metadata: { summary: { turn_id: turnId, status: 'completed' }, ui: { turnId } } }] : [],
+    } })
+  })
+  try {
+    await page.goto('/admin/', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    await page.locator('#messageInput').fill('请帮我检查当前服务器运行状态、自治健康和待审变更申请，并说明你能帮我执行哪些核心操作')
+    await page.locator('.send-message-btn').click()
+    const messages = page.locator('.chat-messages')
+    await expect(messages).toContainText('检查服务器、自治健康和待审变更')
+    await expect.poll(() => feedStalled).toBe(true)
+    await expect.poll(() => receiptReads).toBeGreaterThan(0)
+    await expect(messages).not.toContainText('本轮已核实待审变更 3 项')
+    saved = true
+    await expect(messages).toContainText('本轮已核实待审变更 3 项', { timeout: 10_000 })
+    await expect(messages).not.toContainText('任务已受理，正在等待后台执行。')
+    expect(submits).toBe(1)
   } finally {
     release()
   }

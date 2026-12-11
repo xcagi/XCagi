@@ -19,6 +19,7 @@ const HOST_TOOL_LABELS = new Map<string, string>([
   ['execute_employee', '安排员工执行'],
   ['execute_excel_read', '读取表格'],
   ['execute_excel_structure', '检查表格结构'],
+  ['operations_health', '检查服务器、自治健康和待审变更'],
   ['execute_market_overview', '读取市场总览'],
   ['execute_delivery_overview', '读取客户交付统计'],
   ['task_evidence', '核验任务结果'],
@@ -38,6 +39,7 @@ function labelKey(value: unknown): string {
 const HAS_CHINESE = /[\u3400-\u9fff]/
 
 const TOOL_LABELS: Array<[RegExp, string]> = [
+  [/^market$/i, '平台管理'],
   [/elt|导入/i, '数据对接'],
   [/attachment/i, '附件'],
   [/memory/i, '记忆'],

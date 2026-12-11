@@ -16,6 +16,7 @@ import { useAiSdkChatRound } from './useAiSdkChatRound'
 import type { XcagiUIMessage } from './xcagiChatTransport'
 import productsApi from '@/api/products'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
+import { bindPendingFirstAiTaskRun } from '@/constants/productFlow'
 import { useModsStore } from '@/stores/mods'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 import { isChatStreamEnabled, isWorkflowControlMessage, IncompletePlannerSseError, type PlannerSseEvent } from '@/utils/chatSseStream'
@@ -49,6 +50,12 @@ export interface ChatTurnObservationOptions {
   resume?: boolean
 }
 
+export interface ChatTurnSubscription {
+  isCurrent: () => boolean
+  stop: () => void
+  bindRevision: (revision: number) => void
+}
+
 export interface ChatOrchestrationRemoteRoundDeps {
   sessionId: Ref<string>
   messages: ChatMessagesApi['messages']
@@ -75,7 +82,7 @@ export interface ChatOrchestrationRemoteRoundDeps {
   attachAgentRunTraceToLastAiMessage: ReturnType<typeof useChatResponseAttach>['attachAgentRunTraceToLastAiMessage']
   attachContextSummaryToLastAiMessage: ReturnType<typeof useChatResponseAttach>['attachContextSummaryToLastAiMessage']
   syncAgentRunFromPayload: ReturnType<typeof useAgentRunEventSync>['syncAgentRunFromPayload']
-  observeActiveTurn?: (turn: ActiveChatTurn, options?: ChatTurnObservationOptions) => void
+  observeActiveTurn?: (turn: ActiveChatTurn, options?: ChatTurnObservationOptions) => ChatTurnSubscription | void
   showTaskConfirm: (task: unknown) => void
   maybeCloseAssistantFloatForShipmentTask: (task: unknown, autoAction: unknown) => void
   emitAssistantPush: (payload?: unknown) => void
@@ -256,13 +263,16 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       if (round.isActive()) addMessage(text, 'ai', { turnId: requestScope.turnId, ...extras }, { speak: ttsEnabled.value })
     }
     const primaryText = remoteMessages[0] || ''
-    const observeQueuedRun = (payload: ChatPlannerPayload): void => {
+    const observeQueuedRun = (payload: ChatPlannerPayload) => {
       const runId = extractAgentRunId(payload), turnId = requestScope.turnId
-      if (!round.isActive() || !runId || !turnId) return
+      if (!round.isActive() || !runId || !turnId || !deps.observeActiveTurn) return
       const revision = asRecord(payload.history_persistence).revision
-      deps.observeActiveTurn?.({ runId, turnId, status: 'queued', message: String(payload.response || '') }, {
+      bindPendingFirstAiTaskRun(runId, primaryText)
+      const subscription = deps.observeActiveTurn({ runId, turnId, status: 'queued', message: String(payload.response || '') }, {
         ...(typeof revision === 'number' ? { revision } : {}), isCurrent: round.isActive, resume: false,
       })
+      if (subscription) requestScope.onQueueObserved?.()
+      return subscription
     }
     const continuingRuntime = Boolean(pendingRuntimeRunId(requestScope.messages, requestScope.sessionId))
     const aiModBrief = !continuingRuntime && remoteMessages.length === 1 && !isAdminConsoleSpa() ? aiModBriefFromChat(primaryText) : ''
@@ -508,7 +518,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           plannerEventHandler?.(event)
         },
         onMessage: (message) => {
-          if (!canUpdateStream() || !streamMessage) return
+          if (earlyQueue || !canUpdateStream() || !streamMessage) return
           if (streamMessage.streamStatus !== 'streaming') streamMessage.streamStatus = 'streaming'
           if (!toolProjectionDirty) return
           latestToolParts = message.parts
@@ -539,6 +549,8 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       let sseOutcomeUnknown = false
       let observationInterrupted = false
       let streamRunId = ''
+      let earlyQueue: ChatTurnSubscription | undefined
+      const progressRuns = new Set<string>()
       // 新一轮开始：清掉上一轮残留的执行链步骤，避免多轮累积。
       if (streamMessage) delete streamMessage.liveSteps
       const ttsShouldSpeakThisMessage = ttsEnabled.value
@@ -550,6 +562,29 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         doneApplied = true
         completeArtifacts()
         const donePayload = asPlannerPayload(doneResult)
+        // The worker can finish before the admission stream flushes its queue
+        // acknowledgement. That envelope can bind history, never replace work.
+        if (earlyQueue) {
+          const doneRunId = extractAgentRunId(donePayload)
+          if (!earlyQueue.isCurrent() || (doneRunId && doneRunId !== streamRunId)) return
+          if (isRuntimeQueued(donePayload)) {
+            const revision = asRecord(donePayload.history_persistence).revision
+            if (typeof revision === 'number') earlyQueue.bindRevision(revision)
+            if (earlyQueue.isCurrent() && streamMessage) {
+              const extras = responseExtras(donePayload, false, streamMessages.value)
+              if (!streamMessage.runtimeContinuation && extras?.runtimeContinuation)
+                streamMessage.runtimeContinuation = extras.runtimeContinuation
+              consumeRoute(donePayload.route_metadata)
+            }
+            return
+          }
+          earlyQueue.stop()
+          if (streamMessage) {
+            delete streamMessage.workflowAction
+            delete streamMessage.runtimeContinuation
+            delete streamMessage.toolProgressLabel
+          }
+        }
         round.setStatus(conversationStatus(donePayload))
         consumeRoute(donePayload.route_metadata)
         if (isRuntimeQueued(donePayload)) {
@@ -562,8 +597,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           const queuedRunId = extractAgentRunId(donePayload)
           if (queuedRunId) {
             syncTaskFromChatResponse(donePayload, primaryText)
-            syncStreamRun(donePayload, true)
-            observeQueuedRun(donePayload)
+            if (!observeQueuedRun(donePayload)) syncStreamRun(donePayload, true)
           }
           return
         }
@@ -651,6 +685,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             return
           }
           if (!isOwnerCurrent()) { controller.abort(); return }
+          if (ev.type === 'tool_progress' && ev.phase === 'queued'
+            && (!ev.run_id || !ev.turn_id || ev.turn_id !== requestScope.turnId)) return
+          if (earlyQueue && !['done', 'error', 'requires_token', 'route_metadata'].includes(ev.type)) return
           const heartbeat = (ev.type === 'token' && ev.ephemeral === true)
             || (ev.type === 'tool_progress' && ev.phase === 'accepted')
           if ((ev.type === 'token' || ev.type === 'tool_progress' || ev.type === 'tool_call' || ev.type === 'model_activity' || ev.type === 'thinking') && !heartbeat) {
@@ -670,6 +707,20 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else if (ev.type === 'tool_progress') {
             streamRunId = ev.run_id || streamRunId
             const hint = String(ev.text || ev.label || '').trim()
+            if (ev.phase === 'queued' && streamRunId && round.isActive() && streamMessage) {
+              earlyQueue = observeQueuedRun({ run_id: streamRunId, response: hint }) || undefined
+              if (earlyQueue) {
+                cancelStreamFrame()
+                streamTextFromAi = false
+                round.setStatus('review')
+                streamMessage.streamStatus = 'ready'
+                delete streamMessage.waitingHint
+                if (streamMessage.thinkingSteps?.trim() === '正在分析你的需求…') delete streamMessage.thinkingSteps
+                setLoadingProgress(hint || '任务已入队，等待执行', requestScope.sessionId)
+                completeArtifacts()
+                return
+              }
+            }
             const hasLiveTool = streamMessage?.liveSteps?.some(step => step.state === 'running')
             if (!hasLiveTool) {
               const phase = ev.phase === 'accepted' || ev.phase === 'started' ? 'waiting' : 'progress'
@@ -679,7 +730,10 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
                 streamMessage.toolProgressLabel = hint
               }
             }
-            if (streamRunId) syncStreamRun({ run_id: streamRunId })
+            if (streamRunId && !progressRuns.has(streamRunId)) {
+              progressRuns.add(streamRunId)
+              syncStreamRun({ run_id: streamRunId })
+            }
           } else if (ev.type === 'thinking') {
             const delta = String(ev.delta || '').trim()
             if (canUpdateStream() && streamMessage && delta) {
@@ -718,7 +772,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           } else if (ev.type === 'error') {
             consumeRoute(ev.route_metadata)
             streamRunId = ev.run_id || streamRunId
-            if (streamRunId) syncStreamRun({ run_id: streamRunId })
+            if (streamRunId && !earlyQueue) syncStreamRun({ run_id: streamRunId })
             sseOutcomeUnknown = Boolean(ev.requires_reconciliation || ev.execution_outcome === 'unknown')
             observationInterrupted = ['REPLAY_UNAVAILABLE', 'REPLAY_SCOPE_UNAVAILABLE', 'STREAM_INTERRUPTED'].includes(ev.code || '')
             sseError = String(ev.message || '流式接口错误')
@@ -749,6 +803,7 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         // 请求已成功送出并拿到流：本轮工件 id 用毕即清，避免串到下一轮。
         completeArtifacts()
         if (awaitingAuthorization && plannerExecutionState(doneResult) !== 'unknown') {
+          earlyQueue?.stop()
           round.setStatus('waiting')
           if (canUpdateStream() && streamMessage) {
             streamMessage.workflowAction = 'waiting_auth'
@@ -764,6 +819,12 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         streamTextFromAi = false
         cancelStreamFrame()
         if (Number(asRecord(err).status) === 401 && round.isActive()) void probeEnterpriseSession()
+        // A durable admission already has an authenticated observer. An EOF or
+        // history-save error on the submit connection must not replace its reply.
+        if (earlyQueue) {
+          doneApplied = true
+          return
+        }
         const timedOut = asRecord(err).name === 'AbortError'
         const stallText = `请求超时（>${Math.floor(CHAT_STREAM_STALL_MS / 1000)}s）。本轮尚未收到完成回执。`
         const errText =
@@ -975,14 +1036,14 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       await addRoundMessage(text, responseExtras(part))
       if (!round.isActive()) return
       syncTaskFromChatResponse(part, primaryText)
+      if (isRuntimeQueued(part) && observeQueuedRun(part)) return
       await syncAgentRunFromPayload(part, primaryText, isOwnerCurrent)
       if (!round.isActive()) return
       attachAgentRunTraceToLastAiMessage(extractAgentRunId(part))
       attachApprovalCardToLastAiMessage(part)
       attachBusinessResultToLastAiMessage(part)
       const activeTurn = readActiveChatTurn(part)
-      if (isRuntimeQueued(part)) observeQueuedRun(part)
-      else if (activeTurn) deps.observeActiveTurn?.(activeTurn)
+      if (activeTurn) deps.observeActiveTurn?.(activeTurn)
     }
     if (data.batch && Array.isArray(data.results)) {
       if (data.success || results.some(isUnfinishedResponse) || results.some(part => runtimeContinuationFromPayload(part))) {

@@ -23,10 +23,10 @@ from app.application import chat_stream_replay
 from app.application.agent_task_context import observed_chat_run
 from app.application.ai_chat.compat.entry import (
     _prepare_compat_chat_body,
-    compat_chat_stream_async,
     execute_compat_chat,
     execute_compat_chat_batch,
 )
+from app.application.ai_chat.compat.entry import _prepared_chat_stream as compat_chat_stream_async
 from app.domain.ai.tier import assert_p2_elevated_claim_or_raise, resolve_ai_tier
 from app.fastapi_routes._route_helpers import require_execution_host
 from app.fastapi_routes.xcagi_compat_chat_helpers import (
@@ -571,8 +571,9 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from app.middleware.chat_stream_limit import acquire_chat_stream_slot, release_chat_stream_slot
 
-    require_execution_host(request)
-    body = _prepare_compat_chat_body(request, body)
+    # Session resolution and conversation revision fencing can both wait on SQL.
+    await run_in_threadpool(require_execution_host, request)
+    body = await run_in_threadpool(_prepare_compat_chat_body, request, body)
     context = body.context or {}
     turn_id = str(context.get("turn_id") or "")
     owner = str(context.get("local_user_id") or context.get("user_id") or "")
@@ -593,7 +594,7 @@ async def ai_unified_chat_stream(request: Request, body: XcagiCompatChatBody):
             )
         return _sse_response(_stream_live(request, body, ai_tier=tier))
 
-    principal = require_agent_principal(request, x_user_id=None)
+    principal = await run_in_threadpool(require_agent_principal, request, x_user_id=None)
     if principal.user_id != owner or str(principal.tenant_id or "") != tenant:
         raise HTTPException(status_code=403, detail="会话身份已变化，请重新读取原任务。")
     scope = {
@@ -666,7 +667,7 @@ async def ai_chat_stream_resume(
     """断线后按 ``turn_id`` + 游标继续读取；仅限已登录且流属于当前主体。"""
     from app.infrastructure.auth.agent_principal import require_agent_principal
 
-    principal = require_agent_principal(request, x_user_id=None)
+    principal = await run_in_threadpool(require_agent_principal, request, x_user_id=None)
     owner = str(principal.user_id)
     tenant = str(principal.tenant_id or "")
     try:

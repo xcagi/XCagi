@@ -6,6 +6,7 @@ session may discover or execute these fixed read contracts.
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
@@ -22,7 +23,9 @@ _PRODUCT_FIELDS = ("id", "pkg_id", "name", "version", "artifact", "is_public", "
 def platform_read_allowed(context: dict[str, Any], *, resolved_actor: Any = None) -> bool:
     from app.application.desktop_admin_gate import is_desktop_runtime
     from app.infrastructure.auth.agent_mod_scope import (
-        AgentModAuthorizationError, _bound_actor, company_control_session,
+        AgentModAuthorizationError,
+        _bound_actor,
+        company_control_session,
     )
     from app.infrastructure.auth.tenant_context import is_platform_admin
 
@@ -82,6 +85,58 @@ async def _read(path: str, authorization: str) -> dict[str, Any]:
     return result
 
 
+def _execution_host_status() -> dict:
+    """Only aggregate metrics for this server process and its host, never task identities."""
+    from pathlib import Path
+
+    import psutil
+
+    from app.application.agent_orchestrator.task_dispatcher import get_agent_task_dispatcher
+
+    dispatcher = get_agent_task_dispatcher().snapshot()
+    return {
+        "source": "execution_host",
+        "cpu_percent": psutil.cpu_percent(interval=0.1),
+        "memory_percent": psutil.virtual_memory().percent,
+        "disk_percent": psutil.disk_usage(Path.cwd().anchor).percent,
+        "dispatcher": {
+            key: dispatcher[key] for key in ("running", "active_count", "max_workers", "draining")
+        },
+    }
+
+
+async def _operations_health(authorization: str) -> dict:
+    # These are the same two ledgers used by EmployeeAutonomyView and the
+    # operations tab. A failed ledger read can include placeholder zero counts.
+    host, runtime, duty = await asyncio.gather(
+        asyncio.to_thread(_execution_host_status),
+        _read("/api/scheduler/runtime", authorization),
+        _read("/api/admin/duty-graph/health", authorization),
+    )
+    summary = runtime.get("summary")
+    changes = duty.get("change_requests")
+    status = runtime.get("status")
+    if (
+        type(runtime.get("ok")) is not bool
+        or status != ("healthy" if runtime["ok"] else "degraded")
+        or runtime.get("error") or runtime.get("source") == "local"
+        or not isinstance(summary, dict) or summary.get("error")
+        or not isinstance(runtime.get("jobs"), list)
+        or duty.get("ok") is not True or duty.get("source") == "local" or duty.get("error")
+        or not isinstance(changes, dict) or changes.get("error")
+    ):
+        raise ReadFailure("platform_read_invalid_receipt", "自治运行或待审变更的原始统计尚未核实。")
+    counts = _counts(summary, ("actionable_failing", "actionable_stale", "actionable_never_run"))
+    if runtime["ok"] and any(counts.values()):
+        raise ReadFailure("platform_read_invalid_receipt", "自治健康标记与调度账本不一致。")
+    return {
+        "observed_at": datetime.now(UTC).isoformat(),
+        "server": host,
+        "autonomy": {"source": "scheduler_runtime", "status": status, **counts},
+        "change_requests": {"source": "duty_graph_health", **_counts(changes, ("pending", "failed"))},
+    }
+
+
 async def _market(action: str, params: dict, authorization: str) -> dict:
     query = {"limit": 1} if action == "overview" else {
         "limit": params.get("limit", 20), "offset": params.get("offset", 0),
@@ -139,7 +194,8 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
     from app.fastapi_routes.market_account import _auth_header, resolve_valid_market_access_token
 
     if (tool_id, action) not in {
-        ("market", "overview"), ("market", "catalog_query"), ("delivery", "overview"),
+        ("market", "overview"), ("market", "catalog_query"), ("market", "operations_health"),
+        ("delivery", "overview"),
         ("delivery", "standard_query"), ("delivery", "trial_query"), ("delivery", "custom_query"),
     }:
         return {"success": False, "error_code": "capability_not_found", "message": "未知平台读取能力。"}
@@ -156,7 +212,9 @@ async def execute_platform_read(tool_id: str, action: str, params: dict, context
         authorization = _auth_header(token or "")
         if not authorization or not platform_read_allowed(context):
             raise ReadFailure("platform_read_permission_denied", "当前平台管理员会话未绑定有效市场授权。")
-        if tool_id == "market":
+        if (tool_id, action) == ("market", "operations_health"):
+            data = await _operations_health(authorization)
+        elif tool_id == "market":
             data = await _market(action, params, authorization)
         elif action == "overview":
             enterprise, standard, trial, custom = await asyncio.gather(

@@ -19,6 +19,7 @@ export type ChatRequestScope = {
   messages: ChatMessage[]
   turnId?: string
   taskId?: string
+  onQueueObserved?: () => void
 }
 export type ChatTurnOrigin = Required<Pick<ChatRequestScope, 'sessionId' | 'turnId' | 'isCurrent'>>
 

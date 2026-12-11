@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest'
 import TaskWorkspaceContextBar from './TaskWorkspaceContextBar.vue'
 
 describe('TaskWorkspaceContextBar', () => {
+  it('shows a zero only for measured progress', async () => {
+    const wrapper = mount(TaskWorkspaceContextBar, { props: { title: '检查自治', status: 'queued' } })
+    expect(wrapper.text()).not.toContain('0%')
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
+    await wrapper.setProps({ progress: 0 })
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('0')
+  })
+
   it('renders the canonical workspace state, unified progress and attention signals', async () => {
     const wrapper = mount(TaskWorkspaceContextBar, {
       props: {

@@ -1,12 +1,20 @@
 import type { AgentRunEvent } from '@/api/agentRuns'
 import type { PlannerSseEvent } from '@/utils/chatSseStream'
 import { asRecord, asString } from '@/utils/typeGuards'
-import { actionDisplayName, toolDisplayName } from '@/utils/toolLabels'
+import { actionDisplayName, executionActorLabel, toolDisplayName } from '@/utils/toolLabels'
 
 /** Project durable SDK observations into the existing chat event vocabulary. */
 export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
   const data = asRecord(event.data)
   const type = asString(event.event_type)
+  if (type === 'runtime.queued')
+    return [{ type: 'thinking', delta: '任务已入队，等待执行。' }]
+  if (type === 'runtime.xiaox.started')
+    return [{ type: 'thinking', delta: '后台已开始执行本轮任务。' }]
+  if (type === 'runtime.admission.failed')
+    return [{ type: 'thinking', delta: '任务未能启动，正在读取失败回执。' }]
+  if (type === 'runtime.execution.uncertain')
+    return [{ type: 'thinking', delta: '后台执行结果尚未确认，正在核对原任务。' }]
   if (type === 'runtime.model.started' || type === 'runtime.xiaox.turn.started')
     return [{ type: 'model_activity' }]
   if (type === 'runtime.model.completed')
@@ -37,13 +45,16 @@ export function runtimeRunChatEvents(event: AgentRunEvent): PlannerSseEvent[] {
     const summary = data.protocol === 'xiaox.lifecycle.v1' ? asString(data.stage_summary).trim() : ''
     return [{ type: 'thinking', delta: summary || '执行轮次已结束，正在读取原任务回执…' }]
   }
-  if (type !== 'runtime.xiaox.item.started' && type !== 'runtime.xiaox.item.completed') return []
-  if (asString(data.item_type) !== 'mcpToolCall') return []
+  const nativeTool = (type === 'runtime.xiaox.item.started' || type === 'runtime.xiaox.item.completed')
+    && data.item_type === 'mcpToolCall'
+  if (!nativeTool && !['tool.started', 'tool.completed', 'tool.failed'].includes(type)) return []
   const started = type.endsWith('.started')
+  const failed = type === 'tool.failed' || data.status === 'failed'
   return [{
     type: 'tool_call', phase: started ? 'started' : 'progress',
-    node_id: asString(data.item_id), tool_id: asString(data.tool_id), action: asString(data.action),
-    label: started ? '正在调用授权工具…' : '工具调用结束，正在核对回执…',
+    node_id: asString(nativeTool ? data.item_id : data.node_id || data.step_id),
+    tool_id: asString(data.tool_id || data.tool), action: asString(data.action || data.name),
+    label: started ? '正在调用授权工具…' : failed ? '工具调用失败，正在核对回执…' : '工具调用结束，正在核对回执…',
   }]
 }
 
@@ -57,7 +68,7 @@ export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, s
     seen.add(event.event_id)
     for (const projected of runtimeRunChatEvents(event)) {
       if (projected.type === 'model_activity') {
-        notes.push(event.event_type === 'runtime.xiaox.turn.started' ? '已进入新的执行轮次。' : '小C正在分析任务…')
+        notes.push(event.event_type === 'runtime.xiaox.turn.started' ? '已进入新的执行轮次。' : executionActorLabel('小C正在分析任务…'))
       } else if (projected.type === 'thinking') {
         notes.push(projected.delta)
       } else if (projected.type === 'tool_call') {
@@ -69,7 +80,7 @@ export function runtimeRunFeedbackText(events: AgentRunEvent[], runId: string, s
           const safeAction = action === (projected.action || '').trim().toLowerCase().replace(/[_-]+/g, ' ') ? '执行' : action
           notes.push(`正在使用${safeTool}${safeAction}…`)
         } else {
-          notes.push('工具调用结束，正在核对回执…')
+          notes.push(projected.label || '工具调用结束，正在核对回执…')
         }
       }
     }

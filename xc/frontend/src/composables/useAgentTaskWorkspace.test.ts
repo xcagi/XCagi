@@ -275,6 +275,68 @@ describe('useAgentTaskWorkspace', () => {
     state.workspace.stop()
     expect(FakeEventSource.instances[0]?.closed).toBe(true)
   })
+  it.each(['tasks', 'runs'])('bounds a stalled %s read and ignores its late result', async source => {
+    vi.useFakeTimers()
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    let release!: (value: unknown) => void
+    const stalled = new Promise(resolve => { release = resolve })
+    if (source === 'tasks') apiMock.listTasks.mockReturnValueOnce(stalled)
+    else {
+      apiMock.listTasks.mockRejectedValueOnce(new Error('unavailable'))
+      apiMock.listRuns.mockReturnValueOnce(stalled)
+    }
+    const pending = workspace.refreshTasks()
+    await vi.advanceTimersByTimeAsync(12_000)
+    await pending
+    expect(workspace.taskSyncState.value).toMatchObject({ checking: false, stale: true })
+    expect(taskList.value[0].status).toBe('running')
+    const signal = apiMock.listTasks.mock.calls.at(-1)?.[1]
+    expect(signal.aborted).toBe(true)
+    if (source === 'runs') expect(apiMock.listRuns.mock.calls[0][1]).toBe(signal)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [serverTask('completed')] })
+    await workspace.refreshTasks()
+    release({ success: true, data: [source === 'tasks' ? serverTask() : serverRun()] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(taskList.value[0].status).toBe('success')
+    expect(workspace.taskSyncState.value.stale).toBe(false)
+    expect(apiMock.listRuns).toHaveBeenCalledTimes(source === 'tasks' ? 0 : 1)
+    workspace.stop()
+  })
+
+  it.each([401, 403, 429])('does not fetch run history after a %i task response', async status => {
+    const { workspace } = setup()
+    apiMock.listTasks.mockRejectedValueOnce({ status })
+    await workspace.refreshTasks()
+    expect(workspace.taskSyncState.value.stale).toBe(true)
+    expect(apiMock.listRuns).not.toHaveBeenCalled()
+  })
+
+  it('checks once after a stream disconnect and backs off until the next valid snapshot', async () => {
+    vi.useFakeTimers()
+    const streams: Array<{ onerror: (() => void) | null }> = []
+    globalThis.EventSource = class extends EventTarget {
+      onerror: (() => void) | null = null
+      constructor() { super(); streams.push(this) }
+      close() {}
+    } as unknown as typeof EventSource
+    const { workspace } = setup()
+    workspace.start()
+    await vi.advanceTimersByTimeAsync(0)
+    streams[0].onerror?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    expect(workspace.taskSyncState.value).toMatchObject({ stale: false, error: '' })
+    await vi.advanceTimersByTimeAsync(1500)
+    streams[1].onerror?.()
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(streams).toHaveLength(2)
+    expect(apiMock.listTasks).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(streams).toHaveLength(3)
+    workspace.stop()
+  })
+
   it('discards an in-flight refresh after the workspace stops', async () => {
     let resolve!: (value: unknown) => void
     apiMock.listTasks.mockReturnValueOnce(new Promise((r) => { resolve = r }))
