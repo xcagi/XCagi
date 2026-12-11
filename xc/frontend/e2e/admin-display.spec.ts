@@ -560,6 +560,8 @@ test.describe('admin mobile shell and chat', () => {
     await page.mouse.click(388, 420)
     await expect(navigation).not.toBeVisible()
     await menu.click()
+    const system = navigation.getByRole('button', { name: '系统', exact: true })
+    if (await system.getAttribute('aria-expanded') !== 'true') await system.click()
     await navigation.getByRole('button', { name: '系统设置', exact: true }).click()
     await expect(page).toHaveURL(/\/settings$/)
     await expect(navigation).not.toBeVisible()
@@ -817,6 +819,84 @@ test('admin task and office panels work while runtime and a previous detail are 
     await expect.poll(() => page.locator('.pixel-office-world canvas').evaluate((canvas: HTMLCanvasElement) =>
       canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value > 0)
     )).toBe(true)
+  } finally {
+    release()
+  }
+})
+
+test('admin chat follows one original run when the task feed stalls and history lags behind completion', async ({ page }) => {
+  await installAdminDisplayMocks(page)
+  const runId = 'admin-health-run'
+  let turnId = ''
+  let submits = 0
+  let receiptReads = 0
+  let feedStalled = false
+  let saved = false
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route(/\/api\/agent\/tasks(?:\?.*)?$/, async route => {
+    if (!turnId || route.request().method() !== 'GET') return route.fallback()
+    feedStalled = true
+    await held
+    await route.abort().catch(() => {})
+  })
+  await page.route('**/api/ai/chat/stream', async route => {
+    submits++
+    turnId = route.request().postDataJSON().context.turn_id
+    const events = [
+      { type: 'tool_progress', phase: 'accepted', turn_id: turnId, label: '已收到请求，正在准备对话' },
+      { type: 'tool_progress', phase: 'queued', turn_id: turnId, run_id: runId, label: '任务已入队，等待执行' },
+      { type: 'done', turn_id: turnId, result: {
+        success: false, runtime: 'xiaox', run_id: runId, execution_state: 'queued', response: '任务已受理，正在等待后台执行。',
+        history_persistence: { status: 'saved', turn_id: turnId, revision: 1, message_ids: [7, 8] },
+      } },
+    ]
+    await route.fulfill({ contentType: 'text/event-stream', body: events.map(row => `data: ${JSON.stringify(row)}\n\n`).join('') })
+  })
+  await page.route(`**/api/agent/runs/${runId}`, route => route.fulfill({
+    json: { success: true, data: { run_id: runId, status: 'queued', events: [] } },
+  }))
+  await page.route(`**/api/agent/runs/${runId}/events/stream*`, async route => {
+    const tool = { tool_id: 'market', action: 'operations_health', node_id: 'health' }
+    const events = [
+      { event_type: 'runtime.xiaox.started', data: {} },
+      { event_type: 'tool.started', data: tool },
+      { event_type: 'tool.completed', data: tool },
+      { event_type: 'run.state_changed', data: { to_status: 'completed' } },
+    ]
+    const body = events.map((row, index) => {
+      const event = { ...row, run_id: runId, event_id: `event-${index}` }
+      return `id: ${event.event_id}\nevent: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`
+    }).join('')
+    await route.fulfill({ contentType: 'text/event-stream', body })
+  })
+  await page.route('**/api/conversations/**', async route => {
+    const url = new URL(route.request().url())
+    if (!turnId || url.searchParams.get('turn_id') !== turnId) return route.fallback()
+    receiptReads++
+    await route.fulfill({ json: {
+      success: true, durable: true, id: url.pathname.split('/').pop(), revision: 1,
+      turn_receipt: saved
+        ? { turn_id: turnId, run_id: runId, message_id: 8, status: 'completed' }
+        : { turn_id: turnId, run_id: '', receipt_kind: 'turn', status: 'running' },
+      messages: saved ? [{ id: 8, role: 'assistant', content: '本轮已核实待审变更 3 项',
+        metadata: { summary: { turn_id: turnId, status: 'completed' }, ui: { turnId } } }] : [],
+    } })
+  })
+  try {
+    await page.goto('/admin/', { waitUntil: 'domcontentloaded' })
+    await expect(page.locator('.app-shell.is-ready')).toBeVisible()
+    await page.locator('#messageInput').fill('请帮我检查当前服务器运行状态、自治健康和待审变更申请，并说明你能帮我执行哪些核心操作')
+    await page.locator('.send-message-btn').click()
+    const messages = page.locator('.chat-messages')
+    await expect(messages).toContainText('检查服务器、自治健康和待审变更')
+    await expect.poll(() => feedStalled).toBe(true)
+    await expect.poll(() => receiptReads).toBeGreaterThan(0)
+    await expect(messages).not.toContainText('本轮已核实待审变更 3 项')
+    saved = true
+    await expect(messages).toContainText('本轮已核实待审变更 3 项', { timeout: 10_000 })
+    await expect(messages).not.toContainText('任务已受理，正在等待后台执行。')
+    expect(submits).toBe(1)
   } finally {
     release()
   }
