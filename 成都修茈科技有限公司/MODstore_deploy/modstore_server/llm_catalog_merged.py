@@ -107,13 +107,24 @@ def _verified_deployments(base_url: str) -> dict:
 
 def _credential_key(api_key: str) -> str:
     import hashlib
+    import hmac
+    import os
 
-    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:24]
+    secret = (
+        os.environ.get("MODSTORE_LLM_MASTER_KEY")
+        or os.environ.get("LITELLM_MASTER_KEY")
+        or os.environ.get("XCMAX_LITELLM_MASTER_KEY")
+        or ""
+    ).strip()
+    if not secret:
+        return ""
+    message = b"catalog-model-membership-v1\0" + api_key.encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()[:24]
 
 
 def _verified_for_credential(base_url: str, api_key: str) -> dict:
     """Return only aliases previously visible to this exact credential."""
-    if not api_key:
+    if not api_key or not _credential_key(api_key):
         return {}
     snapshot = _read_verified_snapshot()
     credentials = snapshot.get("credential_models")
@@ -173,7 +184,8 @@ def _persist_verified_capabilities(
         capabilities = record.get("model_capabilities") if isinstance(record, dict) else None
         if isinstance(capabilities, dict) and capabilities.get("source") == "litellm_model_info":
             updates[str(record["id"])] = capabilities
-    if not updates and not (api_key and visible_model_ids):
+    credential_key = _credential_key(api_key)
+    if not updates and not (credential_key and visible_model_ids):
         return
     import json
     import os
@@ -201,8 +213,8 @@ def _persist_verified_capabilities(
             endpoint_credentials = credentials.get(key)
             if not isinstance(endpoint_credentials, dict):
                 endpoint_credentials = {}
-            if api_key and visible_model_ids:
-                endpoint_credentials[_credential_key(api_key)] = {
+            if credential_key and visible_model_ids:
+                endpoint_credentials[credential_key] = {
                     "model_ids": sorted({str(model) for model in visible_model_ids if model})
                 }
                 credentials[key] = endpoint_credentials

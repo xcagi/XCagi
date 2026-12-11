@@ -77,6 +77,7 @@ async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_deg
 
     from modstore_server import platform_model_config
 
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
     monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(llm_catalog, "_cache", {})
     monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
@@ -146,6 +147,7 @@ async def test_litellm_snapshot_membership_is_credential_scoped(monkeypatch, tmp
 
     from modstore_server import platform_model_config
 
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
     monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(llm_catalog, "_cache", {})
     monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
@@ -196,6 +198,7 @@ async def test_litellm_snapshot_membership_is_credential_scoped(monkeypatch, tmp
 async def test_litellm_auth_rejection_never_uses_snapshot_membership(monkeypatch, tmp_path):
     from modstore_server import platform_model_config
 
+    monkeypatch.setenv("MODSTORE_LLM_MASTER_KEY", "test-only-hmac-secret")
     monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
     monkeypatch.setattr(llm_catalog, "_cache", {})
     monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
