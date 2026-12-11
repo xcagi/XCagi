@@ -302,8 +302,17 @@ fi
 
 # The version/SHA directory is immutable evidence. Only after every payload is
 # present do we atomically promote the channel manifest; the previous SHA stays
-# available for an exact rollback without rebuilding.
-atomic_upload "$MANIFEST" "${IMMUTABLE_REMOTE_DIR}/fhd-manifest.json"
+# available for an exact rollback without rebuilding.  A rebuilt candidate for
+# the same source has different bytes, so both the tarball and this evidence
+# copy of the manifest are content-addressed instead of overwriting an original.
+MANIFEST_SHA256="$(python3 - "$MANIFEST" <<'PY'
+import hashlib, sys
+with open(sys.argv[1], "rb") as stream:
+    print(hashlib.sha256(stream.read()).hexdigest())
+PY
+)"
+IMMUTABLE_MANIFEST_NAME="fhd-manifest.${MANIFEST_SHA256:0:12}.json"
+atomic_upload "$MANIFEST" "${IMMUTABLE_REMOTE_DIR}/${IMMUTABLE_MANIFEST_NAME}"
 # Bind controller bytes to the same already-integrated source SHA, never the dirty checkout.
 CONTROLLER_HASHES_B64="e30="
 if [[ "$CHANNEL" == "stable" ]]; then
@@ -323,7 +332,7 @@ PY_CONTROLLERS
 )"
 fi
 "${SSH[@]}" "$REMOTE" "bash -s" -- \
-  "$IMMUTABLE_REMOTE_DIR" "$REMOTE_DIR" "$ARTIFACT" "$PUSH_IMAGE_TAR" \
+  "$IMMUTABLE_REMOTE_DIR" "$REMOTE_DIR" "$ARTIFACT" "$IMMUTABLE_MANIFEST_NAME" "$PUSH_IMAGE_TAR" \
   "$CHANNEL" "${FHD_PUSH_REMOTE_DEPLOY_ROOT:-/opt/fhd-full}" "$GIT_SHA" "$SHA256" \
   "$CONTROLLER_HASHES_B64" "${FHD_PUSH_APPLY_LOCK_WAIT_SECONDS:-360}" \
   "$ARCHIVE_VERIFY_SOURCE_B64" <<'REMOTE_PROMOTE'
@@ -390,13 +399,17 @@ def wait_legacy_exit(controller, deadline):
 
 
 def bootstrap_promote(args):
-    immutable, channel_dir, artifact, image, channel, root, sha, digest, encoded, wait, verifier_b64 = args
+    immutable, channel_dir, artifact, manifest_name, image, channel, root, sha, digest, encoded, wait, verifier_b64 = args
     immutable, channel_dir, root = Path(immutable), Path(channel_dir), Path(root)
     if not all(path.is_absolute() for path in (immutable, channel_dir, root)):
         raise RuntimeError("release paths must be absolute")
     if channel == "stable" and root != LEGACY_DEPLOY_ROOT:
         raise RuntimeError("stable controller root differs from the verified legacy cron target")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", artifact) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+    if (
+        not re.fullmatch(r"[A-Za-z0-9._-]+", artifact)
+        or not re.fullmatch(r"fhd-manifest\.[0-9a-f]{12}\.json", manifest_name)
+        or not re.fullmatch(r"[0-9a-f]{40}", sha)
+    ):
         raise RuntimeError("invalid release identity")
     if not re.fullmatch(r"[0-9a-f]{64}", digest) or not wait.isdigit():
         raise RuntimeError("invalid archive identity or lock wait")
@@ -408,7 +421,7 @@ def bootstrap_promote(args):
                 "lib/service_quiescence.sh", "lib/apply_recovery.sh", "prune_release_cache.py"}
     if channel == "stable" and (not isinstance(expected, dict) or set(expected) != required):
         raise RuntimeError("stable controller inventory is incomplete or unexpected")
-    manifest_path = immutable / "fhd-manifest.json"
+    manifest_path = immutable / manifest_name
     manifest_bytes = manifest_path.read_bytes()
     manifest = json.loads(manifest_bytes)
     if (manifest.get("artifact"), manifest.get("git_sha"), manifest.get("sha256")) != (artifact, sha, digest):

@@ -276,12 +276,26 @@ def test_server_release_is_retained_by_version_and_full_sha_before_pointer_switc
 
     assert "/var/www/update/releases/builds/${VERSION}/${GIT_SHA}/server" in script
     assert 'atomic_upload "$TARBALL" "${IMMUTABLE_REMOTE_DIR}/${ARTIFACT}"' in script
-    assert 'atomic_upload "$MANIFEST" "${IMMUTABLE_REMOTE_DIR}/fhd-manifest.json"' in script
+    assert 'atomic_upload "$MANIFEST" "${IMMUTABLE_REMOTE_DIR}/${IMMUTABLE_MANIFEST_NAME}"' in script
     assert (
         'names = [artifact] + (["fhd-api-image.tar.gz"] if image == "1" else []) + ["fhd-manifest.json"]'
         in script
     )
     assert script.index('atomic_upload "$MANIFEST"') < script.index("def bootstrap_promote(")
+
+
+def test_server_release_names_are_content_addressed() -> None:
+    pack = (FHD_ROOT / "scripts/deploy/fhd-pack-release.sh").read_text(encoding="utf-8")
+    push = (FHD_ROOT / "scripts/deploy/fhd-push-release.sh").read_text(encoding="utf-8")
+
+    # A rebuilt candidate for one source must not collide with the immutable
+    # original that an earlier attempt already uploaded under the same name.
+    assert 'ARTIFACT_BASE="fhd-full-${VERSION}-${GIT_SHORT}"' in pack
+    assert 'ARTIFACT="${ARTIFACT_BASE}-${SHA256:0:12}.tar.gz"' in pack
+    assert 'mv "$TARBALL" "$OUT_DIR/$ARTIFACT"' in pack
+    assert 'IMMUTABLE_MANIFEST_NAME="fhd-manifest.${MANIFEST_SHA256:0:12}.json"' in push
+    assert 'not re.fullmatch(r"fhd-manifest\\.[0-9a-f]{12}\\.json", manifest_name)' in push
+    assert "manifest_path = immutable / manifest_name" in push
 
 
 @pytest.mark.parametrize("preserve", ["0", "1"])
