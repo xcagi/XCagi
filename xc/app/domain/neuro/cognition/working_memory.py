@@ -218,18 +218,21 @@ def get_working_memory(
 ) -> WorkingMemory:
     """获取全局 ``WorkingMemory`` 单例（按 session_id/user_id 初始化）。"""
     global _memory
+    # Keep the checked object local: another caller can replace the shared slot.
+    memory = _memory
     if (
-        _memory is None
-        or _memory._session_id != session_id
-        or _memory._user_id != user_id
-        or _memory._enable_long_term != enable_long_term
+        memory is None
+        or memory._session_id != session_id
+        or memory._user_id != user_id
+        or memory._enable_long_term != enable_long_term
     ):
-        _memory = WorkingMemory(
+        memory = WorkingMemory(
             session_id=session_id,
             user_id=user_id,
             enable_long_term=enable_long_term,
         )
-    return _memory
+        _memory = memory
+    return memory
 
 
 def reset_working_memory() -> None:

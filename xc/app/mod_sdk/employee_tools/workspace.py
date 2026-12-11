@@ -176,20 +176,7 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
     except SnapshotTargetBlocked:
         raise
     except OSError:
-        return _err(
-            "文件写入发生 I/O 异常，目标状态待核对，禁止盲目重试",
-            snapshot_status="blocked",
-            snapshot_reason="target_write_io_failed",
-            retryable=False,
-            outcome_unknown=True,
-            reconciliation_required=True,
-            execution={"outcome": "unknown", "committed": None},
-            **(
-                {"snapshot_id": prepared["snapshot_id"]}
-                if prepared is not None
-                else {"snapshot_skipped": "文件过大"}
-            ),
-        )
+        return _target_write_io_unknown(prepared)
     preview = snapshot_payload(
         rel_path, before, after, target=target, context=ctx, prepared=prepared
     )
@@ -198,6 +185,25 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
         path=rel_path,
         bytes_written=len(content.encode()),
         **preview,
+    )
+
+
+def _target_write_io_unknown(
+    prepared: dict | None, *, reason: str = "target_write_io_failed"
+) -> Payload:
+    return _err(
+        "文件写入发生 I/O 异常，目标状态待核对，禁止盲目重试",
+        snapshot_status="blocked",
+        snapshot_reason=reason,
+        retryable=False,
+        outcome_unknown=True,
+        reconciliation_required=True,
+        execution={"outcome": "unknown", "committed": None},
+        **(
+            {"snapshot_id": prepared["snapshot_id"]}
+            if prepared is not None
+            else {"snapshot_skipped": "文件过大"}
+        ),
     )
 
 
@@ -347,6 +353,9 @@ async def _patch_locked(
         return _err("patch 应用失败: 不支持此类文件或特殊权限")
     patch_tmp: Path | None = None
     after = None
+    prepared = None
+    published = False
+    publication_error = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -384,10 +393,25 @@ async def _patch_locked(
             )
             if not apply.get("ok"):
                 return _err(f"patch 应用失败: {apply.get('stderr', '')[:500]}")
-            after = target.read_bytes() if target.is_file() else None
-            preview = snapshot_payload(
-                rel_path, before, after, target=target, context=ctx, prepared=prepared
-            )
+            published = True
+            try:
+                after = target.read_bytes() if target.is_file() else None
+                preview = snapshot_payload(
+                    rel_path, before, after, target=target, context=ctx, prepared=prepared
+                )
+            except SnapshotPublicationUnknown as exc:
+                publication_error = exc
+                raise
+            except OSError:
+                return _target_write_io_unknown(prepared, reason="patch_post_write_io_failed")
+    except (SnapshotPublicationUnknown, SnapshotBudgetBlocked, SnapshotTargetBlocked):
+        raise
+    except OSError:
+        if publication_error is not None:
+            raise publication_error
+        if published:
+            return _target_write_io_unknown(prepared, reason="patch_post_write_io_failed")
+        raise
     finally:
         if patch_tmp is not None:
             try:
