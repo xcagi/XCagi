@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import re
 import secrets
 import uuid
 from dataclasses import dataclass
@@ -10,7 +12,7 @@ from typing import Any, cast
 from sqlalchemy import text
 from sqlalchemy.engine import CursorResult
 
-from app.application.mobile_relay_ports import PairingPorts, RelayInvalidPort
+from app.application.mobile_relay_ports import PairingPorts, RelayInvalidEndpoint, RelayInvalidPort
 from app.domain.shared_services.mobile_relay_utils import (
     _epoch_from_iso,
     _json_dumps,
@@ -21,6 +23,35 @@ from app.domain.shared_services.mobile_relay_utils import (
     _utc_after,
     _utc_now,
 )
+
+
+def _renewed_capabilities(capabilities: dict[str, Any], endpoint: dict[str, Any]) -> dict[str, Any]:
+    host = endpoint.get("host")
+    port = _relay_port(endpoint.get("port"))
+    if not isinstance(host, str) or len(host) > 253 or port is None or "port" not in endpoint:
+        raise RelayInvalidEndpoint("invalid relay local endpoint")
+    host = host.strip()
+    if host and host not in {"0.0.0.0", "::"}:
+        try:
+            address = ipaddress.ip_address(host)
+        except ValueError:
+            labels = host.lower().split(".")
+            if host.lower() != "localhost" and not (
+                len(labels) > 1 and labels[-1] == "local"
+                and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+            ):
+                raise RelayInvalidEndpoint("invalid relay local host") from None
+            host = host.lower()
+        else:
+            if not (address.is_private or address.is_loopback) or address.is_multicast or "%" in host:
+                raise RelayInvalidEndpoint("invalid relay local host")
+            host = "" if address.is_unspecified else (
+                f"[{address}]" if address.version == 6 else str(address)
+            )
+    result = {key: value for key, value in capabilities.items() if key not in {"host", "port"}}
+    if host and host not in {"0.0.0.0", "::"} and port:
+        result.update(host=host, port=port)
+    return result
 
 
 @dataclass(frozen=True, eq=False)
@@ -116,6 +147,7 @@ class RelayPairing:
         desktop_token: str,
         public_key: str = "",
         ttl_seconds: int = 24 * 3600,
+        local_endpoint: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         now = _utc_now()
         expires_at = _utc_after(ttl_seconds)
@@ -126,6 +158,11 @@ class RelayPairing:
             )
             if not desktop:
                 return None
+            capabilities_json = None
+            if local_endpoint is not None:
+                capabilities_json = _json_dumps(
+                    _renewed_capabilities(desktop.get("capabilities") or {}, local_endpoint)
+                )
             code = self.ports.fresh_pairing_code(db)
             updated = db.execute(
                 text(
@@ -134,7 +171,8 @@ class RelayPairing:
                     SET pairing_code = :code, expires_at = :expires_at, updated_at = :now,
                         desktop_public_key = COALESCE(
                             NULLIF(:public_key, ''), desktop_public_key
-                        )
+                        ),
+                        capabilities_json = COALESCE(:capabilities_json, capabilities_json)
                     WHERE relay_id = :relay_id AND desktop_token_hash = :token_hash
                       AND status IN ('pending', 'paired')
                     """
@@ -146,6 +184,7 @@ class RelayPairing:
                     "relay_id": relay_id.strip(),
                     "token_hash": _token_hash(desktop_token.strip()),
                     "public_key": (public_key or "").strip()[:256],
+                    "capabilities_json": capabilities_json,
                 },
             )
             if cast(CursorResult[Any], updated).rowcount != 1:
