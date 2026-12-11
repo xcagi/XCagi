@@ -35,7 +35,7 @@ PINNED_STORE_TREES = {
     # c6c2b4b1: content-addressed release archive name; full SHA-256 and original
     # archive verification remain mandatory (contract migration #2581).
     # #2607: exact MiniMax 2056 recovery and loop-bound catalog HTTP pools.
-    "modstore_server": "c3f89daa25463a1d16a1013e6c661251b6d9b312",
+    "modstore_server": "c7dc0befe03485b3d9893928a90842aeb4d5abda",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
