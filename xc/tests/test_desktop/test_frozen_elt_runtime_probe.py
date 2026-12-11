@@ -14,6 +14,53 @@ from app.application import reviewed_excel_template
 from XCAGI import run_fastapi
 
 
+def test_recovery_probe_imports_original_callbacks_without_executing_them(monkeypatch, capsys):
+    import importlib
+
+    callbacks = (
+        ("app.application.agent_orchestrator.kellai_reply_observer", "reconcile_owner_replies"),
+        (
+            "app.application.agent_orchestrator.purchase_recovery",
+            "reconcile_purchase_notifications",
+        ),
+        (
+            "app.application.employee_runtime.scheduler_failure_notice",
+            "reconcile_cron_failure_notices",
+        ),
+    )
+    modules = [(importlib.import_module(name), callback) for name, callback in callbacks]
+
+    def forbid_execution(*args, **kwargs):
+        raise AssertionError("package probe executed a business recovery callback")
+
+    for module, callback in modules:
+        assert callable(getattr(module, callback))
+        monkeypatch.setattr(module, callback, forbid_execution)
+    run_fastapi._verify_frozen_recovery_observers()
+    assert "recovery observer imports passed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "app.application.agent_orchestrator.kellai_reply_observer",
+        "app.application.agent_orchestrator.purchase_recovery",
+        "app.application.employee_runtime.scheduler_failure_notice",
+    ],
+)
+def test_recovery_probe_fails_closed_for_missing_bundled_callback(monkeypatch, missing):
+    original_import = builtins.__import__
+
+    def missing_module(name, *args, **kwargs):
+        if name == missing:
+            raise ModuleNotFoundError(f"No module named '{missing}'", name=missing)
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing_module)
+    with pytest.raises(ModuleNotFoundError, match=missing):
+        run_fastapi._verify_frozen_recovery_observers()
+
+
 def test_etl_probe_derives_and_reads_back_without_starting_server(monkeypatch, capsys):
     calls = []
     derive = reviewed_excel_template.derive_document_workbook

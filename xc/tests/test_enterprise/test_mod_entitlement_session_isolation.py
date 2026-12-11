@@ -448,3 +448,31 @@ def test_mobile_personal_mod_veto_uses_current_host_user(monkeypatch, trusted_ac
             response = client.get("/api/mod/xcagi-approval-bridge/requests", headers=headers)
             assert response.status_code == expected, response.text
             assert entitlements.mobile_token_has_personal_plan(tokens["refresh_token"]) is False
+
+
+@pytest.mark.parametrize("count", [1000, 5000, 10000])
+def test_entitlement_sync_bookkeeping_is_bounded(count):
+    capacity = entitlements._MAX_ENTITLEMENT_SYNC_SESSIONS
+    ids = frozenset(f"mod-{i}" for i in range(16))
+    for i in range(count):
+        sid = f"session-{i}"
+        entitlements._reloaded_entitlement_ids_by_session[sid] = ids
+        entitlements._record_entitlement_sync(sid)
+    expected = {f"session-{i}" for i in range(count - capacity, count)}
+    assert set(entitlements._entitlement_sync_at_by_session) == expected
+    assert set(entitlements._reloaded_entitlement_ids_by_session) == expected
+
+
+def test_entitlement_sync_refresh_order_and_fallback(monkeypatch):
+    monkeypatch.setattr(entitlements, "_MAX_ENTITLEMENT_SYNC_SESSIONS", 2)
+    for sid in ("a", "b"):
+        entitlements._reloaded_entitlement_ids_by_session[sid] = frozenset({sid})
+        entitlements._record_entitlement_sync(sid)
+    entitlements._record_entitlement_sync("a")
+    # A degraded refresh can have a timestamp without a reload fingerprint.
+    entitlements._record_entitlement_sync("c")
+    assert list(entitlements._entitlement_sync_at_by_session) == ["a", "c"]
+    assert entitlements._reloaded_entitlement_ids_by_session == {"a": frozenset({"a"})}
+    entitlements._record_entitlement_sync("d")
+    assert list(entitlements._entitlement_sync_at_by_session) == ["c", "d"]
+    assert entitlements._reloaded_entitlement_ids_by_session == {}

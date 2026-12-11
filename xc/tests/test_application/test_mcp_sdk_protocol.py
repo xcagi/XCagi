@@ -658,3 +658,79 @@ def test_network_policy_refusal_closes_existing_unrestricted_generation(
         expected_session_id=other["session_id"],
     )
     assert retained["success"] and retained["session_id"] == other["session_id"]
+
+
+
+@pytest.mark.parametrize("empty_first", [False, True])
+def test_real_sdk_tool_discovery_follows_empty_cursor(tmp_path, monkeypatch, empty_first):
+    from app.infrastructure.mcp import client
+
+    server = tmp_path / "empty_cursor_server.py"
+    server.write_text(
+        """import asyncio, sys
+from mcp import types
+from mcp.server import Server
+from mcp.server.stdio import stdio_server
+
+async def tools(context, params):
+    second = params is not None and params.cursor == ""
+    names = ["second"] if second else ([] if sys.argv[1] == "empty" else ["first"])
+    return types.ListToolsResult(
+        tools=[types.Tool(name=name, input_schema={"type": "object"}) for name in names],
+        next_cursor=None if second else "",
+    )
+
+async def main():
+    server = Server("empty-cursor", on_list_tools=tools)
+    async with stdio_server() as (read, write):
+        await server.run(read, write, server.create_initialization_options())
+asyncio.run(main())
+""",
+        encoding="utf-8",
+    )
+    config = mcp_config.McpServerConfig(
+        name="empty-cursor",
+        command=sys.executable,
+        args=(str(server), "empty" if empty_first else "populated"),
+        timeout_seconds=10,
+    )
+    expected = ["second"] if empty_first else ["first", "second"]
+    assert [tool.name for tool in client.list_tools(config)] == expected
+    monkeypatch.setattr(mcp_registry, "mcp_enabled", lambda: True)
+    monkeypatch.setattr(mcp_registry, "load_server_configs", lambda: [config])
+    assert set(mcp_registry.merge_mcp_tools({})["mcp__empty_cursor"]["actions"]) == set(expected)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cursor", ["", "same", False, 0, []])
+async def test_tool_discovery_rejects_repeated_or_invalid_cursor(cursor):
+    from app.infrastructure.mcp import client
+
+    calls = []
+
+    async def fetch(params=None):
+        calls.append(params)
+        return SimpleNamespace(tools=[], next_cursor=cursor)
+
+    with pytest.raises(client.McpClientError):
+        await client._list_all_tools(SimpleNamespace(list_tools=fetch))
+    assert len(calls) == (2 if isinstance(cursor, str) else 1)
+    if isinstance(cursor, str):
+        assert calls[1].cursor == cursor
+
+
+@pytest.mark.asyncio
+async def test_tool_discovery_does_not_publish_page_budget_prefix():
+    from mcp import types
+
+    from app.infrastructure.mcp import client
+
+    calls = []
+
+    async def fetch(params=None):
+        calls.append(params)
+        return types.ListToolsResult(tools=[], next_cursor=str(len(calls)))
+
+    with pytest.raises(client.McpClientError):
+        await client._list_all_tools(SimpleNamespace(list_tools=fetch), max_pages=3)
+    assert len(calls) == 3

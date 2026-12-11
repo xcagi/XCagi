@@ -189,6 +189,16 @@ async def lifespan(app: FastAPI):
                         raise
                     logger.warning("execution resource shutdown failed during application teardown")
         finally:
+            if getattr(app.state, "catalog_admission", None) is None:
+                entitlements = sys.modules.get("app.enterprise.mod_entitlements")
+                reset = getattr(entitlements, "clear_entitlement_sync_tracking", None)
+                if callable(reset):
+                    try:
+                        reset()
+                    except BOUNDARY_ERRORS as exc:
+                        logger.warning(
+                            "entitlement sync shutdown unavailable (%s)", type(exc).__name__
+                        )
             trace_store = sys.modules.get("app.infrastructure.llm.trace_store")
             if trace_store is not None:
                 try:
@@ -612,16 +622,17 @@ async def _init_employee_runtime_async(app: FastAPI):
         from app.runtime_integrity import record_runtime_component
 
         record_runtime_component(
-            app, "employee_runtime", ok=False, required=True,
+            app,
+            "employee_runtime",
+            ok=False,
+            required=True,
             detail=f"employee runtime initialization failed: {type(e).__name__}",
         )
         logger.warning("⚠️ 员工运行时初始化失败: %s", e)
     else:
         from app.runtime_integrity import record_runtime_component
 
-        record_runtime_component(
-            app, "employee_runtime", ok=True, required=True
-        )
+        record_runtime_component(app, "employee_runtime", ok=True, required=True)
 
 
 async def _init_mobile_relay_desktop_async(app: FastAPI):

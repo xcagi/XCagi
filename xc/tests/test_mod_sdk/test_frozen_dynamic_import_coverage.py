@@ -131,6 +131,20 @@ def _dynamic_targets() -> dict[str, str]:
             module = node.args[0].value
             if isinstance(module, str) and (module == "app" or module.startswith("app.")):
                 targets.setdefault(module, f"importlib 字面量：{path.relative_to(PRODUCT_ROOT)}")
+    # The dispatcher resolves a declarative (kind, module, callback, cursor)
+    # table through import_module(module), rather than an import-call literal.
+    dispatcher = PRODUCT_ROOT / "app/application/agent_orchestrator/task_dispatcher.py"
+    tree = _parse(dispatcher)
+    if tree is not None:
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Tuple) or len(node.elts) != 4:
+                continue
+            kind, module, callback, _cursor = node.elts
+            if all(
+                isinstance(value, ast.Constant) and isinstance(value.value, str)
+                for value in (kind, module, callback)
+            ) and module.value.startswith("app."):
+                targets.setdefault(module.value, f"dispatcher observer table: {kind.value}")
     return targets
 
 
@@ -197,6 +211,14 @@ def test_dynamic_targets_exist_in_source_tree():
     assert not missing, "动态引用指向已不存在的模块：\n" + "\n".join(
         f"  {module} <- {ref}" for module, ref in sorted(missing.items())
     )
+
+
+def test_dispatcher_observer_table_is_in_dynamic_coverage():
+    assert {
+        "app.application.employee_runtime.scheduler_failure_notice",
+        "app.application.agent_orchestrator.purchase_recovery",
+        "app.application.agent_orchestrator.kellai_reply_observer",
+    } <= _dynamic_targets().keys()
 
 
 def test_dynamic_scan_preserves_host_guard_without_matching_third_party_prefixes(

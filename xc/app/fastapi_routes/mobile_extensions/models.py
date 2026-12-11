@@ -42,10 +42,16 @@ class RelayDesktopRegisterBody(BaseModel):
     public_key: str = Field(default="", max_length=256)
 
 
+class RelayLocalEndpoint(BaseModel):
+    host: str = Field(max_length=253)
+    port: int = Field(ge=0, le=65535, strict=True)
+
+
 class RelayDesktopRenewBody(BaseModel):
     relay_id: str = Field(..., min_length=8, max_length=80)
     desktop_token: str = Field(..., min_length=16, max_length=256)
     public_key: str = Field(default="", max_length=256)
+    local_endpoint: RelayLocalEndpoint | None = None
 
 
 class RelayMobileBindAccountBody(BaseModel):
