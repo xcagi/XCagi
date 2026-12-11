@@ -31,6 +31,8 @@ from app.infrastructure.auth.agent_stream import StreamAuthorizer, require_strea
 from app.utils.json_safe import json_safe
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+_STREAM_HEARTBEAT_SECONDS = 5.0
+
 
 @router.get("/api/agent/runs/{run_id}/events", response_model=None)
 def list_agent_run_events(
@@ -78,6 +80,7 @@ async def stream_agent_run_events(
     async def event_stream():
         cursor = after_event_id
         deadline = time.monotonic() + 60.0
+        last_write = time.monotonic()
         while time.monotonic() < deadline:
             if not await authorize():
                 break
@@ -92,9 +95,13 @@ async def stream_agent_run_events(
                     yield "event: stream.closed\ndata: {}\n\n"
                     return
                 cursor = event.event_id
+                last_write = time.monotonic()
                 yield f"id: {event.event_id}\nevent: {event.event_type}\ndata: {json.dumps(json_safe(_public_event_dict(event)), ensure_ascii=False)}\n\n"
             if terminal and not events:
                 break
+            if not events and time.monotonic() - last_write >= _STREAM_HEARTBEAT_SECONDS:
+                last_write = time.monotonic()
+                yield ": keep-alive\n\n"
             await asyncio.sleep(0.25)
         yield "event: stream.closed\ndata: {}\n\n"
 

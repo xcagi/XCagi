@@ -47,6 +47,7 @@ import agentRunsApi from '@/api/agentRuns'
 import type { AgentRun, AgentRunEvent } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { buildAgentRunTraceFromEvents, pendingTraceApproval, withAgentRunReceipt } from '@/utils/agentRunTraceModel'
 import { runtimeRunChatEvents, runtimeRunFeedbackText, runtimeRunThinkingSteps } from '@/utils/runtimeRunChatEvents'
 import { approvalCardId, parseApprovalCardFromPayload } from '@/utils/chatApprovalCard'
@@ -310,7 +311,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
   })
   let observedTurn: { turn: ActiveChatTurn; controller: AbortController; message: ChatMessage; checkingReceipt: boolean;
     sessionId: string; revision?: number; isCurrent: () => boolean; retryAt: number; failures: number;
-    stream?: AuthenticatedEventStream; reconnectTimer?: number; receiptTimer?: number; lastEventId?: string;
+    stream?: AuthenticatedEventStream; reconnectTimer?: number; receiptTimer?: number; idleTimer?: number; lastEventId?: string;
     events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean; feedbackStatus: string; stageDue: boolean; terminalDue: boolean } | undefined
 
   function stopTurnObservation() {
@@ -318,6 +319,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     observedTurn?.stream?.close()
     if (observedTurn?.reconnectTimer !== undefined) window.clearTimeout(observedTurn.reconnectTimer)
     if (observedTurn?.receiptTimer !== undefined) window.clearTimeout(observedTurn.receiptTimer)
+    if (observedTurn?.idleTimer !== undefined) window.clearTimeout(observedTurn.idleTimer)
     observedTurn = undefined
   }
 
@@ -369,9 +371,23 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const observation = { turn, controller, message, checkingReceipt: false, sessionId: scope.sessionId,
       revision: options.revision, isCurrent: () => scope.isCurrent() && options.isCurrent?.() !== false, retryAt: 0, failures: 0,
       events: [] as AgentRunEvent[], seenEvents: new Set<string>(), feedbackStatus: text, stream: undefined as AuthenticatedEventStream | undefined,
-      reconnectTimer: undefined as number | undefined, lastEventId: undefined as string | undefined, resyncing: false, stageDue: false, terminalDue: false }
+      reconnectTimer: undefined as number | undefined, idleTimer: undefined as number | undefined,
+      lastEventId: undefined as string | undefined, resyncing: false, stageDue: false, terminalDue: false }
     observedTurn = observation
     const isCurrent = () => observedTurn === observation && observation.isCurrent() && messages.value.includes(message)
+    // A silent run stream plus a frozen "queued" task summary must not hide
+    // an already saved answer. Only the original turn may satisfy this read.
+    const checkSilentTurn = (delay = 5_000) => {
+      if (!isCurrent() || observation.terminalDue) return
+      window.clearTimeout(observation.idleTimer)
+      observation.idleTimer = window.setTimeout(async () => {
+        observation.idleTimer = undefined
+        if (!isCurrent() || observation.terminalDue) return
+        if (message.workflowAction === 'queued' || message.workflowAction === 'running')
+          await reconcileObservedTurn(true)
+        if (observation.idleTimer === undefined) checkSilentTurn(Math.min(30_000, delay * 2))
+      }, delay)
+    }
     const stopUnavailableRun = (status: number) => {
       delete message.intermediateArtifacts
       delete message.draftArtifacts
@@ -386,6 +402,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       }
       if (!AGENT_TERMINAL_STATES.has(status) || observation.terminalDue) return
       observation.terminalDue = true
+      window.clearTimeout(observation.idleTimer)
       observation.retryAt = 0
       observation.failures = 0
       // A stale task list may still say queued. Only a bound, durable chat
@@ -452,6 +469,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         try { event = JSON.parse((raw as MessageEvent).data) as AgentRunEvent } catch { return }
         if (event.run_id !== turn.runId || !event.event_id || observation.seenEvents.has(event.event_id)) return
         observation.seenEvents.add(event.event_id)
+        checkSilentTurn()
         observation.lastEventId = event.event_id
         observation.events.push(event)
         message.agentRunTrace = buildAgentRunTraceFromEvents(observation.events, turn.runId)
@@ -524,6 +542,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       stream.onerror = reconnect
     }
     connectRunEvents()
+    if (turn.status === 'queued' || turn.status === 'running') checkSilentTurn()
     // Both feeds can trigger a receipt read; neither resubmits the request.
     void agentTaskRuntime.refreshTasks().catch(() => undefined)
     if (options.resume === false) return {
@@ -604,18 +623,20 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     flushMessagesCache()
   }
 
-  async function reconcileObservedTurn() {
+  async function reconcileObservedTurn(idleCheck = false) {
     const observation = observedTurn
     if (!observation) return
     if (!observation.isCurrent() || !messages.value.includes(observation.message)) return stopTurnObservation()
-    if (observation.checkingReceipt || (agentTaskRuntime.taskSyncState.value.checking && !observation.terminalDue)) return
+    if (observation.checkingReceipt || (agentTaskRuntime.taskSyncState.value.checking && !observation.terminalDue && !idleCheck)) return
     const task = agentTaskRuntime.taskSyncState.value.stale ? undefined : taskList.value.find(item => activeRunIdOfTask(item) === observation.turn.runId)
     const fields = asRecord(task?.payload)
     const taskId = asString(fields.taskId).trim()
     if (taskId) observation.message.recoveryTaskId = taskId
     const status = observation.terminalDue ? undefined : activeChatTurnStatus(asString(fields.rawRunStatus))
     const stageRead = status === 'running' && observation.stageDue
-    if (status) {
+    const interimRead = stageRead || idleCheck || (!task && !observation.terminalDue
+      && ['queued', 'running'].includes(observation.message.workflowAction || ''))
+    if (status && !idleCheck) {
       observation.message.toolProgressLabel = task?.stage || activeChatTurnMessage(observation.turn)
       if (observation.message.workflowAction !== status) {
         observation.feedbackStatus = activeChatTurnMessage({ ...observation.turn, status, message: '' })
@@ -628,11 +649,18 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     if (!stageRead && Date.now() < observation.retryAt) return
     if (stageRead) observation.stageDue = false
     observation.checkingReceipt = true
+    const read = new AbortController()
+    const cancelRead = () => read.abort()
+    observation.controller.signal.addEventListener('abort', cancelRead, { once: true })
     try {
-      // getConversation has a finite transport timeout; only one read is in flight.
-      const data = asRecord(await chatApi.getConversation(observation.sessionId, { turn_id: observation.turn.turnId }))
+      const data = asRecord(await readWithDeadline(
+        signal => chatApi.getConversation(observation.sessionId, { turn_id: observation.turn.turnId }, signal),
+        8_000, '原任务回执读取超时', read,
+      ))
       if (observedTurn !== observation || !observation.isCurrent()) return
       const binding = asRecord(data.turn_receipt || data.active_turn)
+      if (interimRead && data.durable !== true && data.revision === undefined
+        && !binding.turn_id && !binding.run_id) return
       // During admission the turn exists before its original run binding is
       // copied into dialogue history. An empty pending binding cannot deliver.
       const pendingBinding = binding.receipt_kind === 'turn' && binding.run_id === ''
@@ -651,7 +679,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       const receipt = droppedRoundFromHistory(row ? { ...data, turn_receipt: { ...binding, message: row.content } } : data, observation.turn.turnId)
       if (receipt.activeTurn) {
         const summary = asString(binding.stage_summary).trim()
-        if (stageRead && receipt.activeTurn.status === 'running' && data.durable === true
+        if (interimRead && receipt.activeTurn.status === 'running' && data.durable === true
           && data.id === observation.sessionId && typeof data.revision === 'number'
           && binding.turn_id === observation.turn.turnId && binding.run_id === observation.turn.runId && summary) {
           const index = messages.value.indexOf(observation.message)
@@ -686,12 +714,13 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
     } finally {
+      observation.controller.signal.removeEventListener('abort', cancelRead)
       observation.checkingReceipt = false
-      if (stageRead && observation.terminalDue && observedTurn === observation) void reconcileObservedTurn()
+      if (interimRead && observation.terminalDue && observedTurn === observation) void reconcileObservedTurn()
     }
     if (observedTurn !== observation || !observation.isCurrent()) return
-    // A missing interim summary does not make the original running task unknown.
-    if (stageRead) return
+    // A missing task list or interim summary says nothing about the outcome.
+    if (interimRead) return
     const delay = Math.min(2000 * 2 ** Math.min(observation.failures++, 4), 30_000)
     observation.retryAt = Date.now() + delay
     if (observation.terminalDue) {
@@ -709,7 +738,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     delete observation.message.toolProgressLabel
     chatSessionActivity.forSession(observation.sessionId).setStatus('review')
   }
-  watch([taskList, () => agentTaskRuntime.taskSyncState.value.checking], reconcileObservedTurn, { flush: 'post' })
+  watch([taskList, () => agentTaskRuntime.taskSyncState.value.checking], () => reconcileObservedTurn(), { flush: 'post' })
   watch([sessionId, chatIdentity], stopTurnObservation, { flush: 'sync' })
   onDeactivated(() => { localViewRevision++; stopTurnObservation() })
   onBeforeUnmount(stopTurnObservation)

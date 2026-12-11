@@ -26,7 +26,7 @@
       <div class="summary-grid">
         <article class="metric-card" :class="runtimeKnown ? systemHealthy ? 'healthy' : 'degraded' : 'unknown'">
           <span>系统运行态</span>
-          <strong>{{ runtimeKnown ? systemHealthy ? '健康' : '降级' : '待核实' }}</strong>
+          <strong>{{ runtimeKnown ? systemHealthy ? '健康' : '降级' : metricPlaceholder('运行态') }}</strong>
           <small v-if="ledgerKnown">
             失败 {{ numberValue(runtimeSummary.actionable_failing) }} · 停摆 {{ numberValue(runtimeSummary.actionable_stale) }}
           </small>
@@ -34,17 +34,17 @@
         </article>
         <article class="metric-card" :class="ledgerKnown ? numberValue(runtimeSummary.actionable_never_run) ? 'degraded' : 'healthy' : 'unknown'">
           <span>定时岗位回执</span>
-          <strong>{{ ledgerKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : '待核实' }}</strong>
+          <strong>{{ ledgerKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : metricPlaceholder('运行态') }}</strong>
           <small v-if="ledgerKnown">仅统计已注册定时岗位 · 未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
         </article>
         <article class="metric-card" :class="coverageKnown ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>能力证明</span>
-          <strong>{{ coverageKnown ? `${numberValue(coverage.proven_count)} / ${numberValue(coverage.planned_count)}` : '待核实' }}</strong>
+          <strong>{{ coverageKnown ? `${numberValue(coverage.proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
           <small v-if="coverageKnown">门槛 {{ numberValue(coverage.proof_required_count) }} · {{ formatPercent(coverage.proof_ratio) }}</small>
         </article>
         <article class="metric-card" :class="coverageKnown ? coverage.production_workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>生产履职</span>
-          <strong>{{ coverageKnown ? `${numberValue(coverage.production_proven_count)} / ${numberValue(coverage.planned_count)}` : '待核实' }}</strong>
+          <strong>{{ coverageKnown ? `${numberValue(coverage.production_proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
           <small v-if="coverageKnown">{{ formatPercent(coverage.production_proof_ratio) }} · {{ platformLlmLabel }}</small>
         </article>
       </div>
@@ -347,12 +347,15 @@ function asRecord(payload: unknown): Row {
   return row
 }
 const sectionState = reactive<Record<string, string>>({})
-const reads = new Set<AbortController>()
+const reads = reactive(new Map<string, AbortController>())
+function metricPlaceholder(label: string) {
+  return reads.has(label) ? '读取中…' : '待核实'
+}
 let generation = 0
 let disposed = false
 function retireReads() {
   generation++
-  for (const controller of reads) controller.abort()
+  for (const controller of reads.values()) controller.abort()
   reads.clear()
 }
 
@@ -371,15 +374,15 @@ async function refresh() {
   scorecard.value = []
   const failures: string[] = []
 
-  // Publish each read independently. A slow scorecard must not hide the
-  // scheduler ledger or hold open connections after leaving this page.
+  // The overview only needs the scheduler and coverage. Each other tab owns
+  // one read, which is cancelled on navigation just like a page-level read.
   async function loadSection(
     label: string,
     read: (signal: AbortSignal) => Promise<Row>,
     publish: (data: Row) => void,
   ) {
     const controller = new AbortController()
-    reads.add(controller)
+    reads.set(label, controller)
     sectionState[label] = '正在读取' + label + '…'
     try {
       const data = await readWithDeadline(read, 12_000, '读取超时', controller)
@@ -393,25 +396,37 @@ async function refresh() {
       failures.push(label + '：' + errorText(reason))
       error.value = '部分数据刷新失败：' + failures.join('；')
     } finally {
-      reads.delete(controller)
+      if (reads.get(label) === controller) reads.delete(label)
     }
   }
   const api = xcmaxEmployeeAutonomyApi
-  await Promise.all([
-    loadSection('运行态', signal => api.runtime(signal), data => { runtime.value = asRecord(data) }),
-    loadSection('履职覆盖', signal => api.executionCoverage({ window_hours: 24, production_window_hours: 720 }, signal),
-      data => { coverage.value = asRecord(data) }),
-    loadSection('建议', signal => api.listSuggestions({ limit: 50 }, signal), data => { suggestions.value = asList(data) }),
-    loadSection('问答', signal => api.listQuestions({ include_history: false }, signal), data => {
+  if (tab.value === 'consistency') {
+    await Promise.all([
+      loadSection('运行态', signal => api.runtime(signal), data => {
+        const row = asRecord(data)
+        if (typeof row.ok !== 'boolean' || !Array.isArray(row.jobs)) throw new Error('未取得调度运行明细')
+        runtime.value = row
+      }),
+      loadSection('履职覆盖', signal => api.executionCoverage({ window_hours: 24, production_window_hours: 720 }, signal), data => {
+        const row = asRecord(data)
+        if (row.planned_count == null || !Array.isArray(row.unproven_employee_ids)) throw new Error('未取得员工履职统计')
+        coverage.value = row
+      }),
+    ])
+  } else if (tab.value === 'suggestions') {
+    await loadSection('建议', signal => api.listSuggestions({ limit: 50 }, signal), data => { suggestions.value = asList(data) })
+  } else if (tab.value === 'questions') {
+    await loadSection('问答', signal => api.listQuestions({ include_history: false }, signal), data => {
       const payload = asRecord(data)
       questions.value = asList(payload)
       retortMeta.value = {
         open: Number(payload.retort_open_count || 0),
         critical: Number(payload.retort_critical_count || 0),
       }
-    }),
-    loadSection('成绩单', signal => api.scorecard({ days: 7, top_n: 50 }, signal), data => { scorecard.value = asList(data) }),
-  ])
+    })
+  } else {
+    await loadSection('成绩单', signal => api.scorecard({ days: 7, top_n: 50 }, signal), data => { scorecard.value = asList(data) })
+  }
   if (request === generation) {
     nowMs.value = Date.now()
     loading.value = false
@@ -516,13 +531,10 @@ function applyTabFromRoute() {
   }
 }
 
-watch(
-  () => route.query.tab,
-  () => applyTabFromRoute(),
-)
+watch(() => route.query.tab, applyTabFromRoute, { immediate: true })
+watch(tab, () => { void refresh() })
 
 onMounted(() => {
-  applyTabFromRoute()
   void refresh()
   tickTimer = setInterval(() => {
     nowMs.value = Date.now()
