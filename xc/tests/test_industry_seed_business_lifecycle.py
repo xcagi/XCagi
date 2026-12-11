@@ -19,6 +19,39 @@ def specialist_packages():
     return packages
 
 
+def test_ecommerce_pending_dispatch_pages(tmp_path):
+    from app.mod_sdk.ecommerce_fulfillment import read_review
+    from app.mod_sdk.industry_handover import transaction
+
+    with transaction(tmp_path / "handovers.db") as conn:
+        for i in range(53):
+            conn.execute(
+                "INSERT INTO dispatch(code,subject,source_ref,receiver,expected,unit) VALUES(?,?,?,?,?,?)",
+                (f"A{i:03}", "SKU-7", "ERP-1", "自提点", 5000, "件"),
+            )
+        for code, source, unit in (("B", "ERP-10", "单"), ("C", "ERP-1", "件"), ("D", "ERP-1", "件")):
+            conn.execute(
+                "INSERT INTO dispatch(code,subject,source_ref,receiver,expected,unit) VALUES(?,?,?,?,?,?)",
+                (code, "SKU-7", source, "自提点", 5000, unit),
+            )
+        conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES('C','P','POD',5000,0,'')")
+        conn.execute("INSERT INTO receipt(dispatch,code,evidence,accepted,rejected,reason) VALUES('D','P','POD',3000,1000,'缺件')")
+        first = read_review(conn, "ERP-1", 0)
+        assert len(first["pending_dispatches"]) == 50
+        assert first["next_pending_after"] == "A049"
+        second = read_review(conn, "ERP-1", 0, first["next_pending_after"])
+        assert [row["dispatch_code"] for row in second["pending_dispatches"]] == ["A050", "A051", "A052", "D"]
+        assert second["next_pending_after"] is None
+        assert second["pending_dispatches"][-1]["outstanding"] == "1"
+        assert first["unresolved"] == second["unresolved"]
+        assert first["unit_totals"] == second["unit_totals"]
+        assert read_review(conn, "ERP-1", 999)["pending_dispatches"] == first["pending_dispatches"]
+        assert [row["dispatch_code"] for row in read_review(conn, "ERP-10", 0)["pending_dispatches"]] == ["B"]
+        assert read_review(conn, "ERP", 0)["pending_dispatches"] == []
+        boundary = read_review(conn, "ERP-1", 0, "A003")
+        assert len(boundary["pending_dispatches"]) == 50 and boundary["next_pending_after"] is None
+
+
 def test_real_enterprise_seed_lifecycle(tmp_path):
     # The host factory, Mod registry and enterprise identity cache have process scope.
     # A new process gives the test a truly empty installation and its own database.
@@ -190,6 +223,12 @@ def run_host(root):
                 total, = exact["unit_totals"]
                 assert (total["expected"], total["accepted"], total["rejected"], total["outstanding"],
                         total["pending_dispatches"], total["unresolved_receipts"]) == ("5", "3", "1", "1", 1, 1)
+                pending, = exact["pending_dispatches"]
+                assert (pending["dispatch_code"], pending["source_ref"], pending["subject"],
+                        pending["receiver"], pending["outstanding"]) == (code, "ERP-100", "货号7", "经销商仓库", "1")
+                assert exact["next_pending_after"] is None
+                assert request("GET", review, actor=2)["pending_dispatches"] == []
+                request("GET", review + "?pending_after=bad%20code", status=422)
                 evidence, = exact["unresolved"]
                 assert (evidence["dispatch_code"], evidence["receipt_code"], evidence["evidence"]) == (code, "POD", "签收凭证1")
                 assert request("GET", review + "?source_ref=ERP-10")["unit_totals"] == []
@@ -200,6 +239,10 @@ def run_host(root):
                         body=dict(outcome="return_confirmed", evidence="退回凭证1", note="确认退回"))
                 settled = request("GET", review + "?source_ref=ERP-100")
                 assert settled["unresolved"] == [] and settled["unit_totals"][0]["rejected"] == "1"
+                assert settled["pending_dispatches"][0]["outstanding"] == "1"
+                request("POST", f"{listing}/{code}/receipts", status=201, body=dict(code="POD3",
+                        evidence="签收凭证3", accepted="1", rejected="0", revision=3))
+                assert request("GET", review + "?source_ref=ERP-100")["pending_dispatches"] == []
             request("GET", f"{listing}/{code}", actor=2, status=404)
         elif mid == "software-information-industry":
             listing = base + "/workspace/projects"
