@@ -222,6 +222,27 @@ def _packaging_count(mod_id: str, unit: str) -> bool:
     return mod_id == "accessories-packaging-industry" or (mod_id == "coating-industry" and unit == "桶")
 
 
+def _wholesale_source_totals(conn: sqlite3.Connection, source_ref: str, receiver: str) -> list[dict]:
+    clauses = ["d.source_ref=?"]
+    params = [source_ref]
+    if receiver:
+        clauses.append("d.receiver=?")
+        params.append(receiver)
+    totals: dict[str, dict] = {}
+    for row in conn.execute(_SUMMARY + " WHERE " + " AND ".join(clauses) + " GROUP BY d.code", params):
+        unit = row["unit"]
+        total = totals.setdefault(unit, {"unit": unit, "dispatch_count": 0, "expected": 0,
+                                         "accepted": 0, "rejected": 0, "unresolved_receipts": 0})
+        total["dispatch_count"] += 1
+        for key in ("expected", "accepted", "rejected", "unresolved_receipts"):
+            total[key] += row[key]
+    for total in totals.values():
+        total["outstanding"] = total["expected"] - total["accepted"] - total["rejected"]
+        for key in ("expected", "accepted", "rejected", "outstanding"):
+            total[key] = display(total[key])
+    return [totals[unit] for unit in sorted(totals)]
+
+
 def register_handover(app, mod_id: str, manifest_path: Path):
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest["id"] != mod_id:
@@ -254,8 +275,13 @@ def register_handover(app, mod_id: str, manifest_path: Path):
             rows = conn.execute(_SUMMARY + " WHERE " + " AND ".join(clauses)
                                 + " GROUP BY d.code ORDER BY d.code LIMIT 51",
                                 params).fetchall()
-        return {"workflow": settings, "records": [summary(r) for r in rows[:50]],
-                "next_after": rows[49]["code"] if len(rows) > 50 else None}
+            totals = (_wholesale_source_totals(conn, source_ref, receiver)
+                      if mod_id == "wholesale-distribution-industry" and source_ref else None)
+        result = {"workflow": settings, "records": [summary(r) for r in rows[:50]],
+                  "next_after": rows[49]["code"] if len(rows) > 50 else None}
+        if totals is not None:
+            result["source_totals"] = totals
+        return result
 
     @router.post("", status_code=201)
     def create(body: Dispatch, path: Path = Depends(storage)):
