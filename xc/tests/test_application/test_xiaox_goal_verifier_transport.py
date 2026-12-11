@@ -25,6 +25,52 @@ from tests.fixtures.xiaox_goal_review import review as review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 
 
+def test_verification_collects_terminal_stream_without_replaying_request(verifier):
+    complete = review(goal(), goal("再查询second", goal_id="second"))
+    verifier.replies = [response(complete)]
+    report = verifier.verify()
+    assert report["accepted"] and len(verifier.requests) == 1
+    body = json.loads(verifier.requests[0].content)
+    assert body["stream"] is True
+    assert report["review"]["goals"][0]["status"] == "satisfied"
+
+
+def test_verification_truncated_stream_is_transport_error_not_acceptance(verifier):
+    complete = response(review(goal(), goal("再查询second", goal_id="second")))
+    started = {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {**complete, "status": "in_progress"},
+    }
+    verifier.replies = [f"data: {json.dumps(started)}\n\n"]
+    report = verifier.verify()
+    assert not report["accepted"] and len(verifier.requests) == 1
+    assert report["error_code"] == "goal_verification_transport_error"
+
+
+def test_verification_stream_read_error_is_transport_error_without_replay(verifier):
+    request = httpx.Request("POST", "http://127.0.0.1/v1/responses")
+
+    consumed = False
+
+    class BrokenStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal consumed
+            consumed = True
+            yield (
+                b"event: response.created\n"
+                b"data: {\"type\":\"response.created\",\"response\":{}}\n\n"
+            )
+            raise httpx.ReadError("connection reset", request=request)
+
+    verifier.replies = [
+        httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=BrokenStream())
+    ]
+    report = verifier.verify()
+    assert consumed and not report["accepted"] and len(verifier.requests) == 1
+    assert report["error_code"] == "goal_verification_transport_error"
+
+
 def test_known_format_repaired_once_within_original_budget(verifier):
     complete = review(goal(), goal("再查询second", goal_id="second"))
     verifier.replies = [

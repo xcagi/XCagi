@@ -39,9 +39,10 @@ on:
       - '成都修茈科技有限公司/site/**'
       - '成都修茈科技有限公司/data/**'
       - '成都修茈科技有限公司/scripts/build_public_site.py'
-      - '成都修茈科技有限公司/scripts/evidence_assets.py'
-      - 'xc/scripts/dev/materialize_media_assets.mjs'
-      - 'xc/config/media-aliases.json'
+      - '成都修茈科技有限公司/scripts/sync-verify-evidence.mjs'
+      - 'xc/config/saas_plans.json'
+      - 'xc/config/public_cases.json'
+      - 'xc/VERSION.md'
       - 'xc/frontend/public/**'
       - 'xc/docs/evidence/**'
       - '成都修茈科技有限公司/scripts/site_acceptance.py'
@@ -125,8 +126,12 @@ jobs:
             SYNC_STAGE=publish
             SITE_ROOT="${REMOTE_ROOT}/成都修茈科技有限公司"
             GIT_SITE="${SITE_ROOT}"
-            python3 "${GIT_SITE}/scripts/evidence_assets.py" materialize
-            node "${XCMAX_ROOT}/xc/scripts/dev/materialize_media_assets.mjs" marketing
+            # Published images are tracked directly in the unified repository.
+            node "${GIT_SITE}/partials/sync-navigation.mjs" --check
+            node "${GIT_SITE}/scripts/sync-verify-evidence.mjs" --check
+            for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png; do
+              test -s "${GIT_SITE}/$asset"
+            done
             PUBLICATION_LOCK="${XCMAX_PUBLICATION_LOCK:-/run/lock/xcmax-publication.lock}"
             mkdir -p "$(dirname "$PUBLICATION_LOCK")"
             exec 8>"$PUBLICATION_LOCK"
@@ -165,7 +170,13 @@ jobs:
               # Runtime projections and the release pointer must not be overwritten by
               # git snapshots.  `fhd-release-desktop.yml` publishes the latter only
               # after both platform artifacts pass verification.
-              for f in "${GIT_SITE}"/*.html "${GIT_SITE}/styles.css" "${GIT_SITE}/main.js" "${GIT_SITE}/contact-intake.js" \
+              publish_file() {
+                local dest="${LIVE_SITE}/${1##*/}" tmp
+                tmp="$(mktemp "${dest}.XXXXXX")"
+                install -m 644 "$1" "$tmp"
+                mv -fT "$tmp" "$dest"
+              }
+              for f in "${GIT_SITE}/styles.css" "${GIT_SITE}/main.js" "${GIT_SITE}/contact-intake.js" \
                        "${GIT_SITE}/contact-channels.js" "${GIT_SITE}/visualization.js" "${GIT_SITE}/release-data.js" \
                        "${GIT_SITE}/world-will.js" "${GIT_SITE}/world-will-ticker.js" \
                        "${GIT_SITE}/world-will-ticker.css" \
@@ -174,9 +185,7 @@ jobs:
                        "${GIT_SITE}/baidu_urls.txt" "${GIT_SITE}/BingSiteAuth.xml" \
                        "${GIT_SITE}/download-action-board.js"; do
                 [ -e "$f" ] || continue
-                base="$(basename "$f")"
-                chmod u+w "${LIVE_SITE}/${base}" 2>/dev/null || true
-                cp -f "$f" "${LIVE_SITE}/${base}"
+                publish_file "$f"
               done
               # Only the desktop publisher may create or replace download pointers.
               echo "[info] preserving release-managed download-release.json; no Git bootstrap"
@@ -184,10 +193,10 @@ jobs:
                 echo "[info] preserving release-managed download-windows-hotfix.json"
               fi
               if [ -d "${GIT_SITE}/partials" ]; then
-                cp -af "${GIT_SITE}/partials/." "${LIVE_SITE}/partials/"
+                rsync -a --checksum "${GIT_SITE}/partials/" "${LIVE_SITE}/partials/"
               fi
               if [ -d "${GIT_SITE}/assets" ]; then
-                cp -af "${GIT_SITE}/assets/." "${LIVE_SITE}/assets/"
+                rsync -a --checksum "${GIT_SITE}/assets/" "${LIVE_SITE}/assets/"
               fi
               if [ -d "${GIT_SITE}/corp-butler" ]; then
                 mkdir -p "${LIVE_SITE}/corp-butler"
@@ -207,12 +216,14 @@ jobs:
               # SSOT 聚合数据（public-site.json）与官网数据目录发布
               if [ -d "${GIT_SITE}/site/data" ]; then
                 mkdir -p "${LIVE_SITE}/site/data"
-                cp -af "${GIT_SITE}/site/data/." "${LIVE_SITE}/site/data/"
+                rsync -a --checksum "${GIT_SITE}/site/data/" "${LIVE_SITE}/site/data/"
               fi
               if [ -d "${GIT_SITE}/data" ]; then
                 mkdir -p "${LIVE_SITE}/data"
                 cp -af "${GIT_SITE}/data/." "${LIVE_SITE}/data/"
               fi
+              python3 "${GIT_SITE}/scripts/build_public_site.py" --output "${LIVE_SITE}/site/data/public-site.json"
+              for f in "${GIT_SITE}"/*.html; do publish_file "$f"; done
               chmod a+rx "${LIVE_SITE}" 2>/dev/null || true
               echo "[ok] live site chrome published"
             else
@@ -224,7 +235,10 @@ jobs:
             if [ -f /etc/nginx/conf.d/xiu-ci.com.conf ]; then
               echo "[info] canonical xiu-ci.com.conf exists; skip conflicting standalone corp vhost"
               # 同步版本化 XCAGI 下载路由；否则新版本 /xcagi-vX.Y.Z.W/ 会落入官网首页。
-              bash "${SITE_ROOT}/deploy/scripts/sync-nginx-xiu-ci-snippets.sh"
+              if [ -f "${SITE_ROOT}/deploy/scripts/sync-nginx-xiu-ci-snippets.sh" ]; then
+                bash "${SITE_ROOT}/deploy/scripts/sync-nginx-xiu-ci-snippets.sh"
+              fi
+              python3 "${SITE_ROOT}/MODstore_deploy/scripts/fix-nginx-admin-links.py"
               # HTTPS whitelist never included /partials/; pin it on the live conf.
               python3 "${SITE_ROOT}/MODstore_deploy/scripts/fix-nginx-corp-partials.py"
               python3 "${SITE_ROOT}/MODstore_deploy/scripts/fix-nginx-corp-download-routes.py"
@@ -267,6 +281,26 @@ jobs:
               return 1
             }
             SYNC_STAGE=public-verification
+            # A 200 HTML fallback is not a stylesheet, image or admin entry.
+            (
+              probe="$(mktemp)"
+              trap 'rm -f "$probe"' EXIT
+              for asset in styles.css partials/navigation.css assets/xiu-ci-logo.png assets/screenshots/hero-workforce.png; do
+                mime="$(xc_curl -o "$probe" -w '%{content_type}\n' "https://xiu-ci.com/$asset?sha=${DEPLOY_SHA}")"
+                case "$asset:${mime##*$'\n'}" in
+                  *.css:text/css*|*.png:image/png*) ;;
+                  *) echo "[err] unexpected content type for $asset" >&2; exit 1 ;;
+                esac
+                cmp "${GIT_SITE}/$asset" "$probe"
+              done
+              for host in xiu-ci.com www.xiu-ci.com; do
+                expected="https://www.xiu-ci.com/admin/employee-workbench?probe=${DEPLOY_SHA}"
+                dest="$(xc_curl -L --max-redirs 3 --proto-redir =https -o "$probe" -w '%{url_effective}\n' \
+                  "https://$host/employee-workbench?probe=${DEPLOY_SHA}")"
+                test "${dest##*$'\n'}" = "$expected"
+                grep -Fq '/admin/assets/' "$probe"
+              done
+            )
             echo "[verify] public corp/download/market surfaces:"
             xc_curl https://xiu-ci.com/ >/dev/null
             xc_curl -o /tmp/xc-llms.txt https://xiu-ci.com/llms.txt

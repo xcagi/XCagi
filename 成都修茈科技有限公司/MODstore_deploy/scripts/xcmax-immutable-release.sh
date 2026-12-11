@@ -483,6 +483,8 @@ else
     [[ -s "$widget/corp-butler.js" && -s "$widget/corp-butler.css" ]] || fail "public advisor bundle missing"
   fi
 
+  python3 "$BUILD_ROOT/$SITE_SUBDIR/scripts/build_public_site.py" \
+    || fail "cannot generate public website data"
   "$RUNTIME_NODE_BIN" "$BUILD_ROOT/xc/scripts/dev/materialize_media_assets.mjs" frontend \
     || fail "cannot reconstruct checksum-pinned public site media"
 

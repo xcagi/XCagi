@@ -288,6 +288,8 @@ def _task_envelope(
     *,
     include_runs: bool = True,
     executions: dict[str, Any] | None = None,
+    active_runs: dict[str, Any] | None = None,
+    controls: dict[str, Any] | None = None,
     execution_repository: TaskExecutionRepository | None = None,
     viewer: AgentPrincipal | None = None,
     cron_page: list[Any] | None = None,
@@ -307,6 +309,9 @@ def _task_envelope(
             # Older saved task keys may predate the history index. Resolve only
             # the linked ID; the same identity / attempt / viewer guard follows.
             active = orchestrator.get_run(task.active_run_id)
+    elif active_runs is not None:
+        active = active_runs.get(task.active_run_id)
+        runs = []
     else:
         active = orchestrator.get_run(task.active_run_id) if task.active_run_id else None
         runs = []
@@ -350,7 +355,13 @@ def _task_envelope(
     if include_runs and active is not None:
         payload["active_run"] = _with_related_artifacts(orchestrator, active, payload["active_run"])
     payload["capabilities"] = task_capabilities(active) if active is not None else {}
-    command = orchestrator.latest_task_control(active.run_id) if active is not None else None
+    command = None
+    if active is not None:
+        command = (
+            controls.get(active.run_id)
+            if controls is not None
+            else orchestrator.latest_task_control(active.run_id)
+        )
     payload["control_command"] = command.to_dict() if command is not None else None
     payload["timeout_observation"] = timeout_observation
     payload["execution"] = execution.to_dict() if execution is not None else None
@@ -581,6 +592,11 @@ def list_agent_tasks(
                 include_archived=include_archived,
             )
             executions = _execution_map(tasks, queue=queue)
+            # Fetch the current runs and their latest commands once in the
+            # same read snapshot, instead of two round trips per task.
+            run_ids = [task.active_run_id for task in tasks if task.active_run_id]
+            active_runs = runs.get_many(run_ids)
+            controls = runs.latest_task_controls(run_ids)
             return success(
                 [
                     _task_envelope(
@@ -588,6 +604,8 @@ def list_agent_tasks(
                         task,
                         include_runs=False,
                         executions=executions,
+                        active_runs=active_runs,
+                        controls=controls,
                         viewer=principal,
                     )
                     for task in tasks

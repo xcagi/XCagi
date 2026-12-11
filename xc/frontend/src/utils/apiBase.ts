@@ -83,25 +83,50 @@ export function getAppBase(): string {
     ? '/fhd-api/' : '/'
 }
 
-export function getApiBase(): string {
-  const injected = readInjectedApiBase()
-  if (injected) {
-    if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(injected)) {
-      return ''
-    }
-    return injected
-  }
+const OFFICIAL_WEB_HOSTS = new Set(['xiu-ci.com', 'www.xiu-ci.com'])
 
-  if (getAppBase() === '/fhd-api/') return '/fhd-api'
+/** Keep official web requests on their current origin and preserve the mounted API boundary. */
+export function normalizeConfiguredApiBase(base: string, pageHost: string, mountBase: string): string {
+  if (!/^(?:https?:)?\/\//i.test(base)) return base
+  let url: URL
+  try {
+    url = new URL(base, 'https://xiu-ci.com')
+  } catch {
+    return base
+  }
+  const host = url.hostname.toLowerCase().replace(/\.$/, '')
+  // URL canonicalizes IPv4-mapped IPv6 to two hexadecimal groups.
+  const mapped = /^\[::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})\]$/.exec(host)
+  const ipv4Host = mapped ? [parseInt(mapped[1], 16) >>> 8, parseInt(mapped[1], 16) & 255, parseInt(mapped[2], 16) >>> 8, parseInt(mapped[2], 16) & 255].join('.') : host
+  const loopback = host === 'localhost' || host === '[::1]' || /^127\./.test(ipv4Host)
+  if (loopback) return mountBase
+  if (!OFFICIAL_WEB_HOSTS.has(pageHost.toLowerCase())) return base
+  const lan = /^10\./.test(ipv4Host) || /^192\.168\./.test(ipv4Host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(ipv4Host) || /^169\.254\./.test(ipv4Host) ||
+    ipv4Host === '0.0.0.0' || /^\[(?:f[cd]|fe[89ab])/i.test(host)
+  if (lan) return mountBase
+  // The official aliases are served by the same web entry. Preserve the explicit
+  // path, not the other host's cookies or an insecure absolute scheme.
+  if (OFFICIAL_WEB_HOSTS.has(host) && !url.port && !url.username && !url.password && !url.search && !url.hash) {
+    return url.pathname.replace(/\/$/, '') || mountBase
+  }
+  return base
+}
+
+export function getApiBase(): string {
+  const mountBase = getAppBase() === '/fhd-api/' ? '/fhd-api' : ''
+  const pageHost = typeof window === 'undefined' ? '' : window.location.hostname
+  const injected = readInjectedApiBase()
+  if (injected) return normalizeConfiguredApiBase(injected, pageHost, mountBase)
+
+  if (mountBase) return mountBase
 
   const a = import.meta.env.VITE_API_BASE as string | undefined
   const b = import.meta.env.VITE_API_BASE_URL as string | undefined
   const raw = (typeof a === 'string' && a.trim() ? a : b) as string | undefined
   if (typeof raw === 'string' && raw.trim()) {
-    const base = raw.trim().replace(/\/$/, '')
-    if (/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(base)) {
-      return ''
-    }
+    const base = normalizeConfiguredApiBase(raw.trim().replace(/\/$/, ''), pageHost, mountBase)
+    if (!base || (base.startsWith('/') && !base.startsWith('//'))) return base
     // 开发 / 私网访问：与当前页不同源时走相对 /api，由 Vite 代理（避免直连公网 API 基址 CORS）
     if (shouldPreferRelativeApiBase() && typeof window !== 'undefined' && window.location?.origin) {
       try {

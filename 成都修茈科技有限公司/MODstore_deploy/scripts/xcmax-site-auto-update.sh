@@ -422,7 +422,7 @@ publish_site_static_to_live() {
   node "$git_site/partials/sync-navigation.mjs" --check || return 1
   node "$git_site/scripts/sync-verify-evidence.mjs" --check || return 1
   local asset
-  for asset in partials/navigation.css partials/loader.js partials/header.html partials/footer.html \
+  for asset in styles.css partials/navigation.css partials/loader.js partials/header.html partials/footer.html \
                assets/xiu-ci-logo.png assets/brand-logo.jpg assets/screenshots/hero-workforce.png \
                main.js release-data.js; do
     if [[ ! -s "$git_site/$asset" ]]; then
@@ -458,8 +458,7 @@ publish_site_static_to_live() {
            "$git_site"/download-action-board.js; do
     [[ -e "$f" ]] || continue
     base="$(basename "$f")"
-    chmod u+w "$live_site/$base" 2>/dev/null || true
-    cp -f "$f" "$live_site/$base"
+    publish_public_file "$f" "$live_site/$base" || return 1
   done
   shopt -u nullglob
   # Static deployments never bootstrap desktop pointers from Git or newest versions.
@@ -469,7 +468,7 @@ publish_site_static_to_live() {
     log "保留发布流程管理的 download-windows-hotfix.json"
   fi
   if [[ -d "$git_site/assets" ]]; then
-    cp -af "$git_site/assets/." "$live_site/assets/"
+    rsync -a --checksum "$git_site/assets/" "$live_site/assets/" || return 1
   fi
   if [[ -d "$git_site/corp-butler" ]]; then
     find "$git_site/corp-butler" -mindepth 1 -maxdepth 1 \
@@ -479,7 +478,7 @@ publish_site_static_to_live() {
   for base in capabilities data/capabilities site/data; do
     if [[ -d "$git_site/$base" ]]; then
       mkdir -p "$live_site/$base"
-      cp -af "$git_site/$base/." "$live_site/$base/"
+      rsync -a --checksum "$git_site/$base/" "$live_site/$base/" || return 1
     fi
   done
   mkdir -p "$live_site/data"
@@ -495,6 +494,7 @@ publish_site_static_to_live() {
       return 1
     fi
   done
+  python3 "$git_site/scripts/build_public_site.py" --output "$live_site/site/data/public-site.json" || return 1
   for f in "$git_site"/*.html; do
     publish_public_file "$f" "$live_site/${f##*/}" || return 1
   done
@@ -755,6 +755,12 @@ else
     log "XCMAX_FORCE_SITE_PUBLISH=1，强制发布官网静态到 live root"
     publish_site_static_to_live
   fi
+fi
+
+# A same-SHA retry must also repair the canonical host's direct links. The patch
+# does not reload Nginx when the managed redirects are already current.
+if [[ -f /etc/nginx/conf.d/xiu-ci.com.conf ]]; then
+  python3 "$XCMAX_ROOT/$MODSTORE_PREFIX/scripts/fix-nginx-admin-links.py" --reload >>"$LOG" 2>&1
 fi
 
 if [[ "$REPO_CHANGED" != true ]]; then
