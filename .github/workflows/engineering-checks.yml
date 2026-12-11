@@ -1160,15 +1160,15 @@ jobs:
           from xml.etree import ElementTree
           suite, = ElementTree.parse(sys.argv[1]).findall("testsuite")
           assert suite.get("name") == os.environ["GITHUB_SHA"]
-          assert len(suite.findall("testcase")) == 2
+          assert len(suite.findall("testcase")) == 3
           assert all(suite.get(key) == "0" for key in ("failures", "errors", "skipped"))
           import json
           from pathlib import Path
           root = Path(sys.argv[1]).parent
-          for name in ("data-key-audit", "coating"):
+          for name in ("data-key-audit", "coating", "accessories-packaging"):
               receipt = json.loads((root / (name + "-native-browser-acceptance.json")).read_text())
               assert receipt["source_sha"] == os.environ["GITHUB_SHA"]
-          assert len(list(root.glob("*.png"))) == 4
+          assert len(list(root.glob("*.png"))) == 6
           PY
       - name: Preserve original signed browser surface evidence
         if: always()

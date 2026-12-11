@@ -234,8 +234,9 @@ def test_signed_candidate_in_chromium(tmp_path, monkeypatch, trusted_actor, brow
     )
 
 
-def test_original_coating_view_and_signed_backend(
-    tmp_path, monkeypatch, trusted_actor, browser_executable
+@pytest.mark.parametrize("MOD", ["coating-industry", "accessories-packaging-industry"])
+def test_original_industry_view_and_signed_backend(
+    tmp_path, monkeypatch, trusted_actor, browser_executable, MOD
 ):
     assert os.environ.get("XCAGI_MOD_CANDIDATE_EVIDENCE_DIR"), (
         "Set an isolated browser evidence directory"
@@ -243,7 +244,9 @@ def test_original_coating_view_and_signed_backend(
     from playwright.sync_api import sync_playwright
 
     EVIDENCE.mkdir(parents=True, exist_ok=True)
-    MOD = "coating-industry"
+    coating = MOD == "coating-industry"
+    count_unit, second_unit = ("桶", "千克") if coating else ("件", "箱")
+    prefix = "coating" if coating else "accessories-packaging"
     mods = tmp_path / "mods"
     mods.mkdir()
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path))
@@ -314,7 +317,9 @@ def test_original_coating_view_and_signed_backend(
     html.write_text(
         '<!doctype html><html lang="zh"><meta charset="utf-8"><main id="app"></main><script type="module">import {createApp} from '
         + json.dumps("vue")
-        + ';import View from "/src/components/industry/IndustryHandover.vue";createApp(View,{modId:"coating-industry"}).mount("#app");</script></html>'
+        + ';import View from "/src/components/industry/IndustryHandover.vue";createApp(View,{modId:'
+        + json.dumps(MOD)
+        + '}).mount("#app");</script></html>'
     )
     env = os.environ.copy()
     env.update(
@@ -371,12 +376,12 @@ def test_original_coating_view_and_signed_backend(
             values = ["BATCH1", "原生测试涂料", "ERP-FIXTURE1", "本地测试经销商", "1.5"]
             for control, value in zip(form.locator("input").all(), values):
                 control.fill(value)
-            form.locator("select").select_option("桶")
+            form.locator("select").select_option(count_unit)
             form.get_by_role("button", name="登记交接").click()
-            page.get_by_role("alert").filter(has_text="整数桶").wait_for()
+            page.get_by_role("alert").filter(has_text=f"整数{count_unit}").wait_for()
             assert page.locator("article").count() == 0
             page.screenshot(
-                path=str(EVIDENCE / "coating-native-fraction-rejected.png"), full_page=True
+                path=str(EVIDENCE / f"{prefix}-native-fraction-rejected.png"), full_page=True
             )
             form.locator("input").nth(4).fill("10")
             form.get_by_role("button", name="登记交接").click()
@@ -386,35 +391,45 @@ def test_original_coating_view_and_signed_backend(
             receipt.locator("input").nth(1).fill("POD-FIXTURE1")
             receipt.locator("input").nth(2).fill("1.5")
             receipt.get_by_role("button", name="确认回执").click()
-            page.get_by_role("alert").filter(has_text="整数桶").wait_for()
+            page.get_by_role("alert").filter(has_text=f"整数{count_unit}").wait_for()
             assert receipt.locator("input").nth(2).input_value() == "1.5"
             receipt.locator("input").nth(2).fill("4")
             receipt.locator("input").nth(3).fill("1")
             receipt.locator("input").nth(4).fill("包装损坏")
             receipt.get_by_role("button", name="确认回执").click()
-            page.locator("article").filter(has_text="验收 4，差异 1，待确认 5 桶").wait_for()
-            kg = ["WEIGHT1", "原生测试散装涂料", "ERP-FIXTURE2", "本地测试经销商", "10.015"]
+            page.locator("article").filter(
+                has_text=f"验收 4，差异 1，待确认 5 {count_unit}"
+            ).wait_for()
+            kg = [
+                "WEIGHT1",
+                "原生测试散装涂料",
+                "ERP-FIXTURE2",
+                "本地测试经销商",
+                "10.015" if coating else "10",
+            ]
             for control, value in zip(form.locator("input").all(), kg):
                 control.fill(value)
-            form.locator("select").select_option("千克")
+            form.locator("select").select_option(second_unit)
             form.get_by_role("button", name="登记交接").click()
             page.locator("article h2").filter(has_text="WEIGHT1").wait_for()
             receipt = page.locator("article form").first
             receipt.locator("input").nth(0).fill("KR1")
             receipt.locator("input").nth(1).fill("POD-FIXTURE2")
-            receipt.locator("input").nth(2).fill("6.015")
+            receipt.locator("input").nth(2).fill("6.015" if coating else "6")
             receipt.get_by_role("button", name="确认回执").click()
-            page.locator("article").filter(has_text="验收 6.015，差异 0，待确认 4 千克").wait_for()
-            form.locator("select").select_option("桶")
+            page.locator("article").filter(
+                has_text=f"验收 {'6.015' if coating else '6'}，差异 0，待确认 4 {second_unit}"
+            ).wait_for()
+            form.locator("select").select_option(count_unit)
             assert form.locator("input[inputmode]").get_attribute("inputmode") == "numeric"
-            assert receipt.locator("input[inputmode]").first.get_attribute("inputmode") == "decimal"
-            response = context.request.get(
-                f"http://127.0.0.1:{web}/api/mod/coating-industry/handovers"
+            assert receipt.locator("input[inputmode]").first.get_attribute("inputmode") == (
+                "decimal" if coating else "numeric"
             )
+            response = context.request.get(f"http://127.0.0.1:{web}/api/mod/{MOD}/handovers")
             assert response.status == 200 and len(response.json()["records"]) == 2
             assert not errors, errors
             page.screenshot(
-                path=str(EVIDENCE / "coating-native-weight-receipt.png"), full_page=True
+                path=str(EVIDENCE / f"{prefix}-native-weight-receipt.png"), full_page=True
             )
             result = {
                 "package_version": install["package_version"],
@@ -428,16 +443,17 @@ def test_original_coating_view_and_signed_backend(
                 "original_native_backend_and_sqlite": True,
                 "browser": browser.version,
                 "chromium_sandbox": True,
-                "fractional_bucket_dispatch_rejected": True,
-                "fractional_bucket_receipt_rejected_and_preserved": True,
-                "whole_bucket_partial_receipt_readback": True,
-                "three_decimal_weight_receipt_readback": True,
+                "module_id": MOD,
+                "fractional_count_dispatch_rejected": True,
+                "fractional_count_receipt_rejected_and_preserved": True,
+                "whole_count_partial_receipt_readback": True,
+                "second_unit_receipt_readback": second_unit,
                 "unit_modes_remain_bound_to_original_receipt": True,
                 "own_persisted_dispatches": 2,
                 "production_or_market_acceptance": False,
                 "page_errors": errors,
             }
-            (EVIDENCE / "coating-native-browser-acceptance.json").write_text(
+            (EVIDENCE / f"{prefix}-native-browser-acceptance.json").write_text(
                 json.dumps(result, indent=2) + "\n"
             )
             context.close()
