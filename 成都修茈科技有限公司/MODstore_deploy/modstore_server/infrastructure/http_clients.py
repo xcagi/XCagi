@@ -20,6 +20,10 @@ gracefully.
 
 from __future__ import annotations
 
+import asyncio
+import threading
+import weakref
+
 import httpx
 
 # ---------------------------------------------------------------------------
@@ -28,6 +32,11 @@ import httpx
 
 _java_async_client: httpx.AsyncClient | None = None
 _external_async_client: httpx.AsyncClient | None = None
+_external_async_client_loop: asyncio.AbstractEventLoop | None = None
+_external_async_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
+_external_client_lock = threading.Lock()
 _internal_async_client: httpx.AsyncClient | None = None
 
 _POOL_LIMITS = httpx.Limits(max_connections=1000, max_keepalive_connections=200)
@@ -42,11 +51,25 @@ def get_java_client() -> httpx.AsyncClient:
 
 
 def get_external_client() -> httpx.AsyncClient:
-    """Shared async client for external API calls (LLM providers, search, embeddings)."""
-    global _external_async_client
-    if _external_async_client is None:
-        _external_async_client = httpx.AsyncClient(limits=_POOL_LIMITS)
-    return _external_async_client
+    """Return a pool owned by the current loop, never a closed loop's transport."""
+    global _external_async_client, _external_async_client_loop
+    loop = asyncio.get_running_loop()
+    with _external_client_lock:
+        current = _external_async_client
+        if current is not None and all(
+            current is not owned for owned in _external_async_clients.values()
+        ):
+            return current
+        if current is None and _external_async_client_loop is not None:
+            # Preserve the existing test/embedder reset seam for this loop.
+            _external_async_clients.pop(loop, None)
+        client = _external_async_clients.get(loop)
+        if client is None:
+            client = httpx.AsyncClient(limits=_POOL_LIMITS)
+            _external_async_clients[loop] = client
+        _external_async_client = client
+        _external_async_client_loop = loop
+        return client
 
 
 def get_internal_client() -> httpx.AsyncClient:
@@ -103,23 +126,30 @@ async def _close_async_client(client: httpx.AsyncClient) -> None:
 
 async def close_all() -> None:
     """Close all shared clients.  Call from the FastAPI shutdown lifespan."""
-    global _java_async_client, _external_async_client, _internal_async_client, _java_sync_client
+    global _java_async_client, _external_async_client, _external_async_client_loop
+    global _internal_async_client, _java_sync_client
 
     # Detach first.  A client created on an old event loop cannot be reused,
     # even when its best-effort close encounters that loop already closing.
     java_async_client = _java_async_client
-    external_async_client = _external_async_client
+    external_clients = list(_external_async_clients.values())
+    if _external_async_client is not None and all(
+        _external_async_client is not client for client in external_clients
+    ):
+        external_clients.append(_external_async_client)
     internal_async_client = _internal_async_client
     java_sync_client = _java_sync_client
     _java_async_client = None
     _external_async_client = None
+    _external_async_client_loop = None
+    _external_async_clients.clear()
     _internal_async_client = None
     _java_sync_client = None
 
     if java_async_client is not None:
         await _close_async_client(java_async_client)
-    if external_async_client is not None:
-        await _close_async_client(external_async_client)
+    for external_client in external_clients:
+        await _close_async_client(external_client)
     if internal_async_client is not None:
         await _close_async_client(internal_async_client)
     if java_sync_client is not None:
