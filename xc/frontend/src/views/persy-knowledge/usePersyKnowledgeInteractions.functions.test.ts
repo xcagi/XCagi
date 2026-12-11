@@ -116,12 +116,12 @@ describe('usePersyKnowledgeInteractions', () => {
     expect(deps.selectNode).toHaveBeenCalledWith(node)
   })
 
-  it('selectDocument 找不到节点时不选中', () => {
+  it('selectDocument 使用已授权目录资料显示图谱截取范围外的来源', () => {
     const { deps, graph } = makeDeps()
     ;(graph as unknown as { value: { nodes: KnowledgeGraphNode[] } | null }).value = { nodes: [] }
     const interactions = usePersyKnowledgeInteractions(deps)
     interactions.selectDocument(doc)
-    expect(deps.selectNode).not.toHaveBeenCalled()
+    expect(deps.selectNode).toHaveBeenCalledWith(expect.objectContaining({ document_id: 'doc-1', source: '手册.pdf', type: 'source' }))
   })
 
   it('deleteDocument 确认后调用 API 并刷新；取消时不调用', async () => {
