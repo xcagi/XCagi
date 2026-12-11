@@ -322,8 +322,10 @@ class BootstrapPreflightTests(unittest.TestCase):
                 "version": "1.2.3",
                 "archive_verifier_sha256": hashlib.sha256(verifier_source).hexdigest(),
             }
-            manifest_path = immutable / "fhd-manifest.json"
-            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            manifest_bytes = json.dumps(manifest).encode()
+            manifest_name = f"fhd-manifest.{hashlib.sha256(manifest_bytes).hexdigest()[:12]}.json"
+            manifest_path = immutable / manifest_name
+            manifest_path.write_bytes(manifest_bytes)
 
             def run_remote() -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
@@ -334,6 +336,7 @@ class BootstrapPreflightTests(unittest.TestCase):
                         str(immutable),
                         str(channel),
                         artifact_name,
+                        manifest_name,
                         "0",
                         "staging",
                         str(root / "runtime"),

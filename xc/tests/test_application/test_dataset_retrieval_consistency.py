@@ -473,3 +473,113 @@ def test_keyword_cache_build_failure_allows_same_scope_retry(monkeypatch):
     assert not cache._pending
     monkeypatch.setattr(BM25, "fit", original)
     assert cache.get(("a",), ["needle"]).score("needle")
+
+
+@pytest.mark.parametrize("texts", [["a", "b", "c"], ["123456789"], ["a"]])
+def test_keyword_cache_oversize_uses_shared_build_slots(monkeypatch, texts):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event, Lock
+
+    from app.infrastructure.rag import hybrid_retriever as retriever
+
+    cache = retriever.BM25IndexCache()
+    monkeypatch.setattr(cache, "MAX_DOCUMENTS", 2)
+    monkeypatch.setattr(cache, "MAX_CHARACTERS", 8)
+    release, attempted, entered = Event(), Event(), Event()
+    lock = Lock()
+    slots = cache._build_slots
+    attempts = active = peak = 0
+
+    class ObservedSlots:
+        def __enter__(self):
+            nonlocal attempts
+            with lock:
+                attempts += 1
+                if attempts == 4:
+                    attempted.set()
+            return slots.__enter__()
+
+        def __exit__(self, *args):
+            return slots.__exit__(*args)
+
+    def fit(index, corpus):
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                entered.set()
+        try:
+            assert release.wait(10)
+            assert corpus == texts or corpus == ["ok"]
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(cache, "_build_slots", ObservedSlots())
+    monkeypatch.setattr(retriever.BM25, "fit", fit)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(cache.get, (i,), texts if i < 3 else ["ok"]) for i in range(4)]
+        try:
+            assert attempted.wait(5)
+            assert entered.wait(5)
+        finally:
+            release.set()
+        for job in jobs:
+            job.result(timeout=5)
+    assert peak == 2
+    assert not cache._pending
+
+
+@pytest.mark.parametrize("texts", [["a", "b", "c"], ["123456789"]])
+@pytest.mark.parametrize("fail", [False, True])
+def test_keyword_cache_oversize_coalesces_without_retaining(monkeypatch, texts, fail):
+    from concurrent.futures import Future, ThreadPoolExecutor
+    from threading import Event, Lock
+
+    from app.infrastructure.rag import hybrid_retriever as retriever
+
+    cache = retriever.BM25IndexCache()
+    monkeypatch.setattr(cache, "MAX_DOCUMENTS", 2)
+    monkeypatch.setattr(cache, "MAX_CHARACTERS", 8)
+    release, waiting = Event(), Event()
+    lock = Lock()
+    calls, waiters = [], 0
+
+    class ObservedFuture(Future):
+        def result(self, timeout=None):
+            nonlocal waiters
+            with lock:
+                waiters += 1
+                if waiters == 3:
+                    waiting.set()
+            return super().result(timeout)
+
+    def fit(index, corpus):
+        with lock:
+            calls.append(list(corpus))
+        assert release.wait(10)
+        if fail:
+            raise ValueError("synthetic failure")
+
+    monkeypatch.setattr(retriever, "Future", ObservedFuture)
+    monkeypatch.setattr(retriever.BM25, "fit", fit)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(cache.get, ("scope",), texts) for _ in range(4)]
+        try:
+            assert waiting.wait(5)
+        finally:
+            release.set()
+        if fail:
+            for job in jobs:
+                with pytest.raises(ValueError, match="synthetic failure"):
+                    job.result(timeout=5)
+        else:
+            indexes = [job.result(timeout=5) for job in jobs]
+            assert all(index is indexes[0] for index in indexes)
+    assert calls == [texts]
+    assert not cache._entries and not cache._pending
+    monkeypatch.setattr(retriever.BM25, "fit", lambda index, corpus: calls.append(list(corpus)))
+    first = cache.get(("scope",), texts)
+    assert cache.get(("scope",), texts) is not first
+    assert calls == [texts, texts, texts]
