@@ -33,7 +33,16 @@ def estimate_tokens(text: str | None) -> int:
                     cn_chars += len(_CN_CHAR_PATTERN.findall(text, start, end))
                 else:
                     cn_chars += len("".join(_CN_RUN_PATTERN.findall(text, start, end)))
-    en_words = len(_EN_WORD_PATTERN.findall(text))
+    if len(text) <= _CN_COUNT_BLOCK:
+        en_words = len(_EN_WORD_PATTERN.findall(text))
+    else:
+        en_words = 0
+        for start in range(0, len(text), _CN_COUNT_BLOCK):
+            en_words += len(_EN_WORD_PATTERN.findall(text, start, start + _CN_COUNT_BLOCK))
+            # A word spanning a block boundary is matched in both blocks.
+            if start and text[start - 1].isascii() and text[start - 1].isalpha():
+                if text[start].isascii() and text[start].isalpha():
+                    en_words -= 1
     return int(cn_chars * _CN_CHARS_PER_TOKEN + en_words * _EN_WORDS_PER_TOKEN)
 
 
