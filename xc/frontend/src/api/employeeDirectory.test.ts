@@ -27,6 +27,29 @@ describe('employee directory ownership and recovery', () => {
   })
   afterEach(() => setRuntimeTenantStorageScopeInput(null))
 
+  it('expires a stalled response body, releases the shared read and discards late rows after retry', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: unknown) => void
+      request.fetch.mockResolvedValueOnce({ ok: true, json: () => new Promise(resolve => { finish = resolve }) })
+      const first = expect(fetchEmployeeDirectory()).rejects.toThrow('读取员工目录超时')
+      const second = expect(fetchEmployeeDirectory()).rejects.toThrow('读取员工目录超时')
+      expect(request.fetch).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(10_000)
+      await Promise.all([first, second])
+      expect(request.fetch.mock.calls[0][1].signal.aborted).toBe(true)
+      request.fetch.mockResolvedValueOnce(response('current'))
+      const current = await fetchEmployeeDirectory()
+      expect(current[0].pack_id).toBe('current')
+      finish({ success: true, data: { employees: [{ pack_id: 'late' }] } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await fetchEmployeeDirectory()).toBe(current)
+      expect(request.fetch).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retains the current account cache after a failed refresh without presenting success', async () => {
     request.fetch.mockResolvedValueOnce(response('employee-a'))
     const rows = await fetchEmployeeDirectory()

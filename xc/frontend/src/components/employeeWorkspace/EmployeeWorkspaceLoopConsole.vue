@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import 'element-plus/dist/index.css'
-import { computed, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -31,9 +31,10 @@ import { employeeIdOfTask, taskEmployeeIds } from '@/utils/workflowEmployeeTaskS
 
 const props = withDefaults(defineProps<{ initialPane?: string; archiveOnly?: boolean }>(), { initialPane: 'flow', archiveOnly: false })
 const store = useAgentTaskCenterStore()
-const { tasks, selectedTask, selectedTaskId, loading, error, selectedDetailRead, runtime, actionPending, connected, stale } = storeToRefs(store)
+const { tasks, selectedTask, selectedTaskId, loading, error, selectedDetailRead, runtime, runtimeConfirmed, actionPending, connected, stale } = storeToRefs(store)
 const route = useRoute()
 const router = useRouter()
+const workspacePath = route.path
 const pane = ref(props.initialPane)
 const search = ref('')
 const filter = ref('all')
@@ -51,6 +52,8 @@ const submitting = ref(false)
 const submitError = ref('')
 const pendingSubmission = ref<{ taskId: string; fingerprint: string } | null>(null)
 let scopeVersion = 0
+let workspaceActive = true
+let selectionVersion = 0
 let directoryRequest = 0
 const canSubmit = computed(
   () => !submitting.value && !employeeError.value && !!taskText.value.trim() && employees.value.some((e) => e.pack_id === employeeId.value && e.runtime_ok),
@@ -59,7 +62,7 @@ const employeeFilter = computed(() => typeof route.query.employee === 'string' ?
 const employeeFilterLabel = computed(() => employees.value.find(e => e.pack_id === employeeFilter.value)?.label || employeeFilter.value)
 const selected = computed(() => (selectedTask.value?.task_id === selectedTaskId.value ? selectedTask.value : null))
 const selectedStatus = computed(() => taskStatusOf(selected.value))
-const selectedUncertain = computed(() => selectedStatus.value === 'unknown')
+const selectedUncertain = computed(() => selectedStatus.value === 'unknown' || selectedDetailRead.value.status !== 'ready')
 const activeRun = computed(
   () => selected.value?.active_run || selected.value?.runs?.find((r) => r.run_id === selected.value?.active_run_id),
 )
@@ -168,12 +171,16 @@ function time(value?: string) {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', { hour12: false })
 }
-async function selectTask(id: string) {
-  const version = scopeVersion
-  store.showTaskList()
-  selectedTaskId.value = id
-  await router.replace({ query: { ...route.query, task: id } })
-  if (version !== scopeVersion) return
+async function selectTask(id: string, syncRoute = true) {
+  if (!workspaceActive) return
+  selectionVersion++
+  if (selectedTaskId.value !== id) {
+    store.showTaskList()
+    selectedTaskId.value = id
+  }
+  // Query synchronization can wait on navigation guards. Fetch the selected
+  // task immediately, sharing an in-flight read even after repeated clicks.
+  if (syncRoute && route.query.task !== id) void router.replace({ query: { ...route.query, task: id } })
   await store.refreshDetail()
 }
 function openEmployeeSurface(name: string) {
@@ -182,8 +189,7 @@ function openEmployeeSurface(name: string) {
 }
 async function refresh() {
   resetHistory()
-  await store.refresh()
-  if (selectedTaskId.value) await store.refreshDetail()
+  await Promise.all([store.refresh(), store.refreshDetail()])
 }
 async function loadEmployees() {
   const version = scopeVersion
@@ -253,6 +259,7 @@ async function submit() {
   }
 }
 function backToList() {
+  selectionVersion++
   store.showTaskList()
   void router.replace({ query: { ...route.query, task: undefined } })
 }
@@ -264,23 +271,27 @@ function openConversation() {
     query: { conversation: selected.value.conversation_id || selected.value.task_id },
   })
 }
-watch(
-  () => tasks.value.find((t) => t.task_id === selectedTaskId.value)?.updated_at,
-  () => {
-    if (selectedTaskId.value) void store.refreshDetail()
-  },
-)
+watch(() => tasks.value.find((t) => t.task_id === selectedTaskId.value), (next, previous) => {
+  if (!workspaceActive || !next || next.task_id !== previous?.task_id) return
+  if (next.updated_at !== previous.updated_at || next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt) {
+    void store.refreshDetail()
+  }
+})
 watch(
   () => route.query.task,
-  (id) => {
-    if (typeof id === 'string' && id !== selectedTaskId.value) {
+  (id, previous) => {
+    if (!workspaceActive || route.path !== workspacePath) return
+    if (typeof id === 'string' && id) {
+      if (id !== selectedTaskId.value) void selectTask(id, false)
+    } else if (previous && selectedTaskId.value) {
+      selectionVersion++
       store.showTaskList()
-      selectedTaskId.value = id
-      void store.refreshDetail()
     }
   },
 )
-watch(() => route.query.compose, (value) => { if (value === '1') openCompose() })
+watch(() => route.query.compose, (value) => {
+  if (workspaceActive && route.path === workspacePath && value === '1') openCompose()
+})
 watch(employeeDirectoryScope, () => {
   scopeVersion += 1
   pendingSubmission.value = null
@@ -292,22 +303,41 @@ watch(employeeDirectoryScope, () => {
   void loadEmployees()
 }, { flush: 'sync' })
 watch(employeeFilter, () => {
-  if (route.query.task || route.query.compose === '1') return
+  if (!workspaceActive || route.path !== workspacePath || route.query.task || route.query.compose === '1') return
   const next = visibleTasks.value[0]?.task_id
-  if (next) void selectTask(next)
+  if (next) void selectTask(next, false)
   else { store.showTaskList() }
 })
 onMounted(async () => {
+  const version = scopeVersion
+  const initialSelection = selectionVersion
   store.start()
-  void loadEmployees()
-  await refresh()
-  const previous = visibleTasks.value.some(task => task.task_id === selectedTaskId.value) ? selectedTaskId.value : ''
-  const id = String(route.query.task || previous || visibleTasks.value[0]?.task_id || '')
-  if (id) await selectTask(id)
-  else { store.showTaskList() }
   if (route.query.compose === '1') openCompose()
+  else void loadEmployees()
+  if (typeof route.query.task === 'string' && route.query.task) void selectTask(route.query.task)
+  await store.refresh()
+  if (!workspaceActive || version !== scopeVersion || initialSelection !== selectionVersion) return
+  const previous = visibleTasks.value.some(task => task.task_id === selectedTaskId.value) ? selectedTaskId.value : ''
+  const id = previous || visibleTasks.value[0]?.task_id
+  // A late default selection must not replace a pending navigation away while
+  // the next route is still loading its component.
+  if (id) await selectTask(id, false)
+  else { store.showTaskList() }
 })
-onActivated(() => void refresh())
+function leaveWorkspace() {
+  workspaceActive = false
+  selectionVersion++
+}
+onBeforeUnmount(leaveWorkspace)
+onDeactivated(leaveWorkspace)
+onActivated(() => {
+  if (workspaceActive) return
+  workspaceActive = true
+  if (typeof route.query.task === 'string' && route.query.task && route.query.task !== selectedTaskId.value) {
+    void selectTask(route.query.task)
+  }
+  void refresh()
+})
 </script>
 
 <template>
@@ -316,8 +346,8 @@ onActivated(() => void refresh())
       <div>
         <h2>员工工作台</h2>
         <span class="workspace-runtime"
-          ><i :class="{ online: runtime.running }" />{{ runtime.running ? '执行服务已启动' : '执行服务未启动'
-          }}<template v-if="executor"> · {{ executor.host }}</template> · {{ stale ? '状态待核对' : connected ? '实时同步' : '定时核对' }}</span
+          ><i :class="{ online: runtimeConfirmed && runtime.running }" />{{ !runtimeConfirmed ? '执行服务状态待确认' : runtime.running ? '执行服务已启动' : '执行服务未启动'
+          }}<template v-if="runtimeConfirmed && executor"> · {{ executor.host }}</template> · {{ stale ? '状态待核对' : connected ? '实时同步' : '定时核对' }}</span
         >
       </div>
       <div class="workspace-toolbar-actions">
@@ -362,10 +392,10 @@ onActivated(() => void refresh())
             :image-size="64"
           />
         </div>
-        <footer>{{ visibleTasks.length }} 个可见任务 · {{ runtime.active_count }} 个执行中</footer>
+        <footer>{{ visibleTasks.length }} 个可见任务<template v-if="runtimeConfirmed"> · {{ runtime.active_count }} 个执行中</template></footer>
       </aside>
       <main class="workspace-detail">
-        <template v-if="selected && selectedDetailRead.status === 'ready'">
+        <template v-if="selected && (selectedDetailRead.status === 'ready' || selectedDetailRead.status === 'refreshing')">
           <header class="workspace-task-header">
             <el-button
               class="workspace-mobile-back"
@@ -375,6 +405,7 @@ onActivated(() => void refresh())
             >
             <div class="workspace-task-heading">
               <h3>{{ selected.title }}</h3>
+              <small v-if="selectedDetailRead.status === 'refreshing'" role="status">正在更新详情</small>
               <el-tag :type="statusType(observedStatus)">{{
                 observedStatus === 'completed' ? '执行完成' : taskStatusLabel(observedStatus)
               }}</el-tag>

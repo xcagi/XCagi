@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { apiFetch, getActiveExtensionModHeaders, getClientModsUiOffHeader } from '@/utils/apiBase'
 import { productReadScopeKey } from '@/utils/productReadAccountScope'
 
@@ -28,6 +29,15 @@ export function employeeDirectoryScope(): string {
   return productReadScopeKey(JSON.stringify([getActiveExtensionModHeaders(), getClientModsUiOffHeader()]))
 }
 
+// Keep the deadline through body consumption. An abandoned reader must never update the cache.
+async function readDirectory(): Promise<{ success?: boolean; data?: { employees?: DirectoryEmployee[] } }> {
+  return readWithDeadline(async signal => {
+    const res = await apiFetch('/api/platform-shell/employee-directory', { cache: 'no-store', signal })
+    if (!res.ok) throw new Error(`employee-directory HTTP ${res.status}`)
+    return res.json()
+  }, 10_000, '读取员工目录超时，请重新同步')
+}
+
 /** 拉取统一员工目录；智能对话 / 员工工作台 / 信息形象共用。 */
 export async function fetchEmployeeDirectory(options?: { force?: boolean }): Promise<DirectoryEmployee[]> {
   const scope = employeeDirectoryScope()
@@ -35,9 +45,7 @@ export async function fetchEmployeeDirectory(options?: { force?: boolean }): Pro
   if (pending?.scope === scope) return pending.promise
   const generation = ++requestGeneration
   const promise = (async () => {
-    const res = await apiFetch('/api/platform-shell/employee-directory', { cache: 'no-store' })
-    if (!res.ok) throw new Error(`employee-directory HTTP ${res.status}`)
-    const body = (await res.json()) as { success?: boolean; data?: { employees?: DirectoryEmployee[] } }
+    const body = await readDirectory()
     if (scope !== employeeDirectoryScope() || generation !== requestGeneration) throw new Error('员工目录上下文已变更，请重试')
     const rows = body?.data?.employees
     if (body.success === false || !Array.isArray(rows)) throw new Error('员工目录响应无效，请重试')
