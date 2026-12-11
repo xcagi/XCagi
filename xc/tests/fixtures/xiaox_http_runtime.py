@@ -398,6 +398,19 @@ def fixture_goal_review(
             return evidence_ids
         return ["response"] if goal_kind == "reply" else verified
 
+    def report(goals):
+        # Echo only the verifier's unique, verbatim source binding. Leave
+        # ambiguous or missing excerpts unbound for the real host to reject.
+        for goal in goals:
+            matches = [
+                span["span_id"]
+                for span in prompt.get("source_batch") or []
+                if span["source_id"] == goal["source_id"] and goal["source"] in span["text"]
+            ]
+            if len(matches) == 1:
+                goal["source_span_ids"] = matches
+        return {"goals": goals, "violations": [], "uncovered_sources": [], "feedback": feedback}
+
     obligations = prompt.get("original_obligations") or []
     if obligations:
         # A frozen obligation inventory is authoritative: the review must answer
@@ -414,11 +427,11 @@ def fixture_goal_review(
             }
             for row in obligations
         ]
-        return {"goals": goals, "violations": [], "uncovered_sources": [], "feedback": feedback}
+        return report(goals)
     if evidence_ids is None:
         evidence_ids = ["response"] if kind == "reply" else verified
-    return {
-        "goals": [
+    return report(
+        [
             {
                 "goal_id": "fixture-goal",
                 "source_id": "request",
@@ -428,11 +441,8 @@ def fixture_goal_review(
                 "evidence_ids": evidence_ids,
                 "reason": "Explicit synthetic model review of this test's declared original goal",
             }
-        ],
-        "violations": [],
-        "uncovered_sources": [],
-        "feedback": feedback,
-    }
+        ]
+    )
 
 
 def fixture_task_complexity(*, source, tools):

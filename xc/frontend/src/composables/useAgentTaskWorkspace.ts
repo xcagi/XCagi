@@ -1,4 +1,5 @@
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated, ref, type Ref } from 'vue'
 import agentRunsApi from '@/api/agentRuns'
 import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
@@ -30,6 +31,8 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let reconnectTimer: number | null = null
   let taskStream: AuthenticatedEventStream | null = null
   let refreshInFlight: Promise<void> | null = null
+  let refreshController: AbortController | null = null
+  let reconnectFailures = 0
   const taskControlStates = ref<Record<string, TaskControlState>>({})
   const taskSyncState = ref<TaskSyncState>({ checking: false, stale: true, lastVerifiedAt: 0, error: '' })
   let lifecycleVersion = 0
@@ -66,39 +69,53 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   function applyServerTasks(tasks: AgentTaskSummary[]): void {
     applyFirstTaskCompletionEvidence(tasks)
     applyTaskItems(taskSummariesToTaskItems(tasks))
+    // A superseded list can still occupy a browser connection for a full timeout.
+    refreshController?.abort()
   }
 
   async function refreshTasks(afterAction = false): Promise<void> {
+    if (hiddenByLeave) return
     const requestedVersion = lifecycleVersion
     while (refreshInFlight) {
       await refreshInFlight
-      if (!afterAction || requestedVersion !== lifecycleVersion) return
+      if (!afterAction || requestedVersion !== lifecycleVersion || hiddenByLeave) return
     }
     const requestedRevision = snapshotRevision
-    const isCurrent = () => requestedVersion === lifecycleVersion && requestedRevision === snapshotRevision
+    const controller = new AbortController()
+    refreshController = controller
+    const isCurrent = () => refreshController === controller && requestedVersion === lifecycleVersion && requestedRevision === snapshotRevision
     taskSyncState.value.checking = true
     const request = (async () => {
       try {
-        let serverTasks: TaskItem[]
-        try {
-          const response = await agentRunsApi.listTasks({ limit: 200 })
-          if (!isCurrent()) return
-          if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
-          applyFirstTaskCompletionEvidence(response.data)
-          serverTasks = taskSummariesToTaskItems(response.data)
-        } catch {
-          if (!isCurrent()) return
-          const response = await agentRunsApi.listRuns({ limit: 200 })
-          if (!isCurrent()) return
-          if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
-          response.data.forEach((run) => completeFirstAiTaskFromRun(run))
-          serverTasks = groupAgentRunsIntoTasks(response.data)
+        // One wall-clock budget covers URL resolution, both reads and JSON decoding.
+        const result = await readWithDeadline(async signal => {
+          try {
+            const response = await agentRunsApi.listTasks({ limit: 200 }, signal)
+            if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
+            return { tasks: response.data }
+          } catch (error) {
+            const status = Number((error as { status?: number } | null)?.status)
+            if (signal.aborted || !isCurrent() || [401, 403, 429].includes(status)) throw error
+            const response = await agentRunsApi.listRuns({ limit: 200 }, signal)
+            if (response?.success === false || !Array.isArray(response?.data)) throw new Error('任务状态读取失败')
+            return { runs: response.data }
+          }
+        }, 12_000, '任务列表读取超时', controller)
+        if (!isCurrent() || controller.signal.aborted) return
+        if (result.tasks) {
+          applyFirstTaskCompletionEvidence(result.tasks)
+          applyTaskItems(taskSummariesToTaskItems(result.tasks))
+        } else {
+          result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
+          applyTaskItems(groupAgentRunsIntoTasks(result.runs))
         }
-        applyTaskItems(serverTasks)
       } catch {
         if (isCurrent()) markStale()
       } finally {
-        if (requestedVersion === lifecycleVersion) taskSyncState.value.checking = false
+        if (refreshController === controller) {
+          refreshController = null
+          taskSyncState.value.checking = false
+        }
       }
     })()
     refreshInFlight = request
@@ -107,7 +124,9 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function markStale(): void {
     taskSyncState.value.stale = true
-    taskSyncState.value.error = '无法核实当前任务状态，正在显示上次结果；任务可能仍在执行，请勿重复提交。'
+    taskSyncState.value.error = taskSyncState.value.lastVerifiedAt
+      ? '任务列表暂时无法更新，显示的是上次核实的状态。任务可能仍在执行，请勿重复提交。'
+      : '暂时无法读取任务列表。已提交的任务可能仍在执行，请勿重复提交。'
   }
 
   let pageHidden = false
@@ -115,10 +134,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function scheduleReconnect(): void {
     if (pageHidden || reconnectTimer !== null || typeof window === 'undefined') return
+    const delay = Math.min(60_000, 1500 * 2 ** Math.min(reconnectFailures++, 6))
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null
       connectTaskStream()
-    }, 1500)
+    }, delay)
   }
 
   function connectTaskStream(): void {
@@ -135,22 +155,27 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         const snapshot = JSON.parse((event as MessageEvent).data)
         if (!Array.isArray(snapshot)) throw new Error('invalid task snapshot')
         applyServerTasks(snapshot as AgentTaskSummary[])
+        reconnectFailures = 0
       } catch { markStale() }
     })
-    taskStream.addEventListener('stream.closed', () => {
+    const disconnect = () => {
       if (!isCurrent()) return
-      markStale()
-      taskStream?.close()
       taskStream = null
-      scheduleReconnect()
-    })
-    taskStream.onerror = () => {
-      if (!isCurrent()) return
-      markStale()
-      taskStream?.close()
-      taskStream = null
+      stream.close()
+      // The server rotates this feed every minute. Verify once via HTTP on
+      // disconnect, then rely on the normal poll during a sustained outage.
+      if (reconnectFailures === 0) void refreshTasks()
       scheduleReconnect()
     }
+    taskStream.addEventListener('stream.closed', disconnect)
+    taskStream.onerror = disconnect
+    taskStream.addEventListener('stream.unauthorized', () => {
+      if (!isCurrent()) return
+      taskStream = null
+      stream.close()
+      refreshController?.abort()
+      markStale()
+    })
   }
 
   function start(): void {
@@ -172,6 +197,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function releaseHiddenPageTimers(): void {
     pageHidden = true
+    refreshController?.abort()
+    refreshController = null
+    refreshInFlight = null
+    taskSyncState.value.checking = false
+    reconnectFailures = 0
     const stream = taskStream
     taskStream = null
     if (refreshTimer !== null) window.clearInterval(refreshTimer)

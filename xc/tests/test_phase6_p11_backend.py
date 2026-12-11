@@ -984,7 +984,7 @@ def test_restore_row_found_sets_session(monkeypatch: pytest.MonkeyPatch) -> None
         impersonating_username="alice",
         expires_at=utc_now_naive() + timedelta(hours=1),
         verified_trial_expires_at=None,
-        user=User(role="user", tier="personal"),
+        user=User(role="user", tier="personal", is_active=True),
     )
     mock_db = MagicMock()
     mock_db.query.return_value.filter.return_value.first.return_value = mock_row
@@ -1216,7 +1216,7 @@ async def test_reload_inactive_returns(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: False,
     )
     # 不应触发任何 import
-    await reload_enterprise_mods_after_login()
+    assert await reload_enterprise_mods_after_login() is True
 
 
 @pytest.mark.asyncio
@@ -1249,7 +1249,7 @@ async def test_reload_active_loads_mods(monkeypatch: pytest.MonkeyPatch) -> None
         "app.enterprise.mod_entitlements.is_mod_visible_for_enterprise",
         lambda mid: True,
     )
-    await reload_enterprise_mods_after_login()
+    assert await reload_enterprise_mods_after_login() is True
     mock_mm.load_all_mods.assert_called_once()
 
 
@@ -1270,7 +1270,7 @@ async def test_reload_recoverable_error_swallowed(
         _fail,
     )
     # 不应抛出
-    await reload_enterprise_mods_after_login()
+    assert await reload_enterprise_mods_after_login() is False
 
 
 # ---------------------------------------------------------------------------

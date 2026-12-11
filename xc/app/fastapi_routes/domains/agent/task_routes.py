@@ -83,6 +83,7 @@ router = APIRouter(tags=["agent"], dependencies=[Depends(require_host_for_task_w
 # 前端每秒轮询列表，若每次都扫描近期载荷会持续占用整核。
 _BACKFILL_TTL_SECONDS = 60.0
 _STREAM_INTERVAL_SECONDS = 1.0
+_STREAM_HEARTBEAT_SECONDS = 5.0
 _SNAPSHOT_TTL_SECONDS = 3.0
 _TaskCacheKey = tuple[object, object, str]
 _Value = TypeVar("_Value")
@@ -881,6 +882,7 @@ async def stream_agent_tasks(
     async def event_stream():
         previous = ""
         deadline = time.monotonic() + 60.0
+        last_write = time.monotonic()
         while time.monotonic() < deadline:
             if not await authorize():
                 break
@@ -892,7 +894,12 @@ async def stream_agent_tasks(
                 if not await authorize():
                     break
                 previous = encoded
+                last_write = time.monotonic()
                 yield f"event: task.snapshot\ndata: {encoded}\n\n"
+            elif time.monotonic() - last_write >= _STREAM_HEARTBEAT_SECONDS:
+                # Keep an idle SSE connection open without inventing a task update.
+                last_write = time.monotonic()
+                yield ": keep-alive\n\n"
             if once:
                 break
             await asyncio.sleep(_STREAM_INTERVAL_SECONDS)

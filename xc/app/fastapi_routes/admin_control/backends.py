@@ -1,8 +1,10 @@
 """Late-bound adapters to canonical services; no import of the public admin facade."""
 
+from dataclasses import replace
+
 from fastapi import Request
 
-from app.application.admin_control.protocols import MarketTransport, SyncStore
+from app.application.admin_control.protocols import JsonObject, MarketTransport, SyncStore
 
 
 def load_market_transport() -> MarketTransport:
@@ -11,10 +13,24 @@ def load_market_transport() -> MarketTransport:
         _authorization_from_request_resolved,
         _error_message,
         _proxy_json,
+        _request_identity,
+        resolve_valid_market_access_token_fast,
     )
 
+    async def resolve_read_authorization(request: Request, body: JsonObject) -> str:
+        # Keep the same owner, session and fallback checks. Only the preliminary
+        # /auth/me probe uses the bounded session-validation path.
+        identity = replace(
+            _request_identity(), resolve_token=resolve_valid_market_access_token_fast
+        )
+        return await identity.resolved_authorization(request, body)
+
     return MarketTransport(
-        _auth_header, _authorization_from_request_resolved, _proxy_json, _error_message
+        _auth_header,
+        _authorization_from_request_resolved,
+        _proxy_json,
+        _error_message,
+        resolve_read_authorization=resolve_read_authorization,
     )
 
 

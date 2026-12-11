@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import Callable
 
+from sqlalchemy.exc import InterfaceError as SQLAlchemyInterfaceError
 from sqlalchemy.exc import TimeoutError as SQLAlchemyTimeoutError
 
 from app.application.agent_orchestrator.orchestrator import AgentOrchestrator
@@ -36,8 +37,9 @@ from app.application.agent_orchestrator.worker_repository import assert_shared_t
 from app.utils.operational_errors import BOUNDARY_ERRORS, INFRA_TRANSIENT, RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
-_HEARTBEAT_ERRORS = INFRA_TRANSIENT + (SQLAlchemyTimeoutError,)
-_DISPATCH_CYCLE_ERRORS = RECOVERABLE_ERRORS + (SQLAlchemyTimeoutError,)
+_DRIVER_ERRORS = (SQLAlchemyTimeoutError, SQLAlchemyInterfaceError)
+_HEARTBEAT_ERRORS = INFRA_TRANSIENT + _DRIVER_ERRORS
+_DISPATCH_CYCLE_ERRORS = RECOVERABLE_ERRORS + _DRIVER_ERRORS
 _open_effect: contextvars.ContextVar[tuple[TaskExecutionRepository, str, str, int] | None] = (
     contextvars.ContextVar("task_open_effect", default=None)
 )
@@ -1039,22 +1041,7 @@ class AgentTaskDispatcher:
                     error_code=error_code,
                 )
                 if finished is not None:
-                    from app.application.agent_orchestrator.recovery_learning import (
-                        observe_recovery_learning,
-                    )
-
-                    try:
-                        committed = self._run_repo.get(execution.run_id)
-                        if same_execution_run(committed, finished):
-                            observe_recovery_learning(self._run_repo, committed)
-                    except RECOVERABLE_ERRORS:
-                        logger.warning("settled recovery advice remains pending", exc_info=True)
-                if finished is not None and finished.state == "succeeded":
-                    from app.application.enterprise_cognition.outcomes import (
-                        recover_terminal_outcome,
-                    )
-
-                    recover_terminal_outcome(execution.run_id, repository=self._run_repo)
+                    self._observe_settled(finished)
             with self._active_lock:
                 self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
                 current = self._active.get(execution.run_id)
@@ -1064,6 +1051,42 @@ class AgentTaskDispatcher:
                 ) == (owner_id, execution.execution_count):
                     self._active.pop(execution.run_id, None)
             self._wake.set()
+
+    def _observe_settled(self, finished: AgentTaskExecution) -> None:
+        """Never hold a business worker while evaluating an already committed receipt.
+
+        Reuse the bounded readback slots. The periodic learning and outcome
+        scans still discover the original SQL rows after saturation or stop.
+        """
+
+        def learn() -> None:
+            from app.application.agent_orchestrator.recovery_learning import (
+                observe_recovery_learning,
+            )
+
+            committed = self._run_repo.get(finished.run_id)
+            if same_execution_run(committed, finished):
+                observe_recovery_learning(self._run_repo, committed)
+
+        def outcome() -> None:
+            from app.application.enterprise_cognition.outcomes import recover_terminal_outcome
+
+            recover_terminal_outcome(finished.run_id, repository=self._run_repo)
+
+        def observe(kind: str, operation: Callable[[], None]) -> None:
+            if self._coordinator is not None:
+                self._submit_recovery_read(kind, finished.run_id, operation, self._stop)
+                return
+            # A single-claim caller owns the repository only until it returns.
+            # There is no coordinator to drain background reads before disposal.
+            try:
+                operation()
+            except BOUNDARY_ERRORS as exc:
+                logger.warning("agent %s readback remains pending (%s)", kind, type(exc).__name__)
+
+        observe("recovery_learning", learn)
+        if finished.state == "succeeded":
+            observe("outcome", outcome)
 
 
 _dispatcher: AgentTaskDispatcher | None = None

@@ -113,7 +113,12 @@ describe('useRoutedTaskWorkspace', () => {
     expect(loadSession).not.toHaveBeenCalled()
 
     taskSummaries.value[0].progress = {
-      ...taskSummaries.value[0].progress!, basis: 'files', percent: 62,
+      ...taskSummaries.value[0].progress!, basis: 'status', percent: 0, indeterminate: true, stage: '等待依赖解除',
+    }
+    expect(workspace.workspaceHeader.value).toMatchObject({ progress: undefined, stage: '任务已阻塞，请核对原因' })
+
+    taskSummaries.value[0].progress = {
+      ...taskSummaries.value[0].progress!, basis: 'files', percent: 62, indeterminate: false,
       stage: '结果待核对', detail: '13/21 份已完成 · 已确认写入 141 行',
     }
     expect(workspace.workspaceHeader.value).toMatchObject({

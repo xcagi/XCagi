@@ -155,7 +155,7 @@ describe('groupAgentRunsIntoTasks', () => {
       ['running', 'running', '执行中'],
       ['retrying', 'running', '正在重试'],
       ['waiting_user', 'blocked', '等待审批或用户确认'],
-      ['blocked', 'blocked', '等待依赖解除'],
+      ['blocked', 'blocked', '任务已阻塞，请核对原因'],
       ['paused', 'paused', '已暂停，可继续'],
       ['completed', 'success', '任务完成'],
       ['failed', 'failed', '执行失败'],
@@ -333,6 +333,19 @@ describe('groupAgentRunsIntoTasks', () => {
     }])
     expect(item.status).toBe('success')
     expect(item.payload?.rawRunStatus).toBe('completed')
+  })
+
+  it.each([true, false])('does not display status-only zero as measured progress (runs=%s)', withRuns => {
+    const server = {
+      task_id: 'task', user_id: '7', title: '你好', source: 'agent', task_type: 'agent',
+      status: 'blocked', attempt: 1, run_count: 1, ...(withRuns ? { runs: [run({})] } : {}),
+      progress: { percent: 0, stage: '等待依赖解除', indeterminate: true } as AgentTaskSummary['progress'],
+    }
+    const [task] = taskSummariesToTaskItems([server])
+    expect(task.progress).toBeUndefined()
+    expect(task.stage).toBe('任务已阻塞，请核对原因')
+    server.progress!.indeterminate = false
+    expect(taskSummariesToTaskItems([server])[0].progress).toBe(0)
   })
 
   it('uses canonical server progress when a lightweight snapshot has no run payload', () => {

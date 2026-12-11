@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 from typing import Any
 
 from app.application.agent_orchestrator.run_models import AgentRun
@@ -20,6 +21,18 @@ from app.application.agent_orchestrator.subtask_contracts import (
 from app.application.agent_orchestrator.task_context import task_context_of
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 from app.domain.task_lifecycle.subtask_contract import SubtaskContractError, validate_contract
+
+logger = logging.getLogger(__name__)
+
+
+def _runtime_context(run: AgentRun) -> dict[str, Any]:
+    context = run.metadata.get("runtime_context")
+    if context is None:
+        return {}
+    if not isinstance(context, dict):
+        # A malformed parent binding is not proof this is an independent root.
+        raise SubtaskContractError("subtask_migration_unavailable", "原任务上下文格式异常")
+    return context
 
 
 def _unsafe() -> SubtaskContractError:
@@ -182,9 +195,7 @@ def migrate_unstarted_subtask(repository: Any, run_id: str) -> AgentRun | None:
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         raise SubtaskContractError("subtask_migration_storage", "合同迁移仅接受原 SQL 任务账本")
     snapshot = repository.get(run_id)
-    if snapshot is None or not (snapshot.metadata.get("runtime_context") or {}).get(
-        "parent_run_id"
-    ):
+    if snapshot is None or not _runtime_context(snapshot).get("parent_run_id"):
         return snapshot
     if snapshot.metadata.get(CONTRACT_KEY):
         validate_contract(snapshot.metadata[CONTRACT_KEY])
@@ -331,10 +342,10 @@ def migrate_queued_subtasks(
             AgentTaskExecutionRecord.run_id.asc(),
         ).limit(8):
             try:
-                snapshot = _record_to_run(row) if row is not None else None
-                if snapshot is None or not (snapshot.metadata.get("runtime_context") or {}).get(
-                    "parent_run_id"
-                ):
+                snapshot = (
+                    _record_to_run(row, require_object_metadata=True) if row is not None else None
+                )
+                if snapshot is None or not _runtime_context(snapshot).get("parent_run_id"):
                     continue
                 if snapshot.metadata.get(CONTRACT_KEY):
                     validate_contract(snapshot.metadata[CONTRACT_KEY])
@@ -361,6 +372,51 @@ def migrate_queued_subtasks(
     return rejected
 
 
+def defer_queue_candidate(db: Any, candidate: Any, *, current: str, reason: str) -> None:
+    """Rotate one unreadable snapshot without acquiring or renewing a lease."""
+    from app.application.agent_orchestrator.task_execution_models import _deadline
+    from app.db.models.agent import AgentTaskExecutionRecord as Row
+    from app.domain.task_lifecycle.adapters import LEASED_STATES
+
+    if candidate.finished_at:
+        return
+    if candidate.state == "queued":
+        if candidate.lease_owner or candidate.lease_expires_at or candidate.heartbeat_at:
+            return
+    elif (
+        candidate.state not in LEASED_STATES
+        or not candidate.lease_expires_at
+        or candidate.lease_expires_at > current
+    ):
+        return
+    # Match the complete observed lease, including an expired claim. A heartbeat,
+    # takeover or approval that won since the scan must not be deferred.
+    changed = (
+        db.query(Row)
+        .filter_by(
+            run_id=candidate.run_id,
+            task_id=candidate.task_id,
+            user_id=candidate.user_id,
+            tenant_id=candidate.tenant_id,
+            state=candidate.state,
+            execution_count=candidate.execution_count,
+            recovery_count=candidate.recovery_count,
+            lease_owner=candidate.lease_owner,
+            lease_expires_at=candidate.lease_expires_at,
+            heartbeat_at=candidate.heartbeat_at,
+            finished_at=None,
+            updated_at=candidate.updated_at,
+            available_at=candidate.available_at,
+        )
+        .update(
+            {Row.available_at: _deadline(current, 5), Row.updated_at: current},
+            synchronize_session=False,
+        )
+    )
+    if changed:
+        logger.warning("agent queue candidate deferred (%s), run_id=%s", reason, candidate.run_id)
+
+
 def block_unmigrated_candidate(
     db: Any,
     repository: Any,
@@ -377,17 +433,21 @@ def block_unmigrated_candidate(
     from app.domain.task_lifecycle.control import remember
 
     saved = db.get(AgentRunRecord, candidate.run_id)
-    original = _record_to_run(saved) if saved is not None else None
-    adopted = bool(
-        original is not None
-        and any(event.event_type.startswith("recovery.strategy_") for event in original.events)
-    )
-    if (
-        original is not None
-        and not adopted
-        and (original.metadata.get("runtime_context") or {}).get("parent_run_id")
-        and not original.metadata.get("subtask_contract")
-    ):
+    if saved is None:
+        # Standalone queues can precede the run ledger. An absent row is
+        # distinct from a present row whose execution binding is unreadable.
+        return False
+    original = _record_to_run(saved, require_object_metadata=True)
+    if original is None:
+        defer_queue_candidate(db, candidate, current=current, reason="invalid_run_payload")
+        return True
+    try:
+        context = _runtime_context(original)
+    except SubtaskContractError:
+        defer_queue_candidate(db, candidate, current=current, reason="invalid_runtime_context")
+        return True
+    adopted = any(event.event_type.startswith("recovery.strategy_") for event in original.events)
+    if not adopted and context.get("parent_run_id") and not original.metadata.get(CONTRACT_KEY):
         # A candidate may arrive after the bounded migration
         # scan. No worker may claim it before its contract exists.
         # Park denied original rows so they cannot starve the queue.
@@ -396,10 +456,16 @@ def block_unmigrated_candidate(
             if candidate.execution_count or candidate.recovery_count
             else ""
         )
-        if code and code not in {
+        if code in {
             "subtask_migration_unavailable",
             "subtask_migration_conflict",
         }:
+            # Preflight and claim both read a bounded queue window. Rotate a
+            # temporarily ineligible child out of both scans, without granting
+            # a lease, spending a retry or altering the original run/receipts.
+            if not candidate.execution_count and not candidate.recovery_count:
+                defer_queue_candidate(db, candidate, current=current, reason=code)
+        elif code:
             changed = (
                 db.query(AgentTaskExecutionRecord)
                 .filter_by(

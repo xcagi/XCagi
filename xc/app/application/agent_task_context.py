@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar
 from typing import Any
 
@@ -11,10 +12,24 @@ from app.infrastructure.tenant_scope import current_tenant_id
 observed_chat_run: ContextVar[dict[str, str] | None] = ContextVar("observed_chat_run", default=None)
 
 
-def publish_admitted_chat_run(run_id: str, turn_id: str) -> None:
+queued_chat_observer: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "queued_chat_observer", default=None
+)
+
+
+def publish_admitted_chat_run(run_id: str, turn_id: str, *, queued: bool = False) -> None:
     receipt = observed_chat_run.get()
     if receipt is not None and receipt.get("turn_id") == turn_id:
-        receipt.setdefault("run_id", run_id)
+        original = receipt.setdefault("run_id", run_id)
+        observer = queued_chat_observer.get()
+        if queued and original == run_id and observer is not None:
+            from app.utils.operational_errors import BOUNDARY_ERRORS
+
+            try:
+                observer(run_id)
+            except BOUNDARY_ERRORS:
+                # A subscriber must never interfere with dispatch of the committed task.
+                return
 
 
 def attach_scoped_tenant(runtime_context: dict[str, Any]) -> None:

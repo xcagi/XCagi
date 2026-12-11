@@ -60,7 +60,10 @@ def _command_record_to_model(record) -> TaskControlCommand:
 
 
 def _record_to_run(
-    record, *, metadata_match: tuple[str, dict[str, str]] | None = None
+    record,
+    *,
+    metadata_match: tuple[str, dict[str, str]] | None = None,
+    require_object_metadata: bool = False,
 ) -> AgentRun | None:
     """Skip known nonmatching metadata before constructing the full run.
 
@@ -72,15 +75,20 @@ def _record_to_run(
     try:
         data = json.loads(payload)
         if identity and isinstance(data, dict) and data.get("run_id") == identity:
+            metadata = data.get("metadata")
+            # Queue admission must not coerce a damaged parent binding (e.g.
+            # an array of pairs) into metadata for an unrelated root task.
+            # Legacy payloads with omitted or null metadata remain readable.
+            if require_object_metadata and metadata is not None and not isinstance(metadata, dict):
+                return None
             if metadata_match is not None:
                 key, expected = metadata_match
-                metadata = data.get("metadata")
                 section = metadata.get(key) if isinstance(metadata, dict) else None
                 if isinstance(section, dict) and any(
                     section.get(field) != value for field, value in expected.items()
                 ):
                     return None
             return agent_run_from_dict(data)
-    except (TypeError, ValueError, OverflowError) as exc:
+    except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         logger.warning("agent run payload invalid: %s", exc)
     return None

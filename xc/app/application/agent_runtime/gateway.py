@@ -639,7 +639,7 @@ async def run_runtime_task_async(
         if request is not None and not admitted:
             return _duplicate_result(parent, request, repository)
         if not is_resume and admitted:
-            publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
+            publish_admitted_chat_run(resolved_id, str(context["turn_id"]), queued=start_queued)
         if start_paused:
             return dict(public_runtime_result(parent.final_output["xiaox_result"]))
         if start_queued and not is_resume:
@@ -697,7 +697,7 @@ async def run_runtime_task_async(
 
                 queued = enqueue_resume(store, parent, claim)
                 admitted = True
-                publish_admitted_chat_run(resolved_id, str(context["turn_id"]))
+                publish_admitted_chat_run(resolved_id, str(context["turn_id"]), queued=True)
                 notify_agent_task_dispatcher()
                 return dict(public_runtime_result(queued.final_output["xiaox_result"]))
             claimed = store.update(resolved_id, claim)

@@ -20,12 +20,104 @@ vi.mock('../../../admin-console/src/api/xcmaxEmployeeAutonomy', () => ({ xcmaxEm
   ] }),
 } }))
 
+it('finishes the overview before opening a stalled scorecard and ignores its late response after retry', async () => {
+  vi.useFakeTimers()
+  let late!: (data: Record<string, unknown>) => void
+  const score = vi.spyOn(xcmaxEmployeeAutonomyApi, 'scorecard')
+    .mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    expect(score).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.metric-card strong')[0].text()).toBe('降级')
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('0 / 2')
+    expect(wrapper.get('.page-header button').text()).toBe('刷新')
+    await wrapper.findAll('.tabs button')[3].trigger('click')
+    const signal = score.mock.calls[0][1]!
+    expect(wrapper.text()).toContain('正在读取成绩单')
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(signal.aborted).toBe(true)
+    expect(wrapper.get('[role="alert"]').text()).toContain('成绩单：读取超时')
+    expect(wrapper.text()).not.toContain('暂无成绩单数据')
+    await wrapper.get('.page-header button').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    late({ items: [{ name: '过期成绩单' }] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('过期成绩单')
+    expect(wrapper.text()).toContain('外部审核员')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    score.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('loads only the visible tab, cancels pending overview reads and rejects stale results', async () => {
+  let late!: (data: Record<string, unknown>) => void
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage')
+    .mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  const suggestions = vi.spyOn(xcmaxEmployeeAutonomyApi, 'listSuggestions')
+  const questions = vi.spyOn(xcmaxEmployeeAutonomyApi, 'listQuestions')
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(suggestions).not.toHaveBeenCalled()
+    expect(questions).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.metric-card strong')[0].text()).toBe('降级')
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('读取中…')
+    await wrapper.findAll('.tabs button')[1].trigger('click')
+    await flushPromises()
+    expect(coverage.mock.calls[0][1]!.aborted).toBe(true)
+    expect(suggestions).toHaveBeenCalledTimes(1)
+    expect(questions).not.toHaveBeenCalled()
+    expect(wrapper.get('.page-header button').text()).toBe('刷新')
+    await wrapper.findAll('.tabs button')[0].trigger('click')
+    late({ planned_count: 41, unproven_employee_ids: [] })
+    await flushPromises()
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('0 / 2')
+  } finally {
+    wrapper.unmount()
+    coverage.mockRestore()
+    suggestions.mockRestore()
+    questions.mockRestore()
+  }
+})
+
+it('explains invalid metric responses without reporting a healthy empty dashboard', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValueOnce({ detail: 'invalid' })
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage').mockResolvedValueOnce({ data: {} })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.get('[role="alert"]').text()).toContain('未取得调度运行明细')
+    expect(wrapper.get('[role="alert"]').text()).toContain('未取得员工履职统计')
+    expect(wrapper.findAll('.metric-card strong').every(card => card.text() === '待核实')).toBe(true)
+    expect(wrapper.get('.page-header button').text()).toBe('刷新')
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+    coverage.mockRestore()
+  }
+})
+
+it('releases pending reads when navigating away from employee autonomy', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockImplementationOnce(() => new Promise(() => {}))
+  const wrapper = mount(EmployeeAutonomyView)
+  const signal = runtime.mock.calls[0][0]!
+  expect(signal.aborted).toBe(false)
+  wrapper.unmount()
+  expect(signal.aborted).toBe(true)
+  runtime.mockRestore()
+})
+
 it('uses the real suggestion source/target contract and keeps unknown employee identities', async () => {
   const wrapper = mount(EmployeeAutonomyView)
   await flushPromises()
   expect(wrapper.find('.employee-tags').text()).toContain('测试质量运行员')
   expect(wrapper.text()).toContain('unknown-employee')
   await wrapper.findAll('.tabs button')[1].trigger('click')
+  await flushPromises()
   const row = wrapper.get('.data-table tbody tr')
   expect(row.text()).toContain('自进化服务')
   expect(row.text()).toContain('测试质量运行员')
@@ -41,9 +133,11 @@ it('labels nonempty questions and scorecards while preserving unknown IDs, suppl
   try {
     await flushPromises()
     await wrapper.findAll('.tabs button')[2].trigger('click')
+    await flushPromises()
     const identities = wrapper.findAll('.qa-meta').map(row => row.text().split(' ·')[0])
     expect(identities).toEqual(['测试质量运行员', 'future-employee', '—'])
     await wrapper.findAll('.tabs button')[3].trigger('click')
+    await flushPromises()
     expect(wrapper.findAll('.data-table:not(.suggestion-table) tbody tr').map(row => row.find('td').text()))
       .toEqual(['静态站内容编辑员', 'future-employee', '外部审核员', '—'])
   } finally {

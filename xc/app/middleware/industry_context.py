@@ -15,9 +15,11 @@ from __future__ import annotations
 import logging
 from typing import Any, Awaitable, Callable
 
+import anyio
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from starlette.types import ASGIApp
 
 from app.infrastructure.request_context import (
     reset_current_request,
@@ -97,23 +99,48 @@ def _resolve_tenant_id(user: Any | None) -> int | None:
         return None
 
 
+def _read_request_identity(request: Request) -> tuple[str, int | None, int | None]:
+    user = get_current_user(request)
+    return _resolve_industry_id(user), _resolve_tenant_id(user), getattr(user, "id", None)
+
+
 class IndustryContextMiddleware(BaseHTTPMiddleware):
     """每请求注入 ``request.state.industry_id`` 并设置请求 ContextVar。"""
+
+    def __init__(self, app: ASGIApp) -> None:
+        super().__init__(app)
+        # Bound session reads separately from synchronous API handlers and files.
+        self._session_reads = anyio.CapacityLimiter(8)
 
     async def dispatch(
         self,
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
+        # Vite chunks are shared files with no business or tutorial data.
+        # Resolving a session per JS/CSS file serialises database reads on
+        # the event loop and can turn stale tutorial cookies into failed imports.
+        path = request.scope.get("path", "")
+        app_state = getattr(request.scope.get("app"), "state", None)
+        if (
+            request.method in {"GET", "HEAD"}
+            and path.startswith("/admin/assets/")
+            and path.endswith((".js", ".css"))
+            and getattr(app_state, "admin_console_assets_mounted", False)
+        ):
+            return await call_next(request)
         token = set_current_request(request)
         try:
             try:
-                user = get_current_user(request)
-                industry_id = _resolve_industry_id(user)
-                tenant_id = _resolve_tenant_id(user)
+                # AnyIO copies the current request context to the worker. Await the
+                # same validation before dispatch, without blocking the ASGI loop.
+                industry_id, tenant_id, user_id = await anyio.to_thread.run_sync(
+                    _read_request_identity, request, limiter=self._session_reads
+                )
             except RECOVERABLE_ERRORS:
                 industry_id = DEFAULT_INDUSTRY
                 tenant_id = None
+                user_id = None
             request.state.industry_id = industry_id
             request.state.source_tenant_id = tenant_id
             request.state.tenant_id = tenant_id
@@ -125,7 +152,7 @@ class IndustryContextMiddleware(BaseHTTPMiddleware):
                 accepts_html = "text/html" in str(request.headers.get("accept") or "").lower()
                 browser_navigation = request.method.upper() == "GET" and accepts_html
                 recovery_path = is_tutorial_recovery_path(request.url.path) or browser_navigation
-                if user is None or tenant_id is None or getattr(user, "id", None) is None:
+                if tenant_id is None or user_id is None:
                     if recovery_path:
                         return _expire_tutorial_cookie(await call_next(request))
                     return _tutorial_error(
@@ -143,7 +170,7 @@ class IndustryContextMiddleware(BaseHTTPMiddleware):
                         decision = resolve_tutorial_scope(
                             db,
                             request,
-                            user_id=int(user.id),
+                            user_id=int(user_id),
                             source_tenant_id=int(tenant_id),
                         )
                     finally:

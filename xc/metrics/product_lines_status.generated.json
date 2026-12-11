@@ -1,16 +1,61 @@
 {
   "schema": "xcagi.product_lines_status/v1",
-  "generated_at": "2026-12-10 18:55 UTC",
+  "generated_at": "2026-12-11 18:06 UTC",
   "generator": "xc/scripts/dev/product_lines_status.py",
   "config": "xc/config/product_lines.yaml",
   "policy": "本文件为生成物：版本/发布/覆盖率的数字全部取自各自权威源，禁止手改；三线状态呈现各端 Release Gate 结论，不合成任何自造评分。",
   "version": {
-    "product": "1.0.1.3",
+    "product": "1.0.1.4",
     "toolchain": "1.0.1",
     "source": "xc/VERSION.md"
   },
   "release": {
     "history": [
+      {
+        "kind": "release",
+        "publication_state": "candidate",
+        "publication_scope": "para-nightly",
+        "version": "1.0.1.4",
+        "date": "2026-12-12",
+        "title": "每日候选 1.0.1.4",
+        "channel": "候选构建",
+        "notes": [
+          "新增：定时任务登记可查看历次运行记录及原有成果附件。",
+          "新增：支持在原任务中按左右顺序补齐两份待合并工作簿。",
+          "新增：智慧分析可限定本轮联网检索的来源域名。",
+          "新增：知识资料目录支持分页、关键词和标签筛选。",
+          "新增：知识检索支持按已配置的精排分数门槛筛选证据。",
+          "优化：员工定时任务支持月内多个日期及独立计划时区。",
+          "优化：插件发现等待时间可与工具执行期限分别设置。",
+          "优化：技能执行记录保留原任务采用的技能定义版本依据。",
+          "优化：电商履约可逐单查看尚待确认的交接记录。",
+          "优化：批发分销支持跨页按计量单位核对出货签收情况。",
+          "修复：管理端工作台、办公室、页面切换及直达链接的异常。",
+          "修复：管理端网络状态误判及部分对话断线恢复问题。",
+          "修复：任务恢复时个别损坏记录影响其他健康任务的问题。",
+          "修复：知识资料引用、问答字段及备份恢复的一致性问题。",
+          "安全：加强会话记忆、知识索引和资料来源的权限核验。",
+          "修复：移动聊天、设备重连、离线通知和分页异常。",
+          "修复：采购数值、餐饮入座及车辆包装交付数量的校验问题。",
+          "修复：教育培训、医疗行政、科研及广告业务的状态核对问题。",
+          "修复：数据质检文件超限截断及原文件格式误判问题。",
+          "优化：减少工具发现、知识索引、消息处理及员工工位的重复计算。",
+          "修复：浏览器合法重定向与外部响应边界处理问题。",
+          "交付：改善安装候选构建、公证恢复及原包完整性核验流程。",
+          "待全端候选构建、签名回执和渠道读回。"
+        ],
+        "platforms": [
+          "Windows x64",
+          "macOS arm64/x64",
+          "Android",
+          "iOS",
+          "HarmonyOS"
+        ],
+        "provenance": {
+          "repository": "xcagi/XCagi",
+          "integrated_main": "7fa39690eb28cf233a41d8f1aeb9a64a0e081353"
+        }
+      },
       {
         "kind": "release",
         "publication_state": "candidate",
@@ -531,17 +576,17 @@
     ],
     "train": {
       "epoch": "1.0.0.0",
-      "product_version": "1.0.1.3",
-      "current": "1.0.1.3",
+      "product_version": "1.0.1.4",
+      "current": "1.0.1.4",
       "day_index": 2,
       "last_bump_at": "2026-08-18T00:04:28.127731+00:00"
     },
     "download": {
-      "history_generations": 24,
+      "history_generations": 25,
       "history_scope": "product_evolution_not_published_release_count",
-      "version_lock": "1.0.1.3",
-      "download_version": "1.0.1.3",
-      "marketing_version": "1.0.1.3",
+      "version_lock": "1.0.1.4",
+      "download_version": "1.0.1.4",
+      "marketing_version": "1.0.1.4",
       "android_version": "1.0.0.0",
       "release_ready": false,
       "channel_release_ready": null,
@@ -553,9 +598,9 @@
       ],
       "artifacts": {
         "enterprise": {
-          "win": "XCAGI-Enterprise-Setup-1.0.1.3-x64.exe",
-          "mac_arm64": "XCAGI-Enterprise-1.0.1.3-mac-arm64.dmg",
-          "mac_x64": "XCAGI-Enterprise-1.0.1.3-mac-x64.dmg",
+          "win": "XCAGI-Enterprise-Setup-1.0.1.4-x64.exe",
+          "mac_arm64": "XCAGI-Enterprise-1.0.1.4-mac-arm64.dmg",
+          "mac_x64": "XCAGI-Enterprise-1.0.1.4-mac-x64.dmg",
           "android": "XCAGI-Enterprise-Android-1.0.0.0.apk"
         }
       },
@@ -730,7 +775,7 @@
       "id": "release-not-closed",
       "level": "info",
       "source": "download_release.release_ready=false",
-      "detail": "1.0.1.3 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据"
+      "detail": "1.0.1.4 源码发布意图未闭环；不否定同版本历史交付，当前各渠道需读回原制品证据"
     }
   ],
   "drift_summary": {

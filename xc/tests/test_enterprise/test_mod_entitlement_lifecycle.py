@@ -155,7 +155,7 @@ async def test_native_retirement_fences_each_refresh_wait_and_preserves_other_se
         async def reload():
             entered.set()
             await release.wait()
-            await original_reload()
+            return await original_reload()
 
         monkeypatch.setattr(entitlements, "reload_enterprise_mods_after_login", reload)
     task = asyncio.create_task(sync(host.owner.session_id))
@@ -411,3 +411,54 @@ async def test_native_unchanged_entitlements_do_not_reload_at_refresh_boundary(
         entitlements._prune_sync_tracking(clock.now)
     assert sid not in entitlements._entitlement_sync_at_by_session
     assert sid not in entitlements._reloaded_entitlement_ids_by_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("changed", [False, True])
+@pytest.mark.parametrize(
+    "stage",
+    ["load_all_mods", "get_fastapi_app", "load_mod_routes", "mount_entitled_client_mod_api_routes"],
+)
+async def test_native_failed_reload_does_not_claim_applied_fingerprint(
+    lifecycle_host, monkeypatch, stage, changed
+):
+    host = lifecycle_host
+    sid = host.owner.session_id
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setenv("XCAGI_ENTITLEMENT_SYNC_TTL_SECONDS", "300")
+    monkeypatch.setattr(entitlements, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    if changed:
+        await sync(sid)
+        host.fetch.side_effect = None
+        host.fetch.return_value = {"changed-synthetic-grant"}
+        clock.now += 301
+
+    def fail(*args, **kwargs):
+        raise OSError("synthetic local reload-stage failure")
+
+    with monkeypatch.context() as patch:
+        if stage == "load_all_mods":
+            patch.setattr(host.mods, stage, fail)
+        elif stage == "get_fastapi_app":
+            patch.setattr("app.fastapi_app.get_fastapi_app", fail)
+        else:
+            patch.setattr(mod_manager, stage, fail)
+        await sync(sid)
+    # Actual failed partial loading cannot be an applied-route receipt, including
+    # an old fingerprint after changed permissions partially touched the host.
+    assert sid not in entitlements._reloaded_entitlement_ids_by_session
+    assert sid not in entitlements._entitlement_sync_at_by_session
+    # A normal request, without force or an extra TTL wait, retries the real
+    # loader and persists only its successful applied fingerprint.
+    expected = await sync(sid)
+    assert host.fetch.await_count == (3 if changed else 2)
+    assert entitlements._reloaded_entitlement_ids_by_session[sid] == (
+        entitlements._entitlement_fingerprint(expected)
+    )
+    with host.database() as db:
+        row = db.get(UserSession, host.owner.session_row_id)
+        assert row is not None and row.session_id == sid
+        assert set(json.loads(row.entitled_mod_ids_json)) == expected
+    before = host.fetch.await_count
+    assert await sync(sid) == expected
+    assert host.fetch.await_count == before

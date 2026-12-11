@@ -1,0 +1,202 @@
+"""A damaged historical row must neither run nor prevent a fresh chat from running."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
+from app.application.agent_orchestrator.subtask_contract_migration import defer_queue_candidate
+from app.application.agent_orchestrator.task_execution_models import _deadline
+from app.application.agent_orchestrator.task_execution_sql_repository import (
+    SQLAlchemyTaskExecutionRepository,
+)
+from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+
+@pytest.fixture
+def storage():
+    engine = create_engine("sqlite://")
+    try:
+        AgentRunRecord.__table__.create(engine)
+        sessions = sessionmaker(bind=engine)
+        yield SQLAlchemyTaskExecutionRepository(session_factory=sessions), sessions
+    finally:
+        engine.dispose()
+
+
+def _admit(queue, sessions, message, *, priority=100):
+    run = AgentRun("owner", message, status="queued")
+    payload = json.dumps({"run_id": run.run_id, "user_id": run.user_id, "status": run.status})
+    with sessions.begin() as db:
+        db.add(
+            AgentRunRecord(
+                run_id=run.run_id,
+                user_id=run.user_id,
+                status=run.status,
+                message=message,
+                payload_json=payload,
+                created_at=run.created_at,
+                updated_at=run.updated_at,
+            )
+        )
+    return queue.enqueue(run, priority=priority)
+
+
+@pytest.mark.parametrize("fault", ["string", "array", "empty_array", "history", "json", "effects"])
+def test_damaged_queue_window_does_not_starve_chat(storage, fault):
+    queue, sessions = storage
+    previous = [_admit(queue, sessions, str(i), priority=0) for i in range(8)]
+    good = _admit(queue, sessions, "只回复两个字：正常")
+    evidence = {}
+    with sessions.begin() as db:
+        for row in previous:
+            run = db.get(AgentRunRecord, row.run_id)
+            receipt = db.get(TaskLifecycleRecord, ("agent", row.tenant_id, row.run_id))
+            if fault == "history":
+                receipt.body_json = '{"history":{},"effects":["old-write"]}'
+            elif fault == "effects":
+                receipt.body_json = '{"history":[],"effects":1}'
+            elif fault == "json":
+                receipt.body_json = '{"history":['
+            else:
+                payload = json.loads(run.payload_json)
+                bad_context = {"string": "invalid", "array": [1], "empty_array": []}[fault]
+                payload["metadata"] = {"runtime_context": bad_context}
+                run.payload_json = json.dumps(payload)
+            evidence[row.run_id] = run.payload_json, receipt.body_json
+
+    now = utc_now_iso()
+    assert queue.claim("first", lease_seconds=60, now=now) is None
+    claimed = queue.claim("next", lease_seconds=60, now=now)
+    assert claimed is not None and claimed.run_id == good.run_id
+    assert claimed.execution_count == 1
+    with sessions() as db:
+        for row in previous:
+            saved = queue.get(row.run_id)
+            assert saved.state == "queued" and not saved.lease_owner
+            assert saved.execution_count == saved.recovery_count == 0
+            assert saved.available_at > now
+            run = db.get(AgentRunRecord, row.run_id)
+            receipt = db.get(TaskLifecycleRecord, ("agent", row.tenant_id, row.run_id))
+            assert (run.payload_json, receipt.body_json) == evidence[row.run_id]
+
+
+def test_expired_damaged_receipt_never_replays_or_blocks_a_chat(storage):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "write", priority=0)
+    claim = queue.claim("original", lease_seconds=10)
+    good = _admit(queue, sessions, "你好")
+    payload = '{"history":null,"effects":["open-write"]}'
+    with sessions.begin() as db:
+        db.get(TaskLifecycleRecord, ("agent", old.tenant_id, old.run_id)).body_json = payload
+    current = claim.lease_expires_at
+    assert queue.claim("replacement", lease_seconds=60, now=current).run_id == good.run_id
+    after = queue.get(old.run_id)
+    assert after.execution_count == 1 and after.recovery_count == 0
+    assert after.state == "running" and after.lease_owner == claim.lease_owner
+    assert after.lease_expires_at == current and after.available_at > current
+    with sessions() as db:
+        receipt = db.get(TaskLifecycleRecord, ("agent", old.tenant_id, old.run_id))
+        assert receipt.body_json == payload
+
+
+def test_old_receipt_read_cannot_defer_a_renewed_claim(storage):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "write")
+    claim = queue.claim("original", lease_seconds=10)
+    renewed = _deadline(claim.lease_expires_at, 30)
+    with sessions.begin() as db:
+        stale = db.get(AgentTaskExecutionRecord, old.run_id)
+        db.query(AgentTaskExecutionRecord).filter_by(run_id=old.run_id).update(
+            {"lease_expires_at": renewed}, synchronize_session=False
+        )
+        assert stale.lease_expires_at == claim.lease_expires_at
+        defer_queue_candidate(db, stale, current=claim.lease_expires_at, reason="invalid_receipt")
+    actual = queue.get(old.run_id)
+    assert actual.lease_expires_at == renewed
+    assert actual.available_at == old.available_at
+    assert actual.updated_at == claim.updated_at
+
+
+def test_repaired_record_becomes_eligible_without_a_replacement_run(storage):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "read", priority=0)
+    good = _admit(queue, sessions, "你好")
+    with sessions.begin() as db:
+        record = db.get(AgentRunRecord, old.run_id)
+        original = record.payload_json
+        damaged = json.loads(original)
+        damaged["metadata"] = {"runtime_context": [1]}
+        record.payload_json = json.dumps(damaged)
+    now = utc_now_iso()
+    assert queue.claim("first", lease_seconds=60, now=now).run_id == good.run_id
+    deferred = queue.get(old.run_id)
+    with sessions.begin() as db:
+        db.get(AgentRunRecord, old.run_id).payload_json = original
+    assert queue.claim("early", lease_seconds=60, now=now) is None
+    claimed = queue.claim("next", lease_seconds=60, now=deferred.available_at)
+    assert claimed.run_id == old.run_id
+    assert claimed.execution_count == 1 and claimed.recovery_count == 0
+
+
+@pytest.mark.parametrize(
+    "fault", ["truncated", "nested", "wrong_id", "string", "empty_array", "pairs"]
+)
+def test_unreadable_run_cannot_be_admitted_as_a_normal_root(storage, fault):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "original", priority=0)
+    good = _admit(queue, sessions, "你好")
+    with sessions.begin() as db:
+        row = db.get(AgentRunRecord, old.run_id)
+        data = json.loads(row.payload_json)
+        if fault == "truncated":
+            raw = '{"run_id":'
+        elif fault == "nested":
+            raw = "[" * 3000 + "0" + "]" * 3000
+        elif fault == "wrong_id":
+            raw = json.dumps({**data, "run_id": "other"})
+        else:
+            metadata = {"string": "bad", "empty_array": [], "pairs": [["key", "value"]]}[fault]
+            raw = json.dumps({**data, "metadata": metadata})
+        row.payload_json = raw
+
+    now = utc_now_iso()
+    assert queue.claim("first", lease_seconds=60, now=now).run_id == good.run_id
+    saved = queue.get(old.run_id)
+    assert saved.available_at > now and not saved.lease_owner
+    assert saved.execution_count == saved.recovery_count == 0
+    with sessions() as db:
+        assert db.get(AgentRunRecord, old.run_id).payload_json == raw
+
+
+@pytest.mark.parametrize("receipt", [None, "{}", '{"effects":[]}', '{"history":[]}'])
+def test_legacy_omitted_history_and_context_remain_claimable(storage, receipt):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "legacy")
+    with sessions.begin() as db:
+        body = db.get(TaskLifecycleRecord, ("agent", old.tenant_id, old.run_id))
+        if receipt is None:
+            db.delete(body)
+        else:
+            body.body_json = receipt
+    claim = queue.claim("worker", lease_seconds=60)
+    assert claim.run_id == old.run_id and claim.execution_count == 1
+    assert queue.lifecycle(old.run_id)["history"][-1]["code"] == "worker_claimed"
+
+
+@pytest.mark.parametrize("legacy", ["null_metadata", "absent_run"])
+def test_legacy_null_metadata_and_standalone_queue_remain_claimable(storage, legacy):
+    queue, sessions = storage
+    old = _admit(queue, sessions, "legacy")
+    with sessions.begin() as db:
+        row = db.get(AgentRunRecord, old.run_id)
+        if legacy == "absent_run":
+            db.delete(row)
+        else:
+            row.payload_json = json.dumps({**json.loads(row.payload_json), "metadata": None})
+    assert queue.claim("worker", lease_seconds=60).run_id == old.run_id

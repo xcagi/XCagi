@@ -11,7 +11,7 @@ export type PlannerSseEvent = ExecutionObservation & (
   /** 即时思考说明：执行线程在规划/审批/执行节点推来的过程文本 */
   | { type: 'thinking'; id?: string; delta: string }
   | { type: 'token'; text: string; ephemeral?: boolean }
-  | { type: 'tool_progress'; label?: string; text?: string; phase?: string; run_id?: string }
+  | { type: 'tool_progress'; label?: string; text?: string; phase?: string; run_id?: string; turn_id?: string }
   | {
       type: 'tool_call'
       phase?: 'started' | 'progress' | 'finished'

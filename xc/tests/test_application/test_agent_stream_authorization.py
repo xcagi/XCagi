@@ -1,6 +1,7 @@
 """Streams must revalidate authentication before releasing each snapshot/event."""
 
 import asyncio
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -9,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
 
+from app.application.agent_orchestrator.run_events import RunEvent, events_after
 from app.infrastructure.auth.agent_principal import AgentPrincipal
 from app.infrastructure.auth.agent_stream import require_stream_authorizer
 
@@ -70,11 +72,11 @@ def test_stream_drops_data_when_authorization_expires(monkeypatch, kind, valid_b
             task_routes.stream_agent_tasks(once=True, principal=principal, authorize=authorize)
         )
     else:
-        fetch = Mock(return_value=[SimpleNamespace(event_id="id", event_type="secret")])
-        monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (object(), None))
-        monkeypatch.setattr(
-            event_routes, "AgentOrchestrator", lambda: SimpleNamespace(list_events=fetch)
-        )
+        fetch = Mock(wraps=events_after)
+        run = SimpleNamespace(events=[RunEvent("run", "secret")], status="running")
+        monkeypatch.setattr(event_routes, "events_after", fetch)
+        monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+        monkeypatch.setattr(event_routes, "AgentOrchestrator", object)
         response = asyncio.run(
             event_routes.stream_agent_run_events(
                 "run", after_event_id=None, principal=principal, authorize=authorize
@@ -94,12 +96,20 @@ def test_stream_drops_data_when_authorization_expires(monkeypatch, kind, valid_b
 async def test_terminal_stream_drains_final_event_before_closing(monkeypatch, status):
     from app.fastapi_routes.domains.agent import event_routes
 
-    run = SimpleNamespace(status=status)
-    event = SimpleNamespace(event_id="last", event_type="run.observed")
-    reads = Mock(side_effect=[[event], []])
-    service = SimpleNamespace(list_events=reads, get_run=lambda run_id: run)
-    monkeypatch.setattr(event_routes, "AgentOrchestrator", lambda: service)
-    monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+    loop_thread = threading.get_ident()
+    owners = []
+    run = SimpleNamespace(
+        status=status, events=[RunEvent("run", "run.observed", event_id="last")]
+    )
+
+    def owned(*args):
+        owners.append(threading.get_ident())
+        return run, None
+
+    reads = Mock(wraps=events_after)
+    monkeypatch.setattr(event_routes, "events_after", reads)
+    monkeypatch.setattr(event_routes, "AgentOrchestrator", object)
+    monkeypatch.setattr(event_routes, "_owned_run", owned)
     monkeypatch.setattr(event_routes, "_public_event_dict", lambda event: {"status": status})
     monkeypatch.setattr(event_routes.asyncio, "sleep", AsyncMock())
     response = await event_routes.stream_agent_run_events(
@@ -110,4 +120,38 @@ async def test_terminal_stream_drains_final_event_before_closing(monkeypatch, st
     )
     chunks = [chunk async for chunk in response.body_iterator]
     assert len(chunks) == 2 and "id: last" in chunks[0] and "stream.closed" in chunks[1]
-    assert [call.kwargs["after_event_id"] for call in reads.call_args_list] == [None, "last"]
+    assert [call.args[2] for call in reads.call_args_list] == [None, "last"]
+    assert len(owners) == 3  # preflight and one read per poll, including final drain
+    assert loop_thread not in owners
+
+
+@pytest.mark.parametrize("kind", ["tasks", "events"])
+async def test_idle_stream_keeps_connection_without_fabricating_progress(monkeypatch, kind):
+    from app.fastapi_routes.domains.agent import event_routes, task_routes
+
+    principal = AgentPrincipal(user_id="owner")
+    if kind == "tasks":
+        monkeypatch.setattr(task_routes, "_STREAM_HEARTBEAT_SECONDS", 0)
+        monkeypatch.setattr(task_routes, "_STREAM_INTERVAL_SECONDS", 0)
+        monkeypatch.setattr(task_routes, "get_agent_run_repository", object)
+        monkeypatch.setattr(task_routes, "_task_view_key", lambda *args: ("repo", "db", "user"))
+        monkeypatch.setattr(task_routes, "_cached_task_snapshot", lambda *args: "[]")
+        response = await task_routes.stream_agent_tasks(
+            once=False,
+            principal=principal,
+            authorize=AsyncMock(side_effect=[True, True, True, False]),
+        )
+    else:
+        monkeypatch.setattr(event_routes, "_STREAM_HEARTBEAT_SECONDS", 0)
+        monkeypatch.setattr(event_routes, "AgentOrchestrator", object)
+        run = SimpleNamespace(status="running", events=[])
+        monkeypatch.setattr(event_routes, "_owned_run", lambda *args: (run, None))
+        response = await event_routes.stream_agent_run_events(
+            "run",
+            after_event_id=None,
+            principal=principal,
+            authorize=AsyncMock(side_effect=[True, False]),
+        )
+    chunks = [chunk async for chunk in response.body_iterator]
+    expected = ["event: task.snapshot\ndata: []\n\n"] if kind == "tasks" else []
+    assert chunks == [*expected, ": keep-alive\n\n", "event: stream.closed\ndata: {}\n\n"]
