@@ -20,6 +20,7 @@ from app.application.mobile_extensions.protocols import (
 )
 from app.application.mobile_relay_ports import (
     RelayDesktopOffline,
+    RelayInvalidEndpoint,
     RelayInvalidPort,
     RelayTaskConflict,
 )
@@ -123,12 +124,18 @@ class RelayRoutes:
                     relay_id=body.relay_id,
                     desktop_token=body.desktop_token,
                     public_key=getattr(body, "public_key", ""),
+                    local_endpoint=body.local_endpoint.model_dump() if body.local_endpoint else None,
                 )
                 if data:
                     return format_mobile_response(data=data)
                 return JSONResponse(
                     format_mobile_response(None, "设备不存在或已撤销", success=False, code=404),
                     status_code=404,
+                )
+            except RelayInvalidEndpoint:
+                return JSONResponse(
+                    format_mobile_response(None, "设备本地地址无效", success=False, code=400),
+                    status_code=400,
                 )
             except RECOVERABLE_ERRORS:
                 logger.exception("mobile_relay_desktop_renew")
