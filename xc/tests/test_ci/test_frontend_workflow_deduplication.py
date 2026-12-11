@@ -79,6 +79,7 @@ WEB_COMMANDS = [
         "junit_suite_name=<source>",
         "--junitxml=<evidence>/results.xml",
         "tests/test_browser_mod_candidate_surfaces.py",
+        "tests/test_browser_ecommerce_pending.py",
     ],
     [MARKET, "npm", "ci", "--no-audit", "--no-fund"],
     [MARKET, "node", "--test", "scripts/test-native-bindings.mjs"],
@@ -135,6 +136,7 @@ WEB_COMMANDS = [
         "--",
         "tests/dataKeyAuditPage.test.js",
         "src/components/industry/IndustryHandover.test.ts",
+        "src/components/industry/EcommerceFulfillmentReview.test.ts",
     ],
     ["xc/frontend", "npm", "run", "test:product-entries"],
     [
@@ -207,7 +209,7 @@ def test_root_web_builds_run_product_scripts_and_propagate_failure(tmp_path, fai
 
 
 @pytest.mark.parametrize(
-    "defect", ["missing_xml", "skipped", "wrong_source", "missing_receipt", "missing_png"]
+    "defect", ["missing_xml", "skipped", "wrong_source", "missing_receipt", "missing_ecommerce_receipt", "missing_png"]
 )
 def test_root_web_builds_reject_incomplete_native_browser_evidence(tmp_path, defect):
     _probe_web_builds(tmp_path, -1, defect)
@@ -244,12 +246,13 @@ def _probe_web_builds(tmp_path, fail_index, defect=""):
         "    defect = os.environ['EVIDENCE_DEFECT']\n"
         "    if defect != 'missing_xml':\n"
         "        skipped = '1' if defect == 'skipped' else '0'\n"
-        "        xml = '<testsuites><testsuite name=\"' + os.environ['GITHUB_SHA'] + '\" failures=\"0\" errors=\"0\" skipped=\"' + skipped + '\">' + '<testcase/>' * 3 + '</testsuite></testsuites>'\n"
+        "        xml = '<testsuites><testsuite name=\"' + os.environ['GITHUB_SHA'] + '\" failures=\"0\" errors=\"0\" skipped=\"' + skipped + '\">' + '<testcase/>' * 4 + '</testsuite></testsuites>'\n"
         "        (root / 'results.xml').write_text(xml)\n"
-        "    for name in ('data-key-audit', 'coating', 'accessories-packaging'):\n"
+        "    for name in ('data-key-audit', 'coating', 'accessories-packaging', 'ecommerce-pending'):\n"
         "        if defect == 'missing_receipt' and name == 'coating': continue\n"
+        "        if defect == 'missing_ecommerce_receipt' and name == 'ecommerce-pending': continue\n"
         "        (root / (name + '-native-browser-acceptance.json')).write_text(json.dumps({'source_sha': 'incorrect' if defect == 'wrong_source' else os.environ['GITHUB_SHA']}))\n"
-        "    for n in range(5 if defect == 'missing_png' else 6): (root / (str(n) + '.png')).touch()\n"
+        "    for n in range(7 if defect == 'missing_png' else 8): (root / (str(n) + '.png')).touch()\n"
     )
     for executable in ("npm", "node", "npx", "uv"):
         shim = tmp_path / executable

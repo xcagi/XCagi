@@ -118,7 +118,7 @@ test('importing the launch verifier does not load Playwright or launch a desktop
   }
 })
 
-function fakeLaunchCase(t, healthResponse, port = 50123, useDirectHealth = false) {
+function fakeLaunchCase(t, healthResponse, port = 50123, useDirectHealth = false, heading = 'XCAGI 账号登录') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'xcagi-startup-probe-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
   const appPath = path.join(root, 'XCAGI.app')
@@ -138,7 +138,7 @@ function fakeLaunchCase(t, healthResponse, port = 50123, useDirectHealth = false
     url: () => `http://127.0.0.1:${port}/login?token=do-not-persist`,
     getByRole: (role, options) => ({
       waitFor: async () => {
-        if (role === 'heading') assert.equal(options.name, '企业账号登录')
+        if (role === 'heading') assert.match(heading, options.name)
         if (role === 'button') assert.ok(options.name.test('同意说明并登录'))
       },
     }),
@@ -238,6 +238,26 @@ test('full verifier success checks app identity, health, UI, timing alias, and i
   const saved = JSON.parse(fs.readFileSync(path.join(fixture.evidencePath, 'installed-startup.json'), 'utf8'))
   assert.equal(saved.elapsedSeconds, saved.acceptanceVerificationDurationSeconds)
   assert.doesNotMatch(JSON.stringify(saved), /do-not-persist/)
+})
+
+test('full verifier retains the legacy enterprise login heading', async t => {
+  const fixture = fakeLaunchCase(t, undefined, 50123, false, '企业账号登录')
+  const result = await quietVerify(fixture.args, fixture.adapters)
+  assert.equal(result.startupResult, 'PASS')
+})
+
+test('full verifier rejects an unrelated or prefixed login heading', async t => {
+  const previousExitCode = process.exitCode
+  try {
+    for (const heading of ['登录帮助', 'XCAGI 账号登录失败']) {
+      const fixture = fakeLaunchCase(t, undefined, 50123, false, heading)
+      const result = await quietVerify(fixture.args, fixture.adapters)
+      assert.equal(result.startupResult, 'FAIL')
+      assert.equal(fixture.closed, true)
+    }
+  } finally {
+    process.exitCode = previousExitCode
+  }
 })
 
 test('full verifier passes an isolated HTTP health service through directHealth(port)', async t => {

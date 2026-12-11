@@ -129,10 +129,7 @@ class BM25IndexCache:
 
     def get(self, scope: tuple, texts: list[str]) -> BM25:
         documents, characters = len(texts), sum(map(len, texts))
-        if documents > self.MAX_DOCUMENTS or characters > self.MAX_CHARACTERS:
-            index = BM25()
-            index.fit(texts)
-            return index
+        cacheable = documents <= self.MAX_DOCUMENTS and characters <= self.MAX_CHARACTERS
         digest = hashlib.sha256()
         for text in texts:
             data = text.encode("utf-8", errors="surrogatepass")
@@ -141,7 +138,7 @@ class BM25IndexCache:
         key = (scope, digest.digest())
         with self._lock:
             cached = self._entries.get(key)
-            if cached is not None:
+            if cacheable and cached is not None:
                 self._entries.move_to_end(key)
                 return cached[0]
             pending = self._pending.get(key)
@@ -162,13 +159,14 @@ class BM25IndexCache:
                 pending.set_exception(exc)
             raise
         with self._lock:
-            self._entries[key] = (index, documents, characters)
-            while (
-                len(self._entries) > self.MAX_ENTRIES
-                or sum(item[1] for item in self._entries.values()) > self.MAX_DOCUMENTS
-                or sum(item[2] for item in self._entries.values()) > self.MAX_CHARACTERS
-            ):
-                self._entries.popitem(last=False)
+            if cacheable:
+                self._entries[key] = (index, documents, characters)
+                while (
+                    len(self._entries) > self.MAX_ENTRIES
+                    or sum(item[1] for item in self._entries.values()) > self.MAX_DOCUMENTS
+                    or sum(item[2] for item in self._entries.values()) > self.MAX_CHARACTERS
+                ):
+                    self._entries.popitem(last=False)
             self._pending.pop(key)
             pending.set_result(index)
         return index
