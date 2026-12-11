@@ -1,4 +1,5 @@
 """Direct links, asset publication and public data on the corporate site."""
+
 from __future__ import annotations
 
 import http.client
@@ -41,7 +42,10 @@ def test_patch_is_idempotent_and_scoped():
     assert patched.count(LINKS["BEGIN"]) == 2
     assert patched.count("location = /site/data/public-site.json") == 1
     for rule in ("^~ /site/data/", "= /site/data/public-site.json"):
-        existing = VHOSTS.replace("server_name xiu-ci.com;", "server_name xiu-ci.com;\n    location " + rule + " { return 404; }")
+        existing = VHOSTS.replace(
+            "server_name xiu-ci.com;",
+            "server_name xiu-ci.com;\n    location " + rule + " { return 404; }",
+        )
         assert PATCH(existing).count("/site/data/") == 1
     assert patched.index("rewrite ") < patched.index("return 301")
     assert "location /api/ { return 200 'api'; }" in patched
@@ -88,10 +92,17 @@ def test_public_site_projection_and_publication(tmp_path):
         assert "fix-nginx-admin-links.py" in source
         assert 'build_public_site.py" --output' in source
         assert "styles.css" in source and "assets/screenshots/hero-workforce.png" in source
-    assert "scripts/build_public_site.py" in (ROOT / "scripts/xcmax-immutable-release.sh").read_text()
-    assert "evidence_assets.py" not in workflow and "materialize_media_assets.mjs\" marketing" not in workflow
-    assert workflow.index("rsync -a --checksum \"${GIT_SITE}/assets/\"") < workflow.index("/*.html; do publish_file")
-    assert "cmp \"${GIT_SITE}/$asset\" \"$probe\"" in workflow
+    assert (
+        "scripts/build_public_site.py" in (ROOT / "scripts/xcmax-immutable-release.sh").read_text()
+    )
+    assert (
+        "evidence_assets.py" not in workflow
+        and 'materialize_media_assets.mjs" marketing' not in workflow
+    )
+    assert workflow.index('rsync -a --checksum "${GIT_SITE}/assets/"') < workflow.index(
+        "/*.html; do publish_file"
+    )
+    assert 'cmp "${GIT_SITE}/$asset" "$probe"' in workflow
 
 
 @pytest.mark.skipif(not shutil.which("nginx"), reason="nginx is required for the HTTP integration")
@@ -104,8 +115,13 @@ def test_nginx_redirects_only_console_links(tmp_path):
     summary.parent.mkdir(parents=True)
     summary.write_bytes((SITE / "site/data/public-site.json").read_bytes())
     (summary.parent / "unrelated.json").write_text("{}")
-    hosts = PATCH(VHOSTS.replace("PORT", str(port))).replace("/root/成都修茈科技有限公司", str(tmp_path))
-    paths = "".join(f"{name}_temp_path {name};\n" for name in ("client_body", "proxy", "fastcgi", "scgi", "uwsgi"))
+    hosts = PATCH(VHOSTS.replace("PORT", str(port))).replace(
+        "/root/成都修茈科技有限公司", str(tmp_path)
+    )
+    paths = "".join(
+        f"{name}_temp_path {name};\n"
+        for name in ("client_body", "proxy", "fastcgi", "scgi", "uwsgi")
+    )
     config.write_text(
         "daemon off; master_process off; pid nginx.pid; error_log stderr; events {}\n"
         "http { access_log off;\n" + paths + hosts + "}\n"
@@ -129,8 +145,13 @@ def test_nginx_redirects_only_console_links(tmp_path):
                 get("xiu-ci.com", "/")
                 break
             except ConnectionRefusedError:
-                time.sleep(.02)
-        for route in ("employee-workbench", "workflow-employee-space", "duty-roster-graph", "market-overview"):
+                time.sleep(0.02)
+        for route in (
+            "employee-workbench",
+            "workflow-employee-space",
+            "duty-roster-graph",
+            "market-overview",
+        ):
             suffix = route + "?task=a%2Fb&employee=3"
             expected = "https://www.xiu-ci.com/admin/" + suffix
             for host in ("xiu-ci.com", "www.xiu-ci.com"):
@@ -139,7 +160,11 @@ def test_nginx_redirects_only_console_links(tmp_path):
             assert get("www.xiu-ci.com", "/admin/" + suffix) == (200, None, b"admin")
         assert get("xiu-ci.com", "/admin/database") == (200, None, b"market")
         assert get("xiu-ci.com", "/api/health") == (200, None, b"api")
-        assert get("xiu-ci.com", "/site/data/public-site.json?v=1") == (200, None, summary.read_bytes())
+        assert get("xiu-ci.com", "/site/data/public-site.json?v=1") == (
+            200,
+            None,
+            summary.read_bytes(),
+        )
         assert get("xiu-ci.com", "/site/data/unrelated.json")[0] == 404
         assert get("xiu-ci.com", "/employee-workbench.js")[0] == 404
     finally:
@@ -147,7 +172,9 @@ def test_nginx_redirects_only_console_links(tmp_path):
         process.wait(timeout=5)
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node is required for the browser event harness")
+@pytest.mark.skipif(
+    not shutil.which("node"), reason="Node is required for the browser event harness"
+)
 def test_homepage_asset_retries_are_bounded_and_keep_the_version():
     html = (SITE / "index.html").read_text()
     tag = '<script id="site-asset-recovery">'
