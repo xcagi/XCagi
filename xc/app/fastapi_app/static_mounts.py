@@ -141,10 +141,11 @@ def mount_admin_console_static(app: FastAPI) -> None:
     def _admin_index() -> FileResponse | JSONResponse:
         index = os.path.join(admin_dist, "index.html")
         if os.path.isfile(index):
-            return FileResponse(index, media_type="text/html")
+            return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-store"})
         return JSONResponse(
             {"success": False, "message": "管理端构建产物缺少 index.html"},
             status_code=404,
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/admin", include_in_schema=False)
@@ -156,6 +157,10 @@ def mount_admin_console_static(app: FastAPI) -> None:
     def admin_console_history_fallback(fallback: str):
         root = os.path.abspath(admin_dist)
         candidate = os.path.abspath(os.path.join(root, fallback))
+        # Explicit index URLs and SPA entry URLs share the release cache policy.
+        # Hashed assets retain the existing StaticFiles behavior.
+        if candidate == os.path.join(root, "index.html"):
+            return _admin_index()
         if candidate.startswith(root + os.sep) and os.path.isfile(candidate):
             return FileResponse(candidate)
         return _admin_index()
