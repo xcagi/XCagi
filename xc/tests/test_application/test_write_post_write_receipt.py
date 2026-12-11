@@ -48,9 +48,12 @@ def test_write_post_write_receipt(tmp_path, monkeypatch, fault, skip_snapshot):
 
         monkeypatch.setattr(workspace, "write_snapshot_bytes", reject_write)
 
+    async def unexpected_run(*args, **kwargs):
+        pytest.fail("ordinary file write must not invoke a subprocess")
+
     receipt = asyncio.run(
         workspace.write_file(
-            WorkspacePorts(root=tmp_path),
+            WorkspacePorts(root=tmp_path, run=unexpected_run),
             {"confirm": True, "path": target.name, "content": "new"},
             ctx,
         )
