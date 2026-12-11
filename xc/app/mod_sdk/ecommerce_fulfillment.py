@@ -1,6 +1,6 @@
 """Read-only ecommerce fulfillment reconciliation over the existing handover ledger."""
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -15,18 +15,21 @@ _PAGE = 50
 _QUANTITIES = ("expected", "accepted", "rejected", "outstanding")
 
 
-def read_review(conn: sqlite3.Connection, source_ref: str, after: int) -> dict:
+def read_review(conn: sqlite3.Connection, source_ref: str, after: int,
+                pending_after: str = "") -> dict:
     where = " WHERE d.source_ref=?" if source_ref else ""
     args = (source_ref,) if source_ref else ()
     totals = {}
+    pending = []
     # Aggregate each dispatch first: joining receipts must not multiply expected quantity.
     rows = conn.execute(
-        "SELECT d.unit,d.expected,COALESCE(SUM(r.accepted),0) AS accepted,"
+        "SELECT d.code,d.source_ref,d.subject,d.receiver,d.created_at,d.unit,d.expected,"
+        "COALESCE(SUM(r.accepted),0) AS accepted,"
         "COALESCE(SUM(r.rejected),0) AS rejected,"
         "COUNT(CASE WHEN r.rejected>0 AND s.receipt IS NULL THEN 1 END) AS unresolved "
         "FROM dispatch d LEFT JOIN receipt r ON r.dispatch=d.code "
         "LEFT JOIN discrepancy_resolution s ON s.dispatch=r.dispatch AND s.receipt=r.code"
-        + where + " GROUP BY d.code", args,
+        + where + " GROUP BY d.code ORDER BY d.code", args,
     )
     for row in rows:
         group = totals.setdefault(row["unit"], {"unit": row["unit"], "dispatches": 0,
@@ -38,6 +41,14 @@ def read_review(conn: sqlite3.Connection, source_ref: str, after: int) -> dict:
         for key in ("expected", "accepted", "rejected"):
             group[key] += row[key]
         group["outstanding"] += remaining
+        if remaining > 0 and row["code"] > pending_after and len(pending) <= _PAGE:
+            pending.append({
+                "dispatch_code": row["code"], "source_ref": row["source_ref"],
+                "subject": row["subject"], "receiver": row["receiver"],
+                "created_at": row["created_at"], "unit": row["unit"],
+                "expected": display(row["expected"]), "accepted": display(row["accepted"]),
+                "rejected": display(row["rejected"]), "outstanding": display(remaining),
+            })
     for group in totals.values():
         for key in _QUANTITIES:
             group[key] = display(group[key])
@@ -57,6 +68,8 @@ def read_review(conn: sqlite3.Connection, source_ref: str, after: int) -> dict:
         record["rejected"] = display(record["rejected"])
         records.append(record)
     return {"unit_totals": sorted(totals.values(), key=lambda row: row["unit"]),
+            "pending_dispatches": pending[:_PAGE],
+            "next_pending_after": pending[_PAGE - 1]["dispatch_code"] if len(pending) > _PAGE else None,
             "unresolved": records,
             "next_after": queue[_PAGE - 1]["cursor"] if len(queue) > _PAGE else None}
 
@@ -76,8 +89,9 @@ def register_ecommerce_fulfillment(app, mod_id: str) -> None:
 
     @router.get("")
     def review(source_ref: str = Query("", max_length=200), after: int = Query(0, ge=0, le=2**63-1),
+               pending_after: str = Query("", max_length=64, pattern=r"^(?:[A-Za-z0-9_-]{1,64})?$"),
                path: Path = Depends(storage)):
         with transaction(path) as conn:
-            return read_review(conn, source_ref.strip(), after)
+            return read_review(conn, source_ref.strip(), after, pending_after)
 
     app.include_router(router)

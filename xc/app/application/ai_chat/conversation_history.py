@@ -9,6 +9,7 @@ import re
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
+from itertools import islice
 from typing import TYPE_CHECKING, Any, Protocol
 
 from app.application.ai_chat.queued_chat_delivery import (
@@ -42,7 +43,7 @@ def _storage_safe(value: Any, *, depth: int = 0) -> Any:
             str(key)[:120]: "[已隐藏]"
             if _SECRET_FIELD.search(str(key))
             else _storage_safe(item, depth=depth + 1)
-            for key, item in list(value.items())[:100]
+            for key, item in islice(value.items(), 100)
         }
     if isinstance(value, list):
         return [_storage_safe(item, depth=depth + 1) for item in value[:100]]
