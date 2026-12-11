@@ -64,6 +64,7 @@ class _Repository extends MobileRepository {
   final turnKeys = <String>[];
   final sentBodies = <String>[];
   final plainBodies = <String>[];
+  int? initialReadStatus;
   @override
   Future<String> streamMessage({
     ({String mode, int generation, String base})? approval,
@@ -111,13 +112,63 @@ class _Repository extends MobileRepository {
   Future<void> removeQueuedMessage(String conversationId, String body, {String idempotencyKey = ''}) async {}
   @override
   Future<List<ChatMessage>> loadInitialMessages(
-          ConversationItem conversation) async =>
-      [];
+      ConversationItem conversation) async {
+    final status = initialReadStatus;
+    if (status != null) {
+      throw MobileApiException(statusCode: status, message: 'test denial', body: {});
+    }
+    return [];
+  }
   @override
   Future<List<AiEmployeeProfile>> loadAiEmployees() async => [];
 }
 
 void main() {
+  for (final status in [401, 403]) {
+    testWidgets('chat denial $status has truthful reason and a safe exit',
+        (tester) async {
+      final api = _Api();
+      final repo = _Repository(api)..initialReadStatus = status;
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => ChatScreen(
+                conversation: const ConversationItem(
+                  id: 'employee:ppt-generate-employee',
+                  type: ConversationType.aiTask,
+                  title: 'PPT 生成员',
+                  subtitle: '',
+                  timestampText: '',
+                ),
+                initialMessages: const [],
+                repository: repo,
+              ),
+            )),
+            child: const Text('打开员工'),
+          ),
+        )),
+      ));
+      await tester.tap(find.text('打开员工'));
+      await tester.pumpAndSettle();
+      expect(find.text(status == 401
+          ? '登录凭据已失效，请返回并重新登录。'
+          : '当前账号无权访问此会话，请返回并核对员工授权。'),
+          findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
+      expect(repo.plainBodies, isEmpty);
+      await tester.tap(find.text('返回会话列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('打开员工'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() async {
+        await repo.dispose();
+        api.dispose();
+      });
+    });
+  }
+
   for (final change in ['account', 'backend', 'tenant', 'error', 'unchanged']) {
     testWidgets('tool selection revalidates $change before executing',
         (tester) async {
@@ -167,10 +218,10 @@ void main() {
         if (change == 'account' || change == 'backend' || change == 'tenant') {
           // A previous execution scope's draft must not remain visible or executable.
           expect(find.text('继续旧任务'), findsNothing);
-          expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
-              isEmpty);
-          expect(find.text('账号已切换，请返回后重新打开此会话。'),
+          expect(find.byType(TextField), findsNothing);
+          expect(find.text('账号或连接已变更，请返回会话列表重新打开。'),
               findsOneWidget);
+          expect(find.text('返回会话列表'), findsOneWidget);
         } else {
           expect(find.text('继续旧任务'), findsOneWidget);
         }

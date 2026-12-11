@@ -167,6 +167,22 @@ def test_poll_response_cannot_overwrite_replacement_binding(relay, monkeypatch):
     assert relay._read_config() == replacement
 
 
+def test_renew_forwards_current_lan_endpoint(relay, monkeypatch):
+    def handler(request):
+        assert request.url.path.endswith("/renew")
+        body = json.loads(request.content)
+        assert body["relay_id"] == "old-relay"
+        assert body["local_endpoint"] == {"host": "192.168.1.9", "port": 17501}
+        return httpx.Response(
+            200, json={"data": {"relay_id": "old-relay", "pairing_code": "123456"}}
+        )
+
+    fake_transport(relay, monkeypatch, handler)
+    monkeypatch.setattr(relay, "start_desktop_relay_poller", Mock(return_value=True))
+    result = relay.register_desktop_relay(host="192.168.1.9", port=17501)
+    assert result["relay_id"] == "old-relay"
+
+
 def test_renew_response_cannot_overwrite_replacement_binding(relay, monkeypatch):
     replacement = {
         "relay_id": "new-relay",
