@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from functools import lru_cache
 from typing import Any
 
@@ -14,7 +14,7 @@ from app.application.dataset_rag.access_policy import (
     DATASET_ADMIN_PERMISSION,
     _coerce_access_context,
 )
-from app.application.dataset_rag.models import DatasetAccessContext
+from app.application.dataset_rag.models import DatasetAccessContext, DatasetDocument
 
 ACL_METADATA_KEY = "acl"
 ACL_ALLOW_ACTORS = "allow_actors"
@@ -81,6 +81,36 @@ def document_visible_to(
     if allowed:
         return bool(actor) and actor in allowed
     return True
+
+
+def document_chunks_visible(
+    chunks: Iterable[Any], document_id: str,
+    access_context: DatasetAccessContext | dict[str, Any] | None,
+    *, tenant_id: str | None = None,
+) -> bool:
+    """Check matching originals on the caller's locked snapshot.
+
+    A legacy chunk may retain a document identity without its manifest. Its
+    replacement requires explicit original tenant ownership as well as ACL
+    visibility; an absent or conflicting owner cannot be inferred from input.
+    Manifest-backed callers retain their existing ACL-only chunk check.
+    """
+    return all(
+        (tenant_id is None or (chunk.metadata or {}).get("tenant_id") == tenant_id)
+        and document_visible_to(chunk.metadata, access_context)
+        for chunk in chunks
+        if (chunk.metadata or {}).get("document_id") == document_id
+    )
+
+
+def document_object_visible(
+    original: DatasetDocument, chunks: Iterable[Any],
+    access_context: DatasetAccessContext | dict[str, Any] | None,
+) -> bool:
+    """Preserve the manifest and its chunks' existing ACL boundary."""
+    return document_visible_to(original.metadata, access_context) and document_chunks_visible(
+        chunks, original.document_id, access_context
+    )
 
 
 def document_read_filter(

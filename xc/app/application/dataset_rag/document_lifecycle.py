@@ -20,6 +20,8 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.chunk_context import section_metadata_batch
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
+    document_chunks_visible,
+    document_object_visible,
     document_read_filter,
     document_visible_to,
     normalize_document_acl,
@@ -334,13 +336,6 @@ class DocumentLifecycle:
                 # version reconstruction, or vector index replacement.
                 for chunk in retrieved_chunks:
                     chunk.metadata = {**(chunk.metadata or {}), "document_id": doc_id}
-                def original_object_visible(original: DatasetDocument) -> bool:
-                    return document_visible_to(original.metadata, access_context) and not any(
-                        (chunk.metadata or {}).get("document_id") == original.document_id
-                        and not document_visible_to(chunk.metadata, access_context)
-                        for chunk in state.chunks
-                    )
-
                 previous = state.documents.get(doc_id)
                 if source_write_guard is not None:
                     source_write_guard()
@@ -351,18 +346,11 @@ class DocumentLifecycle:
                         return {"success": False, "error_code": "dataset_document_conflict"}
                     # Match deletion's existing object boundary, on the committed
                     # snapshot, before comparing or returning any old receipt.
-                    if not original_object_visible(previous):
+                    if not document_object_visible(previous, state.chunks, access_context):
                         return {"success": False, "error_code": "dataset_document_not_found"}
-                elif any(
-                    (chunk.metadata or {}).get("document_id") == doc_id
-                    and (
-                        (chunk.metadata or {}).get("tenant_id") != tenant_key
-                        or not document_visible_to(chunk.metadata, access_context)
-                    )
-                    for chunk in state.chunks
+                elif not document_chunks_visible(
+                    state.chunks, doc_id, access_context, tenant_id=tenant_key
                 ):
-                    # A legacy chunk can have a document identity without a manifest.
-                    # Reject replacement when any original chunk is not owned and visible.
                     return {"success": False, "error_code": "dataset_document_conflict"}
                 if expected_document_snapshot is not None and (
                     previous is None or previous.to_dict() != expected_document_snapshot
@@ -394,7 +382,7 @@ class DocumentLifecycle:
                             and doc.source != source_label
                             and str((doc.metadata or {}).get("document_content_hash") or "")
                             == document_content_hash
-                            and original_object_visible(doc)
+                            and document_object_visible(doc, state.chunks, access_context)
                         ),
                         None,
                     )
@@ -445,7 +433,7 @@ class DocumentLifecycle:
                     if duplicate is not None:
                         # Do not disclose a restricted latest version or silently create
                         # a new version for an otherwise identical file retry.
-                        if not original_object_visible(duplicate):
+                        if not document_object_visible(duplicate, state.chunks, access_context):
                             return {"success": False, "error_code": "dataset_document_not_found"}
                         return document_output(duplicate, state, duplicate=True)
                 if auto_version:
