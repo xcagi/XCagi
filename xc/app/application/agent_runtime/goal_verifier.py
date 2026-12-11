@@ -361,8 +361,12 @@ def _verify_runtime_goal_batch(
         from app.infrastructure.xiaox.tools import XiaoxToolBridge
 
         action_catalog = {}
-        for spec in XiaoxToolBridge.visible_actions(binding, []):
-            action_catalog.setdefault(spec.tool_id, []).append(spec.action)
+        try:
+            for spec in XiaoxToolBridge.visible_actions(binding, []):
+                action_catalog.setdefault(spec.tool_id, []).append(spec.action)
+        except XiaoxBindingError as exc:
+            report.update(error_code=exc.code, feedback=str(exc))
+            return _finish_report(report)
     documents, source_blocks = _file_citation_catalogue(file_evidence or {})
     response_blocks = (
         {f"r{index}": block for index, block in enumerate(_verbatim_blocks(output), start=1)}
