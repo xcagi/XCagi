@@ -25,6 +25,29 @@ from tests.fixtures.xiaox_goal_review import review as review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 
 
+def test_verification_collects_terminal_stream_without_replaying_request(verifier):
+    complete = review(goal(), goal("再查询second", goal_id="second"))
+    verifier.replies = [response(complete)]
+    report = verifier.verify()
+    assert report["accepted"] and len(verifier.requests) == 1
+    body = json.loads(verifier.requests[0].content)
+    assert body["stream"] is True
+    assert report["review"]["goals"][0]["status"] == "satisfied"
+
+
+def test_verification_truncated_stream_is_transport_error_not_acceptance(verifier):
+    complete = response(review(goal(), goal("再查询second", goal_id="second")))
+    started = {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {**complete, "status": "in_progress"},
+    }
+    verifier.replies = [f"data: {json.dumps(started)}\n\n"]
+    report = verifier.verify()
+    assert not report["accepted"] and len(verifier.requests) == 1
+    assert report["error_code"] == "goal_verification_transport_error"
+
+
 def test_known_format_repaired_once_within_original_budget(verifier):
     complete = review(goal(), goal("再查询second", goal_id="second"))
     verifier.replies = [

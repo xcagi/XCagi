@@ -124,7 +124,8 @@ def cite_review_sources(report, source_batch):
     """Bind each synthetic judgement to its unique original excerpt in the verifier request."""
     for item in report["goals"]:
         matches = [
-            span for span in source_batch
+            span
+            for span in source_batch
             if span["source_id"] == item["source_id"] and item["source"] in span["text"]
         ]
         assert len(matches) == 1, f"Expected a unique source excerpt for {item['goal_id']}"
@@ -367,6 +368,24 @@ def verifier(monkeypatch):
         result = state.replies.pop(0)
         if isinstance(result, Exception):
             raise result
+        if isinstance(result, str):
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"}, content=result
+            )
+        if json.loads(request.content).get("stream") is True:
+            event = (
+                "response.completed"
+                if result.get("status") == "completed"
+                else "response.incomplete"
+            )
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=(
+                    f"event: {event}\n"
+                    f"data: {json.dumps({'type': event, 'sequence_number': 1, 'response': result})}\n\n"
+                ),
+            )
         return httpx.Response(200, json=result)
 
     def client(**kwargs):

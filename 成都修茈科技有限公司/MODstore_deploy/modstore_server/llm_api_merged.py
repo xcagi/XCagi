@@ -174,10 +174,16 @@ async def resolve_default_llm_route(
                     block = await get_models_for_credentials(
                         uid, p, api_key=key, base_url=base, force_refresh=False
                     )
-            except RECOVERABLE_ERRORS:
+            except (TimeoutError, *RECOVERABLE_ERRORS):
                 block = None
         rows = (block or {}).get("models_detailed") or []
         row = next((item for item in rows if isinstance(item, dict) and item.get("id") == m), {})
+        if not row and p == "litellm":
+            from modstore_server.llm_catalog_merged import _verified_for_endpoint
+
+            saved = _verified_for_endpoint(base).get(m)
+            if isinstance(saved, dict):
+                row = {"id": m, "model_capabilities": saved}
         capabilities = model_context_capabilities(p, m, row)
         result = {
             "ok": True,

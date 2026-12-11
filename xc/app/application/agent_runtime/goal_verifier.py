@@ -593,16 +593,32 @@ def _verify_runtime_goal_batch(
                         client = clients.enter_context(
                             _goal_client(config, min(request_limit, seconds))
                         )
-                    response = client.responses.create(
+                    stream = client.responses.create(
                         model=config.model,
                         input=cast(ResponseInputParam, messages),
                         tools=[],
                         store=False,
+                        stream=True,
                         max_output_tokens=output_budget,
                         timeout=min(request_limit, remaining),
                         extra_headers={JOB_HEADER: verification_job} if verification_job else None,
                     )
-                    raw = response.model_dump()
+                    terminal = None
+                    with stream:
+                        for event in stream:
+                            if event.type in {
+                                "response.completed",
+                                "response.incomplete",
+                                "response.failed",
+                            }:
+                                terminal = event.response
+                    if terminal is None:
+                        raise APIError(
+                            "Goal verification stream ended without a terminal response",
+                            request=stream.response.request,
+                            body=None,
+                        )
+                    raw = terminal.model_dump()
             except APIError as exc:
                 # The gateway owns unknown billing/transport outcomes. Never
                 # turn a lost response into another speculative request.

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from modstore_server import llm_catalog
+from modstore_server import llm_catalog, llm_catalog_merged
 from modstore_server.infrastructure import http_clients
+from modstore_server.llm_gateway_contract import codex_route_contract
 
 
 class _Response:
@@ -65,6 +66,78 @@ async def test_openrouter_requests_all_output_modalities_and_keeps_metadata(
     assert records_by_id["vendor/video-model"]["architecture"]["output_modalities"] == ["video"]
     assert client.calls[0][1]["params"] == {"output_modalities": "all"}
     assert client.calls[1][0].endswith("/videos/models")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("models_fails", [False, True])
+async def test_litellm_keeps_last_verified_codex_capabilities_when_discovery_degrades(
+    monkeypatch, tmp_path, models_fails
+):
+    import httpx
+
+    from modstore_server import platform_model_config
+
+    monkeypatch.setenv("MODSTORE_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(llm_catalog, "_cache", {})
+    monkeypatch.setattr(llm_catalog, "_last_force_refresh", {})
+    monkeypatch.setattr(platform_model_config, "configured_model", lambda *args: None)
+    monkeypatch.setattr(llm_catalog, "_merge_fallback", lambda provider, ids: sorted(set(ids)))
+    verified = {
+        "source": "litellm_model_info",
+        "upstream_vendor": "minimax",
+        "response_model": "MiniMax-M2.7",
+        "context_window": 204800,
+        "max_output_tokens": 131072,
+        "resolved_model": "anthropic/MiniMax-M2.7",
+    }
+    deployment = {
+        "model_name": "gateway-code",
+        "model_info": {
+            "upstream_vendor": "minimax",
+            "response_model": "MiniMax-M2.7",
+            "context_window": 204800,
+            "max_output_tokens": 131072,
+        },
+        "litellm_params": {"model": "anthropic/MiniMax-M2.7"},
+    }
+    good = {
+        "data": [{"id": "gateway-code"}],
+    }
+
+    class DiscoveryClient:
+        def __init__(self, phase):
+            self.phase = phase
+
+        async def get(self, url, **kwargs):
+            if url.endswith("/models"):
+                if self.phase == "degraded" and models_fails:
+                    raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+                return _Response(good)
+            if self.phase == "degraded":
+                raise httpx.ReadTimeout("temporary", request=httpx.Request("GET", url))
+            return _Response({"data": [deployment]})
+
+    monkeypatch.setattr(llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("good"))
+    first = await llm_catalog.get_models_for_credentials(
+        0, "litellm", api_key="platform-secret", base_url="http://127.0.0.1:14000/v1"
+    )
+    row = next(item for item in first["models_detailed"] if item["id"] == "gateway-code")
+    assert row["model_capabilities"] == verified
+    assert codex_route_contract("litellm", "gateway-code", row["model_capabilities"])
+
+    monkeypatch.setattr(
+        llm_catalog_merged, "_catalog_client", lambda key: DiscoveryClient("degraded")
+    )
+    second = await llm_catalog.get_models_for_credentials(
+        0,
+        "litellm",
+        api_key="platform-secret",
+        base_url="http://127.0.0.1:14000/v1",
+        force_refresh=True,
+    )
+    row = next(item for item in second["models_detailed"] if item["id"] == "gateway-code")
+    assert row["model_capabilities"] == verified
+    assert codex_route_contract("litellm", "gateway-code", row["model_capabilities"])
 
 
 @pytest.mark.asyncio
