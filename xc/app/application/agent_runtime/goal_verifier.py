@@ -603,25 +603,25 @@ def _verify_runtime_goal_batch(
                         timeout=min(request_limit, remaining),
                         extra_headers={JOB_HEADER: verification_job} if verification_job else None,
                     )
-                    terminal = None
                     with stream:
-                        for event in stream:
-                            if event.type in {
-                                "response.completed",
-                                "response.incomplete",
-                                "response.failed",
-                            }:
-                                terminal = event.response
+                        events = list(stream)
+                    terminal = next(
+                        (
+                            event.response
+                            for event in reversed(events)
+                            if event.type.startswith("response.")
+                            and event.type.endswith((".completed", ".incomplete", ".failed"))
+                        ),
+                        None,
+                    )
                     if terminal is None:
                         raise APIError(
-                            "Goal verification stream ended without a terminal response",
+                            "Verification stream ended without a terminal response",
                             request=stream.response.request,
                             body=None,
                         )
                     raw = terminal.model_dump()
             except APIError as exc:
-                # The gateway owns unknown billing/transport outcomes. Never
-                # turn a lost response into another speculative request.
                 diagnostic["state"] = (
                     "request_timeout" if isinstance(exc, APITimeoutError) else "transport_error"
                 )
