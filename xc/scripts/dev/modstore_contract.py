@@ -34,9 +34,9 @@ PINNED_STORE_TREES = {
     # Scheduler-confirmed retired assignments preserve history and later conflicts.
     # c6c2b4b1: content-addressed release archive name; full SHA-256 and original
     # archive verification remain mandatory (contract migration #2581).
-    # Admin goal-verification recovery: durable credential-free catalog snapshots
-    # and codex route fallback; no request replay or billing semantic change.
-    "modstore_server": "b39b9d5f26b29ce42be8fe956edd0c80be0b55db",
+    # Admin goal-verification recovery: deployment facts plus credential-scoped
+    # catalog membership; no request replay or billing semantic change.
+    "modstore_server": "1edbfd38e4d0ac9fdf1e80d87c9e734da9aaf10c",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
