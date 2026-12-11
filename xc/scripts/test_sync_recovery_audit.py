@@ -1,0 +1,147 @@
+"""Synthetic SQLite regression tests for #1662; never use production data."""
+
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+import uuid
+
+from sync_recovery_audit import canonical, digest, reconcile
+
+
+class SyncRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.source = root / "source.db"
+        self.peer = root / "peer.db"
+        self.namespace = uuid.uuid4()
+        with sqlite3.connect(self.source) as db:
+            db.executescript("""
+                CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE sync_changes(id INTEGER PRIMARY KEY, entity_type TEXT,
+                    entity_id TEXT, operation TEXT, payload_json TEXT, origin_node TEXT);
+                CREATE TABLE sync_outbox(id INTEGER PRIMARY KEY, change_id INTEGER,
+                    entity_type TEXT, entity_id TEXT, operation TEXT, payload_json TEXT,
+                    remote_host TEXT, status TEXT);
+                CREATE TABLE sync_inbox(status TEXT);
+            """)
+            db.execute("INSERT INTO sync_meta VALUES (?,?)",
+                       ("outbox_delivery_namespace_v1", str(self.namespace)))
+        with sqlite3.connect(self.peer) as db:
+            for prefix in ("sync", "xcmax"):
+                db.executescript(f"""
+                    CREATE TABLE {prefix}_inbox(id INTEGER PRIMARY KEY, entity_type TEXT,
+                        entity_id TEXT, operation TEXT, payload_json TEXT,
+                        origin_node TEXT, status TEXT);
+                    CREATE TABLE {prefix}_push_receipts(origin_node TEXT, delivery_id TEXT,
+                        fingerprint TEXT, inbox_id INTEGER);
+                """)
+
+    def source_row(self, row_id, raw='{"secret":"private-value"}', host="", status="failed"):
+        with sqlite3.connect(self.source) as db:
+            values = (row_id, "config", "private-entity", "update", raw)
+            db.execute("INSERT INTO sync_changes VALUES (?,?,?,?,?,?)", (*values, "node-a"))
+            db.execute("INSERT INTO sync_outbox VALUES (?,?,?,?,?,?,?,?)",
+                       (row_id, *values, host, status))
+
+    def receipt(self, row_id, prefix="sync", status="applied",
+                fingerprint=None, inbox_raw='{"secret":"private-value"}', inbox=True):
+        delivery_id = str(uuid.uuid5(self.namespace, str(row_id)))
+        message = {"entity_type": "config", "entity_id": "private-entity",
+                   "operation": "update", "payload": {"secret": "private-value"},
+                   "origin_node": "node-a", "delivery_id": delivery_id}
+        fingerprint = fingerprint or hashlib.sha256(canonical(message)).hexdigest()
+        with sqlite3.connect(self.peer) as db:
+            if inbox:
+                db.execute(f"INSERT INTO {prefix}_inbox VALUES (?,?,?,?,?,?,?)",
+                           (row_id, "config", "private-entity", "update",
+                            inbox_raw, "node-a", status))
+            db.execute(f"INSERT INTO {prefix}_push_receipts VALUES (?,?,?,?)",
+                       ("node-a", delivery_id, fingerprint, row_id))
+
+    def audit(self, kind="host", **kwargs):
+        return reconcile(self.source, self.peer, kind, "", **kwargs)
+
+    def test_verified_applied_pending_conflict_skipped_both_schemas(self):
+        for row_id, state in enumerate(("applied", "pending", "conflict", "skipped"), 1):
+            self.source_row(row_id)
+            for prefix in ("sync", "xcmax"):
+                self.receipt(row_id, prefix, state)
+        before = (digest(self.source), digest(self.peer))
+        for kind in ("host", "modstore"):
+            report = self.audit(kind)
+            self.assertEqual(len(report["rows"]), 4)
+            self.assertEqual({r["evidence"] for r in report["rows"]},
+                             {"receipt_verified_" + s for s in
+                              ("applied", "pending", "conflict", "skipped")})
+            self.assertFalse(report["business_verified"])
+            self.assertEqual(report["production_mutations"], 0)
+            self.assertNotIn("private-value", json.dumps(report))
+            self.assertNotIn("private-entity", json.dumps(report))
+        self.assertEqual(before, (digest(self.source), digest(self.peer)))
+
+    def test_absence_is_not_permission_to_replay(self):
+        self.source_row(1)
+        self.assertEqual(self.audit()["rows"][0]["evidence"], "receipt_absent_unknown")
+        with sqlite3.connect(self.source) as db:
+            db.execute("DELETE FROM sync_meta")
+        self.assertEqual(self.audit()["rows"][0]["evidence"], "legacy_identity_unknown")
+
+    def test_mismatch_missing_duplicate_receipts(self):
+        for i in range(1, 5):
+            self.source_row(i)
+        self.receipt(1, fingerprint="wrong")
+        self.receipt(2, inbox=False)
+        self.receipt(3, inbox_raw='{"wrong":true}')
+        self.receipt(4)
+        with sqlite3.connect(self.peer) as db:
+            db.execute("INSERT INTO sync_push_receipts SELECT * FROM sync_push_receipts WHERE inbox_id=4")
+        self.assertEqual([r["evidence"] for r in self.audit()["rows"]], [
+            "receipt_identity_conflict", "receipt_inbox_missing_or_duplicate",
+            "receipt_inbox_mismatch", "receipt_identity_conflict"])
+
+    def test_invalid_original_never_matches(self):
+        for i, raw in enumerate(('{"a":1,"a":2}', 'null', '{"a":NaN}', '{'), 1):
+            self.source_row(i, raw)
+        self.assertEqual(self.audit()["page_counts"], {"invalid_original_or_inbox_payload": 4})
+
+    def test_scope_pagination_and_snapshot_change(self):
+        for i in range(1, 4):
+            self.source_row(i)
+        self.source_row(4, host="other")
+        first = self.audit(limit=2)
+        self.assertTrue(first["has_more"])
+        self.assertEqual(first["other_destination_rows"], 1)
+        resume = dict(after_id=first["next_after_id"],
+                      expected_source=first["source_sha256"],
+                      expected_peer=first["peer_sha256"],
+                      expected_scope=first["scope_sha256"])
+        self.assertEqual([r["outbox_id"] for r in self.audit(**resume)["rows"]], [3])
+        with self.assertRaises(ValueError):
+            self.audit("modstore", **resume)
+        with self.assertRaises(ValueError):
+            self.audit(after_id=2)
+        self.source_row(5)
+        with self.assertRaises(ValueError):
+            self.audit(**resume)
+
+    def test_refuse_wal_sidecar_and_same_file(self):
+        with self.assertRaises(ValueError):
+            reconcile(self.source, self.source, "host", "")
+        Path(str(self.peer) + "-wal").touch()
+        with self.assertRaises(ValueError):
+            self.audit()
+
+    def test_missing_receipt_table(self):
+        self.source_row(1)
+        with sqlite3.connect(self.peer) as db:
+            db.execute("DROP TABLE sync_push_receipts")
+        self.assertEqual(self.audit()["rows"][0]["evidence"], "peer_ledger_unavailable")
+
+
+if __name__ == "__main__":
+    unittest.main()
