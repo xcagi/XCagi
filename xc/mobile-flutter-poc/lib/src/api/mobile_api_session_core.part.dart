@@ -30,7 +30,10 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     }
     if (generation != _authGeneration) return _lastSession;
     final session = _withConfigDefaults(decodedStored);
-    if (_externalConnectionChanged(session)) _beginAuthChange();
+    if (_externalConnectionChanged(session)) {
+      _traceChatScopeChange(_lastSession, session, 'external_reload');
+      _beginAuthChange();
+    }
     _rememberSession(session);
     return session;
   }
@@ -59,6 +62,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
       if (_externalConnectionChanged(visibleCurrent)) {
         final refreshed = await _decodeSavedCredential(visibleCurrent);
         if (generation != _authGeneration) return;
+        _traceChatScopeChange(_lastSession, refreshed, 'external_write');
         _beginAuthChange();
         _rememberSession(refreshed);
         throw StateError('连接已变更，请在当前连接重试');
@@ -95,6 +99,7 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
         if (invalidateConnectionScope &&
             _credentialIdentity(current) == _credentialIdentity(stored) &&
             _connectionIdentity(current) != _connectionIdentity(stored)) {
+          _traceChatScopeChange(current, stored, 'local_write');
           _beginAuthChange();
         }
         onCommitted?.call(_authGeneration);
@@ -135,10 +140,32 @@ abstract class _ApiSessionCoreBase extends _ApiRootBase {
     );
   }
 
+  // Opt-in diagnostics for #2585: fixed labels and booleans only; never
+  // emit connection addresses, credentials, account/tenant IDs or payloads.
+  void _traceChatScopeChange(MobileSessionData before, MobileSessionData after,
+      String source) {
+    if (!const bool.fromEnvironment('XCAGI_MOBILE_CHAT_DIAG')) return;
+    final route = before.serverMode.trim().toLowerCase() !=
+        after.serverMode.trim().toLowerCase();
+    final identity = before.accountKind != after.accountKind ||
+        before.relayAccountId != after.relayAccountId ||
+        before.relayTenantId != after.relayTenantId;
+    final endpoint = before.fhdHost.trim() != after.fhdHost.trim() ||
+        before.localBaseUrl.trim() != after.localBaseUrl.trim() ||
+        before.relayBaseUrl.trim() != after.relayBaseUrl.trim();
+    debugPrint('XCAGI_CHAT_DIAG event=scope_changed source=$source '
+        'route=$route identity=$identity endpoint=$endpoint '
+        'generation=${_authGeneration + 1}');
+  }
+
   int _beginAuthChange() {
     _refreshInFlight = null;
     _authRefreshBlockedUntil = null;
-    return ++_authGeneration;
+    final generation = ++_authGeneration;
+    if (const bool.fromEnvironment('XCAGI_MOBILE_CHAT_DIAG')) {
+      debugPrint('XCAGI_CHAT_DIAG event=generation_advanced generation=$generation');
+    }
+    return generation;
   }
 
   int get authGeneration => _authGeneration;
