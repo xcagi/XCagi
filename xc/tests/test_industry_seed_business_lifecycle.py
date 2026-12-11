@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 def specialist_packages():
@@ -147,12 +147,13 @@ def run_host(root):
     packages = specialist_packages()
     prepare_bundles(root, packages)
     sessions = create_sessions()
+    from fastapi.testclient import TestClient
+
     from app.enterprise.mod_entitlements import enterprise_mod_filter_active
     from app.fastapi_app import get_fastapi_app
     from app.fastapi_routes.mod_store_routes import router
     from app.fastapi_routes.spa_fallback import ensure_spa_fallback_last
     from app.infrastructure.mods.mod_manager import get_mod_manager
-    from fastapi.testclient import TestClient
 
     assert enterprise_mod_filter_active()
     app = get_fastapi_app()
@@ -240,8 +241,8 @@ def run_host(root):
                 settled = request("GET", review + "?source_ref=ERP-100")
                 assert settled["unresolved"] == [] and settled["unit_totals"][0]["rejected"] == "1"
                 assert settled["pending_dispatches"][0]["outstanding"] == "1"
-                request("POST", f"{listing}/{code}/receipts", status=201, body=dict(code="POD3",
-                        evidence="签收凭证3", accepted="1", rejected="0", revision=3))
+                request("POST", f"{listing}/{code}/receipts", status=201, body={"code": "POD3",
+                        "evidence": "签收凭证3", "accepted": "1", "rejected": "0", "revision": 3})
                 assert request("GET", review + "?source_ref=ERP-100")["pending_dispatches"] == []
             request("GET", f"{listing}/{code}", actor=2, status=404)
         elif mid == "software-information-industry":

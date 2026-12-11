@@ -77,6 +77,10 @@ async function load(after: number, pendingAfter = '') {
     }
     const data: Report = await res.json()
     signal.throwIfAborted()
+    if (!data || !Array.isArray(data.pending_dispatches)
+      || !(data.next_pending_after === null || typeof data.next_pending_after === 'string')) {
+      throw new Error('当前应用版本不支持待确认明细，请更新应用后重试。')
+    }
     report.value = data
     cursor.value = after
     pendingCursor.value = pendingAfter
