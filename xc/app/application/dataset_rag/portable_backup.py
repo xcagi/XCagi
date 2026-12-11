@@ -82,6 +82,11 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
         ):
             raise ValueError("invalid or repeated document identity or chunk count")
         document = _document_from_dict(row)
+        # Explicit source identities must agree before tenant rewriting. Reject
+        # values that would be silently normalized into another tenant identity.
+        for fields in (row, row.get("metadata", {})):
+            if "tenant_id" in fields and fields["tenant_id"] != document.tenant_id:
+                raise ValueError("invalid or conflicting document tenant")
         if document.version < 1 or document.text_length < 0 or not document.source.strip():
             raise ValueError("invalid document fields")
         source_tenants.add(document.tenant_id)
@@ -134,6 +139,8 @@ def parse_portable_backup(data: Any, *, dataset_key: str, actor_tenant: str) -> 
             if key:
                 standalone_ids.add(key)
         else:
+            if "tenant_id" in metadata and metadata["tenant_id"] != owner.tenant_id:
+                raise ValueError("chunk tenant differs from its document")
             position = (owner.document_id, chunk.char_start, chunk.char_end, chunk.text)
             if position in positions:
                 raise ValueError("repeated document chunk")
