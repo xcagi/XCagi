@@ -33,9 +33,9 @@ import httpx
 _java_async_client: httpx.AsyncClient | None = None
 _external_async_client: httpx.AsyncClient | None = None
 _external_async_client_loop: asyncio.AbstractEventLoop | None = None
-_external_async_clients: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, httpx.AsyncClient
-] = weakref.WeakKeyDictionary()
+_external_async_clients: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = (
+    weakref.WeakKeyDictionary()
+)
 _external_client_lock = threading.Lock()
 _internal_async_client: httpx.AsyncClient | None = None
 
