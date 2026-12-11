@@ -32,7 +32,9 @@ PINNED_STORE_TREES = {
     # Reviewed #1663: reject invalid persisted life policy before budget arithmetic.
     # Explicit administrator-only unlimited daily tokens / indefinite grant (#1663).
     # Scheduler-confirmed retired assignments preserve history and later conflicts.
-    "modstore_server": "3b5716547e8710e611e2185aa0889fcc2ff55b74",
+    # c6c2b4b1: content-addressed release archive name; full SHA-256 and original
+    # archive verification remain mandatory (contract migration #2581).
+    "modstore_server": "8bb16665722fa846d2302c923edd25323a7b5874",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 
