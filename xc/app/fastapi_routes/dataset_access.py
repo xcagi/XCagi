@@ -137,6 +137,11 @@ def require_desktop_knowledge_access(request: Request) -> None:
         return
     user = get_logged_in_user(request)
     read = request.method in {"GET", "HEAD"} or path.endswith(("/query", "/versions/diff"))
+    if request.method == "POST" and getattr(request.scope.get("route"), "path", None) in {
+        "/api/knowledge/v1/datasets/{dataset_id}/query/stream",
+        "/api/knowledge/v1/datasets/multi-query",
+    }:
+        read = True
     code = DATASET_READ_PERMISSION if read else DATASET_WRITE_PERMISSION
     from app.application.facades.session_facade import get_auth_service
 

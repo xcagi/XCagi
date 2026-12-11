@@ -110,6 +110,59 @@ def test_stream_denied_read_reports_failure_and_empty_search_completes(knowledge
     assert empty[0][1]["success"] is True and empty[-1][1]["no_answer"] is True
 
 
+def test_desktop_viewer_stream_uses_read_permission(knowledge_api, trusted_actor, monkeypatch):
+    from app.fastapi_routes import dataset_access
+
+    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
+    client, _, _ = knowledge_api
+    viewer = trusted_actor(role="viewer", permissions=["dataset.read"])
+    denied = trusted_actor(role="no-knowledge-access", permissions=[])
+    endpoint = _BASE + "/query/stream"
+    response = client.client.post(endpoint, headers=viewer.headers, json={"query": "warranty"})
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert "event: meta" in response.text and "event: done" in response.text
+    assert "event: error" not in response.text
+    assert client.client.post(
+        endpoint, headers=denied.headers, json={"query": "warranty"}
+    ).status_code == 403
+
+
+@pytest.mark.parametrize("include_answer", [False, True])
+def test_desktop_viewer_multi_query_uses_read_permission(
+    knowledge_api, trusted_actor, monkeypatch, include_answer
+):
+    from app.fastapi_routes import dataset_access
+
+    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
+    client, _, _ = knowledge_api
+    viewer = trusted_actor(role="viewer", permissions=["dataset.read"])
+    denied = trusted_actor(role="no-knowledge-access", permissions=[])
+    writer = trusted_actor(role="write-only-knowledge", permissions=["dataset.write"])
+    endpoint = "/api/knowledge/v1/datasets/multi-query"
+    payload = {
+        "dataset_ids": [_DATASET, "second"],
+        "query": "warranty",
+        "include_answer": include_answer,
+    }
+    response = client.client.post(endpoint, headers=viewer.headers, json=payload)
+    assert response.status_code == 200 and response.json()["success"], response.text
+    for actor in (denied, writer):
+        assert client.client.post(endpoint, headers=actor.headers, json=payload).status_code == 403
+    for path in (_BASE + "/documents", _BASE + "/feedback"):
+        assert client.client.post(path, headers=viewer.headers, json={}).status_code == 403
+    assert client.client.delete(
+        _BASE + "/documents/example", headers=viewer.headers
+    ).status_code == 403
+    app = FastAPI()
+    app.include_router(knowledge_v1.router)
+    with TestClient(app) as anonymous:
+        assert anonymous.post(endpoint, json=payload).status_code == 401
+        assert anonymous.post(_BASE + "/query/stream", json={"query": "warranty"}).status_code == 401
+
+
 def _sources(client):
     response = client.post(_BASE + "/query", json={"query": "warranty", "include_answer": False})
     assert response.status_code == 200 and response.json()["success"], response.text
