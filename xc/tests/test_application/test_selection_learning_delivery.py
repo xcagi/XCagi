@@ -11,6 +11,7 @@ import pytest
 from app.application.agent_orchestrator.plan_selection_feedback import (
     SelectionFeedbackBlocked,
     propose_selection_learning,
+    receive_selection_learning,
     reconcile_selection_learning,
     selection_learning_candidate,
 )
@@ -79,6 +80,7 @@ def delivery(monkeypatch, tmp_path, delivery_actor, request):
     ledger = tmp_path / "reflection.jsonl"
     monkeypatch.setenv("XCAGI_REFLECTION_LEDGER", str(ledger))
     handler = object.__new__(EvolutionHandler)
+    handler._selection_receiver = receive_selection_learning
     calls = []
 
     def publish(event, payload, domain):
@@ -271,6 +273,14 @@ def test_stopped_scan_does_not_publish_or_advance_cursor(delivery):
         == 0
     )
     assert cursor == {} and len(calls) == 1 and not ledger.exists()
+
+
+def test_unwired_domain_receiver_cannot_accept_selection(delivery):
+    _, _, _, ledger, handler, calls = delivery
+    handler._selection_receiver = None
+    with pytest.raises(ValueError, match="selection receiving authority unavailable"):
+        handler._handle_reflect(calls[0])
+    assert not ledger.exists()
 
 
 def test_original_dispatcher_owns_the_selection_recovery_worker(delivery, monkeypatch):
