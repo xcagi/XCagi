@@ -85,3 +85,11 @@ def _check_isolation(root, monkeypatch, payload, error, bad_first, healthy_id="h
     scheduler.refresh_employee_scheduler_jobs()
     assert set(scheduler._jobs) == {"daily-orchestrator", healthy_id, "bad"}
     assert "bad" in admitted
+
+
+@pytest.mark.parametrize("timezone", ["Asia/Tokyo", "America/New_York", "UTC", "", None, 9, True, {}])
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_manifest_explicit_timezone_isolated(tmp_path, monkeypatch, timezone, bad_first):
+    data = json.loads(_manifest("bad"))
+    data["employee_config_v2"]["metadata"]["schedule"]["timezone"] = timezone
+    _check_isolation(tmp_path, monkeypatch, json.dumps(data).encode(), None, bad_first)

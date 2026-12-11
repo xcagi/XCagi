@@ -69,6 +69,27 @@ def _result_host(url: str) -> str:
         return ""
 
 
+def _result_url(item: object, field: str) -> str:
+    """Reject malformed or non-HTTP(S) evidence before projecting a hit."""
+    if not isinstance(item, dict) or not isinstance(item.get(field), str):
+        return ""
+    url = item[field].strip()
+    try:
+        origin = urlsplit(canonical_origin(url))
+        if origin.port == 0 or urlsplit(url).netloc.endswith(":"):
+            return ""
+    except (ValueError, UnicodeError):
+        return ""
+    return url
+
+
+def _check_search_members(hits: list[WebSearchHit], invalid: int) -> None:
+    if invalid and not hits:
+        raise ValueError("搜索服务返回异常，未取得可核对的结果。")
+    if invalid:
+        logger.warning("web search discarded %d malformed result members", invalid)
+
+
 def _search_rows(data: Any, field: str) -> list[Any]:
     """Distinguish an empty search from a malformed provider receipt."""
     invalid = "搜索服务返回异常，未取得可核对的结果。"
@@ -114,14 +135,14 @@ async def _tavily_search(
         r.raise_for_status()
         data = r.json()
     out: list[WebSearchHit] = []
+    invalid = 0
     for item in _search_rows(data, "results"):
-        if not isinstance(item, dict):
+        url = _result_url(item, "url")
+        if not url:
+            invalid += 1
             continue
         title = str(item.get("title") or "").strip()
-        url = str(item.get("url") or "").strip()
         content = str(item.get("content") or item.get("raw_content") or "").strip()
-        if not url:
-            continue
         if include_domains:
             host = _result_host(url)
             if not any(host == d or host.endswith("." + d) for d in include_domains):
@@ -129,6 +150,7 @@ async def _tavily_search(
         out.append(WebSearchHit(title=title or url, url=url, snippet=_truncate(content, 480)))
         if len(out) >= max_results:
             break
+    _check_search_members(out, invalid)
     return out
 
 
@@ -146,17 +168,18 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
         r.raise_for_status()
         data = r.json()
     out: list[WebSearchHit] = []
+    invalid = 0
     for item in _search_rows(data, "organic_results"):
-        if not isinstance(item, dict):
+        link = _result_url(item, "link")
+        if not link:
+            invalid += 1
             continue
         title = str(item.get("title") or "").strip()
-        link = str(item.get("link") or "").strip()
         snippet = str(item.get("snippet") or "").strip()
-        if not link:
-            continue
         out.append(WebSearchHit(title=title or link, url=link, snippet=_truncate(snippet, 480)))
         if len(out) >= max_results:
             break
+    _check_search_members(out, invalid)
     return out
 
 
