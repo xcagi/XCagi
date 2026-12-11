@@ -542,6 +542,8 @@ jobs:
           tests/test_application/test_dialogue_memory.py
           tests/test_application/test_dialogue_memory_lock_cleanup.py
           tests/test_application/test_dialogue_settlement_routes.py
+          tests/test_application/test_conversation_turn_boundaries.py
+          tests/test_application/test_conversation_stream_settlement.py
       - name: Verify original approved Para request recovery
         run: >-
           uv run --no-sync pytest -q
