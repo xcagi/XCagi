@@ -5,14 +5,14 @@ import market from '@/api/xcmaxMarketProxy'
 
 const props = defineProps<{ employeeId: string }>()
 type Job = { result?: { task_id?: string }; job_id: string; employee_id: string; task: string; registration_enabled?: boolean; registration_status?: string; effective_start?: string | null; effective_end?: string | null
-  monthdays?: number[]; monthly_rule?: string; hour?: number; minute?: number; timezone?: string
+  monthdays?: number[]; monthly_rule?: string; schedule_rule?: string; weekdays?: number[]; hour?: number; minute?: number; timezone?: string
   next_run_at?: string | null
 }
 type Form = { job: Job; start: string; end: string }
 const forms = ref<Form[]>([])
 const busy = ref(false)
 const error = ref('')
-const labels: Record<string, string> = {active: '已生效', upcoming: '待生效', expired: '已到期', disabled: '已停用', invalid: '有效期异常'}
+const labels: Record<string, string> = {active: '已生效', upcoming: '待生效', expired: '已到期', disabled: '已停用', invalid: '有效期异常', confirmation_required: '计划待重新确认'}
 function historyTask(job: Job) {
   const task = job.result?.task_id
   return typeof task === 'string' ? task.trim() : ''
@@ -35,6 +35,7 @@ async function save(form: Form, enabled: boolean) {
   try {
     const window = enabled ? {
       ...(form.job.monthly_rule ? { monthly_rule: form.job.monthly_rule } : {}),
+      ...(form.job.schedule_rule ? { schedule_rule: form.job.schedule_rule } : {}),
       effective_start: form.start === utcInput(form.job.effective_start) ? form.job.effective_start : form.start ? new Date(form.start + 'Z').toISOString() : null,
       effective_end: form.end === utcInput(form.job.effective_end) ? form.job.effective_end : form.end ? new Date(form.end + 'Z').toISOString() : null,
     } : undefined
@@ -59,9 +60,12 @@ onMounted(() => refresh().catch(() => { error.value = '定时登记读取失败'
         <legend>{{ form.job.task || form.job.job_id }} · {{ labels[form.job.registration_status || ''] || '未登记' }}</legend>
         <template v-if="form.job.monthdays?.length">
           <p>每月 {{ form.job.monthdays.join('、') }} 日 {{ String(form.job.hour).padStart(2, '0') }}:{{ String(form.job.minute).padStart(2, '0') }}（{{ form.job.timezone }}）</p>
-          <small>当月没有该日期时跳过。变更日期或时刻后，请重新确认登记。</small>
-          <small v-if="form.job.next_run_at">下一计划时间 {{ form.job.next_run_at }}</small>
+          <small>当月没有该日期时跳过。</small>
         </template>
+        <p v-else>星期 {{ (form.job.weekdays || [1, 2, 3, 4, 5, 6, 7]).join('、') }} · {{ String(form.job.hour ?? 0).padStart(2, '0') }}:{{ String(form.job.minute ?? 0).padStart(2, '0') }}（{{ form.job.timezone || '宿主时区' }}）</p>
+        <small>变更日期、时刻或时区后，请重新确认登记。重复时刻取首次，空缺时刻按原规则顺延。</small>
+        <small v-if="form.job.registration_status === 'confirmation_required'">旧登记未确认当前计划，暂停新轮次；原任务和历史回执保留。</small>
+        <small v-if="form.job.next_run_at">下一计划时间 {{ form.job.next_run_at }}</small>
         <RouterLink v-if="historyTask(form.job)"
           :to="{ name: 'employee-workbench', query: { employee: form.job.employee_id, task: historyTask(form.job) } }">
           历次运行
