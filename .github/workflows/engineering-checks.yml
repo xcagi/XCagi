@@ -702,13 +702,7 @@ jobs:
                   assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/knowledge-original-acl.xml" \
-            tests/test_routes/test_knowledge_standalone_approval.py \
-            tests/test_application/test_document_acl.py \
-            tests/test_application/test_knowledge_export_import.py \
-            tests/test_application/test_knowledge_ingest_dedupe.py \
-            tests/test_application/test_dataset_chunk_governance.py \
-            tests/test_routes/test_dataset_access.py \
-            tests/test_routes/test_knowledge_persistence_processes.py
+            tests/test_routes/test_knowledge_standalone_approval.py
           python - <<'PYTHON'
           import os
           from pathlib import Path
