@@ -200,3 +200,21 @@ it('does not release a new account view when the old account setup resolves', as
     expect(wrapper.text()).toContain('view-2')
   } finally { wrapper.unmount(); mode.admin = true; mode.desktop = false }
 })
+
+it('keeps the active admin workbench mounted across task query changes', async () => {
+  mode.admin = true
+  let mounts = 0
+  const page = { setup() { onMounted(() => mounts++); return {} }, template: '<section>工作台</section>' }
+  const router = createRouter({ history: createMemoryHistory(), routes: [
+    { name: 'employee-workbench', path: '/employee-workbench', component: page },
+  ] })
+  await router.push('/employee-workbench')
+  const wrapper = mount(App, { global: { plugins: [router] } })
+  await flushPromises()
+  for (const task of ['a', 'b', undefined]) {
+    await router.replace({ query: { task } })
+    await flushPromises()
+    expect(mounts).toBe(1)
+  }
+  wrapper.unmount()
+})

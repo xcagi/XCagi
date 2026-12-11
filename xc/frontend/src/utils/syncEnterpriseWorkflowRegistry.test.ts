@@ -3,6 +3,7 @@ import { mergeModManifestEntries } from './workflowEmployeeRegistry'
 import { resolveEnterpriseOrgLayer } from '@/constants/enterpriseWorkflowEstablishment'
 
 const mocks = vi.hoisted(() => ({
+  admin: false,
   scope: 'account-a',
   fetchEmployeeDirectory: vi.fn(),
   resolveEnterpriseModStack: vi.fn(),
@@ -28,10 +29,12 @@ vi.mock('@/api/employeeDirectory', () => ({ fetchEmployeeDirectory: mocks.fetchE
 vi.mock('@/stores/mods', () => ({ useModsStore: () => mocks.modsStore }))
 vi.mock('@/stores/workflowAiEmployees', () => ({ useWorkflowAiEmployeesStore: () => mocks.workflowStore }))
 vi.mock('@/utils/enterpriseModStackApi', () => ({ resolveEnterpriseModStack: mocks.resolveEnterpriseModStack }))
+vi.mock('@/utils/adminConsoleUrl', () => ({ isAdminConsoleSpa: () => mocks.admin }))
 
 describe('syncEnterpriseWorkflowRegistry', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.admin = false
     mocks.scope = 'account-a'
     mocks.fetchEmployeeDirectory.mockResolvedValue([
       { pack_id: 'directory-employee', label: '目录员工', prompt_only: true },
@@ -48,6 +51,20 @@ describe('syncEnterpriseWorkflowRegistry', () => {
       stackShortLabel: '涂料行业包',
     })
     mocks.workflowStore.loadRegistry.mockResolvedValue(undefined)
+  })
+
+  it('loads admin seats before the industry stack and rejects late additions across accounts', async () => {
+    mocks.admin = true
+    let finish!: (stack: unknown) => void
+    mocks.resolveEnterpriseModStack.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = syncEnterpriseWorkflowRegistry({ forceDirectory: true })
+    await vi.waitFor(() => expect(mocks.resolveEnterpriseModStack).toHaveBeenCalledOnce())
+    expect(mocks.workflowStore.loadRegistry).toHaveBeenCalledOnce()
+    expect(mocks.workflowStore.registerEmployee).not.toHaveBeenCalled()
+    mocks.scope = 'account-b'
+    finish({})
+    await expect(pending).rejects.toThrow('上下文已变更')
+    expect(mocks.workflowStore.registerEmployee).not.toHaveBeenCalled()
   })
 
   it('uses the unified directory and supplements installed official carrier employees', async () => {

@@ -47,7 +47,7 @@ export const systemApi = {
 
   /** 编制矩阵 SSOT 派生（areas/departments/labels/descriptions/all_planned_ids） */
   getDutyRoster(): Promise<ApiResponse<DutyRosterData>> {
-    return api.get<ApiResponse<DutyRosterData>>('/api/system/duty-roster')
+    return api.get<ApiResponse<DutyRosterData>>('/api/system/duty-roster', {}, { timeoutMs: 10_000, retry: false, quiet: true })
   },
 }
 

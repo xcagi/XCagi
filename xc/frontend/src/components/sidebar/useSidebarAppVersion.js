@@ -2,6 +2,7 @@
  * 侧边栏应用版本徽标：/api/health 版本 + package.json 兜底（拆分自 components/Sidebar.vue，行为保持一致）。
  */
 import { computed, ref } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { buildFullApiUrl } from '@/api/core'
 import packageJson from '../../../package.json'
 import { modelPathStatus } from './modelPathHealth'
@@ -24,7 +25,6 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
   let pendingRequest = null
   let stopped = false
   let lifecycle = 0
-  let requestTimeout = null
   let failureCount = 0
   let nextRetryAt = 0
   let retryTimer = null
@@ -58,18 +58,26 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     const epoch = lifecycle
     controller = new AbortController()
     const requestController = controller
-    const timeout = setTimeout(() => requestController.abort(), 8_000)
-    requestTimeout = timeout
     pendingRequest = Promise.resolve().then(async () => {
       try {
         if (stopped || epoch !== lifecycle) return
-        const res = await fetch(buildFullApiUrl('/api/health?lite=1'), {
-          credentials: 'include', cache: 'no-store', signal: requestController.signal,
-        })
+        const { data, gateway } = await readWithDeadline(async signal => {
+          const res = await fetch(buildFullApiUrl('/api/health?lite=1'), {
+            credentials: 'include', cache: 'no-store', signal,
+          })
+          if (res.status === 502 || res.status === 504) return { gateway: res.status }
+          if (res.status === 503) {
+            // A proxy may return plain text. Never keep a green badge on a 503.
+            const body = await res.json().catch(() => null)
+            if (!['degraded', 'unhealthy', 'failed', 'error'].includes(body?.status)) return { gateway: 503 }
+            return { data: body }
+          }
+          if (!res.ok) throw new Error('Health request failed')
+          return { data: await res.json() }
+        }, 8_000, 'Health request timed out', requestController)
         if (stopped || epoch !== lifecycle) return
-        if (requestController.signal.aborted) throw new Error('Health request timed out')
-        if (res.status === 502 || res.status === 504) {
-          healthData.value = { status: 'unhealthy', runtime: { blockers: [`http_${res.status}`] } }
+        if (gateway) {
+          healthData.value = { status: 'unhealthy', runtime: { blockers: [`http_${gateway}`] } }
           connection.value = 'ready'
           healthAppVersion.value = ''
           failureCount = Math.min(failureCount + 1, 4)
@@ -78,10 +86,8 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
           scheduleHealthRetry()
           return
         }
-        if (!res.ok && res.status !== 503) throw new Error('Health request failed')
-        const data = await res.json()
-        if (stopped || epoch !== lifecycle) return
-        if (requestController.signal.aborted) throw new Error('Health request timed out')
+        if (retryTimer !== null) clearTimeout(retryTimer)
+        retryTimer = null
         healthData.value = data
         connection.value = 'ready'
         healthAppVersion.value = String(data?.version || '').trim()
@@ -101,14 +107,19 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
             connection.value = lastApiReachableAt !== null && Date.now() - lastApiReachableAt < 30_000 ? 'reachable' : 'offline'
             lastCheckedAt.value = Date.now()
             failureCount = Math.min(failureCount + 1, 4)
-            nextRetryAt = Date.now() + Math.min(30_000 * 2 ** failureCount, 300_000)
+            // When business requests are succeeding, recheck promptly. Only
+            // the health response itself can certify recovery.
+            if (connection.value === 'reachable' && lastSuccessAt !== null) {
+              nextRetryAt = Date.now() + 15_000
+              scheduleHealthRetry()
+            } else {
+              nextRetryAt = Date.now() + Math.min(30_000 * 2 ** failureCount, 300_000)
+            }
           }
         }
       } finally {
-        clearTimeout(timeout)
         if (epoch === lifecycle) {
           controller = null
-          requestTimeout = null
           pendingRequest = null
         }
       }
@@ -122,7 +133,7 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     const delay = Math.max(0, nextRetryAt - Date.now())
     retryTimer = setTimeout(() => {
       retryTimer = null
-      void refreshHealthAppVersion({ respectBackoff: true })
+      refreshWhenVisible()
     }, delay)
   }
 
@@ -174,8 +185,6 @@ export function useSidebarAppVersion({ shouldShowAdminDeployStatus }) {
     controller?.abort()
     controller = null
     pendingRequest = null
-    if (requestTimeout !== null) clearTimeout(requestTimeout)
-    requestTimeout = null
     document.removeEventListener('visibilitychange', refreshWhenVisible)
     window.removeEventListener('online', refreshWhenVisible)
     window.removeEventListener('xcagi:api-reachable', onApiReachableEvent)
