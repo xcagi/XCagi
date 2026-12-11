@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentTaskSummary } from '@/api/agentRuns'
-import { employeeIdOfTask, employeeTaskSnapshot, taskEmployeeIds, tasksForEmployee } from './workflowEmployeeTaskState'
+import { employeeIdOfTask, employeeTaskSnapshot, groupTasksByEmployee, taskEmployeeIds, tasksForEmployee } from './workflowEmployeeTaskState'
 
 const task: AgentTaskSummary = {
   task_id: 't',
@@ -126,5 +126,53 @@ describe('authoritative employee task projection', () => {
         tasks: [{ ...shared, status: 'completed', metadata: { ...shared.metadata, reconciliation_required: true } }],
       }).officeState,
     ).toBe('error')
+  })
+})
+
+describe('current employee task grouping', () => {
+  it('preserves explicit assignment fallbacks, deduplication and stable order', () => {
+    const rows: AgentTaskSummary[] = [
+      { ...task, task_id: 'first', metadata: { employee_ids: ['print', 'print', 'pack'] } },
+      { ...task, task_id: 'second', metadata: { task_request: { tool_id: 'employee', params: { pack_id: 'pack' } } } },
+      { ...task, task_id: 'unknown', status: 'completed', metadata: { employee_id: 'print', reconciliation_required: true } },
+      { ...task, task_id: 'done', status: 'completed', metadata: { employee_id: 'print' } },
+      { ...task, task_id: 'unassigned', title: 'print pack' },
+      { ...task, task_id: 'foreign', metadata: { employee_id: 'foreign' } },
+    ]
+    const ids = ['print', 'pack', 'absent', 'print']
+    const grouped = groupTasksByEmployee(rows, ids)
+    for (const id of ids) expect(grouped.get(id)).toEqual(tasksForEmployee(rows, id))
+    expect(grouped.get('print')?.map(row => row.task_id)).toEqual(['first', 'unknown', 'done'])
+    expect(grouped.get('pack')?.map(row => row.task_id)).toEqual(['second', 'first'])
+    expect(grouped.get('absent')).toEqual([])
+    expect(grouped.has('foreign')).toBe(false)
+    expect(rows.map(row => row.task_id)).toEqual(['first', 'second', 'unknown', 'done', 'unassigned', 'foreign'])
+  })
+
+  it('retains detailed run assignment and uncertain receipt semantics', () => {
+    const run = {
+      run_id: 'r', user_id: 'u', message: '', status: 'completed',
+      final_output: { reconciliation_required: true },
+      steps: [{ step_id: 's', node_id: 'n', tool_id: 'employee', action: 'execute', params: { employee_id: 'print' } }],
+    }
+    const rows: AgentTaskSummary[] = [
+      { ...task, task_id: 'uncertain', status: 'completed', active_run: run },
+      { ...task, task_id: 'active', metadata: { employee_id: 'print' } },
+      { ...task, task_id: 'history', status: 'completed', metadata: { employee_id: 'print' } },
+      { ...task, task_id: 'fallback', status: 'completed', runs: [run] },
+    ]
+    const grouped = groupTasksByEmployee(rows, ['print'])
+    expect(grouped.get('print')).toEqual(tasksForEmployee(rows, 'print'))
+    expect(grouped.get('print')?.map(row => row.task_id)).toEqual(['active', 'uncertain', 'fallback', 'history'])
+  })
+
+  it('rebuilds from a replacement snapshot without retaining old employee results', () => {
+    const first = groupTasksByEmployee([{ ...task, metadata: { employee_id: 'print' } }], ['print', 'pack'])
+    const next = groupTasksByEmployee([{ ...task, metadata: { employee_id: 'pack' } }], ['pack'])
+    expect(first.get('print')).toHaveLength(1)
+    expect(next.has('print')).toBe(false)
+    expect(next.get('pack')).toHaveLength(1)
+    expect(groupTasksByEmployee([], ['pack']).get('pack')).toEqual([])
+    expect(groupTasksByEmployee([task], []).size).toBe(0)
   })
 })
