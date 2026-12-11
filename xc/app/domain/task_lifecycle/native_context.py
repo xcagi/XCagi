@@ -27,7 +27,7 @@ def _plain_context_input(body: dict[str, Any] | None) -> bool:
             and content
             and all(
                 isinstance(part, dict)
-                and part.get("type") in {"input_text", "output_text"}
+                and part.get("type") in ("input_text", "output_text")
                 and isinstance(part.get("text"), str)
                 for part in content
             )

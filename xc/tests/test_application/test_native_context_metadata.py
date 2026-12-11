@@ -61,3 +61,29 @@ def test_context_projection_rejects_unknown_gateway_shape(kind, verified, expect
     assert result["recent_input_ratio"] == (0.0024 if expected is not None else None)
     assert result["current_remaining"] is None
     assert result["window_capacity"] == 5000
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected"),
+    [
+        ([], "mixed_or_unknown"),
+        ({}, "mixed_or_unknown"),
+        (["input_text"], "mixed_or_unknown"),
+        ({"type": "input_text"}, "mixed_or_unknown"),
+        (None, "mixed_or_unknown"),
+        (True, "mixed_or_unknown"),
+        (1, "mixed_or_unknown"),
+        ("input_image", "mixed_or_unknown"),
+        ("input_text", "text"),
+        ("output_text", "text"),
+    ],
+)
+def test_context_input_part_type_is_classified_without_raising(kind, expected):
+    body = {"input": [{"content": [
+        {"type": "input_text", "text": "first"},
+        {"type": kind, "text": "second"},
+    ]}]}
+    facts = frozen_context_fields("a" * 64, 5000, {}, body)
+    assert facts["_context_input_kind"] == expected
+    assert facts["_context_window"] == 5000
+    assert facts["_context_compact_at"] is None
