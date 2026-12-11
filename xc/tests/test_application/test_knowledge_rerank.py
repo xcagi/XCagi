@@ -72,6 +72,104 @@ def test_semantic_rerank_rejects_partial_scores(monkeypatch):
     assert _semantic_rerank_chunks("q", chunks, top_k=1) is None
 
 
+@pytest.mark.parametrize(
+    "bad",
+    [float("nan"), float("inf"), -float("inf"), True, "0.95", None, 10**400],
+    ids=["nan", "posinf", "neginf", "bool", "text", "none", "overflow"],
+)
+@pytest.mark.parametrize("position", [0, 1])
+def test_semantic_rerank_rejects_invalid_batch(monkeypatch, bad, position):
+    class BadReranker:
+        def score(self, query, passages):
+            scores = [0.9, 0.8]
+            scores[position] = bad
+            return scores
+
+    monkeypatch.setattr(
+        "app.infrastructure.rag.reranker.get_default_reranker", lambda: BadReranker()
+    )
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    assert _semantic_rerank_chunks("q", chunks, top_k=2) is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_semantic_rerank_rejects_nonfinite_backend_scores(monkeypatch, bad):
+    from app.infrastructure.rag import reranker
+
+    class Backend:
+        def rerank(self, query, passages):
+            return [0.9, bad]
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = "fastembed"
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    assert _semantic_rerank_chunks("q", [_chunk("a", 0.5), _chunk("b", 0.4)], top_k=1) is None
+
+
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+@pytest.mark.parametrize("negative", [False, True])
+@pytest.mark.parametrize("fraction", [False, True])
+def test_semantic_rerank_falls_back_on_backend_score_conversion_overflow(
+    monkeypatch, backend, negative, fraction
+):
+    from fractions import Fraction
+
+    from app.infrastructure.rag import reranker
+
+    bad = (-1 if negative else 1) * 10**400
+    value = Fraction(bad) if fraction else bad
+
+    class Backend:
+        def rerank(self, query, passages):
+            return [0.9, value]
+
+        def predict(self, pairs):
+            return [0.9, value]
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = backend
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    assert engine.score("q", ["a", "b"]) == []
+    assert _semantic_rerank_chunks("q", chunks, top_k=1) is None
+
+
+@pytest.mark.parametrize("backend", ["fastembed", "sentence-transformers"])
+@pytest.mark.parametrize("error", [OverflowError, TypeError])
+def test_semantic_rerank_preserves_backend_programming_errors(monkeypatch, backend, error):
+    from app.infrastructure.rag import reranker
+
+    class Backend:
+        def rerank(self, query, passages):
+            raise error("backend failure")
+
+        def predict(self, pairs):
+            raise error("backend failure")
+
+    engine = reranker.CrossEncoderReranker("test")
+    engine._backend = backend
+    engine._model = Backend()
+    monkeypatch.setattr(reranker, "get_default_reranker", lambda: engine)
+    with pytest.raises(error, match="backend failure"):
+        _semantic_rerank_chunks("q", [_chunk("a", 0.5)], top_k=1)
+
+
+def test_semantic_rerank_preserves_finite_raw_logits(monkeypatch):
+    class RawReranker:
+        def score(self, query, passages):
+            return [-2, 3.5]
+
+    monkeypatch.setattr(
+        "app.infrastructure.rag.reranker.get_default_reranker", lambda: RawReranker()
+    )
+    chunks = [_chunk("a", 0.5), _chunk("b", 0.4)]
+    top = _semantic_rerank_chunks("q", chunks, top_k=2)
+    assert top is not None
+    assert [chunk.score for chunk in top] == [3.5, -2.0]
+
+
 def test_lexical_rerank_still_available():
     chunks = [_chunk("无关内容", 0.9), _chunk("退款政策说明", 0.1)]
     top = _rerank_chunks("退款政策", chunks, top_k=1)
