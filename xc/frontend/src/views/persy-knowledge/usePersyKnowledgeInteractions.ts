@@ -65,6 +65,12 @@ export function usePersyKnowledgeInteractions(deps: PersyKnowledgeInteractionsDe
   function selectDocument(doc: KnowledgeBaseDocument): void {
     const node = graph.value?.nodes.find((candidate) => candidate.type === 'source' && candidate.document_id === doc.document_id)
     if (node) selectNode(node)
+    else if (doc.document_id) selectNode({
+      id: `document:${doc.document_id}`, type: 'source', document_id: doc.document_id,
+      label: doc.source || doc.document_id, source: doc.source,
+      metadata: { ...(doc.metadata || {}), parser: doc.parser, version: doc.version,
+        version_label: doc.version_label, chunk_count: doc.chunk_count, text_length: doc.text_length },
+    })
   }
 
   async function deleteDocument(doc: KnowledgeBaseDocument): Promise<void> {

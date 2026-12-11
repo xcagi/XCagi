@@ -203,6 +203,14 @@
         <PersySourceList
           v-else
           :documents="documents"
+          :directory="sourceDirectory"
+          :query="sourceQuery"
+          :tag="sourceTag"
+          :loading="loadingSources"
+          :error="sourceError"
+          @filter="filterSources"
+          @page="pageSources"
+          @retry="refreshSources"
           :deleting-document-id="deletingDocumentId"
           @select="openDocument"
           @delete="deleteDocument"
@@ -658,6 +666,7 @@ const {
   datasetOptions, documentCount, chunkCount, documents, graphNodeCount, graphEdgeCount,
   semanticAvailable, retrievalModeText, knowledgeNodes, omniscientHint,
   refreshStatus, refreshGraph, refreshMemories, refreshAll, applyDataset: switchDataset, rebuildActiveIndex,
+  sourceDirectory, sourceQuery, sourceTag, loadingSources, sourceError, refreshSources, filterSources, pageSources,
 } = data
 const personalMemoryOpen = ref(false)
 watch(() => props.space, (space) => {
@@ -946,6 +955,9 @@ const {
   open: openSourceChunks,
   loadMore: loadMoreChunks,
 } = sourceChunkState
+watch(loadingSources, (loading) => {
+  if (loading) { selectedNode.value = null; sourceChunkState.reset() }
+}, { flush: 'sync' })
 
 function openDocument(doc: KnowledgeBaseDocument): void {
   selectDocument(doc)
@@ -1027,8 +1039,7 @@ const {
 
 watch(viewMode, (mode) => {
   if (mode !== 'sources') return
-  if ((status.value?.documents || []).length > 0) return
-  void refreshStatus(undefined, undefined, { includeDocuments: true })
+  void refreshSources()
 })
 
 onMounted(() => {

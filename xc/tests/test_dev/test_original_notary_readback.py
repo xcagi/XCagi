@@ -55,14 +55,23 @@ def test_rejects_unverified_original_identity(change):
 
 
 @pytest.mark.parametrize("status", ["Accepted", "Invalid", "Rejected", "In Progress"])
-def test_queries_only_original_id_and_cleans_key(monkeypatch, status):
+@pytest.mark.parametrize("key_format", ["plain", "trailing-lf", "wrapped-crlf", "spaces-tabs"])
+def test_queries_only_original_id_and_cleans_key(monkeypatch, status, key_format):
     proof = MODULE.verify_origin(*origin())
+    raw = b"-----BEGIN " + b"PRIVATE KEY-----\nsynthetic-only\n"
+    encoded = base64.b64encode(raw).decode()
+    if key_format == "trailing-lf":
+        encoded += "\n"
+    elif key_format == "wrapped-crlf":
+        encoded = "\r\n".join((encoded[:16], encoded[16:]))
+    elif key_format == "spaces-tabs":
+        encoded = encoded[:20] + " \t" + encoded[20:]
     for name, value in zip(
         MODULE.APPLE_ENV,
         (
             "KEYID12345",
             "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-            base64.b64encode(b"-----BEGIN " + b"PRIVATE KEY-----\nsynthetic-only\n").decode(),
+            encoded,
         ),
     ):
         monkeypatch.setenv(name, value)
@@ -82,6 +91,7 @@ def test_queries_only_original_id_and_cleans_key(monkeypatch, status):
         assert not {*MODULE.APPLE_ENV, "GH_TOKEN", "GITHUB_TOKEN"} & kwargs["env"].keys()
         key = Path(command[command.index("--key") + 1])
         keys.append(key)
+        assert key.read_bytes() == raw
         assert key.stat().st_mode & 0o777 == 0o600
         assert key.parent.stat().st_mode & 0o777 == 0o700
         return SimpleNamespace(
@@ -101,6 +111,29 @@ def test_queries_only_original_id_and_cleans_key(monkeypatch, status):
     assert receipt["query_only"] and not receipt["release_accepted"]
     assert not receipt["artifact_recovered"] and "private_url" not in receipt
     assert keys and all(not key.exists() for key in keys)
+
+
+@pytest.mark.parametrize("damage", ["invalid-symbol", "bad-padding"])
+def test_malformed_base64_never_reaches_native_query(monkeypatch, damage):
+    proof = MODULE.verify_origin(*origin())
+    raw = b"-----BEGIN " + b"PRIVATE KEY-----\nsynthetic-only\n"
+    encoded = base64.b64encode(raw).decode()
+    if damage == "invalid-symbol":
+        encoded = encoded[:20] + "!" + encoded[20:]
+    else:
+        encoded = encoded.rstrip("=")
+    for name, value in zip(
+        MODULE.APPLE_ENV,
+        ("KEYID12345", "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", encoded + "\n"),
+    ):
+        monkeypatch.setenv(name, value)
+
+    def unexpected_native(*args, **kwargs):
+        pytest.fail("Invalid base64 must not reach notarytool")
+
+    monkeypatch.setattr(MODULE.subprocess, "run", unexpected_native)
+    with pytest.raises(ValueError):
+        MODULE.query(proof)
 
 
 def test_identity_mismatch_stops_before_credential_use(monkeypatch):

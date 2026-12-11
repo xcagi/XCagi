@@ -505,7 +505,7 @@ def test_build_tool_specs_v2_exposes_excel_vector_contract() -> None:
     assert index_spec.idempotent is True
     assert index_spec.read_only is False
     assert index_spec.policy["requires_write_approval"] is True
-    assert index_spec.policy["data_scope"] == "legacy_global"
+    assert index_spec.policy["data_scope"] == "owner"
     assert index_spec.required_params == ["file_path"]
     assert index_spec.permission == "tool.excel_vector_index.execute"
     assert index_spec.input_schema["required"] == ["file_path"]
