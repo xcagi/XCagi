@@ -7,12 +7,12 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
 from modstore_server import xiaoc_life_api as api
 from modstore_server import xiaoc_life_store as store
 from modstore_server.api.deps import get_current_user
 from modstore_server.db.xiaoc_life import XiaoCLifeState
 from modstore_server.xiaoc_life_policy import IDENTITY_ID, LifeUpdate
-
 from tests.test_xiaoc_life_state import configure
 from tests.test_xiaoc_life_state import database as database
 

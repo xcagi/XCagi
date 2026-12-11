@@ -2237,7 +2237,7 @@
           ],
           "availability": "shared",
           "timeout_seconds": 120,
-          "data_scope": "legacy_global",
+          "data_scope": "owner",
           "read_only": false,
           "requires_write_approval": true
         },
@@ -2250,7 +2250,7 @@
             "query"
           ],
           "availability": "shared",
-          "data_scope": "legacy_global"
+          "data_scope": "owner"
         },
         "delete": {
           "risk": "high",
@@ -2276,7 +2276,7 @@
             ],
             "additionalProperties": false
           },
-          "data_scope": "legacy_global"
+          "data_scope": "owner"
         },
         "list": {
           "risk": "low",
@@ -2291,7 +2291,7 @@
             "properties": {},
             "additionalProperties": false
           },
-          "data_scope": "legacy_global"
+          "data_scope": "owner"
         }
       }
     },

@@ -447,3 +447,57 @@ def test_restore_linked_chunk_missing_tenant_inherits_document_before_migration(
     assert {row["tenant_id"] for row in saved["documents"]} == {"t9"}
     assert {row["metadata"]["tenant_id"] for row in saved["chunks"]} == {"t9"}
     assert all(row["metadata"]["acl"] == {"allow_actors": ["alice"]} for row in saved["chunks"])
+
+
+def test_restore_rejects_invalid_document_tenant_without_mutation(tmp_path) -> None:
+    from copy import deepcopy
+
+    service = _service(tmp_path)
+    _seed(service)
+    _seed(service, tenant="t2")
+    archive = service.export_dataset("kb-src", access_context=_ctx())
+    before = (tmp_path / "datasets.json").read_bytes()
+    for location in ("document", "metadata"):
+        for invalid in (None, "", 42, {}, [], "other", "t/1", " t1 "):
+            broken = deepcopy(archive)
+            row = broken["documents"][0]
+            fields = row if location == "document" else row["metadata"]
+            fields["tenant_id"] = invalid
+            result = service.import_dataset(
+                "kb-src", broken, overwrite=True, access_context=_ctx()
+            )
+            assert result["success"] is False
+            assert result["error_code"] == "dataset_import_invalid"
+            assert "document tenant" in result["message"]
+            assert (tmp_path / "datasets.json").read_bytes() == before
+
+    broken = deepcopy(archive)
+    row = broken["documents"][0]
+    row["tenant_id"] = row["metadata"]["tenant_id"] = "t/a"
+    second = deepcopy(row)
+    second["document_id"] += "-second"
+    second["tenant_id"] = second["metadata"]["tenant_id"] = "t?a"
+    broken["documents"].append(second)
+    broken["document_count"] += 1
+    for chunk in broken["chunks"]:
+        chunk["metadata"].pop("tenant_id", None)
+    extra = deepcopy(broken["chunks"])
+    for chunk in extra:
+        chunk["metadata"]["document_id"] = second["document_id"]
+    broken["chunks"].extend(extra)
+    broken["chunk_count"] = len(broken["chunks"])
+    result = service.import_dataset("kb-src", broken, overwrite=True, access_context=_ctx())
+    assert result["error_code"] == "dataset_import_invalid"
+    assert "document tenant" in result["message"]
+    assert (tmp_path / "datasets.json").read_bytes() == before
+
+
+def test_restore_legacy_document_tenant_metadata_only(tmp_path) -> None:
+    service = _service(tmp_path)
+    _seed(service)
+    archive = service.export_dataset("kb-src", access_context=_ctx())
+    archive["documents"][0].pop("tenant_id")
+    assert service.import_dataset("copy", archive, access_context=_ctx("t9"))["success"]
+    saved = _service(tmp_path).export_dataset("copy", access_context=_ctx("t9"))
+    assert {row["tenant_id"] for row in saved["documents"]} == {"t9"}
+    assert {row["metadata"]["tenant_id"] for row in saved["chunks"]} == {"t9"}

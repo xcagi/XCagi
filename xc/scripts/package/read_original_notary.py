@@ -108,7 +108,7 @@ def query(provenance: dict) -> dict:
         raise ValueError("Missing Apple key identity")
     if not re.fullmatch(r"[0-9a-fA-F-]{36}", issuer):
         raise ValueError("Missing Apple issuer identity")
-    private_key = base64.b64decode(encoded, validate=True)
+    private_key = base64.b64decode("".join(encoded.split()), validate=True)
     if not private_key.startswith(b"-----BEGIN PRIVATE KEY-----"):
         raise ValueError("Invalid Apple private key encoding")
     child_env = {

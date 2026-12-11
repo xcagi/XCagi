@@ -349,12 +349,14 @@ def _registered_router_excel_vector_index(
     if action == "list":
         from app.application import get_excel_vector_search_app_service
 
-        return dict(get_excel_vector_search_app_service().list_indexes() or {})
+        return dict(get_excel_vector_search_app_service().list_indexes(runtime_context=runtime_context) or {})
     if action == "delete":
         from app.application import get_excel_vector_search_app_service
 
         result = dict(
-            get_excel_vector_search_app_service().delete_index(index_id=str(params["index_id"]))
+            get_excel_vector_search_app_service().delete_index(
+                index_id=str(params["index_id"]), runtime_context=runtime_context
+            )
             or {}
         )
         if result.get("success") is not True:
@@ -370,7 +372,8 @@ def _registered_router_excel_vector_index(
             from app.fastapi_routes.excel_vector import get_excel_vector_ingest_app_service
 
             result = get_excel_vector_ingest_app_service().ingest_excel(
-                file_path=file_path, index_name=index_name, index_id=index_id
+                file_path=file_path, index_name=index_name, index_id=index_id,
+                runtime_context=runtime_context,
             )
         except RECOVERABLE_ERRORS as err:
             logger.error("excel_vector_index 执行失败: %s", err, exc_info=True)
@@ -396,7 +399,8 @@ def _registered_router_excel_vector_index(
 
             return dict(
                 get_excel_vector_search_app_service().query(
-                    index_id=index_id, query_text=query_text, top_k=top_k
+                    index_id=index_id, query_text=query_text, top_k=top_k,
+                    runtime_context=runtime_context,
                 )
                 or {}
             )

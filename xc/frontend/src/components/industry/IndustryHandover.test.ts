@@ -80,3 +80,36 @@ it('preserves exact applied filters while paging and clears them on reset', asyn
     wrapper.unmount()
   }
 })
+
+it.each(['桶', '千克'])('keeps coating receipt units independent of the new dispatch unit: %s', async (unit) => {
+  const row = {code: 'C-1', subject: '涂料批次', unit, expected: unit === '桶' ? '10' : '10.015',
+    accepted: '0', rejected: '0', outstanding: '10', status: 'open', revision: 1, receipts: []}
+  const fetch = vi.mocked(apiFetch)
+  fetch.mockReset()
+  fetch.mockResolvedValueOnce(Response.json({workflow: {title: '涂料交接', units: ['桶', '千克']}, records: [row], next_after: null}))
+    .mockResolvedValueOnce(Response.json(row))
+    .mockResolvedValueOnce(Response.json({detail: '涂料验收量和差异量须分别为整数桶'}, {status: 422}))
+  const wrapper = mount(IndustryHandover, {props: {modId: 'coating-industry'}})
+  try {
+    await flushPromises()
+    await wrapper.get('li button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('article').text()).toContain('千克可保留三位小数')
+    const dispatch = wrapper.findAll('form')[0]
+    await dispatch.get('select').setValue(unit === '桶' ? '千克' : '桶')
+    const receipt = wrapper.get('article form')
+    const quantities = receipt.findAll('input[inputmode]')
+    expect(dispatch.get('input[inputmode]').attributes('inputmode')).toBe(unit === '桶' ? 'decimal' : 'numeric')
+    expect(quantities.map(input => input.attributes('inputmode'))).toEqual([unit === '桶' ? 'numeric' : 'decimal', unit === '桶' ? 'numeric' : 'decimal'])
+    if (unit === '桶') {
+      await receipt.findAll('input')[0].setValue('CR-1')
+      await receipt.findAll('input')[1].setValue('POD-1')
+      await quantities[0].setValue('1.5')
+      await receipt.trigger('submit')
+      await flushPromises()
+      expect(wrapper.get('[role="alert"]').text()).toBe('涂料验收量和差异量须分别为整数桶')
+      expect((quantities[0].element as HTMLInputElement).value).toBe('1.5')
+      expect(wrapper.get('article').text()).toContain('C-1')
+    }
+  } finally { wrapper.unmount() }
+})

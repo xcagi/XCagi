@@ -54,7 +54,9 @@ def test_retrieval_ports_enrich_a_copy_and_clear_stale_contact_context():
     enriched = inject_excel_vector_context("单价", context, search_service=search)
     assert enriched["excel_vector_context"]["hits"] == [{"row": 4}]
     assert "excel_vector_context" not in context
-    search.query.assert_called_once_with(index_id="index-1", query_text="单价", top_k=5)
+    search.query.assert_called_once_with(
+        index_id="index-1", query_text="单价", top_k=5, runtime_context=context
+    )
     cleared = inject_wechat_contact_context("新消息", enriched, resolver=lambda *_: None)
     assert cleared["wechat_contact_context"] is None
     assert enriched["wechat_contact_context"] == {"name": "old"}
