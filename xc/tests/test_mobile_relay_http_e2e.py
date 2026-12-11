@@ -176,6 +176,44 @@ def test_mobile_server_desktop_codex_relay_http_round_trip(monkeypatch, tmp_path
     assert other_account_response.status_code == 404
     mobile_user.id = 7
 
+    def listed_desktop():
+        response = client.get("/api/mobile/v1/relay/mobile/desktops")
+        assert response.status_code == 200
+        return next(
+            item for item in response.json()["data"]["items"]
+            if item["relay_id"] == registered["relay_id"]
+        )
+
+    assert listed_desktop()["local_base_url"] == "http://192.168.1.8:17500"
+    renew_url = "/api/mobile/v1/relay/desktop/renew"
+    credentials = {"relay_id": registered["relay_id"], "desktop_token": registered["desktop_token"]}
+    for endpoint, expected in [
+        ({"host": "192.168.1.9", "port": 17500}, "http://192.168.1.9:17500"),
+        ({"host": "192.168.1.9", "port": 17501}, "http://192.168.1.9:17501"),
+        ({"host": "0.0.0.0", "port": 17501}, ""),
+        ({"host": "192.168.1.9", "port": 17501}, "http://192.168.1.9:17501"),
+    ]:
+        result = client.post(renew_url, json={**credentials, "local_endpoint": endpoint})
+        assert result.status_code == 200
+        assert result.json()["data"]["relay_id"] == registered["relay_id"]
+        projected = listed_desktop()
+        assert projected["local_base_url"] == expected
+        assert projected["capabilities"]["codex"] is True
+        assert projected["public_key"] == public_key
+        assert projected["status"] == "paired"
+
+    before = listed_desktop()
+    assert client.post(renew_url, json={**credentials, "local_endpoint": {
+        "host": "https://evil.local", "port": 17501,
+    }}).status_code == 400
+    assert client.post(renew_url, json={**credentials, "local_endpoint": {
+        "host": "192.168.1.9", "port": 65536,
+    }}).status_code == 422
+    assert client.post(renew_url, json={**credentials, "desktop_token": "wrong-token-value-123",
+        "local_endpoint": {"host": "192.168.1.20", "port": 17502},
+    }).status_code == 404
+    assert listed_desktop() == before
+
     heartbeat = client.post(
         "/api/mobile/v1/relay/desktop/poll",
         json={
