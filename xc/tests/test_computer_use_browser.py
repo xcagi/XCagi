@@ -337,3 +337,63 @@ def test_interrupted_gesture_never_replays_or_runs_following_write(browser_api, 
     assert result["reconciliation_required"] is True and result["retryable"] is False
     pointer.assert_called_once_with(timeout=5000.0)
     browser_api.locator.click.assert_not_called()
+
+
+@pytest.mark.parametrize("event", ["cancel", "deadline", "crash", "blocked"])
+@pytest.mark.parametrize("status", [200, 302])
+def test_late_fetch_response_is_not_forwarded(browser_api, monkeypatch, event, status):
+    from app.desktop_automation import computer_browser
+
+    now = 0.0
+    stopped = False
+    monkeypatch.setattr(computer_browser, "time", SimpleNamespace(monotonic=lambda: now))
+    intercept = Mock(return_value=True)
+    monkeypatch.setattr(computer_browser.ExplicitGetNavigation, "intercept", intercept)
+    route = Mock()
+    route.request.url = NAVIGATE["url"]
+    response = route.fetch.return_value
+    response.status = status
+    response.headers = {"location": ORIGIN + "/next"} if status == 302 else {}
+    denied = Mock()
+    denied.request.url = "https://unauthorized.test/pixel"
+
+    def fetch(**_kwargs):
+        nonlocal now, stopped
+        if event == "cancel":
+            stopped = True
+        elif event == "deadline":
+            now = 61.0
+        elif event == "crash":
+            for args, _ in browser_api.page.on.call_args_list:
+                if args[0] == "crash":
+                    args[1]()
+                    break
+            else:
+                pytest.fail("missing crash listener")
+        else:
+            browser_api.context.route.call_args.args[1](denied)
+        return response
+
+    def navigate(url, **_kwargs):
+        browser_api.page.url = url
+        browser_api.context.route.call_args.args[1](route)
+
+    route.fetch.side_effect = fetch
+    browser_api.page.goto.side_effect = navigate
+    result = PlaywrightComputer((ORIGIN,)).execute(
+        [NAVIGATE, {"action": "click", "target": {"selector": "#save"}}],
+        VERIFY,
+        lambda: stopped,
+    )
+    route.fetch.assert_called_once_with(max_redirects=0, max_retries=0, timeout=5000.0)
+    route.abort.assert_called_once_with("blockedbyclient")
+    route.fulfill.assert_not_called()
+    intercept.assert_not_called()
+    response.dispose.assert_called_once_with()
+    if event == "blocked":
+        denied.abort.assert_called_once_with("blockedbyclient")
+        denied.fetch.assert_not_called()
+    assert not result["success"] and not result["verified"]
+    assert result["reconciliation_required"] and not result["retryable"]
+    browser_api.locator.click.assert_not_called()
+    browser_api.context.close.assert_called_once()
