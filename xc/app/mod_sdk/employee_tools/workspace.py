@@ -171,7 +171,25 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
     prepared = prepare_snapshot(rel_path, before, target=target, context=ctx)
     target.parent.mkdir(parents=True, exist_ok=True)
     after = content.encode("utf-8")
-    write_snapshot_bytes(target, after, before=before, expected=expected)
+    try:
+        write_snapshot_bytes(target, after, before=before, expected=expected)
+    except SnapshotTargetBlocked:
+        raise
+    except OSError:
+        return _err(
+            "文件写入发生 I/O 异常，目标状态待核对，禁止盲目重试",
+            snapshot_status="blocked",
+            snapshot_reason="target_write_io_failed",
+            retryable=False,
+            outcome_unknown=True,
+            reconciliation_required=True,
+            execution={"outcome": "unknown", "committed": None},
+            **(
+                {"snapshot_id": prepared["snapshot_id"]}
+                if prepared is not None
+                else {"snapshot_skipped": "文件过大"}
+            ),
+        )
     preview = snapshot_payload(
         rel_path, before, after, target=target, context=ctx, prepared=prepared
     )
