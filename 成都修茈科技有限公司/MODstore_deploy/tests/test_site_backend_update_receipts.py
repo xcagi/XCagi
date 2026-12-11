@@ -50,6 +50,7 @@ def site(tmp_path):
     deploy = public / "MODstore_deploy"
     for name in (
         "index.html",
+        "styles.css",
         "partials/navigation.css",
         "partials/loader.js",
         "partials/header.html",
@@ -66,6 +67,7 @@ def site(tmp_path):
     # Other publishers have their own contracts. Use already-built static assets.
     put(public / "partials/sync-navigation.mjs", "")
     put(public / "scripts/sync-verify-evidence.mjs", "")
+    put(public / "scripts/build_public_site.py", "")
     put(source / "xc/scripts/release/public_release_notes.py", "")
     put(deploy / "market/scripts/materialize-site-brand.mjs", "")
     put(deploy / "market/scripts/install-native-bindings.mjs", "")

@@ -181,3 +181,22 @@ describe('workspacePrefsApi', () => {
     vi.useRealTimers()
   })
 })
+
+it('releases the admin shell on a stalled preference body without applying late preferences', async () => {
+  vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+  vi.useFakeTimers()
+  try {
+    let complete!: (result: unknown) => void
+    vi.mocked(apiFetch).mockResolvedValueOnce({ ok: true, json: () => new Promise(resolve => { complete = resolve }) } as Response)
+    const apply = vi.fn()
+    const read = hydrateWorkspacePrefsFromServer(undefined, undefined, apply)
+    await vi.advanceTimersByTimeAsync(6_000)
+    await expect(read).resolves.toBeNull()
+    complete({ success: true, owner_id: 'test', data: { product_flow_completed: true } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apply).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
+  }
+})

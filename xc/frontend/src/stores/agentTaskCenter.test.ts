@@ -367,8 +367,40 @@ describe('agent task center store', () => {
     await store.refreshDetail()
     expect(store.selectedTask?.task_id).toBe(task.task_id)
     expect(store.selectedDetailRead.status).toBe('ready')
-    expect(apiMock.getTask.mock.calls).toEqual([[task.task_id], [task.task_id]])
+    expect(apiMock.getTask.mock.calls).toEqual([
+      [task.task_id, undefined, expect.any(AbortSignal)],
+      [task.task_id, undefined, expect.any(AbortSignal)],
+    ])
     expect(apiMock.retryRun).not.toHaveBeenCalled()
+  })
+
+  it('releases stalled reads even if the transport ignores cancellation, then ignores late results', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let oldList!: (value: unknown) => void
+      let oldDetail!: (value: unknown) => void
+      apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { oldList = resolve }))
+      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { oldDetail = resolve }))
+      const pending = Promise.all([store.refresh(), store.openTask(task.task_id)])
+      await vi.advanceTimersByTimeAsync(12_000)
+      await pending
+      expect(store.loading).toBe(false)
+      expect(store.stale).toBe(true)
+      expect(store.selectedDetailRead).toMatchObject({ status: 'failed', message: '任务详情读取超时，请重试' })
+      expect(apiMock.listTasks.mock.calls[0][1].aborted).toBe(true)
+      expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
+      await Promise.all([store.refresh(), store.refreshDetail()])
+      oldList({ success: true, data: [] })
+      oldDetail({ success: true, data: { ...task, title: '过期详情' } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(store.tasks).toHaveLength(1)
+      expect(store.selectedTask?.title).toBe(task.title)
+      expect(store.selectedDetailRead.status).toBe('ready')
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('rejects mismatched detail identities and ignores late failures after selection changes', async () => {
@@ -383,6 +415,7 @@ describe('agent task center store', () => {
     const old = store.refreshDetail()
     expect(store.selectedDetailRead.status).toBe('loading')
     store.showTaskList()
+    expect(apiMock.getTask.mock.calls.at(-1)?.[2].aborted).toBe(true)
     store.selectedTaskId = task.task_id
     await store.refreshDetail()
     expect(store.selectedDetailRead.status).toBe('ready')
@@ -880,6 +913,7 @@ describe('shared office stream consistency', () => {
     ])
     Stream.current.emit([{ ...done, active_run_id: 'run-2', attempt: 2, status: 'running' }])
     Stream.current.emit([done])
+    expect(apiMock.getTaskRuntime).toHaveBeenCalledOnce()
     expect(store.tasks[0]).toMatchObject({ attempt: 2, active_run_id: 'run-2', status: 'running' })
   })
 

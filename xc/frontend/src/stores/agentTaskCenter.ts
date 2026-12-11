@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
@@ -11,6 +12,16 @@ import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentati
 
 let sessionUnauthorizedBound = false
 type TaskControlAction = 'approve' | 'pause' | 'cancel' | 'resume' | 'retry'
+
+// Include URL resolution and session refresh in the budget. A stalled adapter
+// must release the UI even if it ignores the underlying fetch cancellation.
+async function readTaskState<T>(
+  label: string,
+  read: (signal: AbortSignal) => Promise<T>,
+  controller: AbortController,
+): Promise<T> {
+  return readWithDeadline(read, 12_000, `${label}读取超时，请重试`, controller)
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error && error.message) return error.message
@@ -80,12 +91,16 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const stale = ref(true)
   const lastVerifiedAt = ref(0)
   const error = ref('')
-  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'ready' | 'failed'; message: string }
+  type DetailRead = { taskId: string; status: 'idle' | 'loading' | 'refreshing' | 'ready' | 'failed'; message: string }
   const detailRead = ref<DetailRead>({ taskId: '', status: 'idle', message: '' })
   const selectedDetailRead = computed<DetailRead>(() => detailRead.value.taskId === selectedTaskId.value
     ? detailRead.value
     : { taskId: selectedTaskId.value, status: 'idle', message: '' })
   const runtime = ref<AgentTaskRuntime>({ running: false, max_workers: 4, active_count: 0 })
+  const runtimeConfirmed = ref(false)
+  let runtimeController: AbortController | null = null
+  let listController: AbortController | null = null
+  let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
   let reconnectTimer: number | null = null
   let fallbackTimer: number | null = null
@@ -130,37 +145,60 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (summary) {
       const detail = selectedTask.value
       const sameRun = detail?.task_id === summary.task_id && detail.active_run_id === summary.active_run_id && detail.attempt === summary.attempt
-      if (!sameRun && selectedDetailRead.value.status === 'ready') {
+      if (!sameRun && (selectedDetailRead.value.status === 'ready' || selectedDetailRead.value.status === 'refreshing')) {
+        detailRequestVersion++
+        detailController?.abort()
         detailRead.value = { taskId: selectedTaskId.value, status: 'idle', message: '' }
       }
       selectedTask.value = sameRun ? mergeDetailWithSummary(detail, summary) : summary
     }
   }
 
-  async function refresh(afterAction = false): Promise<void> {
+  async function refreshRuntime(): Promise<void> {
+    if (runtimeController) return
+    const controller = new AbortController()
+    runtimeController = controller
+    try {
+      const response = await readTaskState('执行服务状态', signal => agentRunsApi.getTaskRuntime(signal), controller)
+      if (controller !== runtimeController) return
+      if (response.success === false || typeof response.data?.running !== 'boolean') {
+        runtimeConfirmed.value = false
+        return
+      }
+      runtime.value = response.data
+      runtimeConfirmed.value = true
+    } catch (reason) {
+      if (controller !== runtimeController) return
+      runtimeConfirmed.value = false
+      if (isUnauthorized(reason)) pauseForLoggedOutSession()
+    } finally {
+      if (controller === runtimeController) runtimeController = null
+    }
+  }
+
+  async function refresh(afterAction = false, background = false): Promise<void> {
     const requestedScopeVersion = scopeVersion
     while (refreshInFlight) {
       await refreshInFlight
       if (!afterAction || requestedScopeVersion !== scopeVersion) return
     }
     const requestedRevision = snapshotRevision
-    loading.value = true
+    // Runtime aggregation is independent of the list. Sample it once per
+    // refresh, never once per SSE update under a burst of task progress.
+    void refreshRuntime()
+    loading.value = !background
+    const controller = new AbortController()
+    listController = controller
     const request = (async () => {
       try {
-        const [taskResponse, runtimeResponse] = await Promise.all([agentRunsApi.listTasks({ limit: 200 }), agentRunsApi.getTaskRuntime()])
+        const taskResponse = await readTaskState('任务列表', signal => agentRunsApi.listTasks({ limit: 200 }, signal), controller)
         if (requestedScopeVersion !== scopeVersion) return
-        if (
-          taskResponse.success === false ||
-          !Array.isArray(taskResponse.data) ||
-          runtimeResponse.success === false ||
-          !runtimeResponse.data
-        ) {
+        if (taskResponse.success === false || !Array.isArray(taskResponse.data)) {
           throw new Error('任务状态读取失败，保留上次记录，请刷新核对')
         }
         // A slower HTTP response must not erase an already-applied stream update.
         if (requestedRevision === snapshotRevision) {
           replaceTasks(taskResponse.data)
-          runtime.value = runtimeResponse.data
           error.value = ''
         } else {
           // Older stored tasks may lack the identity projection until their next write.
@@ -178,6 +216,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         error.value = errorMessage(reason)
         stale.value = true
       } finally {
+        if (controller === listController) listController = null
         if (requestedScopeVersion === scopeVersion) loading.value = false
       }
     })()
@@ -190,7 +229,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function refreshDetail(): Promise<void> {
-    if (detailInFlight && selectedDetailRead.value.status === 'loading') return detailInFlight
+    if (detailInFlight && ['loading', 'refreshing'].includes(selectedDetailRead.value.status)) return detailInFlight
     const request = readSelectedDetail()
     detailInFlight = request
     return request.finally(() => {
@@ -203,11 +242,15 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const requestedTaskId = selectedTaskId.value
     const requestedScopeVersion = scopeVersion
     const requestVersion = ++detailRequestVersion
-    detailRead.value = { taskId: requestedTaskId, status: 'loading', message: '' }
+    detailController?.abort()
+    const controller = new AbortController()
+    detailController = controller
+    const refreshing = selectedDetailRead.value.status === 'ready' && selectedTask.value?.task_id === requestedTaskId
+    detailRead.value = { taskId: requestedTaskId, status: refreshing ? 'refreshing' : 'loading', message: '' }
     const isCurrent = () =>
       requestedScopeVersion === scopeVersion && requestedTaskId === selectedTaskId.value && requestVersion === detailRequestVersion
     try {
-      const response = await agentRunsApi.getTask(requestedTaskId)
+      const response = await readTaskState('任务详情', signal => agentRunsApi.getTask(requestedTaskId, undefined, signal), controller)
       if (!isCurrent()) return
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
@@ -220,12 +263,14 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       }
       selectedTask.value = mergeDetailWithSummary(detail, latest)
       detailRead.value = { taskId: requestedTaskId, status: 'ready', message: '' }
-      error.value = ''
+      if (!stale.value) error.value = ''
     } catch (reason) {
       if (!isCurrent()) return
       const message = reason instanceof Error && reason.message ? reason.message : '任务详情读取失败，请刷新核对'
       detailRead.value = { taskId: requestedTaskId, status: 'failed', message }
       error.value = errorMessage(reason)
+    } finally {
+      if (controller === detailController) detailController = null
     }
   }
 
@@ -270,6 +315,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
 
   function showTaskList(): void {
     detailRequestVersion += 1
+    detailController?.abort()
     detailRead.value = { taskId: '', status: 'idle', message: '' }
     selectedTask.value = null
     selectedTaskId.value = ''
@@ -360,14 +406,6 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
         connected.value = true
         error.value = ''
         if (drawerOpen.value && selectedTaskId.value) void refreshDetail()
-        void agentRunsApi
-          .getTaskRuntime()
-          .then((response) => {
-            if (isCurrent() && response.data) runtime.value = response.data
-          })
-          .catch(() => {
-            /* Polling retains the last scoped runtime snapshot. */
-          })
       } catch {
         error.value = '任务快照格式无效'
         stale.value = true
@@ -395,10 +433,20 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     }
   }
 
+  function resetScopedReads(): void {
+    runtimeController?.abort()
+    runtimeController = null
+    runtimeConfirmed.value = false
+    runtime.value = { running: false, max_workers: 4, active_count: 0 }
+    listController?.abort()
+    detailController?.abort()
+  }
+
   function pauseForLoggedOutSession(): void {
     if (authPaused) return
     authPaused = true
     scopeVersion += 1
+    resetScopedReads()
     detailRead.value = { taskId: '', status: 'idle', message: '' }
     error.value = ''
     tasks.value = []
@@ -453,7 +501,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (typeof document === 'undefined' || document.visibilityState !== 'hidden') connectStream()
     if (typeof window !== 'undefined') {
       fallbackTimer = window.setInterval(() => {
-        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void refresh()
+        if (typeof document === 'undefined' || document.visibilityState !== 'hidden') void refresh(false, true)
       }, 15000)
       window.addEventListener('focus', onForeground)
       document.addEventListener('visibilitychange', onForeground)
@@ -481,6 +529,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     const shouldRestart = started
     stop()
     scopeVersion += 1
+    resetScopedReads()
     detailRead.value = { taskId: '', status: 'idle', message: '' }
     refreshInFlight = null
     snapshotRevision += 1
@@ -489,7 +538,6 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     tasks.value = []
     selectedTask.value = null
     selectedTaskId.value = ''
-    runtime.value = { running: false, max_workers: 4, active_count: 0 }
     loading.value = false
     error.value = ''
     if (shouldRestart) start()
@@ -513,6 +561,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     error,
     selectedDetailRead,
     runtime,
+    runtimeConfirmed,
     attentionCount,
     unreadCount,
     approvalCount,
