@@ -403,12 +403,9 @@ def _persona_backed_profile_view(uid: int | str) -> dict:
     from app.application.persona_butler_bridge import persona_default_view, persona_view_for_user
 
     key = str(uid).strip() or "1"
-    try:
-        view = persona_view_for_user(key)
-        if view is not None:
-            return view
-    except RECOVERABLE_ERRORS as exc:
-        logger.warning("persona 画像读取失败，回退 persona 默认视图: %s", exc)
+    view = persona_view_for_user(key)
+    if view is not None:
+        return view
     return persona_default_view(key)
 
 

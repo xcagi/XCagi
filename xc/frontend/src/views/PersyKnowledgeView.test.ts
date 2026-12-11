@@ -580,9 +580,15 @@ describe('PersyKnowledgeView', () => {
     await clickLabel(wrapper, '.view-switch button', '来源')
     expect(mocks.documentDirectory).toHaveBeenLastCalledWith('persy-knowledge', { offset: 0, limit: 50, query: '', tag: '' })
     await wrapper.get('.source-row__select').trigger('click')
-    for (const value of ['续约.md', 'v2', '知识节点', '关联知识', 'K1']) expect(wrapper.get('.fact-list').text()).toContain(value)
+    // Sources invalidates the earlier graph: current directory fields are
+    // authoritative, and old graph-only filename/association data must vanish.
+    for (const value of ['续约制度', 'v2', 'markdown', '知识节点', '3']) expect(wrapper.get('.fact-list').text()).toContain(value)
+    for (const stale of ['续约.md', '关联知识', 'K1']) expect(wrapper.get('.fact-list').text()).not.toContain(stale)
     await flushPromises()
     expect(mocks.documentChunks).toHaveBeenCalledWith('persy-knowledge', 'doc-1', { limit: 50 })
+    await clickLabel(wrapper, '.inspector-tabs button', '分块')
+    expect(wrapper.get('.chunk-list').text()).toContain('续约需要财务审批。')
+    await clickLabel(wrapper, '.inspector-tabs button', '节点')
     await wrapper.get('.node-question-button').trigger('click')
     expect((wrapper.get('input[aria-label="向 Persy 提问"]').element as HTMLInputElement).value).toContain('续约制度')
     expect(wrapper.get('.brain-inspector').classes()).not.toContain('is-open')
