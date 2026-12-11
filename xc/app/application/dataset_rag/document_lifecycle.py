@@ -353,6 +353,17 @@ class DocumentLifecycle:
                     # snapshot, before comparing or returning any old receipt.
                     if not original_object_visible(previous):
                         return {"success": False, "error_code": "dataset_document_not_found"}
+                elif any(
+                    (chunk.metadata or {}).get("document_id") == doc_id
+                    and (
+                        (chunk.metadata or {}).get("tenant_id") != tenant_key
+                        or not document_visible_to(chunk.metadata, access_context)
+                    )
+                    for chunk in state.chunks
+                ):
+                    # A legacy chunk can have a document identity without a manifest.
+                    # Reject replacement when any original chunk is not owned and visible.
+                    return {"success": False, "error_code": "dataset_document_conflict"}
                 if expected_document_snapshot is not None and (
                     previous is None or previous.to_dict() != expected_document_snapshot
                 ):
