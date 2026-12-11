@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from app.domain.neuro.evolution.kb_retriever import KBRetriever, get_kb_retriever
@@ -80,10 +81,12 @@ class EvolutionHandler:
         kb_retriever: KBRetriever | None = None,
         pattern_miner: ReflexPatternMiner | None = None,
         runtime_fixer: RuntimeSelfFix | None = None,
+        selection_receiver: Callable[[dict[str, Any]], Any] | None = None,
     ) -> None:
         self._kb = kb_retriever or get_kb_retriever()
         self._miner = pattern_miner or get_reflex_pattern_miner()
         self._fixer = runtime_fixer or get_runtime_self_fix()
+        self._selection_receiver = selection_receiver
         self._total_handled = 0
         self._total_success = 0
 
@@ -244,6 +247,13 @@ class EvolutionHandler:
 
         engine = get_self_reflection_engine()
         action = str(payload.get("action") or "propose").strip().lower()
+        proposal = payload.get("proposal")
+        if isinstance(proposal, dict) and proposal.get("kind") == "candidate_plan_selection":
+            receiver = self._selection_receiver
+            if receiver is None:
+                raise ValueError("selection receiving authority unavailable")
+            patch = receiver(payload)
+            return {"reflection": patch.to_dict(), "advanced": False}
         if action == "advance":
             patch_id = str(payload.get("patch_id") or "")
             to_stage = str(payload.get("to_stage") or "shadow")

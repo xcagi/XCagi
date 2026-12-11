@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -28,7 +29,9 @@ def _cognition_enabled() -> bool:
     return raw not in {"0", "false", "off", "no"}
 
 
-def register_cognition_handlers() -> dict[str, Any]:
+def register_cognition_handlers(
+    *, selection_learning_receiver: Callable[[dict[str, Any]], Any] | None = None
+) -> dict[str, Any]:
     """注册认知层 / 潜意识层 / 进化层 handler。
 
     Returns:
@@ -61,7 +64,7 @@ def register_cognition_handlers() -> dict[str, Any]:
         from app.domain.neuro.processors.conscious import get_conscious_processor
 
         evolution_processor = get_conscious_processor()
-        evolution_handler = EvolutionHandler()
+        evolution_handler = EvolutionHandler(selection_receiver=selection_learning_receiver)
         for event_type in (
             "error.occurred",
             "evolution.mine",

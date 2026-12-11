@@ -568,9 +568,14 @@ async def _init_neuro_ddd_async(app: FastAPI):
 
         # 注册认知层 / 潜意识层 / 进化层 handler（Phase 2-4 接线）
         try:
+            from app.application.agent_orchestrator.plan_selection_feedback import (
+                receive_selection_learning,
+            )
             from app.domain.neuro.register_cognition_handlers import register_cognition_handlers
 
-            cognition_result = register_cognition_handlers()
+            cognition_result = register_cognition_handlers(
+                selection_learning_receiver=receive_selection_learning
+            )
             app.state.neuro_cognition = cognition_result
             if cognition_result.get("enabled"):
                 logger.info(

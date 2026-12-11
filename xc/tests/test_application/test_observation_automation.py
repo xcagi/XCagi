@@ -422,12 +422,17 @@ def _stub_feedback_sources(monkeypatch, observe):
     return calls
 
 
-@pytest.mark.parametrize("blocked_kind", ["feedback", "telemetry", "diagnostics", "all"])
+@pytest.mark.parametrize(
+    "blocked_kind", ["feedback", "telemetry", "diagnostics", "selection_learning", "all"]
+)
 def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
     monkeypatch, blocked_kind
 ):
     _stub_recovery_scans(monkeypatch, lambda **_: None, real_feedback=True)
-    entered = {name: threading.Event() for name in ("feedback", "telemetry", "diagnostics")}
+    entered = {
+        name: threading.Event()
+        for name in ("feedback", "telemetry", "diagnostics", "selection_learning")
+    }
     release = threading.Event()
     counts = dict.fromkeys(entered, 0)
 
@@ -439,6 +444,10 @@ def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
         return {"recovered": 0}
 
     _stub_feedback_sources(monkeypatch, lambda **_: observe("feedback"))
+    monkeypatch.setattr(
+        "app.application.agent_orchestrator.plan_selection_feedback.reconcile_selection_learning",
+        lambda **_: observe("selection_learning"),
+    )
     monkeypatch.setattr(
         "app.infrastructure.llm.trace_store.maintain_trace_delivery",
         lambda: observe("telemetry"),
@@ -475,6 +484,7 @@ def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
             "recovery_learning",
             "billing_refund",
             "terminal_memory",
+            "selection_learning",
             "outcome",
             "continuation",
             "delivery",
@@ -488,6 +498,8 @@ def test_feedback_telemetry_and_diagnostics_remain_independent_and_bounded(
             assert health["feedback"]["worker_running"] is True
             assert health["feedback"]["completed_at"] == 0
         assert len(claims) == 6
+        if blocked_kind in {"selection_learning", "all"}:
+            assert workers["selection_learning"].thread.is_alive()
         before = time.monotonic()
         dispatcher.stop(timeout=0.05)
         assert time.monotonic() - before < 0.5

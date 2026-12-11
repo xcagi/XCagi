@@ -542,6 +542,8 @@ jobs:
           tests/test_application/test_dialogue_memory.py
           tests/test_application/test_dialogue_memory_lock_cleanup.py
           tests/test_application/test_dialogue_settlement_routes.py
+          tests/test_application/test_conversation_turn_boundaries.py
+          tests/test_application/test_conversation_stream_settlement.py
       - name: Verify original approved Para request recovery
         run: >-
           uv run --no-sync pytest -q
@@ -699,11 +701,32 @@ jobs:
                   assert name in cases, f"Missing original learning checkpoint evidence: {name}"
                   assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
           PY
-          uv run --no-sync pytest -q \
+          uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/selection-delivery.xml" \
             tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
+            tests/test_application/test_selection_learning_delivery.py \
             tests/test_application/test_task_dispatcher.py::test_worker_heartbeat_fault_isolated_to_original_claim \
             tests/test_application/test_task_dispatcher.py::test_dispatcher_retries_pool_timeout_without_duplicate_claim \
             tests/test_application/test_recovery_replay_policy.py
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          cases = {c.attrib["name"]: c for c in ElementTree.parse(
+              Path(os.environ["RUNNER_TEMP"]) / "selection-delivery.xml"
+          ).iter("testcase")}
+          for backend in ("sqlite", "postgres"):
+              for node in (
+                  "test_original_failed_observation_recovers_once_across_restart",
+                  "test_receiver_ack_survives_failed_sql_cas",
+                  "test_duplicate_receiver_calls_share_one_persistent_receipt",
+                  "test_original_dispatcher_owns_the_selection_recovery_worker",
+                  "test_native_host_neurobus_stop_start_and_receiver_ack",
+              ):
+                  name = f"{node}[{backend}]"
+                  assert name in cases, name
+                  assert all(cases[name].find(t) is None for t in ("skipped", "failure", "error")), name
+          PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/refund-employee-workbook.xml" \
             tests/test_application/test_task_dispatcher_recovery.py::test_pending_debit_refund_reconciliation_preserves_original_key \
             tests/test_application/test_stale_handoff_recovery.py::test_handoff_recovery_fences_a_parent_cancelled_after_its_read \
@@ -736,6 +759,7 @@ jobs:
             ${{ runner.temp }}/refund-employee-workbook.xml
             ${{ runner.temp }}/task-scope-snapshot.xml
             ${{ runner.temp }}/learning-checkpoint.xml
+            ${{ runner.temp }}/selection-delivery.xml
           if-no-files-found: error
       - name: Verify NeuroBus delivery and recovery on Redis
         env:
