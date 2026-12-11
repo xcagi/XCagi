@@ -242,3 +242,53 @@ async def test_large_redaction_cancellation_keeps_cpu_slots_until_work_finishes(
     finally:
         release.set()
     assert await mod.redacted_page_snapshot(page, timeout=1000) == "sanitized"
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_factored_literal_matching_preserves_longest_leftmost_substitution(seed):
+    import random
+    import re
+
+    from app.infrastructure.browser.snapshot import _literal_alternation
+
+    rng = random.Random(seed)
+    alphabet = "abc.[]()\\中文😀\t "
+    values = {
+        "".join(rng.choices(alphabet, k=rng.randrange(1, 25))) for _ in range(200)
+    }
+    values.update("a" * i for i in range(1, 40))
+    values.update({"foo", "foobar", "bar", "redacted", "a\\b"})
+    original = re.compile("|".join(re.escape(v) for v in sorted(values, key=len, reverse=True)))
+    candidate = re.compile(_literal_alternation(sorted(values)))
+    raw = "".join(rng.choices(sorted(values), k=120)) + "".join(rng.choices(alphabet, k=1000))
+    assert candidate.sub("[redacted]", raw) == original.sub("[redacted]", raw)
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        ["a" * i for i in range(1, 201)],
+        ["x" * 10_000 + str(i) for i in range(12)],
+        ["x" * 16_000 + str(i) for i in range(8)],
+    ],
+)
+def test_factored_literal_matching_handles_long_values_and_prefix_chains(values):
+    import re
+
+    from app.infrastructure.browser.snapshot import _literal_alternation
+
+    original = re.compile("|".join(re.escape(v) for v in sorted(values, key=len, reverse=True)))
+    candidate = re.compile(_literal_alternation(sorted(values)))
+    raw = "|".join(values[-3:])
+    assert candidate.sub("[redacted]", raw) == original.sub("[redacted]", raw)
+
+
+def test_large_snapshot_masks_values_without_masking_similar_public_identifiers():
+    values = [f"ACCT-{i % 2}-{i // 2:06d}-X" for i in range(2000)]
+    snapshot = "\n".join(
+        f'- row "{values[i]} ACCT-{i % 2}-{i // 2:06d}-Y"' for i in range(1600)
+    )
+    result = redact_snapshot(snapshot, values)
+    assert result.count("[redacted]") == 1600
+    assert all(value not in result for value in values)
+    assert all(f"ACCT-{i % 2}-{i // 2:06d}-Y" in result for i in range(1600))
