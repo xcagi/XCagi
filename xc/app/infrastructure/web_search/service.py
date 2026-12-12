@@ -163,10 +163,15 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
         "api_key": api_key,
         "num": max_results,
     }
-    async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SEC) as client:
-        r = await client.get("https://serpapi.com/search.json", params=params)
-        r.raise_for_status()
-        data = r.json()
+    try:
+        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT_SEC) as client:
+            r = await client.get("https://serpapi.com/search.json", params=params)
+            r.raise_for_status()
+            data = r.json()
+    except httpx.HTTPStatusError as exc:
+        raise ValueError(f"SerpAPI 搜索请求失败（HTTP {exc.response.status_code}）。") from None
+    except httpx.RequestError:
+        raise ValueError("SerpAPI 搜索请求失败，未取得可核对的结果。") from None
     out: list[WebSearchHit] = []
     invalid = 0
     for item in _search_rows(data, "organic_results"):

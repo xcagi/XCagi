@@ -316,3 +316,43 @@ async def test_explicit_result_limit_still_overrides_environment(monkeypatch):
     result = await kitten_web_search("query", max_results=2)
     assert result["success"]
     provider.assert_awaited_once_with("query", "fixture", 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [401, 429, 503, "connect", "timeout"])
+async def test_serpapi_http_failure_receipt_omits_request_details(monkeypatch, caplog, failure):
+    import httpx
+
+    from app.infrastructure.web_search import service
+
+    fixture_key = "synthetic-fixture-key"
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "serpapi")
+    monkeypatch.setenv("SERPAPI_API_KEY", fixture_key)
+    monkeypatch.delenv("WEB_SEARCH_MAX_RESULTS", raising=False)
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    real_client = httpx.AsyncClient
+
+    def handler(request):
+        assert request.url.params["api_key"] == fixture_key
+        if failure == "connect":
+            raise httpx.ConnectError("synthetic " + fixture_key, request=request)
+        if failure == "timeout":
+            raise httpx.ReadTimeout("synthetic " + fixture_key, request=request)
+        return httpx.Response(failure, json={"error": "synthetic"})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    result = await kitten_web_search("query")
+    assert not result["success"] and result["hits"] == []
+    assert result["provider"] == "serpapi"
+    assert fixture_key not in result["message"]
+    assert all(
+        fixture_key not in record.getMessage()
+        for record in caplog.records
+        if record.name == service.__name__
+    )
+    if isinstance(failure, int):
+        assert str(failure) in result["message"]
