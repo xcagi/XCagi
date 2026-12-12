@@ -486,8 +486,9 @@ export const butler = {
     concurrency?: number
     user_question?: string
     synthesize?: boolean
-  }) =>
+  }, signal?: AbortSignal) =>
     req('/api/agent/butler/all-hands-report/sessions', {
+      signal,
       method: 'POST',
       body: JSON.stringify(payload || {}),
     }),

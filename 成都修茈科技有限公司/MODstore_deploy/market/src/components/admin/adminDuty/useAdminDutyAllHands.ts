@@ -3,9 +3,13 @@
  *
  * 由 AdminDutyEmployeeGraph.vue 原文机械迁出。
  */
+import { ApiError } from '../../../infrastructure/http/client'
+import { watch } from 'vue'
+import { useAuthStore } from '../../../stores/auth'
+import { readMeeting, startMeeting } from '../../../application/allHandsSession'
 import { api } from '../../../api'
 import { publishButlerTask } from '../../../utils/agent/butlerTaskBus'
-import { isDeployedDutyRosterRow, isVirtualEmployee } from './adminDutyConstants'
+import { isDeployedDutyRosterRow } from './adminDutyConstants'
 import type { AdminDutyState } from './useAdminDutyState'
 import type { AdminDutyPanels } from './useAdminDutyPanels'
 import type {
@@ -17,12 +21,31 @@ export function useAdminDutyAllHands(s: AdminDutyState, panels: AdminDutyPanels,
   const { focusEmployee } = ctx
   const { togglePanel } = panels
   const {
-    employees, error, showAllHandsPanel, allHandsBusy, allHandsError, allHandsReport,
+    employees, showAllHandsPanel, allHandsBusy, allHandsError, allHandsReport,
     allHandsWithResearch, allHandsExpanded, allHandsPlainOpen, allHandsPlainText,
     allHandsPlainLoading, allHandsPlainReqGen, allHandsMeetingMinutes,
     allHandsMeetingMinutesEmail, allHandsSessionId, allHandsQuestion, allHandsProgress,
   } = s
   let allHandsPollTimer = 0
+  let generation = 0
+  let failures = 0
+  let until = 0
+  const auth = useAuthStore()
+  watch(() => auth.user?.id, () => {
+    stopAllHandsPolling()
+    allHandsSessionId.value = ''
+    allHandsError.value = ''
+    allHandsReport.value = null
+    allHandsQuestion.value = ''
+    allHandsMeetingMinutes.value = null
+    allHandsMeetingMinutesEmail.value = null
+    allHandsPlainText.value = {}
+    allHandsPlainLoading.value = {}
+    allHandsPlainOpen.value = {}
+    allHandsExpanded.value = {}
+    allHandsPlainReqGen.value = {}
+    resetAllHandsProgress()
+  }, { flush: 'sync' })
 
 function stripEmbeddedReasoningTrace(s: string): string {
   const tagPairs: Array<{ o: string; c: string }> = [
@@ -47,7 +70,7 @@ function stripEmbeddedReasoningTrace(s: string): string {
 async function _openAllHandsPanel() {
   togglePanel('allhands')
   if (!showAllHandsPanel.value) return
-  if (allHandsReport.value || allHandsBusy.value) return
+  if (allHandsReport.value || allHandsBusy.value || allHandsError.value) return
   await runAllHands()
 }
 
@@ -143,6 +166,12 @@ function downloadAllHandsMeetingMinutes() {
 
 
 function stopAllHandsPolling() {
+  generation++
+  allHandsBusy.value = false
+  clearPollTimer()
+}
+
+function clearPollTimer() {
   if (allHandsPollTimer) {
     clearTimeout(allHandsPollTimer)
     allHandsPollTimer = 0
@@ -151,9 +180,14 @@ function stopAllHandsPolling() {
 
 
 async function pollAllHandsSession(sessionId: string) {
-  stopAllHandsPolling()
+  const epoch = generation
+  const current = () => epoch === generation && allHandsBusy.value && allHandsSessionId.value === sessionId
+  if (!current()) return
+  clearPollTimer()
   try {
-    const sess = (await api.workbenchGetSession(sessionId)) as AllHandsSessionSnapshot
+    const sess = (await readMeeting(sessionId, auth.user?.id, until - Date.now())) as AllHandsSessionSnapshot
+    if (!current()) return
+    failures = 0
     applyAllHandsProgress(sess?.planning_record?.progress ?? null)
     if (sess.status === 'done') {
       allHandsBusy.value = false
@@ -193,25 +227,47 @@ async function pollAllHandsSession(sessionId: string) {
       return
     }
   } catch (e: unknown) {
+    if (!current()) return
     const msg = e instanceof Error ? e.message : String(e)
-    if (/会话不存在|404/.test(msg)) {
+    if (e instanceof ApiError && [401, 403].includes(e.status)) {
+      allHandsBusy.value = false
+      allHandsSessionId.value = ''
+      allHandsError.value = '当前账号无法读取原会议。'
+      return
+    }
+    if ((e instanceof ApiError && e.status === 404) || /会话不存在/.test(msg)) {
+      allHandsSessionId.value = ''
       allHandsBusy.value = false
       allHandsError.value = `全员汇报会话已失效：${msg}`
       return
     }
+    failures++
   }
-  if (!allHandsBusy.value || allHandsSessionId.value !== sessionId) return
+  if (!current()) return
+  if (failures >= 3 || Date.now() >= until) {
+    allHandsBusy.value = false
+    allHandsError.value = '暂时无法确认汇报结果，请核对原会议，勿重复发起。'
+    return
+  }
   allHandsPollTimer = window.setTimeout(() => {
     void pollAllHandsSession(sessionId)
-  }, 2000)
+  }, Math.min(2000, until - Date.now()))
 }
 
 
-async function runAllHands(opts: { withQuestion?: boolean } = {}) {
+async function runAllHands(opts: { withQuestion?: boolean; recheck?: boolean } = {}) {
   if (allHandsBusy.value) return
   stopAllHandsPolling()
+  const epoch = generation
+  failures = 0
+  until = Date.now() + 300_000
+  if (opts.recheck && !allHandsSessionId.value) return
   allHandsBusy.value = true
   allHandsError.value = ''
+  if (opts.recheck) {
+    void pollAllHandsSession(allHandsSessionId.value)
+    return
+  }
   allHandsSessionId.value = ''
   allHandsReport.value = null
   allHandsPlainOpen.value = {}
@@ -235,12 +291,12 @@ async function runAllHands(opts: { withQuestion?: boolean } = {}) {
       payload.user_question = allHandsQuestion.value.trim()
       payload.synthesize = true
     }
-    const started = (await api.butlerAllHandsReportStartSession(payload as never)) as { session_id?: string; status?: string }
-    const sid = String(started?.session_id || '').trim()
-    if (!sid) throw new Error('启动全员汇报失败：后端未返回 session_id')
+    const sid = await startMeeting(payload)
+    if (epoch !== generation) return
     allHandsSessionId.value = sid
     void pollAllHandsSession(sid)
   } catch (e: unknown) {
+    if (epoch !== generation) return
     allHandsBusy.value = false
     allHandsError.value = e instanceof Error ? e.message : String(e)
   }

@@ -100,6 +100,8 @@ export function useAgentEngine() {
         pageTitle: document.title,
         pageSummary: getStructuredPageSummary({ routeName, domExcerpt }),
         userMessage: text || displayText,
+        userId: owner,
+        signal: turn.signal,
         history,
       }
 
@@ -254,6 +256,8 @@ export function useAgentEngine() {
             pageTitle: document.title,
             pageSummary: getPageContext(),
             userMessage: '',
+            userId: auth.user?.id,
+            signal: turn.signal,
             history: agentStore.messages.slice(-6),
           }
           const blockedSkill = await checkXiaoCLifeAction(minimumSkillLevel(skill.id), turn.isCurrent)

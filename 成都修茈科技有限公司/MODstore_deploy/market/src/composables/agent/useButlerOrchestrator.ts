@@ -1,3 +1,4 @@
+import { waitForReceipt } from '../../application/workbenchReceipt'
 import { useRoute, useRouter } from 'vue-router'
 import { useAgentStore } from '../../stores/agent'
 import { useAuthStore } from '../../stores/auth'
@@ -7,22 +8,6 @@ import type { OrchestrationSession } from '../../types/agent'
 
 const POLL_INTERVAL_MS = 1200
 const FOREGROUND_MS = 120_000
-
-async function waitForReceipt<T>(ms: number, send: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController()
-  let timer!: ReturnType<typeof setTimeout>
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      reject(new Error('等待回执超时'))
-      controller.abort()
-    }, ms)
-  })
-  try {
-    return await Promise.race([send(controller.signal), timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
 
 export type OrchestrationTarget = {
   type: 'mod' | 'workflow' | 'employee'

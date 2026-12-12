@@ -88,6 +88,7 @@ export interface AgentContext {
   userMessage: string
   history: AgentMessage[]
   userId?: number
+  signal?: AbortSignal
   membership?: string
 }
 

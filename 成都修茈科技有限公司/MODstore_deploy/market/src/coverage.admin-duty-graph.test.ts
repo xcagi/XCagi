@@ -250,6 +250,7 @@ describe('admin duty employee graph production surface', () => {
       adminAlignSingleEmployeeLlmToAuto: { ok: true },
       butlerAllHandsReportStartSession: { session_id: 'all-hands-1', status: 'running' },
       workbenchGetSession: {
+        id: 'all-hands-1',
         status: 'done',
         planning_record: { progress: { total: 1, completed: 1, ok: 1, error: 0, percent: 100 } },
         artifact: {
