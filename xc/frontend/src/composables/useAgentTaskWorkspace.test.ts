@@ -71,6 +71,7 @@ describe('useAgentTaskWorkspace', () => {
     Object.values(apiMock).forEach((mock) => mock.mockReset().mockResolvedValue({ success: true }))
     apiMock.listTasks.mockResolvedValue({ success: true, data: [serverTask()] })
     apiMock.listRuns.mockResolvedValue({ success: true, data: [serverRun()] })
+    apiMock.continueRun.mockResolvedValue({ success: true, data: serverRun('queued') })
     apiMock.getRun.mockResolvedValue({
       success: true,
       data: serverRun('waiting_user'),
@@ -155,6 +156,20 @@ describe('useAgentTaskWorkspace', () => {
     await state.workspace.refreshTasks()
     await expect(state.workspace.archiveCompletedTasks()).rejects.toThrow('归档未确认')
     expect(state.taskList.value.map(row => row.payload?.taskId)).toEqual(['another'])
+  })
+
+  it.each(['changed', 'wrong-receipt', 'empty'])('never announces a submitted approval for %s', async mode => {
+    const state = setup()
+    await state.workspace.refreshTasks()
+    const id = state.taskList.value[0].id
+    if (mode === 'changed') apiMock.getRun.mockResolvedValueOnce({ data: { run_id: 'other' } })
+    else apiMock.continueRun.mockResolvedValueOnce(mode === 'empty' ? undefined : { success: true, data: { run_id: 'other' } })
+    await state.workspace.controlTask(id, 'approve')
+    const control = state.workspace.taskControlStates.value[id]
+    expect(control.message).toBeUndefined()
+    expect(control.needsVerification).toBe(true)
+    expect(control.pending).toBeUndefined()
+    expect(apiMock.continueRun).toHaveBeenCalledTimes(mode === 'changed' ? 0 : 1)
   })
 
   it('approves through a fresh action-bound grant and refreshes evidence', async () => {

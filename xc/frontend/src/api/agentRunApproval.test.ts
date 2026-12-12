@@ -107,3 +107,45 @@ describe('approveRunWithFreshGrant (#2289)', () => {
     expect(continueRun).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('approval wait budget', () => {
+  it('does not acquire another grant after the workspace changed during submission', async () => {
+    let current = true
+    getRun.mockReset().mockResolvedValue(waiting('original'))
+    continueRun.mockReset().mockImplementation(async () => {
+      current = false
+      throw forbidden()
+    })
+    await expect(approveRunWithFreshGrant('run_1', { isCurrent: () => current })).resolves.toBeNull()
+    expect(getRun).toHaveBeenCalledOnce()
+    expect(continueRun).toHaveBeenCalledOnce()
+  })
+
+  it.each(['snapshot', 'submit', 'refresh'])('ends the wait at %s and drops delayed results', async stage => {
+    getRun.mockReset().mockResolvedValue(waiting('g'))
+    continueRun.mockReset()
+    let finish!: () => void
+    const delayed = new Promise((resolve, reject) => {
+      finish = () => stage === 'submit' ? reject(forbidden()) : resolve(waiting('late'))
+    })
+    if (stage === 'submit') continueRun.mockReturnValueOnce(delayed)
+    else if (stage === 'refresh') {
+      getRun.mockResolvedValueOnce(waiting('original')).mockReturnValueOnce(delayed)
+      continueRun.mockRejectedValueOnce(forbidden())
+    } else getRun.mockReturnValueOnce(delayed)
+    vi.useFakeTimers()
+    try {
+      const pending = approveRunWithFreshGrant('run_1')
+      const outcome = vi.fn()
+      void pending.then(() => outcome('completed'), error => outcome(error.message))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(outcome).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('审批等待超时'))
+      finish()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(getRun).toHaveBeenCalledTimes(stage === 'refresh' ? 2 : 1)
+      expect(continueRun).toHaveBeenCalledTimes(stage === 'snapshot' ? 0 : 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

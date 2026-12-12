@@ -122,6 +122,17 @@ describe('agent task center store', () => {
     expect(store.approvalCount).toBe(0)
   })
 
+  it('requires verification if the target changed during approval', async () => {
+    const store = useAgentTaskCenterStore()
+    await store.openTask('task-1')
+    apiMock.getRun.mockResolvedValueOnce({ data: { run_id: 'other' } })
+    await store.control('approve')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    expect(store.error).toContain('审批')
+    expect(store.stale).toBe(true)
+    expect(store.actionPending).toBe('')
+  })
+
   it('loads independent task state and approves through the durable run contract', async () => {
     apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...task, approval_status: 'pending' }] })
     const store = useAgentTaskCenterStore()
