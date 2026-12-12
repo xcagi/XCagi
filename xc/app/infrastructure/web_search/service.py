@@ -83,6 +83,11 @@ def _result_url(item: object, field: str) -> str:
     return url
 
 
+def _has_text_fields(item: dict[str, Any], *fields: str) -> bool:
+    """Optional provider text may be null or absent, never an arbitrary JSON value."""
+    return all(item.get(field) is None or isinstance(item[field], str) for field in fields)
+
+
 def _check_search_members(hits: list[WebSearchHit], invalid: int) -> None:
     if invalid and not hits:
         raise ValueError("搜索服务返回异常，未取得可核对的结果。")
@@ -138,11 +143,11 @@ async def _tavily_search(
     invalid = 0
     for item in _search_rows(data, "results"):
         url = _result_url(item, "url")
-        if not url:
+        if not url or not _has_text_fields(item, "title", "content", "raw_content"):
             invalid += 1
             continue
-        title = str(item.get("title") or "").strip()
-        content = str(item.get("content") or item.get("raw_content") or "").strip()
+        title = (item.get("title") or "").strip()
+        content = (item.get("content") or item.get("raw_content") or "").strip()
         if include_domains:
             host = _result_host(url)
             if not any(host == d or host.endswith("." + d) for d in include_domains):
@@ -176,11 +181,11 @@ async def _serpapi_search(query: str, api_key: str, max_results: int) -> list[We
     invalid = 0
     for item in _search_rows(data, "organic_results"):
         link = _result_url(item, "link")
-        if not link:
+        if not link or not _has_text_fields(item, "title", "snippet"):
             invalid += 1
             continue
-        title = str(item.get("title") or "").strip()
-        snippet = str(item.get("snippet") or "").strip()
+        title = (item.get("title") or "").strip()
+        snippet = (item.get("snippet") or "").strip()
         out.append(WebSearchHit(title=title or link, url=link, snippet=_truncate(snippet, 480)))
         if len(out) >= max_results:
             break
