@@ -7,8 +7,7 @@ export const readPageSkill: AgentSkill = {
   description: '读取并总结当前页面的内容，帮助用户了解页面信息',
   version: '1.0.0',
   trigger: {
-    keywords: ['这里有什么', '页面', '有什么', '看看', '读取', '告诉我', '介绍', '什么内容'],
-    intent: ['read', 'summary', '总结', '简介'],
+    matchesCommand: command => /^(?:这里有什么|(?:看看|读取|总结|介绍|查看)(?:一下)?(?:当前|这个|本)?页面(?:内容)?|(?:当前|这个|本)页面有什么(?:内容)?|read (?:this |the )?page)[?？]?$/.test(command),
   },
   permission: 'read',
   metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },

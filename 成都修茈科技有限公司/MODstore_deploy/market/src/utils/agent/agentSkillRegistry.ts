@@ -22,12 +22,17 @@ class SkillRegistry {
   /** 根据用户消息和页面上下文匹配最合适的技能（关键词 + 意图 + 路由） */
   matchByIntent(context: AgentContext): AgentSkill | null {
     const text = context.userMessage.toLowerCase()
+    const command = text.trim().replace(/^(?:请|麻烦)?(?:帮我|给我|我要|我想)?\s*/, '').replace(/[。！!]+$/, '').trim()
     const route = context.route
 
     let bestMatch: AgentSkill | null = null
     let bestScore = 0
 
     for (const skill of this.skills.values()) {
+      if (skill.trigger.matchesCommand) {
+        if (skill.trigger.matchesCommand(command)) return skill
+        continue
+      }
       let score = 0
 
       // 关键词匹配

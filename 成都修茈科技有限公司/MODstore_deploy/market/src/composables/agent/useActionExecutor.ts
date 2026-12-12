@@ -1,3 +1,4 @@
+import { navigateAgentPage } from './agentNavigation'
 import { useRouter } from 'vue-router'
 import { usePrivacyManager } from './usePrivacyManager'
 import { useAgentStore } from '../../stores/agent'
@@ -41,7 +42,7 @@ export function getActionLog(): ActionLogEntry[] {
   }
 }
 
-export function useActionExecutor() {
+export function useActionExecutor(requiredLevel: 2 | 3 = 2) {
   const router = useRouter()
   const { requestAction } = usePrivacyManager()
   const agentStore = useAgentStore()
@@ -61,14 +62,14 @@ export function useActionExecutor() {
   /** 导航到指定路由（低风险） */
   async function navigate(args: { route?: string; name?: string; query?: Record<string, string> }): Promise<SkillResult> {
     const isCurrent = captureScope()
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
     const label = `跳转到 ${args.route || args.name}`
     agentStore.setMode('operating')
     try {
       const routeName = args.name || ROUTE_NAME_MAP[args.route || ''] || args.route || ''
-      await router.push({ name: routeName, query: args.query })
+      await navigateAgentPage(router, { name: routeName, query: args.query }, agentStore.requestController?.signal)
       if (!isCurrent()) return staleResult()
       appendLog({ ts: Date.now(), action: 'navigate', label, risk: 'low', success: true })
       return {
@@ -101,7 +102,7 @@ export function useActionExecutor() {
     if (!isCurrent()) return staleResult()
     if (!ok) return { success: false, message: '用户已取消' }
 
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
 
@@ -139,7 +140,7 @@ export function useActionExecutor() {
     if (!isCurrent()) return staleResult()
     if (!ok) return { success: false, message: '用户已取消' }
 
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
 
@@ -185,7 +186,7 @@ export function useActionExecutor() {
     if (!isCurrent()) return staleResult()
     if (!ok) return { success: false, message: '用户已取消' }
 
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
 
@@ -219,7 +220,7 @@ export function useActionExecutor() {
   /** 滚动页面（低风险） */
   async function scroll(args: { direction: 'up' | 'down' | 'top' | 'bottom'; px?: number }): Promise<SkillResult> {
     const isCurrent = captureScope()
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
     const px = args.px || 300
@@ -243,7 +244,7 @@ export function useActionExecutor() {
   /** 读取页面内容（低风险） */
   async function read(): Promise<SkillResult> {
     const isCurrent = captureScope()
-    const blocked = await checkXiaoCLifeAction(2, isCurrent)
+    const blocked = await checkXiaoCLifeAction(requiredLevel, isCurrent)
     if (!isCurrent()) return staleResult()
     if (blocked) return blocked
     const content = serializeVisibleDom()

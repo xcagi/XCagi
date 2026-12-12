@@ -1,3 +1,4 @@
+import { navigateAgentPage } from '../agentNavigation'
 import type { AgentSkill } from '../../../types/agent'
 
 export function createPurchasePlanSkill(router: ReturnType<typeof import('vue-router').useRouter>): AgentSkill {
@@ -7,14 +8,13 @@ export function createPurchasePlanSkill(router: ReturnType<typeof import('vue-ro
     description: '引导用户购买指定会员套餐（高风险：需要明确确认）',
     version: '1.0.0',
     trigger: {
-      keywords: ['购买会员', '开会员', '升级会员', '买会员', '会员套餐', 'pro', 'vip', '升级'],
-      intent: ['purchase', 'buy', 'subscribe', '购买', '升级'],
+      matchesCommand: command => /^(?:(?:购买|开通?|买|升级)(?:会员|vip|pro)(?:套餐)?|会员套餐|buy (?:vip|pro))$/.test(command),
     },
     permission: 'full',
     metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },
-    async execute(_context, _args) {
+    async execute(context, _args) {
       try {
-        await router.push({ name: 'plans' })
+        await navigateAgentPage(router, { name: 'plans' }, context.signal)
         return {
           success: true,
           message: '已跳转到会员套餐页面',

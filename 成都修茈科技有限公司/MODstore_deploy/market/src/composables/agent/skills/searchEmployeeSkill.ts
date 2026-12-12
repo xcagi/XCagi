@@ -1,3 +1,4 @@
+import { navigateAgentPage } from '../agentNavigation'
 import type { AgentSkill } from '../../../types/agent'
 
 export function createSearchEmployeeSkill(router: ReturnType<typeof import('vue-router').useRouter>): AgentSkill {
@@ -7,15 +8,14 @@ export function createSearchEmployeeSkill(router: ReturnType<typeof import('vue-
     description: '在 AI 市场中搜索并推荐合适的员工',
     version: '1.0.0',
     trigger: {
-      keywords: ['搜索员工', '找员工', '查找员工', '有没有', '推荐员工', '查询员工', '员工市场', '找一个'],
-      intent: ['search', 'find_employee', '员工', 'employee'],
+      matchesCommand: command => /^(?:(?:搜索|查找|查询|推荐|找)(?:一个|一名)?[^，。！？?,!\s]{0,18}员工|员工市场|(?:搜索|查找|查询|推荐)员工[：: ].+)$/.test(command),
     },
     permission: 'execute',
     metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },
     async execute(context, args) {
       const query = (args?.query as string) || context.userMessage
       try {
-        await router.push({ name: 'ai-store', query: { q: query } })
+        await navigateAgentPage(router, { name: 'ai-store', query: { q: query } }, context.signal)
         return {
           success: true,
           message: `已前往 AI 市场搜索：${query}`,
