@@ -464,17 +464,13 @@ class TestButlerSkills:
         _auth_overrides(app, mock_user, mock_db)
         client = TestClient(app)
 
-        with (
-            patch("modstore_server.agent_butler_api.db")
-            if False
-            else patch.object(
-                mock_db.query.return_value.filter.return_value, "all", return_value=[]
-            )
-        ):
-            resp = client.get("/api/agent/butler/skills")
+        query = mock_db.query.return_value.join.return_value.filter.return_value.filter.return_value
+        query.all.return_value = []
+        resp = client.get("/api/agent/butler/skills")
         assert resp.status_code == 200
-        data = resp.json()
-        assert "items" in data
+        assert resp.json() == {"items": []}
+        query.all.side_effect = ValueError("invalid policy")
+        assert client.get("/api/agent/butler/skills").status_code == 503
 
     def test_update_skill_requires_admin(self, app, mock_user, mock_db):
         mock_user.is_admin = False
@@ -483,16 +479,71 @@ class TestButlerSkills:
         resp = client.patch("/api/agent/butler/skills/1", json={"is_active": True})
         assert resp.status_code == 403
 
-    def test_update_skill_ok_for_admin(self, app, mock_user, mock_db):
-        mock_user.is_admin = True
-        skill_mock = MagicMock()
-        skill_mock.id = 1
-        mock_db.query.return_value.filter.return_value.first.return_value = skill_mock
-        _auth_overrides(app, mock_user, mock_db)
+    def test_skill_toggle_survives_version_change(self, mock_user, life_database):
+        from fastapi import FastAPI
+
+        from modstore_server import agent_butler_api, eskill_api
+        from modstore_server.models import ESkill, ESkillRun, ESkillVersion
+
+        app = FastAPI()
+        app.include_router(agent_butler_api.router)
+        app.include_router(eskill_api.router)
         client = TestClient(app)
-        resp = client.patch("/api/agent/butler/skills/1", json={"is_active": False})
-        assert resp.status_code == 200
-        assert resp.json().get("ok") is True
+        url = "/api/agent/butler/skills"
+        with life_database() as db:
+            for model in (ESkill, ESkillVersion, ESkillRun):
+                model.__table__.create(db.get_bind())
+            _auth_overrides(app, mock_user, db)
+            for owner, domain in [(42, "butler"), (43, "butler"), (42, "other")]:
+                mock_user.id = owner
+                resp = client.post(
+                    "/api/eskills",
+                    json={"name": domain, "domain": domain, "trigger_policy": {"keep": 7}},
+                )
+                assert resp.status_code == 200
+            assert [s["id"] for s in client.get(url).json()["items"]] == [1]
+            mock_user.is_admin = True
+            assert {s["id"]: s["can_execute"] for s in client.get(url).json()["items"]} == {
+                1: True,
+                2: False,
+            }
+            assert client.patch(url + "/3", json={"is_active": False}).status_code == 404
+            assert client.patch(url + "/1", json={"is_active": False}).json() == {
+                "ok": True,
+                "id": 1,
+                "is_active": False,
+            }
+
+        with life_database() as db:
+            _auth_overrides(app, mock_user, db)
+            mock_user.is_admin = False
+            db.add(
+                ESkillVersion(
+                    eskill_id=1,
+                    version=2,
+                    static_logic_json=json.dumps(
+                        {
+                            "type": "template_transform",
+                            "template": "${topic}",
+                            "required_fields": ["topic"],
+                        }
+                    ),
+                )
+            )
+            db.get(ESkill, 1).active_version = 2
+            db.commit()
+            assert client.get(url).json()["items"][0]["is_active"] is False
+            body = {"input_data": {"topic": "周报"}, "trigger_policy": {"butler_enabled": True}}
+            run = "/api/eskills/1/run"
+            assert client.post(run, json=body).status_code == 409
+            assert db.query(ESkillRun).count() == 0
+            mock_user.is_admin = True
+            assert client.patch(url + "/1", json={"is_active": True}).status_code == 200
+            assert json.loads(db.get(ESkillVersion, 1).trigger_policy_json)["keep"] == 7
+            assert client.post("/api/eskills/2/run", json=body).status_code == 404
+            result = client.post(run, json=body).json()
+            assert result["stage"] == "static"
+            assert result["output"]["eskill_result"] == "周报"
 
 
 # ─── Tests: /all-hands-report/sessions ─────────────────────────────
