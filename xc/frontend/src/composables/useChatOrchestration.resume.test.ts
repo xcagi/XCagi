@@ -885,6 +885,80 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(reply.content).toContain('4. 小C正在分析任务')
   })
 
+  it('reconnects from the last accepted event after a stalled cursor snapshot without a new turn', async () => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    let finish!: (value: Response) => void
+    let signal: AbortSignal | null | undefined
+    let pending = true
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), window.location.origin)
+      if (pending && url.pathname === '/api/agent/runs/original-run') {
+        pending = false
+        signal = init?.signal
+        return new Promise(resolve => { finish = resolve })
+      }
+      return originalFetch(input, init)
+    })
+    const reply = originalReply()
+    runStreams[0].emit({ event_id: 'known', run_id: 'original-run', event_type: 'runtime.model.started',
+      data: { request_id: 'first' } }, 'runtime.model.started', 'known')
+    await flushPromises()
+    runStreams[0].emit({ run_id: 'original-run', resync_required: true }, 'stream.resync_required')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(9_500)
+    await flushPromises()
+    expect(signal?.aborted).toBe(true)
+    expect(runStreams).toHaveLength(2)
+    const requests = fetchMock.mock.calls.filter(([url]) => String(url).includes('/original-run/events/stream'))
+    expect(String(requests.at(-1)?.[0])).toContain('after_event_id=known')
+    finish(Response.json({ success: true, data: { run_id: 'original-run', status: 'completed', events: [] } }))
+    await flushPromises()
+    runStreams[1].emit({ event_id: 'next', run_id: 'original-run', event_type: 'runtime.model.started',
+      data: { request_id: 'second' } }, 'runtime.model.started', 'next')
+    await flushPromises()
+    expect(reply.content).toContain('已收到 2 条')
+    expect(resumed).toHaveLength(1)
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
+  it('does not lose the accepted cursor when a rejected snapshot contains stale events', async () => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), window.location.origin)
+      if (url.pathname === '/api/agent/runs/original-run') return Response.json({ success: false, data: {
+        run_id: 'original-run', status: 'running',
+        events: [{ event_id: 'stale', run_id: 'original-run', event_type: 'runtime.model.started', data: {} }],
+      } })
+      return originalFetch(input, init)
+    })
+    runStreams[0].emit({ event_id: 'known', run_id: 'original-run', event_type: 'runtime.model.started',
+      data: { request_id: 'first' } }, 'runtime.model.started', 'known')
+    await flushPromises()
+    runStreams[0].emit({ run_id: 'original-run', resync_required: true }, 'stream.resync_required')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(1500)
+    await flushPromises()
+    const streams = fetchMock.mock.calls.filter(([url]) => String(url).includes('/original-run/events/stream'))
+    expect(String(streams.at(-1)?.[0])).toContain('after_event_id=known')
+  })
+
+  it.each([403, 404, 410])('stops a cursor refresh on HTTP %i without polling an unavailable run', async status => {
+    const originalFetch = fetchMock.getMockImplementation()!
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input), window.location.origin)
+      if (url.pathname === '/api/agent/runs/original-run') return Response.json({ success: false }, { status })
+      return originalFetch(input, init)
+    })
+    const reply = originalReply()
+    runStreams[0].emit({ run_id: 'original-run', resync_required: true }, 'stream.resync_required')
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(3000)
+    await flushPromises()
+    expect(runStreams).toHaveLength(1)
+    expect(reply.workflowAction).toBe(status === 403 ? 'waiting_auth' : 'unknown')
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('aborts a cursor resync read on unmount and never restarts the old subscription', async () => {
     const originalFetch = fetchMock.getMockImplementation()!
     let resolveSnapshot!: (value: Response) => void
