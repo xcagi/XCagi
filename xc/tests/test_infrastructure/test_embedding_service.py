@@ -336,3 +336,73 @@ class TestHashEmbedderFallback:
         ):
             emb = _get_default_embedder()
         assert isinstance(emb, HashEmbedder)
+
+class _LoadedBackendOOM(RuntimeError):
+    """Precise optional backend error without importing its weights or runtime."""
+
+
+@pytest.mark.parametrize(
+    "mode,error_type",
+    [
+        ("local", _LoadedBackendOOM),
+        ("local", MemoryError),
+        ("fastembed", MemoryError),
+    ],
+)
+def test_cold_model_resource_failure_keeps_original_identity(monkeypatch, mode, error_type):
+    torch = types.ModuleType("torch")
+    torch.OutOfMemoryError = _LoadedBackendOOM
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    module_name = "sentence_transformers" if mode == "local" else "fastembed"
+    constructor_name = "SentenceTransformer" if mode == "local" else "TextEmbedding"
+    backend = types.ModuleType(module_name)
+    constructor = MagicMock(side_effect=error_type("injected load failure"))
+    setattr(backend, constructor_name, constructor)
+    monkeypatch.setitem(sys.modules, module_name, backend)
+
+    service = EmbeddingService(mode=mode)
+    fingerprint = service.embedding_fingerprint
+    assert service.dim() == 0
+    assert service.embed_query("query") == []
+    assert service.embed_texts(["chunk"]) == []
+    assert service.embedding_fingerprint == fingerprint
+    assert service.mode == mode
+    constructor.assert_called_once()
+
+
+@pytest.mark.parametrize("stage", ["constructor", "probe"])
+def test_auto_cold_resource_failure_uses_existing_hash_identity(monkeypatch, stage):
+    monkeypatch.setenv("FHD_EMBEDDING_MODE", "auto")
+    monkeypatch.delenv("XCAGI_RAG_ENABLED", raising=False)
+    backend = types.ModuleType("fastembed")
+    model = MagicMock()
+    constructor = MagicMock(return_value=model)
+    if stage == "constructor":
+        constructor.side_effect = MemoryError("injected load failure")
+    else:
+        model.embed.side_effect = MemoryError("injected probe failure")
+    backend.TextEmbedding = constructor
+    monkeypatch.setitem(sys.modules, "fastembed", backend)
+
+    service = EmbeddingService()
+    reference = EmbeddingService(mode="hash")
+    assert service.mode == "hash"
+    assert service.embedding_fingerprint == reference.embedding_fingerprint
+    assert service.dim() == 192
+    assert service.embed_query("query") == reference.embed_query("query")
+    constructor.assert_called_once()
+    assert constructor.call_args.kwargs["local_files_only"] is True
+
+
+@pytest.mark.parametrize("mode", ["local", "fastembed"])
+@pytest.mark.parametrize("error_type", [RuntimeError, TypeError])
+def test_unclassified_explicit_model_load_error_propagates(monkeypatch, mode, error_type):
+    module_name = "sentence_transformers" if mode == "local" else "fastembed"
+    constructor_name = "SentenceTransformer" if mode == "local" else "TextEmbedding"
+    backend = types.ModuleType(module_name)
+    setattr(backend, constructor_name, MagicMock(side_effect=error_type("not classified")))
+    monkeypatch.setitem(sys.modules, module_name, backend)
+
+    service = EmbeddingService(mode=mode)
+    with pytest.raises(error_type):
+        service.embed_query("query")

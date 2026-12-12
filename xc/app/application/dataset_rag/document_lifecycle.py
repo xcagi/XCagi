@@ -20,9 +20,9 @@ from app.application.dataset_rag.access_policy import (
 from app.application.dataset_rag.chunk_context import section_metadata_batch
 from app.application.dataset_rag.document_acl import (
     ACL_METADATA_KEY,
-    document_chunks_visible,
     document_object_visible,
     document_read_filter,
+    document_replacement_denial,
     document_visible_to,
     normalize_document_acl,
 )
@@ -339,19 +339,11 @@ class DocumentLifecycle:
                 previous = state.documents.get(doc_id)
                 if source_write_guard is not None:
                     source_write_guard()
-                if previous is not None:
-                    # Explicit IDs are dataset-wide; admin permission does not
-                    # authorize overwriting another tenant's document identity.
-                    if previous.tenant_id != tenant_key:
-                        return {"success": False, "error_code": "dataset_document_conflict"}
-                    # Match deletion's existing object boundary, on the committed
-                    # snapshot, before comparing or returning any old receipt.
-                    if not document_object_visible(previous, state.chunks, access_context):
-                        return {"success": False, "error_code": "dataset_document_not_found"}
-                elif not document_chunks_visible(
-                    state.chunks, doc_id, access_context, tenant_id=tenant_key
-                ):
-                    return {"success": False, "error_code": "dataset_document_conflict"}
+                conflict = document_replacement_denial(
+                    previous, state.chunks, doc_id, tenant_key, access_context
+                )
+                if conflict:
+                    return {"success": False, "error_code": conflict}
                 if expected_document_snapshot is not None and (
                     previous is None or previous.to_dict() != expected_document_snapshot
                 ):
@@ -534,12 +526,14 @@ class DocumentLifecycle:
                 # The durable store can retain historical chunks without a document
                 # manifest. A withdrawal receipt must account for those chunks.
                 local_withdrawal = (
-                    dataset_key == "local-files" and expected_metadata is not None
+                    dataset_key == "local-files"
+                    and expected_metadata is not None
                     and expected_metadata.get("local_file") is True
                     and type(expected_metadata.get("grant_id")) is int
                 )
                 orphans = [
-                    chunk.metadata for chunk in (state.chunks if state and local_withdrawal else [])
+                    chunk.metadata
+                    for chunk in (state.chunks if state and local_withdrawal else [])
                     if (chunk.metadata or {}).get("document_id") == doc_key
                 ]
                 durable_store = self._repository.storage_path.exists()
@@ -557,10 +551,13 @@ class DocumentLifecycle:
                         durable_orphans = []
                         if local_withdrawal:
                             chunks = payload.get("chunks")
-                            if not isinstance(chunks, list) or any(not isinstance(row, dict) for row in chunks):
+                            if not isinstance(chunks, list) or any(
+                                not isinstance(row, dict) for row in chunks
+                            ):
                                 raise ValueError("invalid durable dataset chunks")
                             durable_orphans = [
-                                row["metadata"] for row in chunks
+                                row["metadata"]
+                                for row in chunks
                                 if (row.get("metadata") or {}).get("document_id") == doc_key
                             ]
                         if doc_key in payload["documents"] or durable_orphans != orphans:
@@ -577,12 +574,15 @@ class DocumentLifecycle:
                 if expected_version is not None or context is None or not context.tenant_id:
                     return {"success": False, "error_code": "dataset_document_conflict"}
                 for metadata in orphans:
-                    if (metadata.get("tenant_id") != context.tenant_id
-                            or not document_visible_to(metadata, context)):
+                    if metadata.get("tenant_id") != context.tenant_id or not document_visible_to(
+                        metadata, context
+                    ):
                         return {"success": False, "error_code": "dataset_document_not_found"}
-                    if (metadata.get("local_file") is not True
-                            or type(metadata.get("grant_id")) is not int
-                            or any(metadata.get(k) != v for k, v in expected_metadata.items())):
+                    if (
+                        metadata.get("local_file") is not True
+                        or type(metadata.get("grant_id")) is not int
+                        or any(metadata.get(k) != v for k, v in expected_metadata.items())
+                    ):
                         return {"success": False, "error_code": "dataset_document_conflict"}
             else:
                 document = state.documents[doc_key]
