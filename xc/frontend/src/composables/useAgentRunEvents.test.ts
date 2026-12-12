@@ -411,6 +411,36 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).not.toHaveBeenCalled()
   })
 
+  it.each(['failed', 'other run', 'mixed events', 'stalled'])(
+    'retains the direct status when expired cursor recovery is %s', async mode => {
+      vi.useFakeTimers()
+      try {
+        let resolveStatus!: (value: unknown) => void
+        agentRunsApiMock.getRun.mockReturnValueOnce(new Promise(resolve => { resolveStatus = resolve }))
+          .mockImplementationOnce(async () => {
+            if (mode === 'failed') throw new Error('offline')
+            if (mode === 'stalled') return new Promise(() => {})
+            return { data: {
+              run_id: mode === 'other run' ? 'other' : 'original', status: 'running',
+              events: [{ run_id: 'other', event_id: 'foreign' }],
+            } }
+          })
+        agentRunsApiMock.listEvents.mockRejectedValueOnce({ status: 409, data: { error_code: 'observation_cursor_expired' } })
+        const upsertTask = vi.fn()
+        const pending = useAgentRunEventSync({ upsertTask }).syncAgentRunEvents('original')
+        await vi.advanceTimersByTimeAsync(1)
+        expect(agentRunsApiMock.getRun).toHaveBeenCalledTimes(2)
+        resolveStatus({ data: { run_id: 'original', status: 'cancelled' } })
+        await vi.advanceTimersByTimeAsync(1)
+        expect(upsertTask).toHaveBeenCalledWith(expect.objectContaining({ status: 'cancelled' }))
+        await vi.advanceTimersByTimeAsync(8000)
+        await pending
+        expect(upsertTask).toHaveBeenCalledOnce()
+        expect(agentRunsApiMock.listEvents).toHaveBeenCalledOnce()
+      } finally { vi.useRealTimers() }
+    },
+  )
+
   it('keeps the newer resync snapshot when the earlier status read finishes late', async () => {
     agentRunsApiMock.listEvents.mockResolvedValueOnce({ data: [{ event_id: 'lost', run_id: 'original', event_type: 'tool.started' }] })
     const upsertTask = vi.fn(), sync = useAgentRunEventSync({ upsertTask })
@@ -463,8 +493,12 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).not.toHaveBeenCalled()
   })
 
-  it('closes the seeded onboarding only after the bound run returns all three completed tools', async () => {
+  it.each(['direct', 'recovered'])('closes seeded onboarding after all three tools in the bound %s run', async mode => {
     queueFirstAiTaskPrompt('这是我的新手第一单，请创建演示出货单')
+    if (mode === 'recovered') {
+      agentRunsApiMock.getRun.mockRejectedValueOnce(new Error('offline'))
+      agentRunsApiMock.listEvents.mockRejectedValueOnce({ status: 409, data: { error_code: 'observation_cursor_expired' } })
+    }
     agentRunsApiMock.listEvents.mockResolvedValueOnce({
       success: true,
       data: [{ event_id: 'evt_done', run_id: 'run_first', event_type: 'run.completed' }],
@@ -477,6 +511,7 @@ describe('useAgentRunEvents', () => {
         message: '新手第一单',
         status: 'completed',
         intent: 'onboarding_first_order',
+        events: [],
         steps: [
           {
             step_id: 's1',
