@@ -197,3 +197,48 @@ def test_personal_and_platform_sessions_keep_their_formal_dataset_grants(trusted
     else:
         assert not access.is_admin
         assert access.permissions == assigned
+
+
+@pytest.mark.parametrize("kind", ["stream", "multi"])
+def test_unrelated_post_cannot_borrow_known_read_handler_name_or_suffix(
+    trusted_actor,
+    monkeypatch,
+    kind,
+):
+    from fastapi import APIRouter, Depends, FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.fastapi_routes import knowledge_v1
+
+    monkeypatch.setattr(dataset_access, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(dataset_access, "resolve_product_sku", lambda: "enterprise")
+    viewer = trusted_actor(role="viewer", permissions=["dataset.read"])
+    writer = trusted_actor(role="write-only-knowledge", permissions=["dataset.write"])
+    denied = trusted_actor(role="no-knowledge-access", permissions=[])
+    original = (
+        knowledge_v1.stream_dataset_answer
+        if kind == "stream"
+        else knowledge_v1.multi_query_datasets
+    )
+
+    def different_handler():
+        return {"entered": True}
+
+    different_handler.__name__ = original.__name__
+    route = "/datasets/example/query/stream" if kind == "stream" else "/datasets/multi-query"
+    router = APIRouter(
+        prefix="/unrelated",
+        dependencies=[
+            Depends(dataset_access.require_desktop_knowledge_access),
+        ],
+    )
+    router.add_api_route(route, different_handler, methods=["POST"])
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app) as client:
+        path = "/unrelated" + route
+        assert client.post(path, headers=viewer.headers).status_code == 403
+        assert client.post(path, headers=denied.headers).status_code == 403
+        assert client.post(path).status_code == 401
+        response = client.post(path, headers=writer.headers)
+        assert response.status_code == 200 and response.json() == {"entered": True}
