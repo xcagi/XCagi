@@ -13,6 +13,9 @@
       </button>
       <button type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="open = false">收起</button>
     </form>
+    <button v-if="recheckSession?.()" type="button" class="btn btn-secondary btn-sm" :disabled="busy" @click="recheck">
+      {{ busy ? '核对中…' : '重新核对原任务' }}
+    </button>
     <p v-if="notice" role="status">{{ notice }}</p>
   </div>
 </template>
@@ -29,6 +32,7 @@ const props = defineProps<{ runId: string; turnId: string; scopeKey: string; art
 const open = ref(false)
 const busy = ref(false)
 const available = ref(true)
+const recheckSession = ref<() => boolean>()
 const message = ref('')
 // The host measures the submitted text in Unicode code points.
 const tooLong = computed(() => Array.from(message.value.trim()).length > 16_000)
@@ -104,29 +108,45 @@ async function submit() {
       notice.value = '未读到反馈回执，可用原内容重试。'
     }
   } finally {
-    if (current()) {
-      try {
-        statusRead = new AbortController()
-        const latest = await readWithDeadline(
-          signal => agentRunsApi.getRun(props.runId, signal),
-          12_000,
-          '原任务状态读取超时',
-          statusRead,
-        )
-        if (current() && latest?.success && latest.data?.run_id === props.runId) {
-          const status = latest.data.status
-          if (acknowledged || !requestId.value || !available.value) {
-            available.value = (available.value || retryOnActiveRun) && ['queued', 'running'].includes(status)
-          }
-          notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
-        }
-      } catch {
-        if (current()) notice.value += ' 暂时无法读取原任务状态。'
-      } finally {
-        statusRead = undefined
-        if (current()) busy.value = false
-      }
+    if (current()) await readStatus(current, acknowledged, retryOnActiveRun)
+  }
+}
+
+async function recheck() {
+  const current = recheckSession.value
+  if (busy.value || !current?.()) return
+  busy.value = true
+  notice.value = '此次提交未取得反馈回执。'
+  await readStatus(current, false, true)
+}
+
+async function readStatus(current: () => boolean, acknowledged: boolean, retryOnActiveRun: boolean) {
+  try {
+    statusRead = new AbortController()
+    const latest = await readWithDeadline(
+      signal => agentRunsApi.getRun(props.runId, signal),
+      12_000,
+      '原任务状态读取超时',
+      statusRead,
+    )
+    if (!current()) return
+    if (!latest?.success || latest.data?.run_id !== props.runId || !latest.data.status) {
+      throw new Error('missing_run_status')
     }
+    const status = latest.data.status
+    recheckSession.value = retryOnActiveRun && status === 'unknown' ? current : undefined
+    if (acknowledged || !requestId.value || !available.value) {
+      available.value = (available.value || retryOnActiveRun) && ['queued', 'running'].includes(status)
+    }
+    notice.value += ' 当前状态为' + taskStatusLabel(status) + '。'
+  } catch (error) {
+    if (!current()) return
+    const code = (error as { status?: number })?.status
+    recheckSession.value = retryOnActiveRun && ![401, 403, 404].includes(Number(code)) ? current : undefined
+    notice.value += ' 暂时无法读取原任务状态。'
+  } finally {
+    statusRead = undefined
+    if (current()) busy.value = false
   }
 }
 </script>
