@@ -269,9 +269,7 @@ async def save_admin_memory(body: MemoryText, user: AdminUser) -> dict:
 
 
 @router.patch("/{memory_id}")
-async def correct_admin_memory(
-    memory_id: MemoryId, body: MemoryText, user: AdminUser
-) -> dict:
+async def correct_admin_memory(memory_id: MemoryId, body: MemoryText, user: AdminUser) -> dict:
     return await _request(user, "correct", memory_id=memory_id, memory=body.model_dump())
 
 

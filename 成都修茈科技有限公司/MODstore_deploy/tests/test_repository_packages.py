@@ -85,6 +85,4 @@ for package in ("retort_engine", "xcagi_common"):
     expected = project.parents[1] / "xc" / "packages" / package / package
     assert Path(module.__file__).resolve().parent == expected.resolve()
 """
-    subprocess.run(
-        [sys.executable, "-I", "-S", "-c", script, str(project)], check=True, timeout=15
-    )
+    subprocess.run([sys.executable, "-I", "-S", "-c", script, str(project)], check=True, timeout=15)
