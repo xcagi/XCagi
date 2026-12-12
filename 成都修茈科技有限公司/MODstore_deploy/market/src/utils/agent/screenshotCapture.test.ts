@@ -98,6 +98,29 @@ describe('screenshotCapture — captureViewport', () => {
     expect(mockHtml2canvas).not.toHaveBeenCalled()
   })
 
+  it('取消不读取已缓存的图片，也不把取消结果留给下一轮', async () => {
+    mockHtml2canvas.mockResolvedValue(fakeCanvas('data:image/jpeg;base64,abc'))
+    await captureViewport()
+    const ctrl = new AbortController()
+    ctrl.abort()
+    const stopped = await captureViewport({ signal: ctrl.signal })
+    expect(stopped).toMatchObject({ ok: false, reason: 'aborted' })
+    expect(stopped).not.toHaveProperty('textFallback')
+    expect(await captureViewport()).toMatchObject({ ok: true, fromCache: true })
+    expect(mockHtml2canvas).toHaveBeenCalledOnce()
+  })
+
+  it('加载渲染器时取消，下一轮仍能实际截图', async () => {
+    const ctrl = new AbortController()
+    const pending = captureViewport({ signal: ctrl.signal })
+    ctrl.abort()
+    expect(await pending).toMatchObject({ ok: false, reason: 'aborted' })
+    expect(mockHtml2canvas).not.toHaveBeenCalled()
+    mockHtml2canvas.mockResolvedValue(fakeCanvas('data:image/jpeg;base64,abc'))
+    expect(await captureViewport()).toMatchObject({ ok: true })
+    expect(mockHtml2canvas).toHaveBeenCalledOnce()
+  })
+
   it('signal 在 html2canvas 完成后 toDataURL 前被 abort → reason=aborted', async () => {
     const ctrl = new AbortController()
     mockHtml2canvas.mockImplementation(async () => {
