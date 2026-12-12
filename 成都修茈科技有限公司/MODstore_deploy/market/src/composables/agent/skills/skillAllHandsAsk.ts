@@ -36,8 +36,8 @@ function extractQuestion(args: Record<string, unknown> | undefined, userMessage:
   if (typeof raw === 'string' && raw.trim()) return raw.trim()
   const msg = (userMessage || '').trim()
   // 支持 ``/全员大会 ...`` / ``/ask-all-hands ...`` 前缀
-  const m = msg.match(/^(?:\/全员大会|\/ask-all-hands|\/allhands)\s+(.+)$/i)
-  if (m && m[1]) return m[1].trim()
+  const m = msg.match(/^(?:\/全员大会|\/ask-all-hands|\/allhands)(?:\s+([\s\S]+))?$/i)
+  if (m) return (m[1] || '').trim()
   return msg
 }
 
@@ -96,8 +96,7 @@ export const askAllHandsSkill: AgentSkill = {
   description: '把一个问题转给所有在岗员工讨论，由数字管家做综合答复',
   version: '1.0.0',
   trigger: {
-    keywords: ['/全员大会', '/ask-all-hands', '/allhands', '员工大会', '问全员', '召集全员', '让所有员工'],
-    intent: ['ask_all_hands', 'all_hands', '员工大会'],
+    matchesCommand: command => /^(?:\/(?:全员大会|ask-all-hands|allhands)(?:\s|$)|(?:问全员|召集全员|让所有员工讨论|召开员工大会|员工大会[：:])\s*\S)/.test(command),
   },
   permission: 'execute',
   metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },

@@ -31,6 +31,7 @@ export function usePrivacyManager() {
         risk,
         args,
         resolve: (confirmed: boolean) => {
+          if (agentStore.pendingAction?.id !== id) return
           agentStore.setPendingAction(null)
           resolve(confirmed)
         },

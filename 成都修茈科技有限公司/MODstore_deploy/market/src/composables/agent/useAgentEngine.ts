@@ -1,3 +1,4 @@
+import { waitForReceipt } from '../../application/workbenchReceipt'
 import { useRouter, useRoute } from 'vue-router'
 import { useAgentStore } from '../../stores/agent'
 import { useAuthStore } from '../../stores/auth'
@@ -5,7 +6,7 @@ import { skillRegistry } from '../../utils/agent/agentSkillRegistry'
 import { useActionExecutor } from './useActionExecutor'
 import { usePageAnalyzer } from './usePageAnalyzer'
 import { serializeVisibleDom } from '../../utils/agent/pageSerializer'
-import type { AgentContext, AgentMessage, LLMResponse, LLMToolCall } from '../../types/agent'
+import type { AgentContext, AgentMessage, LLMResponse, LLMToolCall, SkillResult } from '../../types/agent'
 import { api } from '../../api'
 import { getMarketPageKnowledge, getStructuredPageSummary } from '../../content/siteKnowledge'
 import { checkXiaoCLifeAction, minimumSkillLevel } from './xiaocLifeActionGuard'
@@ -57,7 +58,8 @@ export function useAgentEngine() {
   const route = useRoute()
   const agentStore = useAgentStore()
   const auth = useAuthStore()
-  const executor = useActionExecutor()
+  const singleExecutor = useActionExecutor()
+  const batchExecutor = useActionExecutor(3)
   const { getPageContext } = usePageAnalyzer()
 
   /** 主入口：处理用户输入 */
@@ -147,9 +149,11 @@ export function useAgentEngine() {
       typeof opts.imageDataUrl === 'string' && opts.imageDataUrl.trim() ? opts.imageDataUrl.trim() : null
     if (!screenshotDataUrl && opts.withScreenshot) {
       try {
-        const { captureViewport } = await import('../../utils/agent/screenshotCapture')
-        if (!turn.isCurrent()) return
-        const captured = await captureViewport({ signal: turn.signal, autoTextFallback: false })
+        const captured = await waitForReceipt(30_000, async signal => {
+          const { captureViewport } = await import('../../utils/agent/screenshotCapture')
+          signal.throwIfAborted()
+          return captureViewport({ signal, autoTextFallback: false, enableCache: false })
+        }, turn.signal)
         if (!captured.ok || captured.kind !== 'image' || !captured.dataUrl?.startsWith('data:image/')) {
           throw new Error('Missing screenshot')
         }
@@ -204,26 +208,56 @@ export function useAgentEngine() {
 
     // 处理 tool_calls
     if (tools.length) {
-      await handleToolCalls(tools, context, turn)
+      await handleToolCalls(tools, turn)
     } else {
       turn.updateReply({ content: replyText, isLoading: false })
     }
   }
 
-  async function handleToolCalls(toolCalls: LLMToolCall[], _context: AgentContext, turn: AgentTurn) {
-    const firstTool = toolCalls[0]
-    const blocked = await checkXiaoCLifeAction(toolCalls.length > 1 ? 3 : 2, turn.isCurrent)
-    if (!turn.isCurrent()) return
-    if (blocked) {
-      turn.updateReply({ content: blocked.message, isLoading: false, isError: true })
-      return
+  async function handleToolCalls(toolCalls: LLMToolCall[], turn: AgentTurn) {
+    const batch = toolCalls.length > 1
+    const replies: string[] = []
+    const seen = new Set<string>()
+    for (const call of toolCalls) {
+      const id = typeof call?.id === 'string' ? call.id.trim() : ''
+      if (!call?.name?.trim() || (batch && (!id || seen.has(id)))) {
+        throw new Error('工具调用信息缺失或编号重复，本轮页面操作未执行。')
+      }
+      seen.add(id)
     }
-    const name = firstTool.name
-    const args = firstTool.args as Record<string, unknown>
+    for (const [index, call] of toolCalls.entries()) {
+      if (!turn.isCurrent()) return
+      const step = batch ? `${index + 1}/${toolCalls.length} ` : ''
+      agentStore.setMode('operating')
+      turn.updateReply({ content: [...replies, `${step}正在执行：${call.name}…`].join('\n'), isLoading: true })
+      let result: SkillResult | undefined
+      try {
+        const blocked = await checkXiaoCLifeAction(batch ? 3 : 2, turn.isCurrent)
+        if (!turn.isCurrent()) return
+        result = blocked ?? await executeTool(call, turn, batch)
+      } catch (reason) {
+        result = { success: false, message: reason instanceof Error ? reason.message : '操作结果未确认' }
+      }
+      if (!turn.isCurrent()) return
+      const message = result?.assistantReply || result?.message
+      const confirmed = result?.success === true && typeof message === 'string' && !!message.trim()
+      replies.push(step + (typeof message === 'string' && message.trim() ? message : '操作结果未确认'))
+      const remaining = toolCalls.length - index - 1
+      // Starting an asynchronous rewrite does not confirm its completion.
+      if (!confirmed || (remaining && call.name === 'enhance_current_page')) {
+        if (remaining) replies.push(`剩余 ${remaining} 步未执行，请先核对当前步骤。`)
+        turn.updateReply({ content: replies.join('\n'), isLoading: false, isError: true })
+        agentStore.setMode('error')
+        return
+      }
+    }
+    turn.updateReply({ content: replies.join('\n'), isLoading: false })
+    agentStore.setMode('idle')
+  }
 
-    turn.updateReply({ content: `正在执行：${name}…`, isLoading: true })
-    agentStore.setMode('operating')
-
+  async function executeTool(call: LLMToolCall, turn: AgentTurn, batch: boolean): Promise<SkillResult | undefined> {
+    const { name, args } = call
+    const executor = batch ? batchExecutor : singleExecutor
     let result
     switch (name) {
       case 'navigate':
@@ -260,7 +294,7 @@ export function useAgentEngine() {
             signal: turn.signal,
             history: agentStore.messages.slice(-6),
           }
-          const blockedSkill = await checkXiaoCLifeAction(minimumSkillLevel(skill.id), turn.isCurrent)
+          const blockedSkill = await checkXiaoCLifeAction(batch ? 3 : minimumSkillLevel(skill.id), turn.isCurrent)
           if (!turn.isCurrent()) return
           result = blockedSkill ?? (await skill.execute(ctx, args))
         } else {
@@ -269,13 +303,7 @@ export function useAgentEngine() {
       }
     }
 
-    if (!turn.isCurrent()) return
-    turn.updateReply({
-      content: result.assistantReply || result.message,
-      isLoading: false,
-      isError: !result.success,
-    })
-    agentStore.setMode(result.success ? 'idle' : 'error')
+    return result
   }
 
   function buildSystemPrompt(context: AgentContext): string {

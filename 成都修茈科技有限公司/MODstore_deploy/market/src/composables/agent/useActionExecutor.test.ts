@@ -322,6 +322,25 @@ describe('useActionExecutor', () => {
     expect(button.click).not.toHaveBeenCalled()
   })
 
+  it('多步骤操作在确认期间从 L3 降为 L2 后不能执行下一步', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 11, username: 'admin', is_admin: true }
+    auth.currentMode = 'admin'
+    let confirm!: (value: boolean) => void
+    mocks.requestAction.mockReturnValue(new Promise<boolean>((resolve) => { confirm = resolve }))
+    const read = vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue({ scope: 'enterprise', level: 3 } as XiaoCLifeState)
+    const button = document.createElement('button')
+    button.id = 'pending-business-action'
+    button.click = vi.fn()
+    document.body.appendChild(button)
+    const result = useActionExecutor(3).click({ selector: '#pending-business-action' })
+    read.mockResolvedValue({ scope: 'enterprise', level: 2 } as XiaoCLifeState)
+    confirm(true)
+    expect((await result).success).toBe(false)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(button.click).not.toHaveBeenCalled()
+  })
+
   it('停止或清空原轮后，尚未返回的 L2 权限读取不能再触发页面动作', async () => {
     const auth = useAuthStore()
     auth.user = { id: 11, username: 'admin', is_admin: true }
