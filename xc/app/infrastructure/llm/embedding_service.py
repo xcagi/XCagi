@@ -42,6 +42,16 @@ _HASH_EMBED_DIM = 192
 _CACHED_MODEL_LOAD_ERRORS = RECOVERABLE_ERRORS + (RuntimeError,)
 
 
+def _local_inference_errors() -> tuple[type[Exception], ...]:
+    """Reuse only the loaded backend's precise OOM type, without importing torch."""
+    errors = RECOVERABLE_ERRORS + (MemoryError,)
+    torch = sys.modules.get("torch")
+    oom = getattr(torch, "OutOfMemoryError", None)
+    if isinstance(oom, type) and issubclass(oom, Exception):
+        return errors + (oom,)
+    return errors
+
+
 def _resolve_mode() -> EmbeddingMode | Literal["auto"]:
     """未配置时优先 auto，保留显式关闭和非法配置的兼容行为。"""
     raw = (os.environ.get("FHD_EMBEDDING_MODE", "") or "").strip().lower()
@@ -304,7 +314,7 @@ class EmbeddingService(EmbedderPort):
             if result and self._dim_cache is None:
                 self._dim_cache = len(result[0])
             return result
-        except RECOVERABLE_ERRORS as e:
+        except _local_inference_errors() as e:
             logger.warning("本地 embedding encode 失败: %s", e)
             return []
 
@@ -340,7 +350,7 @@ class EmbeddingService(EmbedderPort):
             if result and self._dim_cache is None:
                 self._dim_cache = len(result[0])
             return result
-        except RECOVERABLE_ERRORS as e:
+        except (MemoryError, *RECOVERABLE_ERRORS) as e:
             logger.warning("fastembed encode 失败: %s", e)
             return []
 
