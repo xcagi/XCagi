@@ -9,7 +9,7 @@ vi.mock('../../../admin-console/src/api/xcmaxEmployeeAutonomy', () => ({ xcmaxEm
   runtime: async () => ({ ok: false, status: 'degraded', jobs: [], summary: {}, employee_duty_details: {
     never_run_employee_ids: ['test-qa-runner'], approval_required_employee_ids: [],
   } }),
-  executionCoverage: async () => ({ planned_count: 2, unproven_employee_ids: ['unknown-employee'] }),
+  executionCoverage: async () => ({ planned_count: 2, proven_count: 1, unproven_employee_ids: ['unknown-employee'] }),
   listSuggestions: async () => ({ items: [{ id: 3, source_employee_id: 'evolution-engine',
     target_employee_ids: ['test-qa-runner', 'site-content-editor'], summary: '核对失败的页面检查', status: 'pending' }] }),
   listQuestions: async () => ({ items: ['test-qa-runner', 'future-employee', undefined]
@@ -30,7 +30,7 @@ it('finishes the overview before opening a stalled scorecard and ignores its lat
     await vi.advanceTimersByTimeAsync(0)
     expect(score).not.toHaveBeenCalled()
     expect(wrapper.findAll('.metric-card strong')[0].text()).toBe('降级')
-    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('0 / 2')
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('1 / 2')
     expect(wrapper.get('.page-header button').text()).toBe('刷新')
     await wrapper.findAll('.tabs button')[3].trigger('click')
     const signal = score.mock.calls[0][1]!
@@ -75,7 +75,7 @@ it('loads only the visible tab, cancels pending overview reads and rejects stale
     await wrapper.findAll('.tabs button')[0].trigger('click')
     late({ planned_count: 41, unproven_employee_ids: [] })
     await flushPromises()
-    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('0 / 2')
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('1 / 2')
   } finally {
     wrapper.unmount()
     coverage.mockRestore()
@@ -222,7 +222,7 @@ it('shows degraded runtime and unknown job counts when the scheduler ledger coul
     expect(wrapper.text()).toContain('运行明细尚待核实')
     expect(wrapper.text()).toContain('定时岗位回执尚待核实')
     expect(wrapper.text()).toContain('岗位审批状态尚待核实')
-    expect(cards[2].get('strong').text()).toBe('0 / 2')
+    expect(cards[2].get('strong').text()).toBe('1 / 2')
     expect(wrapper.text()).toContain('unknown-employee')
   } finally {
     wrapper.unmount()
@@ -282,5 +282,68 @@ it('keeps new retired-role activity visible with its effective diagnostic', asyn
   } finally {
     wrapper.unmount()
     runtime.mockRestore()
+  }
+})
+
+it('does not turn absent counts or a contradictory summary into healthy zeroes', async () => {
+  const runtime = vi.spyOn(xcmaxEmployeeAutonomyApi, 'runtime').mockResolvedValueOnce({ ok: true, jobs: [], summary: {} })
+    .mockResolvedValueOnce({ ok: true, jobs: [], summary: { actionable_failing: 2, actionable_stale: 0 } })
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage').mockResolvedValue({
+    planned_count: 12, unproven_employee_ids: [], workforce_ready: true,
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.metric-card strong').map(card => card.text())).toEqual(['待核实', '待核实', '待核实', '待核实'])
+    expect(wrapper.text()).not.toContain('全部员工均有有效能力回执')
+    expect(wrapper.text()).not.toContain('没有失败或停摆任务')
+    await wrapper.get('.page-header button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.metric-card strong')[0].text()).toBe('降级')
+    expect(wrapper.text()).toContain('失败 2')
+    expect(wrapper.text()).not.toContain('没有失败或停摆任务')
+  } finally {
+    wrapper.unmount()
+    runtime.mockRestore()
+    coverage.mockRestore()
+  }
+})
+
+it('distinguishes verified zero capability from missing production data and preserves valid production alone', async () => {
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage').mockResolvedValueOnce({
+    planned_count: 2, proven_count: 0, unproven_employee_ids: ['a', 'b'], proof_ratio: 0,
+  }).mockResolvedValueOnce({
+    planned_count: 2, production_proven_count: 1, production_proof_ratio: 0.5, production_workforce_ready: false,
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    const cards = wrapper.findAll('.metric-card')
+    expect(cards[2].text()).toContain('0 / 2')
+    expect(cards[2].text()).toContain('0.0%')
+    expect(cards[3].get('strong').text()).toBe('待核实')
+    await wrapper.get('.page-header button').trigger('click')
+    await flushPromises()
+    expect(cards[2].get('strong').text()).toBe('待核实')
+    expect(cards[3].text()).toContain('1 / 2')
+    expect(cards[3].text()).toContain('50.0%')
+  } finally {
+    wrapper.unmount()
+    coverage.mockRestore()
+  }
+})
+
+it.each([null, -1, '12', 13, 2.5, 10])('does not claim complete proof from invalid or inconsistent count %s', async proven_count => {
+  const coverage = vi.spyOn(xcmaxEmployeeAutonomyApi, 'executionCoverage').mockResolvedValueOnce({
+    planned_count: 12, proven_count, unproven_employee_ids: [], workforce_ready: true,
+  })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.metric-card strong')[2].text()).toBe('待核实')
+    expect(wrapper.text()).not.toContain('全部员工均有有效能力回执')
+  } finally {
+    wrapper.unmount()
+    coverage.mockRestore()
   }
 })

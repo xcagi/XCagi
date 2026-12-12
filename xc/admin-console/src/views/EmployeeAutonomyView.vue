@@ -24,28 +24,28 @@
 
     <section v-show="tab === 'consistency'" class="consistency-panel">
       <div class="summary-grid">
-        <article class="metric-card" :class="runtimeKnown ? systemHealthy ? 'healthy' : 'degraded' : 'unknown'">
+        <article class="metric-card" :class="runtimeClass">
           <span>系统运行态</span>
-          <strong>{{ runtimeKnown ? systemHealthy ? '健康' : '降级' : metricPlaceholder('运行态') }}</strong>
-          <small v-if="ledgerKnown">
+          <strong>{{ runtimeClass === 'unknown' ? metricPlaceholder('运行态') : runtimeClass === 'healthy' ? '健康' : '降级' }}</strong>
+          <small v-if="countsKnown">
             失败 {{ numberValue(runtimeSummary.actionable_failing) }} · 停摆 {{ numberValue(runtimeSummary.actionable_stale) }}
           </small>
           <small v-else-if="runtimeKnown">调度账本未读取，失败及停摆数量待核实</small>
         </article>
-        <article class="metric-card" :class="ledgerKnown ? numberValue(runtimeSummary.actionable_never_run) ? 'degraded' : 'healthy' : 'unknown'">
+        <article class="metric-card" :class="cronKnown ? runtimeSummary.actionable_never_run ? 'degraded' : 'healthy' : 'unknown'">
           <span>定时岗位回执</span>
-          <strong>{{ ledgerKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : metricPlaceholder('运行态') }}</strong>
-          <small v-if="ledgerKnown">仅统计已注册定时岗位 · 未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
+          <strong>{{ cronKnown ? `${numberValue(employeeDuty.observed_cron_count)} / ${numberValue(employeeDuty.registered_cron_count)}` : metricPlaceholder('运行态') }}</strong>
+          <small v-if="cronKnown">仅统计已注册定时岗位 · 未运行 {{ numberValue(runtimeSummary.actionable_never_run) }} · 审批保留 {{ numberValue(employeeDuty.approval_required_count) }}</small>
         </article>
-        <article class="metric-card" :class="coverageKnown ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
+        <article class="metric-card" :class="coverageKnown && typeof coverage.workforce_ready === 'boolean' ? coverage.workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>能力证明</span>
           <strong>{{ coverageKnown ? `${numberValue(coverage.proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
           <small v-if="coverageKnown">门槛 {{ numberValue(coverage.proof_required_count) }} · {{ formatPercent(coverage.proof_ratio) }}</small>
         </article>
-        <article class="metric-card" :class="coverageKnown ? coverage.production_workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
+        <article class="metric-card" :class="productionKnown && typeof coverage.production_workforce_ready === 'boolean' ? coverage.production_workforce_ready ? 'healthy' : 'degraded' : 'unknown'">
           <span>生产履职</span>
-          <strong>{{ coverageKnown ? `${numberValue(coverage.production_proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
-          <small v-if="coverageKnown">{{ formatPercent(coverage.production_proof_ratio) }} · {{ platformLlmLabel }}</small>
+          <strong>{{ productionKnown ? `${numberValue(coverage.production_proven_count)} / ${numberValue(coverage.planned_count)}` : metricPlaceholder('履职覆盖') }}</strong>
+          <small v-if="productionKnown">{{ formatPercent(coverage.production_proof_ratio) }} · {{ platformLlmLabel }}</small>
         </article>
       </div>
 
@@ -59,7 +59,7 @@
               <code>{{ job.diagnostic_reason || job.diagnostic_error_code || job.last_error_code || '无安全错误码' }}</code>
             </div>
           </div>
-          <div v-else class="empty compact">{{ ledgerKnown ? '没有失败或停摆任务' : '运行明细尚待核实' }}</div>
+          <div v-else class="empty compact">{{ countsKnown && !runtimeSummary.actionable_failing && !runtimeSummary.actionable_stale ? '没有失败或停摆任务' : '运行明细尚待核实' }}</div>
         </article>
 
         <article class="card consistency-card">
@@ -76,7 +76,7 @@
           <div v-if="unprovenEmployeeIds.length" class="employee-tags">
             <span v-for="employeeId in unprovenEmployeeIds" :key="employeeId" :title="employeeId">{{ employeeLabel(employeeId) }}</span>
           </div>
-          <div v-else class="empty compact">{{ coverageKnown ? '全部员工均有有效能力回执' : '能力回执尚待核实' }}</div>
+          <div v-else class="empty compact">{{ coverageKnown && coverage.planned_count > 0 ? '全部员工均有有效能力回执' : '能力回执尚待核实' }}</div>
         </article>
 
         <article class="card consistency-card">
@@ -216,8 +216,22 @@ const employeeDuty = computed<Row>(() => asRecord(runtime.value.employee_duty))
 const runtimeKnown = computed(() => typeof runtime.value.ok === 'boolean' && Array.isArray(runtime.value.jobs))
 const ledgerKnown = computed(() => runtimeKnown.value && !runtimeSummary.value.error)
 const employeeDutyDetails = computed<Row>(() => ledgerKnown.value ? asRecord(runtime.value.employee_duty_details) : {})
-const coverageKnown = computed(() => coverage.value.planned_count !== undefined && Array.isArray(coverage.value.unproven_employee_ids))
-const systemHealthy = computed(() => ledgerKnown.value && runtime.value.ok === true && String(runtime.value.status || '') !== 'degraded')
+const countsKnown = computed(() => ledgerKnown.value && isCount(runtimeSummary.value.actionable_failing)
+  && isCount(runtimeSummary.value.actionable_stale))
+const cronKnown = computed(() => {
+  const { observed_cron_count: observed, registered_cron_count: registered } = employeeDuty.value
+  return ledgerKnown.value && isCount(observed) && isCount(registered) && observed <= registered
+    && runtimeSummary.value.actionable_never_run === registered - observed
+})
+function hasProof(count: unknown, missing: unknown, requireList: boolean) {
+  const planned = coverage.value.planned_count
+  if (!isCount(planned) || !isCount(count) || count > planned) return false
+  if (missing === undefined && !requireList) return true
+  return Array.isArray(missing) && missing.length === planned - count
+    && missing.every(id => typeof id === 'string' && id.trim()) && new Set(missing).size === missing.length
+}
+const coverageKnown = computed(() => hasProof(coverage.value.proven_count, coverage.value.unproven_employee_ids, true))
+const productionKnown = computed(() => hasProof(coverage.value.production_proven_count, coverage.value.production_unproven_employee_ids, false))
 const neverRunEmployeeIds = computed<string[]>(() => stringList(employeeDutyDetails.value.never_run_employee_ids))
 const approvalRequiredEmployeeIds = computed<string[]>(() => stringList(employeeDutyDetails.value.approval_required_employee_ids))
 const issueJobs = computed<Row[]>(() => {
@@ -232,22 +246,31 @@ const issueJobs = computed<Row[]>(() => {
     return runtimeSummary.value[`actionable_${state}`] !== 0 && !policyHeld.has(String(row.job_id || ''))
   })
 })
+const runtimeClass = computed(() => {
+  if (!runtimeKnown.value) return 'unknown'
+  if (!runtime.value.ok || runtime.value.status === 'degraded' || issueJobs.value.length ||
+    runtimeSummary.value.actionable_failing > 0 || runtimeSummary.value.actionable_stale > 0) return 'degraded'
+  return countsKnown.value ? 'healthy' : 'unknown'
+})
 const unprovenEmployeeIds = computed<string[]>(() => stringList(coverage.value.unproven_employee_ids))
 const platformLlmLabel = computed(() => {
   const llm = asRecord(coverage.value.platform_llm)
+  if (!Object.keys(llm).length) return '模型状态待核实'
   const provider = String(llm.provider || '').trim()
   const model = String(llm.model || '').trim()
   return provider && model ? `${provider}/${model}` : '模型未配置'
 })
 
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 function numberValue(value: unknown) {
-  const number = Number(value)
-  return Number.isFinite(number) ? number : 0
+  return isCount(value) ? value : '待核实'
 }
 
 function formatPercent(value: unknown) {
-  const number = Number(value)
-  return Number.isFinite(number) ? `${(number * 100).toFixed(1)}%` : '0.0%'
+  return typeof value === 'number' && value >= 0 && value <= 1 ? `${(value * 100).toFixed(1)}%` : '待核实'
 }
 
 function stringList(value: unknown): string[] {
@@ -409,7 +432,7 @@ async function refresh() {
       }),
       loadSection('履职覆盖', signal => api.executionCoverage({ window_hours: 24, production_window_hours: 720 }, signal), data => {
         const row = asRecord(data)
-        if (row.planned_count == null || !Array.isArray(row.unproven_employee_ids)) throw new Error('未取得员工履职统计')
+        if (!isCount(row.planned_count) || (!Array.isArray(row.unproven_employee_ids) && !isCount(row.production_proven_count))) throw new Error('未取得员工履职统计')
         coverage.value = row
       }),
     ])
