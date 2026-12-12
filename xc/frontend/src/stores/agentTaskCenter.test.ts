@@ -471,6 +471,17 @@ describe('agent task center store', () => {
     expect(apiMock.retryRun).not.toHaveBeenCalled()
   })
 
+  it.each([{ ...task, snapshot_only: true }, { task_id: task.task_id, status: 'running' }])(
+    'rejects a snapshot or partial response for detail and control', async data => {
+      const store = useAgentTaskCenterStore()
+      apiMock.getTask.mockResolvedValue({ success: true, data })
+      await store.openTask(task.task_id)
+      expect(store.selectedDetailRead.status).toBe('failed')
+      await store.controlTask(task.task_id, 'pause')
+      expect(apiMock.pauseRun).not.toHaveBeenCalled()
+    },
+  )
+
   it('requires fresh detail after a summary advances to another run', async () => {
     const store = useAgentTaskCenterStore()
     await store.openTask(task.task_id)
