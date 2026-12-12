@@ -187,6 +187,28 @@ async def capability_tools_for_user(user: User) -> list[dict[str, Any]]:
     return tools
 
 
+async def admin_capability_receipt(
+    user: User, name: str, args: Any, *, request_id: str, index: int
+) -> dict[str, Any]:
+    """Keep the original call position in the receipt even when page tools are interleaved."""
+    from modstore_server.xiaoc_life_chat import require_admin_life_capability
+
+    try:
+        require_admin_life_capability(user, 2)
+        return await execute_capability_tool(
+            user,
+            name,
+            args if isinstance(args, dict) else {},
+            request_id=f"admin-butler:{request_id}:{index}" if request_id else "",
+        )
+    except HTTPException as exc:
+        return {
+            "success": False,
+            "message": str(exc.detail),
+            "status_code": exc.status_code,
+        }
+
+
 async def execute_capability_tool(
     user: User, name: str, args: dict[str, Any], *, request_id: str = ""
 ) -> dict[str, Any]:
@@ -247,9 +269,7 @@ async def save_admin_memory(body: MemoryText, user: AdminUser) -> dict:
 
 
 @router.patch("/{memory_id}")
-async def correct_admin_memory(
-    memory_id: MemoryId, body: MemoryText, user: AdminUser
-) -> dict:
+async def correct_admin_memory(memory_id: MemoryId, body: MemoryText, user: AdminUser) -> dict:
     return await _request(user, "correct", memory_id=memory_id, memory=body.model_dump())
 
 

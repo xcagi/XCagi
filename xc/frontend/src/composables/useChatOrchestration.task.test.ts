@@ -370,6 +370,27 @@ describe('useChatOrchestration task/print', () => {
     expect(api.currentTask.value?.completed).toBe(false)
   })
 
+  it('retains an unconfirmed approval and only reads the original run on the next check', async () => {
+    const waiting = {
+      success: true, data: { run_id: 'original-run', status: 'waiting_user' },
+      approval: { grant: 'original-grant' },
+    }
+    agentRunsApiMock.getRun.mockResolvedValue(waiting)
+    agentRunsApiMock.createTask.mockResolvedValue({ ...waiting, deduplicated: true })
+    agentRunsApiMock.continueRun.mockRejectedValue(new Error('审批回执超时'))
+    const api = useChatOrchestration({ sessionId: ref('s') })
+    api.showTaskConfirm({
+      type: 'custom', title: '原任务', agentRunId: 'original-run', agentTaskId: 'original-task',
+      data: { requires_token: true }, payload: { tool_id: 'business_db', action: 'write', params: {} },
+    })
+    await api.confirmTask()
+    expect(api.currentTask.value).toMatchObject({ agentTaskId: 'original-task', completed: false, description: expect.stringContaining('核对') })
+    await api.confirmTask()
+    expect(agentRunsApiMock.getRun).toHaveBeenCalledTimes(2)
+    expect(agentRunsApiMock.createTask).toHaveBeenCalledOnce()
+    expect(agentRunsApiMock.continueRun).toHaveBeenCalledOnce()
+  })
+
   it('allows a waiting card to query and approve its existing run with the real grant', async () => {
     const legacyFetch = vi.fn()
     vi.stubGlobal('fetch', legacyFetch)

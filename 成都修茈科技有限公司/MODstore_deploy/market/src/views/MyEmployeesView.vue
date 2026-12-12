@@ -37,7 +37,7 @@
             <button type="button" class="emp-btn emp-btn--ghost" @click="openEmployee(e.id)">进入制作</button>
             <button v-if="!isDutyRosterEmployee(e.id)" type="button" class="emp-btn emp-btn--ghost" @click="hideLocally(e.id)">隐藏</button>
             <button
-              v-if="isAdmin && !isDutyRosterEmployee(e.id)"
+              v-if="isAdmin && !isRestrictedWorkbenchEmployee(e.id)"
               type="button"
               class="emp-btn emp-btn--danger"
               :disabled="deletingId === e.id"
@@ -64,7 +64,7 @@ import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
 import { api } from '../api'
-import { isPlannedDutyRosterPkgId as isDutyRosterEmployee } from '../utils/workbenchEmployeeFilter'
+import { isPlannedDutyRosterPkgId as isDutyRosterEmployee, isRestrictedWorkbenchEmployee } from '../utils/workbenchEmployeeFilter'
 
 const router = useRouter()
 const auth = useAuthStore()
@@ -92,7 +92,7 @@ const listError = ref('')
 const deletingId = ref('')
 const purgeBusy = ref(false)
 
-const visibleEmployees = computed(() => employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isDutyRosterEmployee(e.id)))
+const visibleEmployees = computed(() => employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isRestrictedWorkbenchEmployee(e.id)))
 const hasV1OnlyEmployees = computed(() => employees.value.some((e) => e.source === 'v1_catalog'))
 
 function persistHiddenPkgIds() {
@@ -137,8 +137,8 @@ async function loadEmployees() {
 
 async function confirmDeleteEmployee(e: EmployeeRow) {
   if (!isAdmin.value) return
-  if (isDutyRosterEmployee(e.id)) {
-    window.alert('该员工属于编制在岗岗位包，已锁定，禁止删除。')
+  if (isRestrictedWorkbenchEmployee(e.id)) {
+    window.alert('编制岗位和已转为技能的历史岗位不能从工作台删除。')
     return
   }
   const label = e.name || e.id

@@ -23,7 +23,6 @@ def resolved_scaffold_route(monkeypatch):
     monkeypatch.setattr("modstore_server.llm_api.resolve_default_llm_route", resolve)
 
 
-@pytest.mark.xfail(strict=False, reason="employee_full_chain pre-existing failures in CI")
 def test_employee_pack_parser_adds_web_rankings_config():
     from modstore_server.employee_ai_scaffold import parse_employee_pack_llm_json
 
@@ -55,7 +54,28 @@ def test_employee_pack_parser_adds_web_rankings_config():
     assert len(rules) >= 3
 
 
-@pytest.mark.xfail(strict=False, reason="employee_full_chain pre-existing failures in CI")
+def test_rankings_default_respects_explicit_handlers_and_unrelated_converters():
+    from modstore_server.employee_ai_scaffold import parse_employee_pack_llm_json
+
+    data = {
+        "id": "model-converter",
+        "name": "模型表格转换",
+        "version": "1.0.0",
+        "employee": {"label": "表格转换", "capabilities": ["files.convert"]},
+    }
+    manifest, err = parse_employee_pack_llm_json(json.dumps(data))
+    assert not err
+    actions = manifest["employee_config_v2"]["actions"]
+    assert actions["handlers"] == ["direct_python"]
+    assert actions["direct_python"]["action"] == "convert"
+
+    data["employee"]["capabilities"] = ["web.rankings"]
+    data["employee_config_v2"] = {"actions": {"handlers": ["echo"]}}
+    manifest, err = parse_employee_pack_llm_json(json.dumps(data))
+    assert not err
+    assert manifest["employee_config_v2"]["actions"]["handlers"] == ["echo"]
+
+
 def test_employee_runtime_loads_manifest_from_registered_zip(tmp_path, monkeypatch):
     monkeypatch.setenv("MODSTORE_CATALOG_DIR", str(tmp_path / "catalog"))
     monkeypatch.setenv("MODSTORE_DB_PATH", str(tmp_path / "modstore.db"))
@@ -89,7 +109,9 @@ def test_employee_runtime_loads_manifest_from_registered_zip(tmp_path, monkeypat
     with zipfile.ZipFile(io.BytesIO(raw), "r") as zf:
         names = {n.replace("\\", "/") for n in zf.namelist()}
         assert "rank-pack/backend/blueprints.py" in names
-        assert "rank-pack/backend/employees/ranker.py" in names
+        assert "rank-pack/backend/employees/rank_pack.py" in names
+        assert json.loads(zf.read("rank-pack/manifest.json"))["employee"]["id"] == "rank-pack"
+        assert "rank-pack/backend/employees/ranker.py" not in names
         assert "rank-pack/manifest.json" in names
     with tempfile.NamedTemporaryFile(suffix=".xcemp", delete=False) as tmp:
         tmp.write(raw)
@@ -133,6 +155,10 @@ def test_run_employee_ai_scaffold_registers_runtime_catalog(
 
     from modman.repo_config import RepoConfig
     from modstore_server import models
+    from modstore_server.employee_runtime import (
+        employee_pack_runtime_issues,
+        load_employee_pack,
+    )
     from modstore_server.mod_scaffold_runner import run_employee_ai_scaffold_async
     from modstore_server.models import CatalogItem, User
 
@@ -199,6 +225,11 @@ def test_run_employee_ai_scaffold_registers_runtime_catalog(
         assert row.artifact == "employee_pack"
         assert row.author_id == user_id
         assert row.stored_filename
+        pack = load_employee_pack(db, row.pkg_id)
+        assert employee_pack_runtime_issues(pack) == []
+        actions = pack["manifest"]["employee_config_v2"]["actions"]
+        assert actions["handlers"] == ["llm_md", "echo"]
+        assert "direct_python" not in actions
 
 
 def test_run_employee_ai_scaffold_skips_catalog_when_publish_disabled(
@@ -284,7 +315,6 @@ def test_run_employee_ai_scaffold_skips_catalog_when_publish_disabled(
         assert row is None
 
 
-@pytest.mark.xfail(strict=False, reason="employee_full_chain pre-existing failures in CI")
 def test_try_load_employee_pack_from_library_when_not_in_catalog(tmp_path, monkeypatch):
     """未登记到 packages.json 时，库目录 manifest 可被 try_load 命中（与 manifest 接口兜底一致）。"""
     monkeypatch.setenv("MODSTORE_EMPLOYEE_MANIFEST_LIBRARY_FALLBACK", "1")

@@ -1,5 +1,5 @@
 import type { AgentSkill, SkillResult } from '../../../types/agent'
-import { api } from '../../../api'
+import { readMeeting, startMeeting } from '../../../application/allHandsSession'
 
 type SessionSnapshot = {
   status: string
@@ -27,8 +27,16 @@ type AllHandsReport = {
 const POLL_INTERVAL_MS = 2000
 const MAX_POLL_MS = 5 * 60 * 1000
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal?.addEventListener('abort', finish, { once: true })
+  })
 }
 
 function extractQuestion(args: Record<string, unknown> | undefined, userMessage: string): string {
@@ -63,22 +71,28 @@ function summarizeReply(question: string, report: AllHandsReport): string {
   return lines.join('\n')
 }
 
-async function pollSession(sessionId: string): Promise<AllHandsReport> {
+async function pollSession(sessionId: string, owner?: number, signal?: AbortSignal): Promise<AllHandsReport> {
   const t0 = Date.now()
   while (Date.now() - t0 < MAX_POLL_MS) {
-    const sess = (await api.workbenchGetSession(sessionId)) as SessionSnapshot
+    if (signal?.aborted) throw new Error(`已停止等待原会议 ${sessionId}，请核对原会议，勿重复发起。`)
+    const sess = (await readMeeting(sessionId, owner, MAX_POLL_MS - (Date.now() - t0), signal)) as SessionSnapshot
+    if (signal?.aborted) throw new Error(`已停止等待原会议 ${sessionId}，请核对原会议，勿重复发起。`)
     if (sess.status === 'done') {
       const artifact = sess.artifact || {}
       const raw = (artifact as Record<string, unknown>).all_hands_report
-      if (raw && typeof raw === 'object') return raw as AllHandsReport
+      if (raw && typeof raw === 'object') {
+        const report = raw as AllHandsReport
+        if (report.ok !== true) throw new Error(report.error || '未取得有效汇报')
+        return report
+      }
       throw new Error('全员大会会话已完成，但未返回有效报告内容')
     }
     if (sess.status === 'error') {
       throw new Error(String(sess.error || '全员大会失败'))
     }
-    await sleep(POLL_INTERVAL_MS)
+    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, MAX_POLL_MS - (Date.now() - t0))), signal)
   }
-  throw new Error('全员大会轮询超时（>5 分钟）')
+  throw new Error(`请核对原会议 ${sessionId}，勿重复发起。`)
 }
 
 export const askAllHandsSkill: AgentSkill = {
@@ -105,16 +119,15 @@ export const askAllHandsSkill: AgentSkill = {
       }
     }
     try {
-      const started = (await api.butlerAllHandsReportStartSession({
+      if (context.signal?.aborted) throw new Error('已停止等待原会议')
+      const sid = await startMeeting({
         user_question: question,
         synthesize: true,
         with_research: false,
         max_employees: 20,
         concurrency: 2,
-      })) as { session_id?: string }
-      const sid = String(started?.session_id || '').trim()
-      if (!sid) throw new Error('启动员工大会失败：后端未返回 session_id')
-      const report = await pollSession(sid)
+      }, context.signal)
+      const report = await pollSession(sid, context.userId, context.signal)
       const reply = summarizeReply(question, report)
       return {
         success: true,

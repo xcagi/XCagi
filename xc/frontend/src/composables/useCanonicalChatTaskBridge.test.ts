@@ -4,7 +4,7 @@ import agentRunsApi, { type AgentRunResponse } from '@/api/agentRuns'
 import { useCanonicalChatTaskBridge } from './useCanonicalChatTaskBridge'
 import { useShipmentTask, type ShipmentTask } from './useShipmentTask'
 
-vi.mock('@/api/agentRuns', () => ({ default: { createTask: vi.fn(), getRun: vi.fn(), continueRun: vi.fn(), cancelRun: vi.fn() } }))
+vi.mock('@/api/agentRuns', () => ({ default: { createTask: vi.fn(), getTask: vi.fn(), getRun: vi.fn(), continueRun: vi.fn(), cancelRun: vi.fn() } }))
 
 const receipt = (status: string, final_output = {}): AgentRunResponse => ({
   success: true, data: { run_id: 'original-run', user_id: 'u1', message: '发货', status, final_output },
@@ -316,4 +316,35 @@ it('never replaces the newer run on a card after an older cancelled read settles
   expect(card.agentRunId).toBe('replacement')
   expect(card.agentTaskId).toBe('new-task')
   expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+})
+
+it('does not approve a previous conversation after a delayed preview', async () => {
+  const sessionId = ref('A')
+  const api = useCanonicalChatTaskBridge({ sessionId, createTaskId: () => 'saved-task', refreshTasks: vi.fn() })
+  const waiting = { ...receipt('waiting_user'), approval: { grant: 'old-grant' } } as AgentRunResponse
+  vi.mocked(agentRunsApi.getRun).mockResolvedValue(waiting)
+  vi.mocked(agentRunsApi.createTask).mockImplementationOnce(async () => {
+    sessionId.value = 'B'
+    return waiting
+  })
+  vi.mocked(agentRunsApi.continueRun).mockResolvedValue(receipt('completed'))
+  const card = Object.assign(task(), { agentRunId: 'original-run', agentTaskId: 'saved-task' })
+  await expect(api.executeCanonicalTask(card)).rejects.toThrow('会话')
+  expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+})
+
+it('recovers a lost creation receipt by task ID without another admission', async () => {
+  const api = bridge()
+  const card = task()
+  vi.mocked(agentRunsApi.createTask).mockRejectedValueOnce(new Error('lost'))
+  await expect(api.stageCanonicalTask(card)).rejects.toThrow('lost')
+  vi.mocked(agentRunsApi.getTask).mockResolvedValueOnce({
+    success: true, data: { task_id: 'original-task', active_run_id: 'original-run' },
+  } as Awaited<ReturnType<typeof agentRunsApi.getTask>>)
+  vi.mocked(agentRunsApi.getRun).mockResolvedValueOnce(receipt('running'))
+  const result = await api.executeCanonicalTask(card)
+  expect(await result!.json()).toMatchObject({ run_id: 'original-run', execution_state: 'running' })
+  expect(agentRunsApi.getTask).toHaveBeenCalledExactlyOnceWith('original-task', undefined, expect.any(AbortSignal))
+  expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
+  expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
 })

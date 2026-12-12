@@ -237,14 +237,27 @@ def _event(
     )
 
 
+def _cycle_details(row: XiaoCLifeEvent) -> dict[str, Any] | None:
+    """A damaged cycle must remain visible without being used as a receipt."""
+    try:
+        details = json.loads(row.details_json)
+    except (ValueError, RecursionError):
+        return None
+    return details if isinstance(details, dict) else None
+
+
 def _event_dict(row: XiaoCLifeEvent) -> dict[str, Any]:
+    cycle = row.id.startswith("cycle:")
+    details = _cycle_details(row) if cycle else json.loads(row.details_json)
+    if cycle and details is None:
+        details = {"reason": "cycle_details_unreadable"}
     return {
         "id": row.id,
         "kind": row.kind,
         "status": row.status,
         "summary": row.summary,
         "evidence_refs": json.loads(row.evidence_json),
-        "details": json.loads(row.details_json),
+        "details": details,
         "model": row.model,
         "actual_tokens": row.actual_tokens,
         "created_at": row.created_at.replace(tzinfo=UTC).isoformat(),

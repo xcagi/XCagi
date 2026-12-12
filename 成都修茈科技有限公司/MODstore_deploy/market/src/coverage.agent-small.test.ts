@@ -441,6 +441,7 @@ describe('small composable and agent skill coverage', () => {
 
     mockApi.butlerAllHandsReportStartSession.mockResolvedValueOnce({ session_id: 's1' })
     mockApi.workbenchGetSession.mockResolvedValueOnce({
+      id: 's1',
       status: 'done',
       artifact: {
         all_hands_report: {
@@ -463,6 +464,7 @@ describe('small composable and agent skill coverage', () => {
 
     mockApi.butlerAllHandsReportStartSession.mockResolvedValueOnce({ session_id: 's2' })
     mockApi.workbenchGetSession.mockResolvedValueOnce({
+      id: 's2',
       status: 'done',
       artifact: {
         all_hands_report: {
@@ -495,7 +497,7 @@ describe('small composable and agent skill coverage', () => {
     })
 
     mockApi.butlerAllHandsReportStartSession.mockResolvedValueOnce({ session_id: 's3' })
-    mockApi.workbenchGetSession.mockResolvedValueOnce({ status: 'error', error: 'worker failed' })
+    mockApi.workbenchGetSession.mockResolvedValueOnce({ id: 's3', status: 'error', error: 'worker failed' })
     await expect(askAllHandsSkill.execute({ userMessage: '库存状态' } as UnsafeTestValue)).resolves.toMatchObject({
       success: false,
       message: expect.stringContaining('worker failed'),

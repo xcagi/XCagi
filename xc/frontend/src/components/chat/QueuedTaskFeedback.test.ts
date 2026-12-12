@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import agentRunsApi, { type AgentRun } from '@/api/agentRuns'
+import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
 import QueuedTaskFeedback from './QueuedTaskFeedback.vue'
 
 enableAutoUnmount(afterEach)
@@ -67,6 +68,64 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.text()).toContain('未取得反馈回执')
     expect(wrapper.text()).not.toContain('已收到')
     expect(wrapper.find('form').exists()).toBe(false)
+  })
+
+  it('can recheck a lost status after a conflict without sending feedback again', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce({ status: 409 })
+      .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ success: true, data: { ...run('running'), run_id: 'other' } })
+      .mockResolvedValue({ success: true, data: run('running') })
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新核对原任务')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('form').exists()).toBe(false)
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(send).toHaveBeenCalledOnce()
+    expect(wrapper.get('textarea').element.value).toBe('改用中文')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+    expect(wrapper.text()).toContain('原任务已收到补充')
+  })
+
+  it('stops rechecking a conflict if the status read loses access', async () => {
+    vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce({ status: 409 })
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValueOnce({ success: true, data: run('unknown') })
+      .mockRejectedValueOnce({ status: 403 })
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('drops the read-only conflict check when the original session expires', async () => {
+    vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce({ status: 409 })
+    const read = vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('重新核对原任务')
+    invalidateEnterpriseSessionCache()
+    await flushPromises()
+    expect(wrapper.find('button').exists()).toBe(false)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it.each([401, 403, 404])('does not offer a conflict recheck after %i', async status => {
+    vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockRejectedValueOnce({ status })
+    vi.spyOn(agentRunsApi, 'getRun').mockRejectedValueOnce(new Error('offline'))
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.find('button').exists()).toBe(false)
   })
 
   it('releases a stalled submission and keeps its identity even when the receipt arrives late', async () => {

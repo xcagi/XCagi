@@ -547,7 +547,7 @@ async def _partition_with_capabilities(
     """Server capabilities stay on the authenticated chain, never forwarded to the page."""
     from modstore_server.xiaoc_admin_context import (
         CAPABILITY_TOOL_OPERATIONS,
-        execute_capability_tool,
+        admin_capability_receipt,
     )
 
     if getattr(user, "is_admin", False) is True and tool_calls:
@@ -561,21 +561,9 @@ async def _partition_with_capabilities(
     for index, tc in enumerate(tool_calls or []):
         name = str((tc or {}).get("name") or "").strip()
         if name in CAPABILITY_TOOL_OPERATIONS:
-            args = (tc or {}).get("args")
-            try:
-                require_admin_life_capability(user, 2)
-                result = await execute_capability_tool(
-                    user,
-                    name,
-                    args if isinstance(args, dict) else {},
-                    request_id=f"admin-butler:{request_id}:{index}" if request_id else "",
-                )
-            except _facade().HTTPException as exc:
-                result = {
-                    "success": False,
-                    "message": str(exc.detail),
-                    "status_code": exc.status_code,
-                }
+            result = await admin_capability_receipt(
+                user, name, tc.get("args"), request_id=request_id, index=index
+            )
             briefs.append(_facade().json.dumps(result, ensure_ascii=False))
             if receipts is not None:
                 receipts.append({"tool_call_id": tc.get("id", ""), "name": name, "result": result})

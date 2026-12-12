@@ -409,9 +409,7 @@ async def test_uncertain_execution_stops_batch_and_replaces_premature_claim(
 
     user = SimpleNamespace(id=17, is_admin=True)
     monkeypatch.setattr(bridge, "admin_context_for_chat", AsyncMock(return_value=""))
-    monkeypatch.setattr(
-        bridge, "capability_tools_for_user", AsyncMock(return_value=[{}])
-    )
+    monkeypatch.setattr(bridge, "capability_tools_for_user", AsyncMock(return_value=[{}]))
     monkeypatch.setattr(
         butler,
         "_resolve_butler_credentials",
@@ -423,54 +421,40 @@ async def test_uncertain_execution_stops_batch_and_replaces_premature_claim(
         lambda *a, **kw: [{"role": "user", "content": "执行任务"}],
     )
     monkeypatch.setattr(butler, "enforce_risk_limits", lambda *_: None)
-    monkeypatch.setattr(
-        butler, "_get_or_create_conversation", lambda *a: SimpleNamespace(id=5)
-    )
+    monkeypatch.setattr(butler, "_get_or_create_conversation", lambda *a: SimpleNamespace(id=5))
     log = MagicMock()
     monkeypatch.setattr(butler, "save_success_log", log)
     calls = [
         {"id": str(i), "function": {"name": name, "arguments": "{}"}}
-        for i, name in enumerate(
-            ("execute_capability", "execute_capability", "navigate")
-        )
+        for i, name in enumerate(("execute_capability", "execute_capability", "navigate"))
     ]
     message = {"content": "全部执行成功", "tool_calls": calls}
     response = httpx.Response(
         200, json={"choices": [{"message": message, "finish_reason": "tool_calls"}]}
     )
     model = AsyncMock(return_value=response)
-    monkeypatch.setattr(
-        http_clients, "get_external_client", lambda: SimpleNamespace(post=model)
-    )
+    monkeypatch.setattr(http_clients, "get_external_client", lambda: SimpleNamespace(post=model))
     host = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
     monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
     monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
-    monkeypatch.setattr(
-        bridge, "get_internal_client", lambda: SimpleNamespace(post=host)
-    )
+    monkeypatch.setattr(bridge, "get_internal_client", lambda: SimpleNamespace(post=host))
     chat = butler.butler_chat_stream if stream else butler.butler_chat
     result = await chat(
         Request({"type": "http", "headers": []}),
-        butler.ButlerChatDTO(
-            messages=[{"role": "user", "content": "执行任务"}], request_id="turn"
-        ),
+        butler.ButlerChatDTO(messages=[{"role": "user", "content": "执行任务"}], request_id="turn"),
         db=MagicMock(),
         user=user,
     )
     if stream:
         events = [
-            bridge.json.loads(chunk.removeprefix("data: "))
-            async for chunk in result.body_iterator
+            bridge.json.loads(chunk.removeprefix("data: ")) async for chunk in result.body_iterator
         ]
         assert events[-1]["done"]
         result = {**events[-1], "text": "".join(event["text"] for event in events)}
     host.assert_awaited_once()
     assert result["tool_calls"] == []
     assert len(result["capability_receipts"]) == 1
-    assert (
-        result["capability_receipts"][0]["result"]["request_id"]
-        == "admin-butler:turn:0"
-    )
+    assert result["capability_receipts"][0]["result"]["request_id"] == "admin-butler:turn:0"
     assert "全部执行成功" not in result["text"]
     assert "admin-butler:turn:0" in result["text"] and "未执行" in result["text"]
     assert log.call_args.kwargs["content"] == result["text"]
@@ -480,9 +464,7 @@ async def test_uncertain_execution_stops_batch_and_replaces_premature_claim(
 @pytest.mark.parametrize(
     "payload", [{}, {"success": True, "request_id": "another", "task_id": "other"}]
 )
-async def test_invalid_execution_receipt_keeps_only_original_identity(
-    monkeypatch, payload
-):
+async def test_invalid_execution_receipt_keeps_only_original_identity(monkeypatch, payload):
     monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
     monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
     transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
@@ -498,9 +480,7 @@ async def test_invalid_execution_receipt_keeps_only_original_identity(
 
 
 @pytest.mark.asyncio
-async def test_batch_continues_after_confirmed_result_but_stops_at_approval(
-    monkeypatch, state
-):
+async def test_batch_continues_after_confirmed_result_but_stops_at_approval(monkeypatch, state):
     from modstore_server.agent_butler_api_merged import _partition_with_capabilities
 
     forwarded = []

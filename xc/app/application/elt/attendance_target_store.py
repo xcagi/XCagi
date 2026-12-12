@@ -363,8 +363,8 @@ def _existing(conn, context: dict, target: dict, rows_sha256: str | None = None)
     return receipt
 
 
-def _verify_bound_receipt(
-    conn, receipt: dict, target: dict, run_id: str, request_sha256: str
+def _verify_receipt_identity(
+    receipt: dict, target: dict, run_id: str, request_sha256: str
 ) -> None:
     if (
         receipt.get("target_binding") != target
@@ -372,6 +372,12 @@ def _verify_bound_receipt(
         or receipt.get("request_sha256") != request_sha256
     ):
         raise _conflict()
+
+
+def _verify_bound_receipt(
+    conn, receipt: dict, target: dict, run_id: str, request_sha256: str
+) -> None:
+    _verify_receipt_identity(receipt, target, run_id, request_sha256)
     try:
         _verify_rows(conn, receipt)
     except (KeyError, TypeError, AttributeError) as exc:
@@ -405,16 +411,15 @@ def read_rollback_receipt(context: dict) -> dict | None:
             ).fetchone():
                 return None
             row = conn.execute(
-                "SELECT tenant_id,owner_user_id,receipt_json,rolled_back FROM attendance_elt_receipts WHERE run_id=?",
+                "SELECT tenant_id,owner_user_id,request_sha256,receipt_json,rolled_back FROM attendance_elt_receipts WHERE run_id=?",
                 (context["run_id"],),
             ).fetchone()
-            if not row or row[3] != 1:
+            if not row or row[4] != 1:
                 return None
-            receipt = _parse_receipt_json(row[2])
+            receipt = _parse_receipt_json(row[3])
+            _verify_receipt_identity(receipt, target, context["run_id"], row[2])
             if (
                 row[:2] != (target["tenant_id"], target["owner_user_id"])
-                or receipt.get("target_binding") != target
-                or receipt.get("run_id") != context["run_id"]
                 or receipt.get("file_sha256") != context["file_sha256"]
                 or conn.execute(
                     "SELECT owner_key FROM attendance_account_bindings WHERE tenant_id=? AND account_id=?",

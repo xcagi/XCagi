@@ -155,6 +155,7 @@ export const useAgentStore = defineStore('agent', () => {
 
   function stopRequest() {
     conversationGeneration.value += 1
+    clearOrchestration()
     requestController.value?.abort()
     requestController.value = null
     pendingAction.value?.resolve(false)

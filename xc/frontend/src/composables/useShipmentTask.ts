@@ -23,6 +23,7 @@ export interface ShipmentProduct {
 }
 
 export interface ShipmentTask {
+  agentReceiptPending?: boolean
   type: string
   title?: string
   description?: string

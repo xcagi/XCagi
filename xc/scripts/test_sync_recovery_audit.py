@@ -2,11 +2,11 @@
 
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
 import uuid
+from pathlib import Path
 
 from sync_recovery_audit import canonical, digest, reconcile
 
@@ -45,7 +45,9 @@ class SyncRecoveryTests(unittest.TestCase):
         with sqlite3.connect(self.source) as db:
             values = (row_id, "config", "private-entity", "update", raw)
             db.execute("INSERT INTO sync_changes VALUES (?,?,?,?,?,?)", (*values, "node-a"))
-            db.execute("INSERT INTO sync_outbox VALUES (?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO sync_outbox "
+                       "(id,change_id,entity_type,entity_id,operation,payload_json,remote_host,status) "
+                       "VALUES (?,?,?,?,?,?,?,?)",
                        (row_id, *values, host, status))
 
     def receipt(self, row_id, prefix="sync", status="applied",
@@ -134,10 +136,12 @@ class SyncRecoveryTests(unittest.TestCase):
         first = self.audit(limit=2)
         self.assertTrue(first["has_more"])
         self.assertEqual(first["other_destination_rows"], 1)
-        resume = dict(after_id=first["next_after_id"],
-                      expected_source=first["source_sha256"],
-                      expected_peer=first["peer_sha256"],
-                      expected_scope=first["scope_sha256"])
+        resume = {
+            "after_id": first["next_after_id"],
+            "expected_source": first["source_sha256"],
+            "expected_peer": first["peer_sha256"],
+            "expected_scope": first["scope_sha256"],
+        }
         self.assertEqual([r["outbox_id"] for r in self.audit(**resume)["rows"]], [3])
         with self.assertRaises(ValueError):
             self.audit("modstore", **resume)
@@ -146,6 +150,72 @@ class SyncRecoveryTests(unittest.TestCase):
         self.source_row(5)
         with self.assertRaises(ValueError):
             self.audit(**resume)
+
+    def test_sparse_pages_preserve_ids_across_destinations(self):
+        for row_id in (1, 4, 7, 10, 15, 20):
+            self.source_row(row_id, host="other" if row_id == 7 else "")
+        page = self.audit(limit=2)
+        ids = []
+        for more in (True, True, False):
+            self.assertEqual(page["has_more"], more)
+            self.assertEqual(page["other_destination_rows"], 1)
+            self.assertEqual(page["source_status_totals"], {"failed": 5})
+            ids.extend(item["outbox_id"] for item in page["rows"])
+            if more:
+                page = self.audit(
+                    limit=2, after_id=page["next_after_id"],
+                    expected_source=page["source_sha256"],
+                    expected_peer=page["peer_sha256"],
+                    expected_scope=page["scope_sha256"],
+                )
+        self.assertEqual(ids, [1, 4, 10, 15, 20])
+
+    def test_refuse_rows_outside_pagination_domain(self):
+        self.source_row(1)
+        for bad_id in (0, -1):
+            with self.subTest(bad_id=bad_id):
+                with sqlite3.connect(self.source) as db:
+                    db.execute("UPDATE sync_outbox SET id=?", (bad_id,))
+                with self.assertRaises(ValueError):
+                    self.audit()
+
+    def test_refuse_unaccounted_destination(self):
+        self.source_row(1)
+        with self.assertRaises(ValueError):
+            reconcile(self.source, self.peer, "host", None)
+        self.source_row(2, host=b"blob")
+        with self.assertRaises(ValueError):
+            self.audit()
+        with sqlite3.connect(self.source) as db:
+            db.execute("UPDATE sync_outbox SET remote_host=NULL WHERE id=2")
+        with self.assertRaises(ValueError):
+            self.audit()
+
+    def test_refuse_ambiguous_source_keys(self):
+        self.source_row(1)
+        for table in ("sync_changes", "sync_outbox"):
+            with self.subTest(table=table):
+                with sqlite3.connect(self.source) as db:
+                    db.execute(f"ALTER TABLE {table} RENAME TO saved")
+                    db.execute(f"CREATE TABLE {table} AS SELECT * FROM saved UNION ALL SELECT * FROM saved")
+                try:
+                    with self.assertRaises(ValueError):
+                        self.audit(limit=1)
+                finally:
+                    with sqlite3.connect(self.source) as db:
+                        db.execute(f"DROP TABLE {table}")
+                        db.execute(f"ALTER TABLE saved RENAME TO {table}")
+
+    def test_exact_destination_even_with_nocase_column(self):
+        with sqlite3.connect(self.source) as db:
+            db.execute("ALTER TABLE sync_outbox DROP COLUMN remote_host")
+            db.execute("ALTER TABLE sync_outbox ADD COLUMN remote_host TEXT COLLATE NOCASE")
+        self.source_row(1, host="A")
+        self.source_row(2, host="a")
+        report = reconcile(self.source, self.peer, "host", "A")
+        self.assertEqual([item["outbox_id"] for item in report["rows"]], [1])
+        self.assertEqual(report["source_status_totals"], {"failed": 1})
+        self.assertEqual(report["other_destination_rows"], 1)
 
     def test_refuse_wal_sidecar_and_same_file(self):
         with self.assertRaises(ValueError):
