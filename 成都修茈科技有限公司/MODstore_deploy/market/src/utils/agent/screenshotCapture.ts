@@ -132,7 +132,7 @@ function bodyText(): string {
 }
 
 function appendTextFallback(failure: CaptureFailure, options: CaptureOptions): CaptureFailure {
-  if (options.autoTextFallback === false) return failure
+  if (failure.reason === 'aborted' || options.autoTextFallback === false) return failure
 
   const text = bodyText()
   if (!text) return failure
@@ -258,6 +258,7 @@ async function captureWithHtml2Canvas(startedAt: number, options: CaptureOptions
 
     try {
       const module = await import('html2canvas')
+      if (options.signal?.aborted) return makeFailure('html2canvas', 'aborted', 'capture aborted', startedAt, options)
       const html2canvas = module.default
       const canvas = await html2canvas(globalThis.document.body, {
         ignoreElements: (element: Element) => shouldIgnoreElement(element, options.ignoreSelectors || []),
@@ -299,7 +300,7 @@ export async function captureViewport(options: CaptureOptions = {}): Promise<Cap
   const cacheKey = getViewportCacheKey(String(backend), options.routeSig)
   const cacheTtlMs = options.cacheTtlMs ?? 5_000
 
-  if (options.enableCache !== false && !options.forceRetake) {
+  if (!options.signal?.aborted && options.enableCache !== false && !options.forceRetake) {
     const cached = captureCache.get(cacheKey)
     if (cached && now() - cached.ts <= cacheTtlMs) {
       const result = cloneCachedResult(cached.result)
@@ -319,7 +320,11 @@ export async function captureViewport(options: CaptureOptions = {}): Promise<Cap
     result = makeFailure(String(backend), 'no_backend', `unsupported capture backend: ${backend}`, startedAt, options)
   }
 
-  result = cacheResult(cacheKey, result, options)
+  if (options.signal?.aborted || (!result.ok && result.reason === 'aborted')) {
+    result = makeFailure(String(backend), 'aborted', 'capture aborted', startedAt, { ...options, autoTextFallback: false })
+  } else {
+    result = cacheResult(cacheKey, result, options)
+  }
   emitCaptureMeta(result, options)
   return result
 }

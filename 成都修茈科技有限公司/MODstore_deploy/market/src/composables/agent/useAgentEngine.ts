@@ -33,23 +33,34 @@ interface AgentTurn {
 // adapter must not hold the next turn even if it ignores request cancellation.
 const CHAT_RECEIPT_TIMEOUT_MS = 210_000
 
-async function requestChatReceipt(payload: Parameters<typeof api.agentButlerChat>[0], owner: AbortSignal) {
+const SCREENSHOT_TIMEOUT_MS = 30_000
+
+async function waitForTurnStep<T>(owner: AbortSignal, timeoutMs: number, timeoutMessage: string, run: (signal: AbortSignal) => Promise<T>) {
   const request = new AbortController()
   const stop = () => request.abort(owner.reason)
   owner.throwIfAborted()
   owner.addEventListener('abort', stop, { once: true })
   const timer = setTimeout(() => {
-    request.abort(new Error(`等待回复超时，执行结果尚未确认。请核对原请求 ${payload.request_id}，勿重复提交。`))
-  }, CHAT_RECEIPT_TIMEOUT_MS)
+    request.abort(new Error(timeoutMessage))
+  }, timeoutMs)
   const cancelled = new Promise<never>((_, reject) => {
     request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
   })
   try {
-    return await Promise.race([api.agentButlerChat(payload, request.signal), cancelled])
+    return await Promise.race([cancelled, run(request.signal)])
   } finally {
     clearTimeout(timer)
     owner.removeEventListener('abort', stop)
   }
+}
+
+function requestChatReceipt(payload: Parameters<typeof api.agentButlerChat>[0], owner: AbortSignal) {
+  return waitForTurnStep(
+    owner,
+    CHAT_RECEIPT_TIMEOUT_MS,
+    `等待回复超时，执行结果尚未确认。请核对原请求 ${payload.request_id}，勿重复提交。`,
+    (signal) => api.agentButlerChat(payload, signal),
+  )
 }
 
 export function useAgentEngine() {
@@ -146,17 +157,20 @@ export function useAgentEngine() {
     let screenshotDataUrl: string | null =
       typeof opts.imageDataUrl === 'string' && opts.imageDataUrl.trim() ? opts.imageDataUrl.trim() : null
     if (!screenshotDataUrl && opts.withScreenshot) {
-      try {
-        const { captureViewport } = await import('../../utils/agent/screenshotCapture')
-        if (!turn.isCurrent()) return
-        const captured = await captureViewport({ signal: turn.signal, autoTextFallback: false })
-        if (!captured.ok || captured.kind !== 'image' || !captured.dataUrl?.startsWith('data:image/')) {
-          throw new Error('Missing screenshot')
+      screenshotDataUrl = await waitForTurnStep(turn.signal, SCREENSHOT_TIMEOUT_MS, '页面截图超时，本轮未发送。请重新截图或上传图片。', async (signal) => {
+        try {
+          const { captureViewport } = await import('../../utils/agent/screenshotCapture')
+          signal.throwIfAborted()
+          if (!turn.isCurrent()) return null
+          const captured = await captureViewport({ signal, autoTextFallback: false, enableCache: false })
+          if (!captured.ok || captured.kind !== 'image' || !captured.dataUrl?.startsWith('data:image/')) {
+            throw new Error('Missing screenshot')
+          }
+          return captured.dataUrl
+        } catch {
+          throw new Error('页面截图未取得，请重新截图或上传图片后再发送。')
         }
-        screenshotDataUrl = captured.dataUrl
-      } catch {
-        throw new Error('页面截图未取得，请重新截图或上传图片后再发送。')
-      }
+      })
     }
     if (!turn.isCurrent()) return
 
