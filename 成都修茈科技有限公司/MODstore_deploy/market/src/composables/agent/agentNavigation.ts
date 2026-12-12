@@ -10,7 +10,8 @@ export async function navigateAgentPage(
   // A cancelled guard can resolve with a failure instead of rejecting. A
   // redirect can also resolve normally on a different page.
   const current = router.currentRoute?.value
-  if (failure || (current && current.name !== target.name)) {
+  const changedQuery = current && Object.entries(target.query ?? {}).some(([key, value]) => current.query?.[key] !== value)
+  if (failure || (current && current.name !== target.name) || changedQuery) {
     throw new Error('未确认到达目标页面，请核对当前页面。')
   }
 }

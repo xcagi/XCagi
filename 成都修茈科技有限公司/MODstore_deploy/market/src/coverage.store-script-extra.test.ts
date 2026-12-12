@@ -1,3 +1,4 @@
+import { reactive } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from './infrastructure/http/client'
@@ -201,6 +202,26 @@ afterEach(() => {
 })
 
 describe('AI store view coverage', () => {
+  it('applies the employee search on arrival, same-page changes and clearing the route', async () => {
+    routeMock.query = reactive<Record<string, unknown>>({ nav: 'all', q: ' 销售 ' })
+    const wrapper = mount(AiStoreView, globalMount)
+    try {
+      await flushPromises()
+      const vm = wrapper.vm as UnsafeTestValue
+      expect(vm.searchQ).toBe('销售')
+      expect(apiMock.catalog.mock.calls[0][0]).toBe('销售')
+      vi.useFakeTimers()
+      for (const q of ['财务', ['invalid'], '销售', undefined]) {
+        routeMock.query.q = q
+        await wrapper.vm.$nextTick()
+        await vi.advanceTimersByTimeAsync(100)
+        const expected = typeof q === 'string' ? q : ''
+        expect(vm.appliedQ).toBe(expected)
+        expect(apiMock.catalog.mock.lastCall?.[0]).toBe(expected)
+      }
+    } finally { wrapper.unmount() }
+  })
+
   it('completes short catalog pages and distinguishes an unavailable catalog from a verified empty one', async () => {
     const wrapper = mount(AiStoreView, globalMount)
     await flushPromises()

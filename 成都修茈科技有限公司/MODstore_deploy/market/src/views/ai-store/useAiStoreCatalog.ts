@@ -159,8 +159,14 @@ export function useAiStoreCatalog() {
     return [{ key: 'all', title: '', kind: undefined, items: items.value }]
   })
 
-  const searchQ = ref('')
-  const appliedQ = ref('')
+  const routeKeyword = computed(() => typeof route.query.q === 'string' ? route.query.q.trim() : '')
+  const searchQ = ref(routeKeyword.value)
+  const appliedQ = ref(routeKeyword.value)
+  watch(routeKeyword, keyword => {
+    searchQ.value = keyword
+    appliedQ.value = keyword
+    scheduleLoadItems()
+  })
   const facets = ref<CatalogFacets>({ industries: [], artifacts: [], material_categories: [], license_scopes: [], security_levels: [] })
 
   const filters = reactive({
