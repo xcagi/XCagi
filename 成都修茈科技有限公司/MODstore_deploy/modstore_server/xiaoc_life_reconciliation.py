@@ -88,7 +88,14 @@ def _verified_usage(steps: list[dict[str, Any]], owner: int) -> int | None:
             )
             if row is None or row.state != "completed":
                 return None
-            receipt = json.loads(row.done_json or "{}")
+            # A damaged receipt is unresolved evidence for this cycle only.
+            # Leave its reservation intact and continue checking the batch.
+            try:
+                receipt = json.loads(row.done_json or "{}")
+            except (ValueError, RecursionError):
+                return None
+            if not isinstance(receipt, dict):
+                return None
             actual = receipt.get("actual_tokens")
             if receipt.get("status") != "settled" or type(actual) is not int or actual < 0:
                 return None

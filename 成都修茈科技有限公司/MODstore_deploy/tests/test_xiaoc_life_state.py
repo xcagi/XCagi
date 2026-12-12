@@ -768,6 +768,62 @@ def test_experience_cursor_preserves_records_with_identical_timestamps(database)
     assert [first["items"][0]["id"], second["items"][0]["id"]] == ["b", "a"]
 
 
+@pytest.mark.parametrize(
+    "bad_receipt",
+    ["{", "[]", "null", '"settled"', '{"status":"settled","actual_tokens":true}'],
+)
+def test_bad_model_receipt_does_not_stop_later_cycles_or_release_its_budget(database, bad_receipt):
+    configure()
+
+    def seed(current, session):
+        current["budget"]["reserved_tokens"] = 20
+        current["unknown_usage"] = True
+        for name, receipt in (("a", bad_receipt), ("b", '{"status":"settled","actual_tokens":3}')):
+            store._event(
+                session,
+                "cycle:" + name,
+                kind="enterprise",
+                status="unknown",
+                summary="待核对原调用",
+                evidence_refs=[],
+                actual_tokens=None,
+                details={
+                    "owner_user_id": 7,
+                    "reservation": 10,
+                    "steps": [{"kind": "model", "request_id": name}],
+                },
+            )
+            session.add(
+                LlmClientRequest(
+                    user_id=7,
+                    client_request_id=name,
+                    request_sha256=name * 64,
+                    state="completed",
+                    done_json=receipt,
+                )
+            )
+
+    store._mutate(seed)
+    assert reconcile.reconcile_usage() == {"resolved": 1, "waiting": 1}
+    assert reconcile.reconcile_usage() == {"resolved": 0, "waiting": 1}
+    state = store.read_state()
+    assert state["budget"]["used_tokens"] == 3
+    assert state["budget"]["reserved_tokens"] == 10
+    assert state["unknown_usage"] is True
+    with database() as session:
+        assert session.get(XiaoCLifeEvent, "reconciled:cycle:a") is None
+        assert session.get(XiaoCLifeEvent, "reconciled:cycle:b").actual_tokens == 3
+        row = session.query(LlmClientRequest).filter_by(client_request_id="a").one()
+        assert row.done_json == bad_receipt
+        row.done_json = '{"status":"settled","actual_tokens":2}'
+        session.commit()
+    assert reconcile.reconcile_usage() == {"resolved": 1, "waiting": 0}
+    assert reconcile.reconcile_usage() == {"resolved": 0, "waiting": 0}
+    state = store.read_state()
+    assert state["budget"]["used_tokens"] == 5
+    assert state["budget"]["reserved_tokens"] == 0
+
+
 @pytest.mark.parametrize("historical_reconciled", [True, False])
 def test_usage_scan_excludes_settled_history_and_rotates_unresolved_batches(
     database, historical_reconciled
