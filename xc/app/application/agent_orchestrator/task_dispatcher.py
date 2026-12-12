@@ -1039,25 +1039,45 @@ class AgentTaskDispatcher:
                     logger.exception("agent task failure receipt could not be persisted")
         finally:
             _open_effect.reset(effect_token)
-            if not abandon:
-                finished = self._execution_repo.finish(
+            try:
+                if not abandon:
+                    finished = self._finish_claim(execution, owner_id, state, error_code)
+                    if finished is not None:
+                        self._observe_settled(finished)
+            finally:
+                with self._active_lock:
+                    self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
+                    current = self._active.get(execution.run_id)
+                    if current is not None and (
+                        current.owner_id,
+                        current.execution.execution_count,
+                    ) == (owner_id, execution.execution_count):
+                        self._active.pop(execution.run_id, None)
+                self._wake.set()
+
+    def _finish_claim(
+        self, execution: AgentTaskExecution, owner_id: str, state: str, error_code: str
+    ) -> AgentTaskExecution | None:
+        # Retry only the fenced queue transition. A lost commit acknowledgement,
+        # cancellation or replaced lease makes finish return None on the retry.
+        for attempt in range(2):
+            try:
+                return self._execution_repo.finish(
                     execution.run_id,
                     owner_id,
                     state,
                     execution_count=execution.execution_count,
                     error_code=error_code,
                 )
-                if finished is not None:
-                    self._observe_settled(finished)
-            with self._active_lock:
-                self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
-                current = self._active.get(execution.run_id)
-                if current is not None and (
-                    current.owner_id,
-                    current.execution.execution_count,
-                ) == (owner_id, execution.execution_count):
-                    self._active.pop(execution.run_id, None)
-            self._wake.set()
+            except _HEARTBEAT_ERRORS as exc:
+                logger.warning(
+                    "queue settlement unavailable for %s (attempt %d, %s)",
+                    execution.run_id,
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+        # Leave the original lease for recovery against the durable run receipt.
+        return None
 
     def _observe_settled(self, finished: AgentTaskExecution) -> None:
         """Never hold a business worker while evaluating an already committed receipt.

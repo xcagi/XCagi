@@ -64,3 +64,34 @@ def test_dispatcher_claims_persisted_local_task_without_para(runtime_entry, monk
         assert para_attempts == []
     finally:
         dispatcher.stop(timeout=15)
+
+
+def test_restart_after_queue_write_outage_reuses_returned_xiaox_receipt(runtime_entry, monkeypatch):
+    state = runtime_entry
+    admitted = state.client.post(
+        "/api/agent/runs", json={"message": "解释库存含义", "request_id": "settlement-outage"}
+    )
+    assert admitted.status_code == 202, admitted.text
+    run_id = admitted.json()["data"]["run_id"]
+    claim = state.queue.claim("first", lease_seconds=120, run_id=run_id)
+    first = AgentTaskDispatcher(execution_repository=state.queue, run_repository=state.repository)
+
+    def offline(*args, **kwargs):
+        raise TimeoutError("queue write unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(state.queue, "finish", offline)
+        first._execute_claim(claim, "first")
+    assert state.repository.get(run_id).status == "completed"
+    assert state.queue.get(run_id).state == "running"
+    assert len(state.calls) == 1
+
+    restarted = AgentTaskDispatcher(execution_repository=state.queue, run_repository=state.repository)
+    recovered = state.queue.claim(
+        "second", lease_seconds=120, run_id=run_id, now=claim.lease_expires_at
+    )
+    assert recovered.recovery_count == 1
+    restarted._execute_claim(recovered, "second")
+    assert state.queue.get(run_id).state == "succeeded"
+    assert state.repository.get(run_id).status == "completed"
+    assert len(state.calls) == 1
