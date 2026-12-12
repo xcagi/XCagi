@@ -124,29 +124,39 @@ def _load_skill_metadata(front: str) -> Any:
         # source before SafeLoader flattens it, retaining legal merge precedence.
         pending = [node] if isinstance(node, yaml.MappingNode) else []
         seen = set()
+        # Visit explicit fields before inherited ones, then merge sources
+        # left to right. The first definition of each field wins.
+        effective: dict[str, tuple[yaml.ScalarNode, yaml.Node]] = {}
         while pending:
             source = pending.pop()
             if id(source) in seen:
                 continue
             seen.add(id(source))
             if isinstance(source, yaml.SequenceNode):
-                pending.extend(source.value)
+                pending.extend(reversed(source.value))
                 continue
             if not isinstance(source, yaml.MappingNode):
                 continue
-            keys = [
-                key.value
-                for key, _ in source.value
-                if isinstance(key, yaml.ScalarNode) and key.tag == "tag:yaml.org,2002:str"
-            ]
-            if len(keys) != len(set(keys)):
-                raise yaml.YAMLError("duplicate skill metadata field")
+            keys: set[str] = set()
+            for key, value in source.value:
+                if not isinstance(key, yaml.ScalarNode) or key.tag != "tag:yaml.org,2002:str":
+                    continue
+                if key.value in keys:
+                    raise yaml.YAMLError("duplicate skill metadata field")
+                keys.add(key.value)
+                effective.setdefault(key.value, (key, value))
             merge_sources = [
                 value for key, value in source.value if key.tag == "tag:yaml.org,2002:merge"
             ]
             if len(merge_sources) > 1:
                 raise yaml.YAMLError("duplicate skill metadata merge directive")
             pending.extend(merge_sources)
+        if isinstance(node, yaml.MappingNode):
+            # PyYAML 6.0.4 can reverse precedence for equal merge keys stored
+            # as distinct strings. Make inherited winners explicit at the root
+            # while leaving SafeLoader to validate and construct the full graph.
+            explicit = {id(key) for key, _ in node.value}
+            node.value.extend(pair for pair in effective.values() if id(pair[0]) not in explicit)
         try:
             return loader.construct_document(node) if node is not None else None
         except (ValueError, LookupError, AttributeError, OverflowError) as exc:
