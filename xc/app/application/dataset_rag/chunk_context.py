@@ -58,19 +58,21 @@ def _has_internal_heading(text: str) -> bool:
     return _HEADING.search(body, first.end() if first else 0) is not None
 
 
+def _document_scope(metadata: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return metadata.get("tenant_id"), metadata.get("document_id"), metadata.get("document_version")
+
+
 def _document_anchor(chunk: Any, siblings: list[Any]) -> tuple[list[Any], int | None]:
     """Locate a hit in its explicitly identified document and version."""
     metadata = getattr(chunk, "metadata", None) or {}
-    document_id = str(metadata.get("document_id") or "")
-    if not document_id:
+    identity = _document_scope(metadata)
+    if not identity[1]:
         return [], None
-    version = metadata.get("document_version")
     ordered = sorted(
         (
             item
             for item in siblings
-            if str((getattr(item, "metadata", None) or {}).get("document_id") or "") == document_id
-            and (getattr(item, "metadata", None) or {}).get("document_version") == version
+            if _document_scope(getattr(item, "metadata", None) or {}) == identity
         ),
         key=lambda item: (item.char_start, item.chunk_index),
     )
@@ -252,14 +254,11 @@ def _attach_document_contexts(
 ) -> None:
     """Project worksheet/table context from this query's current authorized chunks."""
 
-    def key(meta: dict[str, Any]) -> tuple[Any, Any, Any]:
-        return meta.get("tenant_id"), meta.get("document_id"), meta.get("document_version")
-
     hits: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
     for row in rows:
         meta = row.get("metadata") or {}
         if meta.get("document_id"):
-            hits.setdefault(key(meta), []).append(row)
+            hits.setdefault(_document_scope(meta), []).append(row)
     if not hits:
         return
 
@@ -267,7 +266,7 @@ def _attach_document_contexts(
         identity: [] for identity in hits
     }
     for chunk in scoped_chunks:
-        siblings = documents.get(key(chunk.metadata or {}))
+        siblings = documents.get(_document_scope(chunk.metadata or {}))
         if siblings is not None:
             siblings.append(chunk)
 
@@ -312,18 +311,17 @@ def _named_sheet_context(
 ) -> list[dict[str, Any]]:
     """Expand matching worksheet text without crossing document or tenant boundaries."""
     selected = {
-        ((c.metadata or {}).get("document_id"), (c.metadata or {}).get("document_version"))
+        _document_scope(c.metadata or {})
         for c in top
         if (c.metadata or {}).get("document_id")
     }
     contexts: list[dict[str, Any]] = []
-    for document_id, version in sorted(selected, key=lambda item: (str(item[0]), str(item[1]))):
+    for identity in sorted(selected, key=lambda item: (str(item[1]), str(item[2]), str(item[0]))):
         document = sorted(
             (
                 c
                 for c in scoped_chunks
-                if (c.metadata or {}).get("document_id") == document_id
-                and (c.metadata or {}).get("document_version") == version
+                if _document_scope(c.metadata or {}) == identity
             ),
             key=lambda c: c.char_start,
         )

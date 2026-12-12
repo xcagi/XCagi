@@ -489,3 +489,69 @@ def test_context_expansion_requires_exact_document_anchor(case: str) -> None:
         assert section_context(anchor, siblings) == expected
     else:
         assert section_context(anchor, siblings) == "left\nhit\nright"
+
+
+@pytest.mark.parametrize("mode", ["window", "section", "sheet"])
+@pytest.mark.parametrize("other_tenant", [False, True])
+def test_context_expansion_preserves_tenant_identity(mode: str, other_tenant: bool) -> None:
+    from app.application.dataset_rag.chunk_context import (
+        _named_sheet_context,
+        expanded_context,
+        section_context,
+    )
+    from app.infrastructure.rag import RetrievedChunk
+
+    def chunk(text, index, tenant):
+        return RetrievedChunk(
+            text=text,
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 100,
+            char_end=index * 100 + len(text),
+            metadata={
+                "tenant_id": tenant,
+                "document_id": "legacy-shared-id",
+                "document_version": 1,
+                "section": "Terms",
+                "source": f"{tenant}.xlsx",
+            },
+        )
+
+    hit = chunk("# sheet:Budget\nA" if mode == "sheet" else "hit", 0, "a")
+    neighbor = chunk("neighbor", 1, "b" if other_tenant else "a")
+    siblings = [hit, neighbor]
+    expected = hit.text if other_tenant else hit.text + "\n" + neighbor.text
+    if mode == "window":
+        assert expanded_context(hit, siblings) == expected
+    elif mode == "section":
+        assert section_context(hit, siblings) == expected
+    else:
+        contexts = _named_sheet_context("Budget", [hit], siblings)
+        assert contexts == [
+            {"sheet": "Budget", "source": "a.xlsx", "text": expected, "truncated": False}
+        ]
+
+
+def test_shared_document_identity_cannot_anchor_another_tenant() -> None:
+    from app.application.dataset_rag.chunk_context import expanded_context, section_context
+    from app.infrastructure.rag import RetrievedChunk
+
+    def chunk(text, index, tenant):
+        return RetrievedChunk(
+            text=text,
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 100,
+            char_end=index * 100 + len(text),
+            metadata={
+                "tenant_id": tenant,
+                "document_id": "legacy-shared-id",
+                "document_version": 1,
+                "section": "Terms",
+            },
+        )
+
+    hit = chunk("hit", 1, "a")
+    siblings = [chunk("left", 0, "a"), chunk("hit", 1, "b"), chunk("right", 2, "b")]
+    assert expanded_context(hit, siblings) == "hit"
+    assert section_context(hit, siblings) == "hit"
