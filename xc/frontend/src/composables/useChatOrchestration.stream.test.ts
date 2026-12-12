@@ -1126,7 +1126,9 @@ describe('useChatOrchestration stream', () => {
 
   function approvalHost(run = true) {
     const sessionId = ref('s')
-    const api = useChatOrchestration({ sessionId })
+    const scope = effectScope()
+    onTestFinished(() => scope.stop())
+    const api = scope.run(() => useChatOrchestration({ sessionId }))!
     api.messages.value = ['A', 'B'].map(id => ({ role: 'ai', content: `计划 ${id}`, time: '12:00',
       approvalCard: { id: `card-${id}`, plan_id: `plan-${id}`, ...(run ? { run_id: `run-${id}` } : {}), status: 'pending' },
     }))
@@ -1272,7 +1274,7 @@ describe('useChatOrchestration stream', () => {
       finish(reading ? list : receipt)
       await vi.advanceTimersByTimeAsync(0)
       expect(approvalApprove).toHaveBeenCalledTimes(reading ? 0 : 1)
-      expect(requestChatByModeWithTimeout).toHaveBeenCalledOnce()
+      expect(requestChatByModeWithTimeout.mock.calls.map(call => call[2]?.expectedWorkflowPlanId)).toEqual(['plan-A'])
       expect(test.second.status).toBe('pending')
     } finally {
       mode.setEnabled(false)
