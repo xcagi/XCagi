@@ -206,6 +206,42 @@ class SyncRecoveryTests(unittest.TestCase):
                         db.execute(f"DROP TABLE {table}")
                         db.execute(f"ALTER TABLE saved RENAME TO {table}")
 
+    def test_receipt_keys_must_match_even_if_sqlite_ignores_case_or_spaces(self):
+        for row_id in range(1, 5):
+            self.source_row(row_id)
+        for prefix, kind in (("sync", "host"), ("xcmax", "modstore")):
+            with self.subTest(kind=kind):
+                table = f"{prefix}_push_receipts"
+                with sqlite3.connect(self.peer) as db:
+                    db.execute(f"DROP TABLE {table}")
+                    db.execute(f"CREATE TABLE {table}(origin_node TEXT COLLATE NOCASE, "
+                               "delivery_id TEXT COLLATE RTRIM, fingerprint TEXT, inbox_id INTEGER)")
+                for row_id in range(1, 5):
+                    self.receipt(row_id, prefix)
+                with sqlite3.connect(self.peer) as db:
+                    db.execute(f"UPDATE {table} SET origin_node='NODE-A' WHERE inbox_id=1")
+                    db.execute(f"UPDATE {table} SET delivery_id=delivery_id || ' ' WHERE inbox_id=2")
+                    db.execute(f"INSERT INTO {table} SELECT 'NODE-A',delivery_id,fingerprint,inbox_id "
+                               f"FROM {table} WHERE inbox_id=3")
+                before = digest(self.source), digest(self.peer)
+                page = self.audit(kind)
+                self.assertEqual([row["evidence"] for row in page["rows"]], [
+                    "receipt_identity_conflict", "receipt_identity_conflict",
+                    "receipt_identity_conflict", "receipt_verified_applied",
+                ])
+                self.assertEqual(before, (digest(self.source), digest(self.peer)))
+                self.assertEqual(page["production_mutations"], 0)
+                self.assertFalse(page["business_verified"])
+
+    def test_non_text_origin_does_not_interrupt_the_page(self):
+        self.source_row(1)
+        self.source_row(2)
+        self.receipt(2)
+        with sqlite3.connect(self.source) as db:
+            db.execute("UPDATE sync_changes SET origin_node=? WHERE id=1", (b"node-a",))
+        self.assertEqual([r["evidence"] for r in self.audit()["rows"]],
+                         ["source_origin_ambiguous", "receipt_verified_applied"])
+
     def test_outbox_status_case_is_checked_beyond_first_page(self):
         with sqlite3.connect(self.source) as db:
             db.execute("ALTER TABLE sync_outbox DROP COLUMN status")
