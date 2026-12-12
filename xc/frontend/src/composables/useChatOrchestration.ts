@@ -391,7 +391,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const stopUnavailableRun = (status: number) => {
       delete message.intermediateArtifacts
       delete message.draftArtifacts
-      if (status === 404) finishObservedTurn(observation, 'unknown', '原任务已不可用，无法核对执行结果。')
+      if (status === 404 || status === 410) finishObservedTurn(observation, 'unknown', '原任务已不可用，无法核对执行结果。')
       else finishObservedTurn(observation, 'waiting_auth', '当前授权无法读取原任务回执，请核对授权。')
     }
     const checkRunStatus = (status: string) => {
@@ -417,13 +417,30 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       message.thinkingSteps = runtimeRunThinkingSteps(events, turn.turnId)
       renderObservedFeedback(observation)
     }
+    // A stalled snapshot must not keep a closed event stream in resync
+    // forever. The per-read timeout must not abort the original chat turn.
+    const readRunSnapshot = async () => {
+      const read = new AbortController()
+      const cancel = () => read.abort()
+      if (controller.signal.aborted) return
+      controller.signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const result = await readWithDeadline(
+          signal => agentRunsApi.getRun(turn.runId, signal), 8_000, '任务进度读取超时', read,
+        )
+        if (result?.success === true && result.data?.run_id === turn.runId) return result
+      } finally {
+        controller.signal.removeEventListener('abort', cancel)
+      }
+    }
     let artifactReadSequence = 0
     const refreshIntermediateArtifacts = async () => {
       if (!isCurrent() || typeof agentRunsApi.getRun !== 'function') return
       const sequence = ++artifactReadSequence
       try {
-        const response = await agentRunsApi.getRun(turn.runId, controller.signal)
-        const snapshot = response?.data
+        const response = await readRunSnapshot()
+        if (!response) return
+        const snapshot = response.data
         if (!isCurrent() || controller.signal.aborted || sequence !== artifactReadSequence
           || snapshot?.run_id !== turn.runId) return
         // A proxy can delay the event stream. Seed from the already requested
@@ -441,7 +458,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         message.draftArtifacts = readDraftArtifactDownloads(snapshot.draft_artifacts)
       } catch (error) {
         if (isCurrent() && sequence === artifactReadSequence && error instanceof ApiError
-          && [401, 403, 404].includes(error.status)) {
+          && [401, 403, 404, 410].includes(error.status)) {
           stopUnavailableRun(error.status)
         }
       }
@@ -516,10 +533,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         try { signal = asRecord(JSON.parse((raw as MessageEvent).data)) } catch { return }
         if (signal.run_id !== turn.runId || signal.resync_required !== true) return
         observation.resyncing = true
+        artifactReadSequence++
         stream.close()
         void (async () => {
           try {
-            const snapshot = (await agentRunsApi.getRun(turn.runId, controller.signal))?.data
+            const snapshot = (await readRunSnapshot())?.data
             if (!isCurrent() || controller.signal.aborted || snapshot?.run_id !== turn.runId || !Array.isArray(snapshot.events)) return
             if (snapshot.events.some(event => event.run_id !== turn.runId || !event.event_id)) return
             const baseline = asArray<AgentRunEvent>(snapshot.events).filter(event => event.run_id === turn.runId && event.event_id)
@@ -528,7 +546,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
             observation.stageDue = true
             void agentTaskRuntime.refreshTasks().catch(() => undefined)
           } catch (error) {
-            if (error instanceof ApiError && [401, 403, 404].includes(error.status) && isCurrent()) stopUnavailableRun(error.status)
+            if (error instanceof ApiError && [401, 403, 404, 410].includes(error.status) && isCurrent()) stopUnavailableRun(error.status)
           } finally {
             observation.resyncing = false
             reconnect()
