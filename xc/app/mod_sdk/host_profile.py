@@ -78,12 +78,18 @@ def resolve_fhd_config_dir() -> Path | None:
             p = Path(raw).expanduser().resolve() / "config"
             if p.is_dir():
                 return p
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        trial = parent / "config"
+    source_dir = os.path.dirname(os.path.realpath(__file__))
+    for trial in _source_config_paths(source_dir):
         if trial.is_dir() and (trial / "host_profiles").is_dir():
             return trial
     return None
+
+
+@lru_cache(maxsize=1)
+def _source_config_paths(source_dir: str) -> tuple[Path, ...]:
+    """Cache only source path objects, never config contents or directory state."""
+    here = Path(source_dir)
+    return tuple(parent / "config" for parent in (here, *here.parents))
 
 
 def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:

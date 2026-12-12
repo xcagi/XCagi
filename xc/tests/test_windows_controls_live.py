@@ -146,10 +146,14 @@ def test_grounded_button_requires_fresh_approval_after_ui_change(
     handle, process, change = native_window
     effect = tmp_path / "effect"
 
-    def observe(expected_handle):
+    def observe(expected_handle, previous_sha=None):
         def read_stable_screen():
             observation = service.invoke("computer_observe", {"grounding_query": LABEL}, actor)
-            return None if observation.get("code") == "stale_observation" else observation
+            if observation.get("code") == "stale_observation" or (
+                previous_sha is not None and observation.get("sha256") == previous_sha
+            ):
+                return None
+            return observation
 
         observation = _wait(read_stable_screen, process)
         assert observation["success"], observation.get("code", observation.get("error_code"))
@@ -182,7 +186,9 @@ def test_grounded_button_requires_fresh_approval_after_ui_change(
     assert original["grounding"]["status"] == "candidate"
     waiting = request(original)
     changed_handle = change(change_kind)
-    changed = observe(changed_handle)
+    # UIA focus and layout can precede the compositor's first changed frame.
+    # Keep the existing bounded wait and every original identity/rejection check.
+    changed = observe(changed_handle, previous_sha=original["sha256"])
     assert changed["sha256"] != original["sha256"]
     rejected = approve(waiting, original)
     assert rejected["executed"] is False and rejected["steps_completed"] == 0
