@@ -17,6 +17,7 @@ business_db_write_verification._model_config 的实体映射 SSOT）。
 from __future__ import annotations
 
 import argparse
+import asyncio
 import atexit
 import json
 import os
@@ -24,6 +25,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 _BOOTED = False
 
@@ -51,9 +53,13 @@ def _bootstrap_isolated_db() -> None:
     os.environ["MODEL_USAGE_WALLET_BACKEND"] = "audit"
     os.environ.pop("MODEL_USAGE_WALLET_REQUIRED", None)
     os.environ["XCAGI_DATA_DIR"] = f"{tmpdir}/data"
+    if not os.environ.get("XCAGI_AGENT_RUNTIME_CONFIG", "").strip():
+        os.environ["XCAGI_DESKTOP_DATA_DIR"] = f"{tmpdir}/desktop"
     os.environ["XCAGI_DIALOGUE_MEMORY_DIR"] = f"{tmpdir}/dialogue"
     os.environ["XCAGI_TOOL_IDEMPOTENCY_PATH"] = f"{tmpdir}/idempotency.sqlite"
     # 计划追溯日志重定向到临时目录，避免污染仓库 resources/routing_policies/
+    os.environ["XCAGI_AUTONOMY_AUDIT_LOG_PATH"] = f"{tmpdir}/autonomy-audit.jsonl"
+    os.environ["XCAGI_AUTONOMY_AUDIT_DB_PATH"] = f"{tmpdir}/autonomy-audit.sqlite3"
     os.environ["XCAGI_PLAN_GRAPH_LOG"] = f"{tmpdir}/plan_graphs.jsonl"
     _BOOTED = True
 
@@ -78,9 +84,22 @@ def _sig_matches(actual: dict[str, str], expect: dict[str, str]) -> bool:
     )
 
 
-def _check_routing(nodes: list[Any], expect: dict[str, Any]) -> tuple[bool, str]:
+def _routing_evidence(
+    parent: Any, nodes: list[Any], answered_before: list[int]
+) -> list[dict[str, str]]:
+    """Merge confirmed native input turns into routing only, never into tool receipts."""
+    route = [_action_sig(node) for node in nodes]
+    for index in reversed(answered_before):
+        route.insert(index, {"tool_id": "clarify", "action": "ask"})
+    pending = parent.metadata.get("xiaox_runtime", {}).get("waiting_input") or {}
+    question = pending.get("question")
+    if parent.status == "waiting_user" and isinstance(question, str) and question.strip():
+        route.append({"tool_id": "clarify", "action": "ask"})
+    return route
+
+
+def _check_routing(sigs: list[dict[str, str]], expect: dict[str, Any]) -> tuple[bool, str]:
     """校验计划动作序列：actions（有序精确）或 actions_any_of（备选）。"""
-    sigs = [_action_sig(n) for n in nodes]
     expected_list = expect.get("actions")
     alternatives = expect.get("actions_any_of")
     if alternatives is not None:
@@ -104,9 +123,8 @@ def _check_routing(nodes: list[Any], expect: dict[str, Any]) -> tuple[bool, str]
     return True, ""
 
 
-def _check_forbid(nodes: list[Any], expect: dict[str, Any]) -> tuple[bool, str]:
-    for node in nodes:
-        sig = _action_sig(node)
+def _check_forbid(route: list[dict[str, str]], expect: dict[str, Any]) -> tuple[bool, str]:
+    for sig in route:
         for f in expect.get("forbid_actions") or []:
             if _sig_matches(sig, f):
                 return False, f"出现被禁止的调用 {f['tool_id']}.{f['action']}"
@@ -283,7 +301,98 @@ def _scripted_input_reply(answer: dict[str, Any]) -> str:
     return "补充参数：" + json.dumps(supplied, ensure_ascii=False, allow_nan=False)
 
 
-def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list[Any]]:
+class _SetupError(RuntimeError):
+    """Public setup diagnostics only. Never include the server response."""
+
+
+def _trial_login() -> dict[str, str] | None:
+    """One explicit market login per isolated trial. Never borrow a desktop session."""
+    username = os.environ.pop("TASK_BENCHMARK_MARKET_USERNAME", "").strip()
+    password = os.environ.pop("TASK_BENCHMARK_MARKET_PASSWORD", "")
+    # A deployment route has its own independent qualification and must never
+    # fall back to a market account, even when the supplied config is invalid.
+    if os.environ.get("XCAGI_AGENT_RUNTIME_CONFIG", "").strip():
+        return None
+    base = os.environ.get("XCAGI_MARKET_BASE_URL", "").strip().rstrip("/")
+    try:
+        url = urlsplit(base)
+        port = url.port
+    except ValueError:
+        raise _SetupError("平台地址格式无效") from None
+    if not username or not password or not url.hostname:
+        raise _SetupError(
+            "需要 XCAGI_MARKET_BASE_URL、TASK_BENCHMARK_MARKET_USERNAME 和 "
+            "TASK_BENCHMARK_MARKET_PASSWORD，请配置专用验收账号"
+        )
+    local = url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}
+    if (
+        (url.scheme != "https" and not local)
+        or port == 0
+        or url.username is not None
+        or url.query
+        or url.fragment
+        or url.path
+    ):
+        raise _SetupError("请配置平台 HTTPS 源地址，不带路径或登录信息")
+    os.environ["XCAGI_MARKET_BASE_URL"] = base
+    from app.fastapi_routes.market_account import login_market_with_password
+    from app.fastapi_routes.market_bridge.bindings import is_demo_token
+
+    try:
+        result = asyncio.run(login_market_with_password(username, password))
+    except _TRIAL_BOUNDARY_ERRORS:
+        raise _SetupError("验收账号登录服务不可用") from None
+    if not isinstance(result, dict):
+        raise _SetupError("平台未确认验收账号登录，任务未启动")
+    token = result.get("token")
+    if (
+        result.get("success") is not True
+        or not isinstance(token, str)
+        or not token.strip()
+        or is_demo_token(token.strip())
+    ):
+        raise _SetupError("平台未确认验收账号登录，任务未启动")
+    return {"token": token.strip()}
+
+
+def _bind_account(request, owner: str, login: dict[str, str], *, preflight: bool) -> None:
+    from app.application.agent_runtime.configuration import (
+        RuntimeSetupError,
+        get_account_runtime_settings,
+    )
+    from app.fastapi_routes.market_account import (
+        bind_market_auth_to_session,
+        latest_session_market_token,
+    )
+    from scripts.dev.benchmark_evidence import write_report
+
+    try:
+        bind_market_auth_to_session(request, login)
+        bound = latest_session_market_token(user_id=int(owner))
+    except _TRIAL_BOUNDARY_ERRORS:
+        raise _SetupError("无法核对当前任务用户的账号绑定") from None
+    if bound != login["token"]:
+        raise _SetupError("验收账号未绑定到当前任务用户，任务未启动")
+    if preflight:
+        try:
+            route = get_account_runtime_settings(owner).require_qualified()
+        except RuntimeSetupError as exc:
+            raise _SetupError(f"平台模型预检未通过 ({exc.code})") from None
+        except _TRIAL_BOUNDARY_ERRORS:
+            raise _SetupError("无法核验平台模型资格，任务未启动") from None
+        write_report(
+            "llm_preflight_evidence.json",
+            {
+                "probe": "account-runtime-qualification",
+                "provider": route.provider_id,
+                "model": route.model,
+            },
+        )
+
+
+def _execute_goal(
+    task: dict[str, Any], *, login: dict[str, str] | None = None, preflight: bool = False
+) -> tuple[bool, str, dict[str, Any], list[Any]]:
     """Use the same authenticated Xiaox/SQL queue as product requests.
 
     The caller's explicit scenario answers/approvals are the only continuation
@@ -312,6 +421,7 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
     from app.db.models.permission import DEFAULT_PERMISSIONS, Permission, Role
     from app.db.models.user import Session as UserSession
     from app.db.models.user import User
+    from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
     from app.fastapi_routes.domains.agent.route_support import authenticated_runtime_context
     from app.infrastructure.auth.agent_principal import require_agent_principal
     from app.infrastructure.xiaox.binding import XiaoxBindingStore
@@ -352,9 +462,10 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
                 session_id=sid, user_id=actor.id, expires_at=utc_now_naive() + timedelta(hours=1)
             )
         )
-    principal = require_agent_principal(
-        Request({"type": "http", "headers": [(b"x-session-id", sid.encode())]}), x_user_id=None
-    )
+    request = Request({"type": "http", "headers": [(b"x-session-id", sid.encode())]})
+    principal = require_agent_principal(request, x_user_id=None)
+    if login is not None:
+        _bind_account(request, principal.user_id, login, preflight=preflight)
     context = authenticated_runtime_context(
         {"source": "task_benchmark", "turn_id": uuid4().hex}, principal
     )
@@ -396,6 +507,7 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
     store = XiaoxBindingStore(repository)
     approvals, answers = list(task.get("approvals") or []), list(task.get("answers") or [])
     error = ""
+    answered_before: list[int] = []
     for _ in range(32):
         rows = store.receipt_snapshot(parent.run_id)
         children = [repository.get(row["child_run_id"]) for row in rows]
@@ -408,9 +520,11 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
         if not waiting:
             binding = store.get(parent.run_id)
             if binding.metadata.get("waiting_input") and answers:
-                answer = answers.pop(0)
+                reply = _scripted_input_reply(answers.pop(0))
+                question = binding.metadata["waiting_input"]["question"]
+                previous = goal_answers(parent)
                 staged = run_runtime_task(
-                    task=_scripted_input_reply(answer),
+                    task=reply,
                     system_prompt="",
                     runtime_context={**context, "turn_id": uuid4().hex},
                     run_id=parent.run_id,
@@ -423,6 +537,16 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
                     error = "original input wait could not be resumed"
                     break
                 parent = drain(parent.run_id)
+                recorded = goal_answers(parent)
+                if (
+                    not recorded
+                    or recorded[:-1] != previous
+                    or recorded[-1]["question"] != question
+                    or recorded[-1]["answer"] != reply
+                ):
+                    error = "original input answer was not recorded"
+                    break
+                answered_before.append(len(rows))
                 continue
             if resume_ready_xiaox_runs(repository=repository):
                 parent = drain(parent.run_id)
@@ -490,6 +614,7 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
     execution = {
         **parent.to_dict(),
         "runtime_admitted": True,
+        "routing_evidence": _routing_evidence(parent, nodes, answered_before),
         "steps": [step.to_dict() for child in children for step in child.steps],
         "tool_calls": [call.to_dict() for child in children for call in child.tool_calls],
         "final_output": {
@@ -507,6 +632,9 @@ def _execute_goal(task: dict[str, Any]) -> tuple[bool, str, dict[str, Any], list
 
 def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
     _bootstrap_isolated_db()
+    data = json.loads(tasks_path.read_text(encoding="utf-8"))
+    tasks = data["tasks"]
+    login = _trial_login()
     import app.db.models
     from app.db import engine
     from app.db.db_base import Base
@@ -521,9 +649,6 @@ def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
         seed_sales_period_orders,
     )
 
-    data = json.loads(tasks_path.read_text(encoding="utf-8"))
-    tasks = data["tasks"]
-
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     def _reset_db() -> None:
@@ -536,7 +661,7 @@ def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
         ensure_sqlite_rbac_bootstrap(engine=engine, swallow_errors=False)
 
     with out_path.open("w", encoding="utf-8") as out, tenant_scope(1):
-        for task in tasks:
+        for index, task in enumerate(tasks):
             expect = task.get("expect") or {}
             result: dict[str, Any] = {
                 "task_id": task["task_id"],
@@ -556,15 +681,18 @@ def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
                 seed_inventory_quantities(task.get("inventory_quantities") or [])
                 seed_sales_period_orders(task.get("sales_period_orders") or [])
                 seed_ledger_period_entries(task.get("ledger_period_entries") or [])
-                exec_ok, exec_why, executed, nodes = _execute_goal(task)
+                exec_ok, exec_why, executed, nodes = _execute_goal(
+                    task, login=login, preflight=index == 0 and trial == 0
+                )
                 result["runtime_admitted"] = executed.get("runtime_admitted") is True
+                result["plan"] = [_action_sig(n) for n in nodes]
+                route = executed.get("routing_evidence", result["plan"])
                 ok, why = _check_no_actions(nodes, expect)
                 if ok:
-                    ok, why = _check_routing(nodes, expect)
+                    ok, why = _check_routing(route, expect)
                 if ok:
-                    ok, why = _check_forbid(nodes, expect)
+                    ok, why = _check_forbid(route, expect)
                 result["routing_pass"] = ok
-                result["plan"] = [_action_sig(n) for n in nodes]
                 result["execution"] = executed
                 if exec_ok:
                     exec_ok, exec_why = _check_no_tool_calls(executed, expect)
@@ -588,8 +716,11 @@ def run_trial(tasks_path: Path, trial: int, out_path: Path) -> None:
                     or None
                 )
                 result["pass"] = ok and exec_ok and db_ok and output_ok and artifact_ok
+            except _SetupError:
+                raise
             except _TRIAL_BOUNDARY_ERRORS as exc:
-                result["failure"] = f"{type(exc).__name__}: {exc}"
+                # Session storage errors can carry SQL parameters, including credentials.
+                result["failure"] = type(exc).__name__ if login else f"{type(exc).__name__}: {exc}"
             result["model_responses"] = (result.get("execution") or {}).get("model_responses", 0)
             out.write(json.dumps(result, ensure_ascii=False) + "\n")
             out.flush()
@@ -601,7 +732,11 @@ def main() -> int:
     parser.add_argument("--trial", required=True, type=int)
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    run_trial(args.tasks, args.trial, args.out)
+    try:
+        run_trial(args.tasks, args.trial, args.out)
+    except _SetupError as exc:
+        print(f"BENCHMARK_SETUP: {exc}", file=sys.stderr)
+        return 2
     return 0
 
 
