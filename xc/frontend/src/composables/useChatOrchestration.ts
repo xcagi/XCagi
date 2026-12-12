@@ -810,6 +810,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
 
   // 任务确认 / 执行
   const taskExecution = useChatOrchestrationTaskExecution({
+    captureCurrent: () => captureLocalScope().isCurrent,
     currentTask,
     isExecuting,
     orderNumberFetching,

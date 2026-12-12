@@ -29,6 +29,7 @@
               <span>{{ $t('chat.orderNumber') }}</span>
               <input
                 v-model="customOrderNumberModel"
+                :disabled="isExecuting || currentTask.agentReceiptPending"
                 type="text"
                 class="form-control form-control-sm"
                 style="max-width:180px;height:28px;"
@@ -37,7 +38,7 @@
               <button
                 type="button"
                 class="btn btn-secondary btn-sm"
-                :disabled="orderNumberFetching || isExecuting"
+                :disabled="orderNumberFetching || isExecuting || currentTask.agentReceiptPending"
                 :title="$t('chat.refetchOrderNumberTitle')"
                 @click="$emit('refetch-order-number')"
               >
@@ -47,6 +48,9 @@
             <div v-else-if="taskOrderNumber" style="margin-top:6px;color:var(--app-text-secondary);font-size:var(--app-font-size-caption);">
               {{ $t('chat.orderNumber') }}{{ taskOrderNumber }}
             </div>
+            <p v-if="currentTask.orderNumberUnconfirmed" role="alert">
+              未确认取号结果。请先核对已预留的单号，手工填写或重新取号后再确认。
+            </p>
             <table v-if="currentTask.items && currentTask.items.length > 0" class="data-table" style="margin-top:10px;">
               <thead>
                 <tr>
@@ -64,7 +68,7 @@
               </tbody>
             </table>
             <div v-if="!currentTask.completed" class="task-actions">
-              <button class="btn btn-success btn-sm" data-action="confirm-task" @click="$emit('confirm-task')" :disabled="isExecuting">
+              <button class="btn btn-success btn-sm" data-action="confirm-task" @click="$emit('confirm-task')" :disabled="isExecuting || orderNumberFetching || currentTask.orderNumberUnconfirmed">
                 {{ currentTask.agentReceiptPending ? (isExecuting ? '正在核对…' : '核对原任务') : isExecuting ? $t('chat.executing') : (currentTask?.type === 'excel_import' ? $t('chat.confirmImport') : $t('chat.confirmExecute')) }}
               </button>
               <button class="btn btn-secondary btn-sm" data-action="cancel-task" @click="$emit('cancel-task')" :disabled="isExecuting">

@@ -9,6 +9,7 @@
 
 <script setup lang="ts">
 import { onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import chatApi from '@/api/chat'
 import { notifyPlatformModelChanged, PLATFORM_MODEL_CHANGED_EVENT, PLATFORM_MODEL_CHANGED_KEY } from '@/api/platformModel'
 import { captureAuthSession, getAuthSessionEpoch } from '@/utils/authSessionCache'
@@ -17,6 +18,7 @@ import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 const props = withDefaults(defineProps<{ scopeKey?: string }>(), { scopeKey: '' })
 const status = ref(''), needsRecovery = ref(false), loading = ref(false)
 let active = true, epoch = 0
+let recovery: AbortController | undefined
 
 async function check() {
   if (!active || loading.value) return
@@ -38,20 +40,34 @@ async function followPlatform() {
   if (!active || loading.value || !needsRecovery.value) return
   const request = ++epoch, isCurrentAccount = captureAuthSession()
   const current = () => active && request === epoch && isCurrentAccount()
+  const controller = new AbortController()
+  recovery = controller
   loading.value = true
   try {
-    const result = await chatApi.followPlatformModel()
+    const result = await readWithDeadline(
+      signal => chatApi.followPlatformModel(signal), 30_000, '恢复未确认', controller,
+    )
     if (!current()) return
-    if (!result?.ok) throw new Error('preference not saved')
+    if (result?.ok !== true) throw new Error('preference not saved')
     status.value = ''; needsRecovery.value = false
     notifyPlatformModelChanged()
   } catch {
     if (current()) status.value = '恢复未确认，请稍后重试。'
-  } finally { if (current()) loading.value = false }
+  } finally {
+    if (recovery === controller) recovery = undefined
+    if (current()) loading.value = false
+  }
 }
 
-function reset() { epoch++; status.value = ''; needsRecovery.value = loading.value = false; void check() }
-function retire() { active = false; epoch++; status.value = ''; needsRecovery.value = loading.value = false }
+function reset() {
+  epoch++
+  recovery?.abort()
+  recovery = undefined
+  status.value = ''
+  needsRecovery.value = loading.value = false
+  if (active) void check()
+}
+function retire() { active = false; reset() }
 const onStorage = (event: StorageEvent) => { if (event.key === PLATFORM_MODEL_CHANGED_KEY) void check() }
 watch(() => [getAuthSessionEpoch(), productReadAccountEpoch.value, props.scopeKey], reset, { immediate: true, flush: 'sync' })
 window.addEventListener(PLATFORM_MODEL_CHANGED_EVENT, check)

@@ -2,6 +2,7 @@ import { ref, type Ref } from 'vue'
 import type { ChatMessageExtras } from './useChatMessages'
 import { normalizeModel, toNumber, parseShipmentCommand } from '../utils/textParser'
 import { asRecord, asString } from '@/utils/typeGuards'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { shipmentApi } from '@/api/shipment'
 
 export interface ShipmentProduct {
@@ -24,6 +25,7 @@ export interface ShipmentProduct {
 
 export interface ShipmentTask {
   agentReceiptPending?: boolean
+  orderNumberUnconfirmed?: boolean
   type: string
   title?: string
   description?: string
@@ -187,19 +189,20 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
   }: {
     model: string
     unitName?: string
-  }, isCurrent: () => boolean = () => true): Promise<{ name?: string; unit_price?: number; tin_spec?: number } | null> {
+  }, isCurrent: () => boolean = () => true, deadline = Date.now() + 12_000): Promise<{ name?: string; unit_price?: number; tin_spec?: number } | null> {
     const normalizedModel = normalizeModel(model)
     if (!normalizedModel) return null
 
     // 先按单位查，未命中再回退到不带单位查询（保持原有裸 fetch 的降级顺序）
     const unitCandidates = unitName ? [unitName, ''] : ['']
     for (const unit of unitCandidates) {
-      if (!isCurrent()) return null
+      const remaining = deadline - Date.now()
+      if (!isCurrent() || remaining <= 0) return null
       try {
-        const res = await shipmentApi.getProductMetaForPreview({
+        const res = await readWithDeadline(signal => shipmentApi.getProductMetaForPreview({
           model: normalizedModel,
           unitName: unit || undefined,
-        })
+        }, signal), remaining, '读取产品预览超时')
         if (!isCurrent()) return null
         if (!res?.success) continue
         const rows = Array.isArray(res.data) ? res.data : []
@@ -294,8 +297,8 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
     task.description = `单位：${unitName || '-'}，共 ${nextItems.length} 项${totalText}。确认后将生成并可继续打印。`
   }
 
-  async function fetchNextOrderNumber(): Promise<string> {
-    return shipmentApi.fetchNextOrderNumber()
+  async function fetchNextOrderNumber(isCurrent = captureCurrent()): Promise<string> {
+    return shipmentApi.fetchNextOrderNumber(isCurrent)
   }
 
   async function hydrateTaskOrderNumber(task: ShipmentTask, options?: { force?: boolean; isCurrent?: () => boolean }): Promise<void> {
@@ -303,12 +306,12 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
     if (!isCurrent() || !task || task?.type !== 'shipment_generate' || task?.completed) return
     if (!options?.force && String(task?.customOrderNumber || '').trim()) return
 
-    const nextOrderNo = await fetchNextOrderNumber()
-    if (!nextOrderNo) return
-
+    const nextOrderNo = await fetchNextOrderNumber(isCurrent)
     if (!isCurrent() || currentTask.value !== task || task.completed) return
     if (!options?.force && String(task?.customOrderNumber || '').trim()) return
 
+    task.orderNumberUnconfirmed = !nextOrderNo
+    if (!nextOrderNo) return
     task.customOrderNumber = nextOrderNo
     task.payload = { ...(task.payload || {}) }
     task.payload.params = { ...(task.payload?.params || {}), order_number: nextOrderNo }
@@ -325,6 +328,7 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
     let changed = false
     const nextProducts: ShipmentProduct[] = []
 
+    const deadline = Date.now() + 12_000
     for (const rawProduct of currentProducts) {
       const product: ShipmentProduct = { ...(rawProduct || {}) }
       const model = normalizeModel(product?.model_number || product?.型号 || product?.name || '')
@@ -338,7 +342,7 @@ export function useShipmentTask(messages: UseChatMessagesReturn, currentTask: Re
         continue
       }
 
-      const productMeta = await fetchProductMetaForPreview({ model, unitName }, canApply)
+      const productMeta = await fetchProductMetaForPreview({ model, unitName }, canApply, deadline)
       if (!canApply()) return
       if (productMeta) {
         if (needsName && productMeta?.name) {

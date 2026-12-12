@@ -1,4 +1,4 @@
-import { ref, computed, watch, getCurrentScope, onScopeDispose, type Ref } from 'vue'
+import { ref, toRaw, computed, watch, getCurrentScope, onScopeDispose, type Ref } from 'vue'
 import {
   readPersistedExcelAnalysisContext,
   persistExcelAnalysisContext,
@@ -9,6 +9,7 @@ import {
 } from './useChatPersistence'
 import { filesToMultimodalRows, type MultimodalAttachmentRow } from '@/utils/multimodalAttachments'
 import { createChatArtifactContext, uploadChatArtifactsDetailed } from '@/utils/chatArtifactContext'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 import { isChatWordAttachment } from '@/utils/documentIntake'
 import { uploadChatWordAttachment } from '@/utils/officeEmployeeReadApi'
@@ -37,11 +38,26 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
   )
   const scopeKey = () => JSON.stringify([sessionId.value, (deps.getIdentity || resolveChatIdentity)()])
   let activeScope = scopeKey(), revision = 0
+  const uploads = new Set<AbortController>()
+  function cancelUploads() {
+    for (const controller of uploads) controller.abort()
+    uploads.clear()
+  }
+  async function withUploadDeadline<T>(operation: (signal: AbortSignal) => Promise<T>) {
+    const controller = new AbortController()
+    uploads.add(controller)
+    try {
+      return await readWithDeadline(operation, 60_000, '附件处理超时', controller)
+    } finally {
+      uploads.delete(controller)
+    }
+  }
   function syncScope() {
     const next = scopeKey()
     if (next === activeScope) return
     activeScope = next
     revision += 1
+    cancelUploads()
     artifacts.clearChatArtifactIds()
     lastExcelAnalysisContext.value = readPersistedExcelAnalysisContext(String(sessionId.value || '').trim() || 'default')
     linkedExcelSheet.value = null
@@ -51,7 +67,7 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     unsupportedStaging.value = []
   }
   watch(scopeKey, syncScope, { flush: 'sync' })
-  if (getCurrentScope()) onScopeDispose(() => { revision += 1 })
+  if (getCurrentScope()) onScopeDispose(() => { revision += 1; cancelUploads() })
 
   function resolveExcelAnalysisContextForRequest(): Record<string, unknown> | null {
     syncScope()
@@ -117,6 +133,8 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
 
   function consumeMultimodalIntoPlannerContext(contextPayload: Record<string, unknown>, contextParts: string[]) {
     syncScope()
+    revision += 1
+    cancelUploads()
     // 工件已随 artifact_ids 提交，本轮芯片一并收起；发送失败时仍可从后端工件重新提问。
     artifactStaging.value = []
     unsupportedStaging.value = []
@@ -139,20 +157,37 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     if (!list.length) return 0
     const isCurrent = captureAttachmentScope()
     const workbooks = list.filter(file => !isChatWordAttachment(file.name))
-    const uploaded = await uploadChatArtifactsDetailed(workbooks, isCurrent, artifacts.addChatArtifacts)
-    const chips = uploaded.map(row => ({ filename: row.name, artifact_id: row.id }))
-    for (const file of list.filter(file => isChatWordAttachment(file.name))) {
-      if (!isCurrent()) return 0
-      try {
-        const receipt = await uploadChatWordAttachment(file)
-        if (!isCurrent()) return 0
-        artifacts.addChatArtifacts([receipt])
-        chips.push({ filename: receipt.name, artifact_id: receipt.uploadId })
-      } catch {
-        if (isCurrent()) noteUnsupportedFiles([file.name])
-      }
+    const words = list.filter(file => isChatWordAttachment(file.name))
+    const remaining = new Set(list)
+    const chips: Array<{ filename: string; artifact_id: string }> = []
+    try {
+      await withUploadDeadline(async signal => {
+        const current = () => !signal.aborted && isCurrent()
+        const uploaded = await uploadChatArtifactsDetailed(workbooks, current, artifacts.addChatArtifacts, signal)
+        if (!current()) return
+        for (const row of uploaded) {
+          const source = workbooks.find(file => remaining.has(file) && file.name === row.name)
+          if (source) remaining.delete(source)
+          chips.push({ filename: row.name, artifact_id: row.id })
+        }
+        for (const file of words) {
+          if (!current()) return
+          try {
+            const receipt = await uploadChatWordAttachment(file, signal)
+            if (!current()) return
+            artifacts.addChatArtifacts([receipt])
+            remaining.delete(file)
+            chips.push({ filename: receipt.name, artifact_id: receipt.uploadId })
+          } catch {
+            // Keep this file in the skipped list, but allow the next file within the same budget.
+          }
+        }
+      })
+    } catch {
+      // Already confirmed files remain usable when the rest of the batch times out.
     }
     if (!isCurrent()) return 0
+    noteUnsupportedFiles([...remaining].map(file => file.name))
     artifactStaging.value = [...artifactStaging.value, ...chips].slice(-50)
     return chips.length
   }
@@ -162,9 +197,13 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     artifactStaging.value = artifactStaging.value.filter((row) => row.artifact_id !== artifactId)
   }
 
+  const registered = new WeakMap<MultimodalAttachmentRow, string>()
   function removeMultimodalFile(row: MultimodalAttachmentRow) {
     const index = multimodalStaging.value.indexOf(row)
-    if (index >= 0) multimodalStaging.value.splice(index, 1)
+    if (index < 0) return
+    multimodalStaging.value.splice(index, 1)
+    const id = registered.get(toRaw(row))
+    if (id) artifacts.removeChatArtifactId(id)
   }
 
   function noteUnsupportedFiles(names: string[]) {
@@ -183,21 +222,43 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
   async function stageMultimodalFiles(list: File[]) {
     if (!list.length) return
     const isCurrent = captureAttachmentScope()
-    // 额外登记后端工件（失败静默）：对话侧可用 artifact_id 取数，不影响现有解析与摘要。
-    void uploadChatArtifactsDetailed(list, isCurrent, artifacts.addChatArtifacts)
-    const res = await filesToMultimodalRows(list, { skipUnsupported: list.length > 1 })
-    if (!isCurrent()) return
-    if (!res.ok) {
-      await addAndSaveMessage(`[附件] ${res.error}`, 'ai')
-      return
+    let staged = false
+    try {
+      await withUploadDeadline(async signal => {
+        const res = await filesToMultimodalRows(list, { skipUnsupported: list.length > 1 })
+        if (signal.aborted || !isCurrent()) return
+        if (!res.ok) {
+          await addAndSaveMessage(`[附件] ${res.error}`, 'ai')
+          return
+        }
+        multimodalStaging.value = [...multimodalStaging.value, ...res.rows].slice(-50)
+        staged = true
+        // Register only accepted files, and never carry a late receipt into the next turn.
+        const accepted = new Set(res.rows.map(row => row.filename))
+        const files = list.filter(file => accepted.has(file.webkitRelativePath || file.name))
+        void withUploadDeadline(background => uploadChatArtifactsDetailed(
+          files, () => !background.aborted && isCurrent(), receipts => {
+            const pending = [...res.rows]
+            for (const receipt of receipts) {
+              const index = pending.findIndex(row => row.filename === receipt.name)
+              if (index < 0) continue
+              const [row] = pending.splice(index, 1)
+              if (!multimodalStaging.value.includes(row)) continue
+              registered.set(row, receipt.id)
+              artifacts.addChatArtifacts([receipt])
+            }
+          }, background,
+        )).catch(() => {})
+        const names = res.rows.slice(0, 5).map((r) => r.filename).join('、')
+        const suffix = res.rows.length > 5 ? ` 等 ${res.rows.length} 个文件` : ''
+        await addAndSaveMessage(
+          `[附件] 已加入 ${res.rows.length} 个文件（${names}${suffix}），发送下一条消息时将一并提交给模型。`,
+          'ai',
+        )
+      })
+    } catch {
+      if (!staged && isCurrent()) noteUnsupportedFiles(list.map(file => file.name))
     }
-    multimodalStaging.value = [...multimodalStaging.value, ...res.rows].slice(-50)
-    const names = res.rows.slice(0, 5).map((r) => r.filename).join('、')
-    const suffix = res.rows.length > 5 ? ` 等 ${res.rows.length} 个文件` : ''
-    await addAndSaveMessage(
-      `[附件] 已加入 ${res.rows.length} 个文件（${names}${suffix}），发送下一条消息时将一并提交给模型。`,
-      'ai',
-    )
   }
 
   async function onMultimodalFileChange(ev: Event) {
@@ -206,7 +267,8 @@ export function useChatExcelContext(deps: UseChatExcelContextDeps) {
     // FileList is tied to the input and can become empty as soon as value is
     // reset. Snapshot the File objects first; otherwise image/PDF selection is
     // a silent no-op on Electron/macOS.
-    const list = Array.from(el.files)
+    const files = el.files
+    const list = Array.from(files, (file, index) => file ?? files.item(index)).filter((file): file is File => !!file)
     el.value = ''
     await stageMultimodalFiles(list)
   }

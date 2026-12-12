@@ -1380,7 +1380,10 @@ def test_preference_recovery_uses_own_session_authorization(
         assert request.method == "PUT" and request.url.path == "/api/llm/preferences"
         assert request.headers["Authorization"] == f"Bearer synthetic-owned-{uid}"
         assert json.loads(request.content) == {"mode": "platform"}
-        return httpx.Response(200, json={"ok": True, "api_key": "synthetic-secret"})
+        receipt = {"ok": True, "api_key": "synthetic-secret"}
+        if uid == 72:
+            receipt["preferences"] = {"mode": "platform"}
+        return httpx.Response(200, json=receipt)
 
     monkeypatch.setattr(
         facade,
@@ -1657,3 +1660,33 @@ async def test_sync_route_failure_receipt_comes_only_from_gateway_error_identity
         assert "private-" not in json.dumps(adapter.last_route_metadata)
     finally:
         await adapter.close()
+
+
+@pytest.mark.parametrize(
+    "status, body",
+    [
+        (302, b'{"ok":true}'),
+        (202, b'{"ok":true}'),
+        (200, b""),
+        (200, b"[]"),
+        (200, b'{"ok":false}'),
+        (200, b'{"ok":"true"}'),
+        (200, b'{"ok":true,"preferences":null}'),
+        (200, b'{"ok":true,"preferences":{"mode":"explicit"}}'),
+    ],
+)
+def test_preference_recovery_requires_confirmed_save(
+    desktop_model_status_client, monkeypatch, status, body
+):
+    respond = Mock(return_value=httpx.Response(status, content=body))
+    monkeypatch.setattr(
+        facade,
+        "_httpx_sync_client",
+        lambda **kwargs: httpx.Client(**(kwargs | {"transport": httpx.MockTransport(respond)})),
+    )
+    desktop_model_status_client.cookies.set("session_id", "synthetic-session-71")
+    result = desktop_model_status_client.put(
+        "/api/conversation/model-preference", json={"mode": "platform"}
+    )
+    assert result.status_code == 502
+    respond.assert_called_once()
