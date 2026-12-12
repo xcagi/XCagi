@@ -433,6 +433,7 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
     meta, backup = pair
     if backup is None or meta["pending"]:
         return {"ok": False, "error": "快照原始内容未就绪或已损坏，已拒绝撤销"}
+    attempted = published = False
     try:
         expected = single_link_stat(target)
         if "after_identity" in meta and meta["after_identity"] != _target_identity(expected):
@@ -448,6 +449,7 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
         elif meta["existed"] and current is None and os.name == "posix":
             return {"ok": False, "error": "快照缺少被删除文件的原权限，无法安全恢复"}
         if meta["existed"]:
+            attempted = True
             write_snapshot_bytes(
                 target,
                 backup,
@@ -455,19 +457,34 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
                 expected=expected,
                 mode=meta["before_mode"] if policy == "posix_rwx" else None,
             )
+            published = True
             if target.read_bytes() != backup or (
                 policy == "posix_rwx" and _file_mode(target) != meta["before_mode"]
             ):
-                return {"ok": False, "error": "未能核验恢复后的内容与权限"}
+                raise OSError("未能核验恢复后的内容与权限")
         else:
             require_same_target(expected, single_link_stat(target))
+            attempted = True
             target.unlink(missing_ok=True)
+            published = True
             if target.exists():
-                return {"ok": False, "error": "未能核验恢复后的文件状态"}
-    except SnapshotTargetBlocked as exc:
-        return {"ok": False, "error": str(exc), **exc.receipt}
-    except OSError:
+                raise OSError("未能核验恢复后的文件状态")
+    except OSError as exc:
+        if isinstance(exc, SnapshotTargetBlocked) and not published:
+            return {"ok": False, "error": str(exc), **exc.receipt}
         logger.warning("Write snapshot restoration failed", exc_info=True)
+        if attempted:
+            return {
+                "ok": False,
+                "error": "撤销后目标状态待核对，禁止盲目重试",
+                "snapshot_id": snapshot_id,
+                "snapshot_status": "blocked",
+                "snapshot_reason": "undo_target_io_failed",
+                "retryable": False,
+                "outcome_unknown": True,
+                "reconciliation_required": True,
+                "execution": {"outcome": "unknown", "committed": None},
+            }
         return {"ok": False, "error": "撤销失败，请检查文件权限或稍后重试"}
     scope = "content_and_posix_mode" if policy == "posix_rwx" else "content_only"
     return {

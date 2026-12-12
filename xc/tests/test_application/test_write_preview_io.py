@@ -60,3 +60,87 @@ def test_write_io_failure_keeps_unknown_receipt(tmp_path, monkeypatch, phase, ha
     else:
         assert "snapshot_id" not in result
         assert result["snapshot_skipped"] == "文件过大"
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "partial",
+        "write_io",
+        "readback_io",
+        "readback_mismatch",
+        "delete_io",
+        "delete_mismatch",
+        "preflight_io",
+        "normal",
+        "normal_delete",
+        "changed",
+    ],
+)
+def test_undo_io_receipt_preserves_snapshot(tmp_path, monkeypatch, phase):
+    target = tmp_path / "undo.txt"
+    created = phase.startswith("delete") or phase == "normal_delete"
+    if not created:
+        target.write_bytes(b"old")
+    ctx = {"workspace_root": str(tmp_path), "tenant_id": "a"}
+    params = {"confirm": True, "path": target.name}
+    written = run(write_file(None, {**params, "content": "new"}, ctx))
+    assert written["ok"]
+    snapshot_id = written["snapshot_id"]
+    root = preview.snapshot_root(target, ctx)
+    metadata = root / f"{snapshot_id}.json"
+    original_meta = metadata.read_bytes()
+    path_type = type(target)
+    read_bytes = path_type.read_bytes
+    unlink = path_type.unlink
+    write_bytes = preview.write_snapshot_bytes
+
+    def fail_write(path, content, **kwargs):
+        if phase == "partial":
+            path.write_bytes(content[:1])
+            raise OSError("partial undo")
+        if phase == "write_io":
+            raise OSError("undo write failure")
+        write_bytes(path, content, **kwargs)
+        if phase == "readback_mismatch":
+            path.write_bytes(b"other")
+
+    def fail_read(path):
+        data = read_bytes(path)
+        if path == target and (
+            phase == "preflight_io" or (phase == "readback_io" and data == b"old")
+        ):
+            raise OSError("undo read failure")
+        return data
+
+    def fail_unlink(path, *args, **kwargs):
+        if path == target and phase == "delete_mismatch":
+            return
+        unlink(path, *args, **kwargs)
+        if path == target and phase == "delete_io":
+            raise OSError("undo deletion failure")
+
+    if phase == "changed":
+        target.write_bytes(b"changed")
+    monkeypatch.setattr(preview, "write_snapshot_bytes", fail_write)
+    monkeypatch.setattr(path_type, "read_bytes", fail_read)
+    monkeypatch.setattr(path_type, "unlink", fail_unlink)
+    result = run(write_file(None, {**params, "undo_snapshot_id": snapshot_id}, ctx))
+    if phase in ("normal", "normal_delete"):
+        assert result["ok"]
+        assert not target.exists() if created else read_bytes(target) == b"old"
+    elif phase in ("preflight_io", "changed"):
+        assert not result["ok"]
+        assert not result.get("outcome_unknown")
+        assert read_bytes(target) == (b"new" if phase == "preflight_io" else b"changed")
+    else:
+        assert not result["ok"]
+        assert result["snapshot_id"] == snapshot_id
+        assert result["snapshot_status"] == "blocked"
+        assert result["snapshot_reason"] == "undo_target_io_failed"
+        assert result["retryable"] is False
+        assert result["outcome_unknown"] is True
+        assert result["reconciliation_required"] is True
+        assert result["execution"] == {"outcome": "unknown", "committed": None}
+    assert read_bytes(metadata) == original_meta
+    assert read_bytes(root / f"{snapshot_id}.bak") == (b"" if created else b"old")
