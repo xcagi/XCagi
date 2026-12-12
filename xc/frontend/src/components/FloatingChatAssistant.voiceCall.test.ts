@@ -3,10 +3,11 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick, ref } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
 import { speakText } from '@/utils/tts'
+import type { ChatTurnOrigin } from '@/composables/useChatRequest'
 import { voiceCallActive } from '@/composables/voiceCallHost'
 
 const sendMessageMock = vi.fn()
-const messagesMock = ref<Array<{ role: string; content: string; time: string }>>([])
+const messagesMock = ref<Array<{ role: string; content: string; time: string; turnId?: string }>>([])
 
 vi.mock('@/composables/useChatView', () => ({
   useChatView: () => ({
@@ -236,10 +237,11 @@ describe('FloatingChatAssistant 语音通话', () => {
     vi.mocked(speakText).mockImplementation(() => new Promise<void>((resolve) => {
       resolveSpeak = resolve
     }))
-    sendMessageMock.mockImplementation(async () => {
+    sendMessageMock.mockImplementation(async (_text, _params, onStarted: (turn: ChatTurnOrigin) => void) => {
+      onStarted({ turnId: 'voice-1', sessionId: 'voice-call-session', isCurrent: () => true })
       messagesMock.value = [
         ...messagesMock.value,
-        { role: 'ai', content: '库存还有 12 件', time: '10:00' },
+        { role: 'ai', turnId: 'voice-1', content: '库存还有 12 件', time: '10:00' },
       ]
     })
 
@@ -262,7 +264,7 @@ describe('FloatingChatAssistant 语音通话', () => {
     await flushPromises()
     await nextTick()
 
-    expect(sendMessageMock).toHaveBeenCalledWith('帮我查下库存')
+    expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith('帮我查下库存', undefined, expect.any(Function))
     expect(wrapper.get('.floating-chat-call-caption.user').text()).toContain('帮我查下库存')
     expect(wrapper.get('.floating-chat-call-caption.ai').text()).toContain('库存还有 12 件')
     expect(wrapper.get('.floating-chat-call-stage').text()).toBe('正在说话…')
@@ -311,8 +313,9 @@ describe('FloatingChatAssistant 语音通话', () => {
       ok: true,
       text: async () => JSON.stringify({ success: true, data: { text: '你好' } }),
     } as Response)
-    sendMessageMock.mockImplementation(async () => {
-      messagesMock.value = [{ role: 'ai', content: '您好，有什么可以帮您', time: '10:00' }]
+    sendMessageMock.mockImplementation(async (_text, _params, onStarted: (turn: ChatTurnOrigin) => void) => {
+      onStarted({ turnId: 'voice-1', sessionId: 'voice-call-session', isCurrent: () => true })
+      messagesMock.value = [{ role: 'ai', turnId: 'voice-1', content: '您好，有什么可以帮您', time: '10:00' }]
     })
     vi.mocked(speakText).mockImplementation(async (_text, options) => {
       ;(options as { onError?: () => void } | undefined)?.onError?.()
@@ -370,7 +373,7 @@ describe('FloatingChatAssistant 语音通话', () => {
     expect(wrapper.get('.floating-chat-call-stage').text()).toBe('正在聆听…')
   })
 
-  it('没有拿到回复时改用口语提示重说', async () => {
+  it('对话未开始时提示查看窗口，不诱导重复操作', async () => {
     vi.useFakeTimers()
     installMicrophone(async () => mockStream())
     vi.mocked(apiFetch).mockResolvedValue({
@@ -389,14 +392,13 @@ describe('FloatingChatAssistant 语音通话', () => {
     await vi.advanceTimersByTimeAsync(900)
     await flushPromises()
 
+    expect(wrapper.get('.floating-chat-call-caption.error').text()).toContain('本轮未开始')
+    const line = '当前无法开始新的对话，请查看聊天窗口。'
+    expect(wrapper.get('.floating-chat-call-caption.ai').text()).toContain(line)
+    expect(vi.mocked(speakText)).toHaveBeenCalledWith(line, expect.anything())
     await vi.advanceTimersByTimeAsync(600)
-    await flushPromises()
-    expect(wrapper.get('.floating-chat-call-caption.error').text()).toContain('网络有点慢')
-    expect(wrapper.get('.floating-chat-call-caption.ai').text()).toContain('这次没拿到回复')
-    expect(vi.mocked(speakText)).toHaveBeenCalledWith(
-      '网络有点慢，我没收到回复，请再说一次。',
-      expect.anything(),
-    )
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+    expect(wrapper.get('.floating-chat-call-stage').text()).toBe('正在聆听…')
   })
 
   it('语音识别失败后回到聆听而不是中断通话', async () => {
