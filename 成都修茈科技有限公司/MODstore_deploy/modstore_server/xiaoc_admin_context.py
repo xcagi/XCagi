@@ -70,7 +70,23 @@ async def _request(user: User, operation: str, **fields) -> dict:
         response.raise_for_status()
         result = response.json()
         if isinstance(result, dict):
-            return result
+            if operation != "execute_capability":
+                return result
+            # The host can reject before allocating a task. Only a matching
+            # execution receipt can confirm a write or identify its task.
+            original = fields.get("request_id")
+            if result.get("success") is False and result.get("request_id") in (None, "", original):
+                return {**result, "request_id": original}
+            if (
+                result.get("success") is True
+                and original
+                and result.get("request_id") == original
+                and not result.get("requires_reconciliation")
+                and not result.get("reconciliation_required")
+                and not result.get("pending_approval")
+                and result.get("execution_state") == "completed"
+            ):
+                return result
     except (httpx.HTTPError, ValueError, TimeoutError):
         logger.warning("admin XiaoC context bridge failed for %s", operation)
     if operation == "execute_capability":

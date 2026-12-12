@@ -469,6 +469,38 @@ describe('useAgentEngine behavior', () => {
     expect(store.isLoading).toBe(false)
   })
 
+  it('releases a stalled chat without replaying it or executing its late tools', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: unknown) => void
+      mocks.agentButlerChat.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+        .mockResolvedValueOnce({ text: 'next reply', conversation_id: 8 })
+      const store = useAgentStore()
+      store.currentConversationId = 7
+      const engine = useAgentEngine()
+      const pending = engine.handleInput('first request')
+      const [payload, signal] = mocks.agentButlerChat.mock.calls[0]
+      await vi.advanceTimersByTimeAsync(210_000)
+      expect(store.isLoading).toBe(false)
+      expect(signal.aborted).toBe(true)
+      expect(store.requestController).toBeNull()
+      expect(latestReply()).toContain(payload.request_id)
+      expect(latestReply()).toContain('勿重复提交')
+      expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+      await pending
+      await engine.handleInput('check original task')
+      expect(mocks.agentButlerChat.mock.calls[1][0].conversation_id).toBe(7)
+      finish({ conversation_id: 99, tool_calls: [tool('navigate', { name: 'plans' })] })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(store.currentConversationId).toBe(8)
+      expect(latestReply()).toBe('next reply')
+      expect(mocks.executor.navigate).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('stops receiving the original turn and never executes its late tools', async () => {
     let finish!: (value: { text: string; tool_calls: LLMToolCall[] }) => void
     mocks.agentButlerChat.mockReturnValueOnce(
