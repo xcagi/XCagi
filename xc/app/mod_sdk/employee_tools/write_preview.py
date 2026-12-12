@@ -470,7 +470,13 @@ def restore_snapshot(snapshot_id: str, target: Path, *, context: dict[str, Any])
             if target.exists():
                 raise OSError("未能核验恢复后的文件状态")
     except OSError as exc:
-        if isinstance(exc, SnapshotTargetBlocked) and not published:
+        # Recreating a missing file can publish an empty file at os.open,
+        # before the helper's subsequent identity checks return.
+        if (
+            isinstance(exc, SnapshotTargetBlocked)
+            and not published
+            and (not attempted or expected is not None)
+        ):
             return {"ok": False, "error": str(exc), **exc.receipt}
         logger.warning("Write snapshot restoration failed", exc_info=True)
         if attempted:

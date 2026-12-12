@@ -144,3 +144,51 @@ def test_undo_io_receipt_preserves_snapshot(tmp_path, monkeypatch, phase):
         assert result["execution"] == {"outcome": "unknown", "committed": None}
     assert read_bytes(metadata) == original_meta
     assert read_bytes(root / f"{snapshot_id}.bak") == (b"" if created else b"old")
+
+
+@pytest.mark.parametrize("phase", ["normal", "identity", "link"])
+def test_undo_recreate_identity_failure_keeps_unknown_receipt(tmp_path, monkeypatch, phase):
+    monkeypatch.delenv("XCAGI_WRITE_SNAPSHOT_LIMITS", raising=False)
+    target = tmp_path.resolve() / "deleted.txt"
+    original = b"old"
+    target.write_bytes(original)
+    ctx = {"workspace_root": str(target.parent), "tenant_id": "a"}
+    prepared = preview.prepare_snapshot(target.name, original, target=target, context=ctx)
+    target.unlink()
+    receipt = preview.snapshot_payload(
+        target.name, original, None, target=target, context=ctx, prepared=prepared
+    )
+    snapshot_id = receipt["snapshot_id"]
+    root = preview.snapshot_root(target, ctx)
+    metadata = root / f"{snapshot_id}.json"
+    original_meta = metadata.read_bytes()
+    single_link_stat = preview.single_link_stat
+
+    def fail_after_create(path):
+        if phase != "normal" and path == target and path.exists():
+            reason = "snapshot_target_changed" if phase == "identity" else "unsupported_link_target"
+            raise preview.SnapshotTargetBlocked(reason)
+        return single_link_stat(path)
+
+    monkeypatch.setattr(preview, "single_link_stat", fail_after_create)
+    result = run(
+        write_file(
+            None, {"confirm": True, "path": target.name, "undo_snapshot_id": snapshot_id}, ctx
+        )
+    )
+    if phase == "normal":
+        assert result["ok"]
+        assert target.read_bytes() == original
+    else:
+        # The real O_CREAT helper has already published an empty target.
+        assert target.is_file() and target.read_bytes() == b""
+        assert not result["ok"]
+        assert result["snapshot_id"] == snapshot_id
+        assert result["snapshot_status"] == "blocked"
+        assert result["snapshot_reason"] == "undo_target_io_failed"
+        assert result["retryable"] is False
+        assert result["outcome_unknown"] is True
+        assert result["reconciliation_required"] is True
+        assert result["execution"] == {"outcome": "unknown", "committed": None}
+    assert metadata.read_bytes() == original_meta
+    assert (root / f"{snapshot_id}.bak").read_bytes() == original
