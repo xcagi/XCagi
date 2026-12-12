@@ -40,10 +40,35 @@ def _windows_dialog_state(pid, title):
     return (foreground_pid == pid, win32gui.GetWindowText(handle) == title, handle)
 
 
+def _wait_for_dialog_paint(process, title, handle, deadline):
+    from PIL import ImageGrab
+
+    previous = None
+    stable_since = None
+    while time.monotonic() < deadline:
+        assert process.poll() is None, "Save As dialog exited while painting"
+        assert _windows_dialog_state(process.pid, title) == (True, True, handle), (
+            "Save As dialog lost focus while painting"
+        )
+        with ImageGrab.grab() as frame:
+            current = (frame.size, hashlib.sha256(frame.tobytes()).digest())
+        now = time.monotonic()
+        if current != previous:
+            previous, stable_since = current, now
+        elif stable_since is not None and now - stable_since >= 1.0 and now < deadline:
+            return
+        time.sleep(0.1)
+    raise AssertionError("Save As dialog did not finish painting before observation")
+
+
 def _start_dialog(directory, marker, title):
     fixtures = Path(__file__).parent / "fixtures"
     if sys.platform == "win32":
         script = (fixtures / "windows_save_dialog_live.ps1").read_text(encoding="utf-8")
+        # The first observation creates a receipt under the app data root.
+        # Keep the file list independent of those writes until approval.
+        initial = marker.parent / "empty-dialog-folder"
+        initial.mkdir()
         # A direct STA process owns the visible WPF window and its system Save As dialog.
         # The Windows venv python.exe can be a redirector whose PID is not Tk's GUI PID.
         return subprocess.Popen(
@@ -51,6 +76,7 @@ def _start_dialog(directory, marker, title):
             env={
                 **os.environ,
                 "XCAGI_SAVE_DIALOG_TITLE": title,
+                "XCAGI_SAVE_DIALOG_INITIAL": str(initial),
                 "XCAGI_SAVE_DIALOG_ROOT": str(directory),
                 "XCAGI_SAVE_DIALOG_READY": str(marker),
             },
@@ -106,8 +132,9 @@ def test_native_save_dialog_delivers_once_in_the_original_run(agent_setup, monke
 
             left, top, _, _ = win32gui.GetWindowRect(state[2])
             win32api.SetCursorPos((left + 40, top + 12))
-        # Allow the native dialog to finish painting before freezing the approved snapshot.
-        time.sleep(0.4)
+            _wait_for_dialog_paint(process, title, state[2], deadline)
+        else:
+            time.sleep(0.4)
         observed = service.invoke("computer_observe", {}, actor)
         assert observed.get("success"), observed.get("error_code")
         content = b"native dialog export\n"
