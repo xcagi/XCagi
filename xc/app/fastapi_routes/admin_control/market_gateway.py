@@ -106,8 +106,15 @@ class MarketGateway:
             and method.upper() == "GET"
             and path.partition("?")[0] in _AUTONOMY_READ_FILTERS
         )
+        # A butler turn may incur a model charge. Bind it to the current
+        # administrator and never replay a POST after an ambiguous response.
+        butler_turn = (
+            method.upper() == "POST"
+            and path.partition("?")[0] == "/api/agent/butler/chat/analysis"
+        )
         session_bound = (
-            sensitive
+            butler_turn
+            or sensitive
             or dashboard_market
             or path.partition("?")[0] == "/api/admin/mac-control/task-requests"
         )
@@ -199,9 +206,13 @@ class MarketGateway:
             except self._errors.recoverable():
                 return _platform_config_response(None, 502)
             return _platform_config_response(payload)
-        single_attempt = autonomy_read or (
-            method.upper() == "POST"
-            and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
+        single_attempt = (
+            butler_turn
+            or autonomy_read
+            or (
+                method.upper() == "POST"
+                and (path.startswith("/api/ops/self-maintenance/") or dashboard_market)
+            )
         )
         payload = await transport.request(
             method,

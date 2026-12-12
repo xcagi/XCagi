@@ -483,14 +483,15 @@ const selectedEmp = computed({
                           :disabled="taskRunning || !taskBrief.trim()"
                           @click="dispatchTask"
                         >
-                          {{ taskRunning ? '执行中…' : '派发执行' }}
+                          {{ taskRunning ? '等待回执…' : isSelectedVirtual ? '请管家分析' : '派发执行' }}
                         </button>
                         <button
+                          v-if="!isSelectedVirtual"
                           class="dg-btn dg-btn--outline dg-btn--dispatch-secondary"
                           :disabled="taskRunning || !taskBrief.trim()"
                           @click="publishTaskToButler"
                         >
-                          发布给管家
+                          请管家分析
                         </button>
                       </div>
                       <div v-if="taskError" class="dg-dispatch-err">{{ taskError }}</div>

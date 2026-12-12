@@ -8,6 +8,9 @@ import type { RunNodeStatus, DutyGraphRun } from './dutyRosterTypes'
 import type { DutyData } from './useDutyRosterData'
 import type { DutyExec } from './useDutyExec'
 import type { DutySelection } from './useDutySelection'
+import { watch, onScopeDispose } from 'vue'
+import { productReadAccountEpoch } from '@host/utils/productReadAccountScope'
+import { getAuthSessionEpoch } from '@host/utils/authSessionCache'
 import { publishButlerTask } from '@host/utils/butlerTaskBus'
 import api from '@/api/xcmaxMarketProxy'
 import { isVirtualEmployee, parseJsonObjectInput } from './dutyRosterConstants'
@@ -16,6 +19,15 @@ export function useDutyRun(s: DutyRosterState, data: DutyData, exec: DutyExec, s
   const { buildRosterEmployeeRows, load, butlerEmployeeRow, seedVirtualEmployees, loadPhase2, loadCapabilities, startAutoRefresh, stopAutoRefresh } = data
   const { fetchExecMetrics } = exec
   const { selectedHealth, selectedDeps, selectedCapabilityView, isSelectedVirtual, selectedLlm, selectedCapability, selectedRunNode } = selection
+
+let taskGeneration = 0
+function resetTask() {
+  taskGeneration++
+  taskRunning.value = false
+  taskResult.value = taskError.value = null
+}
+watch([() => selectedEmp.value?.id, productReadAccountEpoch, getAuthSessionEpoch], resetTask, { flush: 'sync' })
+onScopeDispose(resetTask)
 
 let   runPollTimer   = 0
 
@@ -109,8 +121,7 @@ async function dispatchTask() {
   if (!selectedEmp.value || !taskBrief.value.trim() || taskRunning.value) return
   // 数字管家无后端 execute 接口；点击「派发执行」直接转走事件总线，让浮窗管家接手。
   if (isVirtualEmployee(selectedEmp.value.id)) {
-    publishTaskToButler()
-    return
+    return publishTaskToButler()
   }
   if (selectedCapability.value?.risk?.high_risk && !dispatchConfirmHighRisk.value) {
     taskError.value = '该员工包含高风险动作，请先勾选二次确认后再执行'
@@ -123,11 +134,14 @@ async function dispatchTask() {
     taskError.value = err instanceof Error ? err.message : String(err)
     return
   }
+  const generation = ++taskGeneration
+  const employee = selectedEmp.value
   taskRunning.value = true
   taskResult.value  = null
   taskError.value   = null
   try {
     const res = await api.executeEmployeeTask(selectedEmp.value.id, taskBrief.value.trim(), inputData) as Record<string, unknown>
+    if (generation !== taskGeneration) return
     // Normalise result to a readable string
     if (typeof res === 'string') {
       taskResult.value = res
@@ -144,18 +158,19 @@ async function dispatchTask() {
     }
     // Refresh health + execution list for this employee after execution
     setTimeout(() => {
-      void loadPhase2([selectedEmp.value!])
-      void loadCapabilities([selectedEmp.value!])
+      if (generation !== taskGeneration) return
+      void loadPhase2([employee])
+      void loadCapabilities([employee])
       void fetchExecMetrics(false)
     }, 1500)
   } catch (e: unknown) {
-    taskError.value = e instanceof Error ? e.message : String(e)
+    if (generation === taskGeneration) taskError.value = e instanceof Error ? e.message : String(e)
   } finally {
-    taskRunning.value = false
+    if (generation === taskGeneration) taskRunning.value = false
   }
 }
 
-function publishTaskToButler() {
+async function publishTaskToButler() {
   if (!selectedEmp.value || !taskBrief.value.trim() || taskRunning.value) return
   if (selectedCapability.value?.risk?.high_risk && !dispatchConfirmHighRisk.value) {
     taskError.value = '该员工包含高风险动作，请先勾选二次确认后再发布'
@@ -169,18 +184,22 @@ function publishTaskToButler() {
     return
   }
   const emp = selectedEmp.value
-  publishButlerTask({
-    source: 'admin-duty-graph',
-    employeeId: emp.id,
-    employeeName: emp.name || emp.id,
-    brief: taskBrief.value.trim(),
-    inputData,
-    includeDependencies: runIncludeDependencies.value,
-    allowHighRisk: dispatchConfirmHighRisk.value || runAllowHighRisk.value,
-    maxConcurrency: Number(runMaxConcurrency.value) || 2,
-  })
-  taskError.value = null
-  taskResult.value = `已发布到数字管家：${emp.name || emp.id}`
+  const generation = ++taskGeneration
+  const current = () => generation === taskGeneration
+  taskRunning.value = true
+  taskError.value = taskResult.value = null
+  try {
+    const answer = await publishButlerTask({
+      source: 'admin-duty-graph', employeeId: emp.id, employeeName: emp.name || emp.id,
+      brief: taskBrief.value.trim(), inputData, includeDependencies: runIncludeDependencies.value,
+      maxConcurrency: Number(runMaxConcurrency.value) || 2,
+    }, current)
+    if (current()) taskResult.value = answer
+  } catch (error) {
+    if (current()) taskError.value = error instanceof Error ? error.message : '管家结果未确认，请核对原任务。'
+  } finally {
+    if (current()) taskRunning.value = false
+  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

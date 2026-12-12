@@ -229,7 +229,7 @@ const { loopParticipantList, selectedLoopParticipant, selectedLoopTimelineSummar
 const allhands = useDutyAllHands(state, panels, { focusEmployee })
 const {
   stopAllHandsPolling, resetAllHandsProgress, runAllHands, askAllHandsQuestion, toggleAllHandsRow,
-  requestPlainLang, publishFollowUpToButler, copyAllHandsMeetingMinutes, downloadAllHandsMeetingMinutes,
+  requestPlainLang, publishFollowUpToButler, followUpBusy, followUpAnswer, copyAllHandsMeetingMinutes, downloadAllHandsMeetingMinutes,
   focusAllHandsEmployee, allHandsAreaPalette,
 } = allhands
 const workshop = useDutyWorkshop(state, { focusEmployee, syncEmployeeRouteQuery, router })
@@ -419,6 +419,8 @@ onUnmounted(() => {
               :copy-all-hands-meeting-minutes="copyAllHandsMeetingMinutes"
               :download-all-hands-meeting-minutes="downloadAllHandsMeetingMinutes"
               :focus-all-hands-employee="focusAllHandsEmployee"
+              :follow-up-busy="followUpBusy"
+              :follow-up-answer="followUpAnswer"
               :publish-follow-up-to-butler="publishFollowUpToButler"
               :request-plain-lang="requestPlainLang"
               :run-all-hands="runAllHands"
