@@ -36,7 +36,7 @@ export interface OrchestrationStep {
 export interface OrchestrationSession {
   sessionId: string
   steps: OrchestrationStep[]
-  status: 'running' | 'done' | 'error'
+  status: 'running' | 'done' | 'error' | 'unconfirmed'
   error?: string | null
   artifact?: Record<string, unknown> | null
 }

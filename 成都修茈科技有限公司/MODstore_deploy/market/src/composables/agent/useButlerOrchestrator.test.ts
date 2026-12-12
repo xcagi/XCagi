@@ -1,3 +1,6 @@
+import { mount } from '@vue/test-utils'
+import ButlerProgressOverlay from '../../components/floating-agent/ButlerProgressOverlay.vue'
+import { ApiError } from '../../infrastructure/http/client'
 import { createPinia, setActivePinia } from 'pinia'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAgentStore } from '../../stores/agent'
@@ -33,11 +36,88 @@ describe('orchestration account and conversation ownership', () => {
     vi.clearAllMocks()
     useAuthStore().user = { id: 11, username: 'A', is_admin: false }
     mocks.start.mockResolvedValue({ session_id: 'A-session', status: 'running' })
-    mocks.read.mockResolvedValue({ status: 'done', steps: [] })
+    mocks.read.mockResolvedValue({ id: 'A-session', user_id: 11, status: 'done', steps: [] })
   })
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  it('keeps explicit policy rejection distinct from a missing receipt', async () => {
+    mocks.start.mockRejectedValueOnce(new ApiError('当前自主等级不允许此工具', 409))
+    expect(await useButlerOrchestrator().start('build')).toEqual({ ok: false, error: '当前自主等级不允许此工具' })
+    expect(mocks.read).not.toHaveBeenCalled()
+  })
+
+  it('offers recheck without rollback and discards a pending refresh on session change', async () => {
+    const store = useAgentStore()
+    store.orchestrationSession = {
+      sessionId: 'A-session', steps: [], status: 'unconfirmed',
+      artifact: { snapshot: { snap_id: 'old' }, target_id: 'mod' },
+    }
+    const wrapper = mount(ButlerProgressOverlay)
+    expect(wrapper.text()).toContain('A-session')
+    expect(wrapper.text()).not.toContain('回滚到快照')
+    await wrapper.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.read).toHaveBeenCalledExactlyOnceWith('A-session', expect.any(AbortSignal))
+    expect(mocks.start).not.toHaveBeenCalled()
+    expect(store.orchestrationSession.status).toBe('done')
+    store.clearMessages()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(wrapper.emitted('done')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not resubmit a start that never returns a receipt', async () => {
+    mocks.start.mockReturnValueOnce(new Promise(() => {}))
+    const settled = vi.fn()
+    void useButlerOrchestrator().start('build').then(settled)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(settled).toHaveBeenCalledWith(expect.objectContaining({ ok: false, unconfirmed: true }))
+    expect(mocks.start).toHaveBeenCalledOnce()
+    expect(mocks.read).not.toHaveBeenCalled()
+    expect(useAgentStore().mode).not.toBe('orchestrating')
+  })
+
+  it('releases a stalled overlay and allows one read-only recheck of the same session', async () => {
+    const stuck = deferred<unknown>()
+    mocks.read.mockReturnValueOnce(stuck.promise).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    const orch = useButlerOrchestrator()
+    const store = useAgentStore()
+    await orch.start('build')
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(store.orchestrationSession?.status).toBe('unconfirmed')
+    expect(mocks.read).toHaveBeenCalledTimes(3)
+    orch.recheck()
+    orch.recheck()
+    await vi.advanceTimersByTimeAsync(0)
+    stuck.resolve({ id: 'A-session', user_id: 11, status: 'error', steps: [] })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.orchestrationSession?.status).toBe('done')
+    expect(mocks.start).toHaveBeenCalledOnce()
+    expect(mocks.read.mock.calls.map(([id]) => id)).toEqual(Array(4).fill('A-session'))
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('never refreshes from a foreign receipt and stops after a conversation change', async () => {
+    mocks.read.mockResolvedValue({ id: 'other', user_id: 22, status: 'done', steps: [] })
+    const orch = useButlerOrchestrator()
+    await orch.start('build')
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(useAgentStore().orchestrationSession?.status).toBe('unconfirmed')
+    invalidate('stop')
+    orch.recheck()
+    expect(useAgentStore().orchestrationSession).toBeNull()
+    expect(mocks.read).toHaveBeenCalledTimes(3)
+  })
+
+  it('limits foreground waiting even when every poll still reports running', async () => {
+    mocks.read.mockResolvedValue({ id: 'A-session', user_id: 11, status: 'running', steps: [] })
+    await useButlerOrchestrator().start('build')
+    await vi.advanceTimersByTimeAsync(122_000)
+    expect(useAgentStore().orchestrationSession?.status).toBe('unconfirmed')
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it.each(['account', 'clear', 'stop'] as const)('late POST after %s cannot publish or poll the old session', async (kind) => {
@@ -54,22 +134,22 @@ describe('orchestration account and conversation ownership', () => {
     expect(result.error).toContain('尚未确认')
     expect(mocks.start).toHaveBeenCalledExactlyOnceWith({
       target_type: 'mod', target_id: 'original-mod', brief: 'private A brief', scope: 'original-scope',
-    })
+    }, expect.any(AbortSignal))
     expect(mocks.read).not.toHaveBeenCalled()
     expect(store.orchestrationSession).toBeNull()
     expect(store.mode).toBe('idle')
   })
 
   it.each(['account', 'clear', 'stop'] as const)('late poll after %s cannot overwrite another session or poll again', async (kind) => {
-    const reply = deferred<{ status: string; steps: []; artifact: { mod_id: string } }>()
+    const reply = deferred<{ id: string; user_id: number; status: string; steps: []; artifact: { mod_id: string } }>()
     mocks.read.mockReturnValueOnce(reply.promise)
     const store = useAgentStore()
     await useButlerOrchestrator().start('private A brief')
-    expect(mocks.read).toHaveBeenCalledExactlyOnceWith('A-session')
+    expect(mocks.read).toHaveBeenCalledExactlyOnceWith('A-session', expect.any(AbortSignal))
     invalidate(kind)
     store.orchestrationSession = { sessionId: 'new-session', status: 'running', steps: [] }
     store.setMode('thinking')
-    reply.resolve({ status: 'running', steps: [], artifact: { mod_id: 'A-private-artifact' } })
+    reply.resolve({ id: 'A-session', user_id: 11, status: 'running', steps: [], artifact: { mod_id: 'A-private-artifact' } })
     await vi.advanceTimersByTimeAsync(1200)
     expect(mocks.read).toHaveBeenCalledTimes(1)
     expect(store.orchestrationSession).toEqual({ sessionId: 'new-session', status: 'running', steps: [] })
@@ -78,7 +158,7 @@ describe('orchestration account and conversation ownership', () => {
   })
 
   it('does not issue another poll after the conversation changes during the retry delay', async () => {
-    mocks.read.mockResolvedValueOnce({ status: 'running', steps: [] })
+    mocks.read.mockResolvedValueOnce({ id: 'A-session', user_id: 11, status: 'running', steps: [] })
     const store = useAgentStore()
     await useButlerOrchestrator().start('private A brief')
     await vi.advanceTimersByTimeAsync(0)
@@ -91,13 +171,13 @@ describe('orchestration account and conversation ownership', () => {
 
   it('keeps the original session and monotonic steps for the current owner', async () => {
     mocks.read
-      .mockResolvedValueOnce({ status: 'running', steps: [{ id: 'build', label: 'Build', status: 'done', message: 'built' }] })
-      .mockResolvedValueOnce({ status: 'done', steps: [{ id: 'build', label: 'Build', status: 'pending', message: 'old' }], artifact: { mod_id: 'new-mod' } })
+      .mockResolvedValueOnce({ id: 'A-session', user_id: 11, status: 'running', steps: [{ id: 'build', label: 'Build', status: 'done', message: 'built' }] })
+      .mockResolvedValueOnce({ id: 'A-session', user_id: 11, status: 'done', steps: [{ id: 'build', label: 'Build', status: 'pending', message: 'old' }], artifact: { mod_id: 'new-mod' } })
     const store = useAgentStore()
     expect(await useButlerOrchestrator().start('build it')).toEqual({ ok: true })
     await vi.advanceTimersByTimeAsync(1200)
     expect(mocks.start).toHaveBeenCalledTimes(1)
-    expect(mocks.read.mock.calls).toEqual([['A-session'], ['A-session']])
+    expect(mocks.read.mock.calls.map(([id]) => id)).toEqual(['A-session', 'A-session'])
     expect(store.orchestrationSession).toMatchObject({
       sessionId: 'A-session', status: 'done', artifact: { mod_id: 'new-mod' }, steps: [{ id: 'build', status: 'done' }],
     })
