@@ -5,6 +5,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import event
@@ -12,16 +13,20 @@ from sqlalchemy.exc import OperationalError
 
 from app.application.employee_runtime import scheduler, scheduler_execution
 from app.application.employee_runtime import scheduler_canonical as cron
-from app.application.employee_runtime.scheduler_scoped_admission import observe_scoped, scoped_status
+from app.application.employee_runtime.scheduler_scoped_admission import (
+    observe_scoped,
+    scoped_status,
+)
 from app.db.models import NeuroEventLog
 from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 from app.db.models.mobile_notification import MobileNotificationOutbox
 from app.fastapi_routes.mobile_extensions.routes_devices import DeviceRoutes, DeviceRoutesPorts
 from app.infrastructure.auth.dependencies import resolve_session_user
 from app.utils.time import utc_now_naive
-from tests.application.test_employee_runtime_scheduler import _reset_scheduler, canonical_cron
+from tests.application.test_employee_runtime_scheduler import _reset_scheduler
+from tests.application.test_employee_runtime_scheduler import canonical_cron as canonical_cron
 from tests.fixtures.backend_ci_isolation import trusted_actor
-from tests.fixtures.task_admission import admission_sessions
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
 
 
 def enrolled(case, monkeypatch):
@@ -167,7 +172,9 @@ def test_scoped_atomic_rollback_concurrency_and_revoked_registration(canonical_c
 
 
 def test_read_only_host_reports_unknown_then_recovers(canonical_cron, monkeypatch):
-    from sqlalchemy.orm import Session as DatabaseSession, sessionmaker
+    from sqlalchemy.orm import Session as DatabaseSession
+    from sqlalchemy.orm import sessionmaker
+
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.employee_runtime import scheduler_scoped_admission
 
@@ -201,7 +208,6 @@ def test_read_only_host_reports_unknown_then_recovers(canonical_cron, monkeypatc
 
 
 def test_registration_window_blocks_late_admission_and_preserves_generation(canonical_cron, monkeypatch):
-    import pytest
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
 
     case = canonical_cron
@@ -272,7 +278,6 @@ def test_expired_registration_keeps_one_original_queued_occurrence(canonical_cro
 def test_window_admission_uses_persisted_locked_registration(
     canonical_cron, admission_sessions, monkeypatch
 ):
-    import pytest
 
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
@@ -371,8 +376,9 @@ def test_run_metadata_prefilter_preserves_legacy_and_identity():
 
 def test_due_batch_uses_current_registration_and_active_run(canonical_cron, monkeypatch):
     from copy import copy
-    from app.db.models.agent import AgentTaskRecord
+
     from app.application.agent_orchestrator import run_record_mapping
+    from app.db.models.agent import AgentTaskRecord
 
     case = canonical_cron
     job = scheduler._jobs["daily-orchestrator"]
@@ -438,8 +444,10 @@ def test_scheduler_loop_discovers_once_and_routes_only_its_own_candidates(canoni
     assert all(item.repository is canonical_cron.repository for _, _, item in calls)
 
 
-def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admission_sessions):
+@pytest.mark.parametrize("rule", ["current", "missing", "obsolete"])
+def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admission_sessions, rule):
     import json
+
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.db.models import UserPreference
     from app.db.models.agent import AgentTaskRecord
@@ -452,6 +460,8 @@ def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admissi
         "runtime_context": actor,
         "cron_occurrence": {"job_id": job.job_id, "employee_id": job.employee_id},
     }}
+    if rule != "missing":
+        candidate["metadata"]["cron_schedule_rule"] = job.schedule_rule if rule == "current" else "obsolete"
     with admission_sessions() as db:
         for model in (UserPreference, AgentTaskRecord, AgentRunRecord):
             model.__table__.create(db.get_bind(), checkfirst=True)
@@ -465,7 +475,8 @@ def test_batch_preserves_malformed_legacy_rows_without_losing_valid_jobs(admissi
         db.commit()
     before = cron.registered_contexts(job, repo)
     candidates = cron.discover_due_candidates(["daily", "other"], repo)
-    assert cron.registered_contexts(job, repo, candidates["daily"]) == before == [actor]
+    assert before == ([actor] if rule == "current" else [])
+    assert cron.registered_contexts(job, repo, candidates["daily"]) == before
 
 
 def test_discovery_index_migrates_existing_runs_and_tracks_raw_changes(admission_sessions):
