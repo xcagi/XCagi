@@ -1,3 +1,5 @@
+import { ref } from 'vue'
+import { useLeftRailAgent } from '../views/workbench/panels/left-rail/useLeftRailAgent'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useWorkbenchStore } from '../stores/workbench'
@@ -103,5 +105,107 @@ describe('useAgentLoop', () => {
     expect(useWorkbenchStore().agentRuns[0]?.status).toBe('error')
     await loop.runScriptWorkflow({ description: 'offline' })
     expect(useWorkbenchStore().agentRuns[0]?.events.at(-1)?.stage).toBe('network')
+  })
+})
+
+describe('workbench stream recovery', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    return () => {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('stops before headers and keeps a replacement draft active despite a late first response', async () => {
+    function deferredResponse() {
+      let resolve!: (response: Response) => void
+      const promise = new Promise<Response>((done) => {
+        resolve = done
+      })
+      return { promise, resolve }
+    }
+    const first = deferredResponse()
+    const second = deferredResponse()
+    const fetchMock = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    vi.stubGlobal('fetch', fetchMock)
+    const store = useWorkbenchStore()
+    const rail = useLeftRailAgent({ store, agentLoop: useAgentLoop(), view: ref('list'), loadEmployees: async () => {} })
+    rail.agentInput.value = 'draft'
+    const pending = rail.runAgentDraft()
+    rail.abortCurrentRun()
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+    const replacement = rail.retryEmployeeDraft()
+    await pending
+    expect(rail.agentRunning.value).toBe(true)
+    first.resolve(sseResponse([{ event: 'pipeline_done', manifest: { id: 'obsolete' } }]))
+    await vi.waitFor(() => expect(store.agentRuns[1].status).toBe('error'))
+    expect(store.employeeDraftStatus.phase).toBe('running')
+    expect(store.target.manifest.id).not.toBe('obsolete')
+    second.resolve(sseResponse([{ event: 'pipeline_done', manifest: { id: 'replacement' } }]))
+    await replacement
+    expect(rail.agentRunning.value).toBe(false)
+    expect(store.target.manifest.id).toBe('replacement')
+  })
+
+  it('ends idle reads, releases the stream and keeps the brief for a manual retry', async () => {
+    vi.useFakeTimers()
+    const cancel = vi.fn()
+    const request = vi.fn(async () => new Response(new ReadableStream({ cancel })))
+    vi.stubGlobal('fetch', request)
+    const pending = useAgentLoop().runEmployeeDraft('keep me')
+    await vi.advanceTimersByTimeAsync(120_000)
+    await pending
+    const store = useWorkbenchStore()
+    expect(store.currentRun).toMatchObject({ status: 'error', brief: 'keep me' })
+    expect(store.employeeDraftStatus.fatalError).toContain('超时')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(request).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('stops waiting when the target changes', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => new Promise(() => {})),
+    )
+    const pending = useAgentLoop().runEmployeeDraft('first')
+    const store = useWorkbenchStore()
+    store.setTarget('employee', 'next', { id: 'next' })
+    await pending
+    expect(store.currentRun?.status).toBe('error')
+    expect(store.target.manifest.id).toBe('next')
+  })
+
+  it('accepts a terminal event without waiting for EOF and ignores later events', async () => {
+    const cancel = vi.fn()
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data:{"event":"done"}\ndata: {"event":"error"}\n'))
+      },
+      cancel,
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(stream)),
+    )
+    await useAgentLoop().runScriptWorkflow({})
+    expect(useWorkbenchStore().currentRun?.status).toBe('done')
+    expect(cancel).toHaveBeenCalledOnce()
+  })
+
+  it('settles a truncated script and consumes a final unterminated event', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(sseResponse([{ event: 'plan' }]))
+        .mockResolvedValueOnce(new Response('data:{"event":"done"}')),
+    )
+    const loop = useAgentLoop()
+    await loop.runScriptWorkflow({})
+    expect(useWorkbenchStore().currentRun?.status).toBe('error')
+    await loop.runScriptWorkflow({})
+    expect(useWorkbenchStore().currentRun?.status).toBe('done')
   })
 })

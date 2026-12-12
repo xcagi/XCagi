@@ -1,5 +1,5 @@
 // LeftRail Agent 面板逻辑：草稿生成/重试/中止与运行时间线应用。
-import { ref } from 'vue'
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import type { Ref } from 'vue'
 import { useAgentLoop } from '../../../../composables/useAgentLoop'
 import { useWorkbenchStore } from '../../../../stores/workbench'
@@ -17,27 +17,35 @@ export function useLeftRailAgent(deps: {
 
   const agentInput = ref('')
   const agentRunning = ref(false)
-  let currentAbort: (() => void) | null = null
+  let active: AbortController | null = null
+  if (getCurrentScope()) onScopeDispose(abortCurrentRun)
+
+  async function generate(brief: string) {
+    const owner = new AbortController()
+    active = owner
+    agentRunning.value = true
+    try {
+      await agentLoop.runEmployeeDraft(brief, { signal: owner.signal })
+    } finally {
+      if (active === owner) {
+        active = null
+        agentRunning.value = false
+      }
+    }
+  }
 
   async function runAgentDraft() {
     const brief = agentInput.value.trim()
     if (!brief || agentRunning.value) return
-    agentRunning.value = true
     agentInput.value = ''
     view.value = 'agent'
-
-    const { abort } = await agentLoop.runEmployeeDraft(brief)
-    currentAbort = abort
-    agentRunning.value = false
+    await generate(brief)
   }
 
   async function retryEmployeeDraft() {
     const brief = store.currentRun?.brief?.trim()
     if (!brief || agentRunning.value) return
-    agentRunning.value = true
-    const { abort } = await agentLoop.runEmployeeDraft(brief)
-    currentAbort = abort
-    agentRunning.value = false
+    await generate(brief)
   }
 
   async function onDraftPublished(_modId: string) {
@@ -45,8 +53,8 @@ export function useLeftRailAgent(deps: {
   }
 
   function abortCurrentRun() {
-    currentAbort?.()
-    currentAbort = null
+    active?.abort()
+    active = null
     agentRunning.value = false
   }
 
