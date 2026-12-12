@@ -125,8 +125,8 @@ def test_memory_rag_invalid_or_failed_response_records_unavailable(
 ):
     from types import SimpleNamespace
 
-    from app.application.agent_task_context import scoped_personal_memory_id
     from app.application.agent_runtime.goal_admission import attach_context_evidence
+    from app.application.agent_task_context import scoped_personal_memory_id
 
     actor = trusted_actor()
     run = AgentRun(user_id=str(actor.user_id), message="解释已确认偏好")
@@ -338,7 +338,7 @@ def test_knowledge_recall_passes_live_tenant_mod_acl_and_records_original_citati
 
     monkeypatch.setattr(
         "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
-        lambda: SimpleNamespace(query=query),
+        lambda: SimpleNamespace(query=query, recall_revision=lambda: 1),
     )
     monkeypatch.setattr(
         "app.domain.shared_services.user_memory_service.get_user_memory_service",

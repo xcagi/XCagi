@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
@@ -123,76 +123,26 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
         assert request.headers["authorization"] == "Bearer synthetic-upstream-key"
         body = await request.json()
         requests.append(body)
-        if not body.get("stream"):
-            assert body["tools"] == []
+        if body.get("tools") == []:
             prompt = json.loads(body["input"][1]["content"])
-            if prompt.get("task") == "extract_original_goal_obligations":
-                content = {
-                    "obligations": [
-                        {
-                            "source_id": "request",
-                            "source": source,
-                            "kind": "read",
-                            "acceptance": source,
-                        }
-                        for source in ("先查询 first 产品", "再查询 second 产品")
-                    ],
-                    "unresolved": [],
-                }
-                return JSONResponse(
-                    {
-                        "id": f"resp-goal-fixture-{len(requests)}",
-                        "object": "response",
-                        "created_at": 1,
-                        "model": body["model"],
-                        "status": "completed",
-                        "output": [
-                            _message(len(requests), json.dumps(content, ensure_ascii=False))
-                        ],
-                        "usage": {"input_tokens": 128, "output_tokens": 32, "total_tokens": 160},
-                    }
-                )
-            if prompt.get("task") == "review_original_goal_obligations":
-                content = {
-                    "obligations": [
-                        {
-                            "goal_id": item["goal_id"],
-                            "verdict": "supported",
-                            "reason": "Declared test input",
-                        }
-                        for item in prompt["candidate_obligations"]
-                    ],
-                    "omissions": [],
-                    "unresolved": [],
-                }
-                return JSONResponse(
-                    {
-                        "id": f"resp-goal-fixture-{len(requests)}",
-                        "object": "response",
-                        "created_at": 1,
-                        "model": body["model"],
-                        "status": "completed",
-                        "output": [
-                            _message(len(requests), json.dumps(content, ensure_ascii=False))
-                        ],
-                        "usage": {"input_tokens": 128, "output_tokens": 32, "total_tokens": 160},
-                    }
-                )
             verify_count += 1
             assert prompt["task"] == "verify_runtime_goal"
             assert prompt["original_request"]["text"] == task
             by_keyword = {row["params"]["keyword"]: row for row in prompt["evidence"]}
             assert set(by_keyword) == ({"first"} if verify_count == 1 else {"first", "second"})
             goals = []
-            for item in prompt["original_obligations"]:
-                keyword = "first" if "first" in item["source"] else "second"
+            # Delivery-time review must recover both requested actions from the
+            # original user text, even when the first round only read one.
+            assert prompt["original_obligations"] == []
+            for keyword, source in (("first", "先查询 first 产品"), ("second", "再查询 second 产品")):
+                assert source in prompt["original_request"]["text"]
                 evidence = by_keyword.get(keyword)
                 goals.append(
                     {
-                        "goal_id": item["goal_id"],
-                        "source_id": item["source_id"],
-                        "source": item["source"],
-                        "kind": item["kind"],
+                        "goal_id": keyword,
+                        "source_id": "request",
+                        "source": source,
+                        "kind": "read",
                         "status": "satisfied" if evidence else "unmet",
                         "evidence_ids": [evidence["evidence_id"]] if evidence else [],
                         "reason": "Synthetic independent judgement over actual SQL action receipts",
@@ -206,16 +156,14 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
                 if verify_count == 1
                 else "两个原始查询均有实际回执",
             }
-            return JSONResponse(
-                {
-                    "id": f"resp-goal-fixture-{len(requests)}",
-                    "object": "response",
-                    "created_at": 1,
-                    "model": body["model"],
-                    "status": "completed",
-                    "output": [_message(len(requests), json.dumps(content, ensure_ascii=False))],
-                    "usage": {"input_tokens": 128, "output_tokens": 32, "total_tokens": 160},
-                }
+            from tests.fixtures.xiaox_goal_review import cite_review_sources
+
+            assert body["stream"] is True
+            cite_review_sources(content, prompt["source_batch"])
+            index = f"review-{verify_count}"
+            item = _message(index, json.dumps(content, ensure_ascii=False))
+            return StreamingResponse(
+                iter(_events(index, item, body["model"])), media_type="text/event-stream"
             )
         assert body.get("stream") is True
         stream_count += 1
@@ -356,7 +304,7 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
         if event.event_type == "runtime.goal.verified"
     ] == ["needs_work", "verified"]
     assert stream_count == 5 and verify_count == 2
-    assert len(requests) == len(parent.llm_calls) == result["model_request_attempts"] == 9
+    assert len(requests) == len(parent.llm_calls) == result["model_request_attempts"] == 7
     assert all(body["model"] == route.model and body["store"] is False for body in requests)
     assert {record.provider_id for record in parent.llm_calls} == {route.provider_id}
     assert {row["state"] for row in metadata["model_requests"].values()} == {"completed"}
