@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -22,10 +23,8 @@ from app.application.agent_runtime import gateway
 from app.infrastructure.xiaox.local_server import LocalRuntimeServer
 from app.infrastructure.xiaox.policy import (
     CODEX_VERSION,
-    QUALIFICATION_CHECKS,
     ModelRoute,
     RuntimeSettings,
-    qualification_host_identity,
 )
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 from tests.fixtures.xiaox_qualification import synthetic_qualification
@@ -54,11 +53,8 @@ def _message(index, text):
     }
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("queued", [False, True])
-def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
-    trusted_actor, tmp_path, monkeypatch, local_tools, queued
-):
+@contextmanager
+def _pinned_runtime(upstream, tmp_path, monkeypatch):
     pytest.importorskip("openai_codex")
     cli = pytest.importorskip("codex_cli_bin")
     binary = Path(cli.bundled_codex_path())
@@ -68,24 +64,50 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
     if CODEX_VERSION not in version.stdout.split():
         pytest.skip("This integration requires the exact pinned CLI")
 
+    with LocalRuntimeServer(upstream) as server:
+        route = ModelRoute(
+            base_url=server.url + "/v1",
+            model="goal-integration-fixture-model",
+            provider_id="goal-integration-fixture",
+            upstream_vendor="test-fixture",
+            api_key_env="XIAOX_GOAL_FIXTURE_KEY",
+            context_window=32000,
+            max_output_tokens=4000,
+        )
+        # Synthetic receipt for contract tests, never evidence of real route qualification.
+        qualification = tmp_path / "test-only-qualification.json"
+        qualification.write_text(
+            json.dumps(synthetic_qualification(route, qualification.parent)),
+            encoding="utf-8",
+        )
+        settings = RuntimeSettings(
+            engine="xiaox",
+            route=route,
+            runtime_root=tmp_path / "runtime",
+            codex_bin=str(binary),
+            qualification_file=qualification,
+            turn_timeout_seconds=45,
+        )
+        monkeypatch.setattr(gateway, "runtime_settings", lambda: settings)
+        yield settings
+
+
+def _queued_host(actor, tmp_path, monkeypatch):
     from app.application.agent_orchestrator import task_dispatcher
-    from app.application.agent_orchestrator.business_write_guard import capture_worker_claim
     from app.application.agent_orchestrator.task_execution_sql_repository import (
         SQLAlchemyTaskExecutionRepository,
     )
-    from app.application.facades import tools_facade
-    from app.db.models import Product
     from app.infrastructure.billing import model_usage as ledger
-    from app.infrastructure.tenant_scope import tenant_scope
     from app.infrastructure.xiaox import queued_runtime
 
-    actor = trusted_actor(permissions=["product.view"])
-    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
-        db.add_all(Product(name=name, model_number=name) for name in ("first", "second"))
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
     queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
     monkeypatch.setattr(gateway, "get_agent_run_repository", lambda: repository)
-    monkeypatch.setattr(queued_runtime, "get_task_execution_repository", lambda: queue)
+    monkeypatch.setattr(
+        queued_runtime,
+        "get_task_execution_repository",
+        lambda: SQLAlchemyTaskExecutionRepository(session_factory=actor.factory),
+    )
     monkeypatch.setattr(task_dispatcher, "notify_agent_task_dispatcher", lambda: None)
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     monkeypatch.setenv("MODEL_USAGE_LEDGER_PATH", str(tmp_path / "usage.json"))
@@ -98,6 +120,25 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
     initial_balance = 100
     task_budget = 96
     ledger.set_model_wallet_balance(str(actor.user_id), initial_balance)
+    return repository, queue, initial_balance, task_budget
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("queued", [False, True])
+def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
+    trusted_actor, tmp_path, monkeypatch, local_tools, queued
+):
+    from app.application.agent_orchestrator import task_dispatcher
+    from app.application.agent_orchestrator.business_write_guard import capture_worker_claim
+    from app.application.facades import tools_facade
+    from app.db.models import Product
+    from app.infrastructure.billing import model_usage as ledger
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    actor = trusted_actor(permissions=["product.view"])
+    with tenant_scope(actor.tenant_id), actor.factory.begin() as db:
+        db.add_all(Product(name=name, model_number=name) for name in ("first", "second"))
+    repository, queue, initial_balance, task_budget = _queued_host(actor, tmp_path, monkeypatch)
     dispatched = []
     original_dispatch = tools_facade.execute_registered_workflow_tool
 
@@ -134,7 +175,10 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
             # Delivery-time review must recover both requested actions from the
             # original user text, even when the first round only read one.
             assert prompt["original_obligations"] == []
-            for keyword, source in (("first", "先查询 first 产品"), ("second", "再查询 second 产品")):
+            for keyword, source in (
+                ("first", "先查询 first 产品"),
+                ("second", "再查询 second 产品"),
+            ):
                 assert source in prompt["original_request"]["text"]
                 evidence = by_keyword.get(keyword)
                 goals.append(
@@ -222,31 +266,8 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
             iter(_events(index, item, body["model"])), media_type="text/event-stream"
         )
 
-    with LocalRuntimeServer(upstream) as server:
-        route = ModelRoute(
-            base_url=server.url + "/v1",
-            model="goal-integration-fixture-model",
-            provider_id="goal-integration-fixture",
-            upstream_vendor="test-fixture",
-            api_key_env="XIAOX_GOAL_FIXTURE_KEY",
-            context_window=32000,
-            max_output_tokens=4000,
-        )
-        # Synthetic receipt for contract tests, never evidence of real route qualification.
-        qualification = tmp_path / "test-only-qualification.json"
-        qualification.write_text(
-            json.dumps(synthetic_qualification(route, qualification.parent)),
-            encoding="utf-8",
-        )
-        settings = RuntimeSettings(
-            engine="xiaox",
-            route=route,
-            runtime_root=tmp_path / "runtime",
-            codex_bin=str(binary),
-            qualification_file=qualification,
-            turn_timeout_seconds=45,
-        )
-        monkeypatch.setattr(gateway, "runtime_settings", lambda: settings)
+    with _pinned_runtime(upstream, tmp_path, monkeypatch) as settings:
+        route = settings.route
         result = gateway.run_runtime_task(
             task=task,
             system_prompt="发现已授权能力，观察实际结果后逐步完成原任务，再独立核验。",
@@ -320,3 +341,79 @@ def test_real_cli_corrects_missing_goal_in_original_thread_and_settles_parent(
     )
     assert parent.metadata["ai_cost_units_total"] == total
     assert ledger.get_model_wallet(str(actor.user_id))["balance_units"] == initial_balance - total
+
+
+@pytest.mark.integration
+def test_original_greeting_after_worker_reconnect(
+    trusted_actor, tmp_path, monkeypatch, local_tools
+):
+    from app.application.agent_orchestrator import task_dispatcher
+    from app.application.agent_orchestrator.task_execution_sql_repository import (
+        SQLAlchemyTaskExecutionRepository,
+    )
+    from app.application.agent_runtime.chat import run_runtime_chat
+
+    actor = trusted_actor(permissions=[])
+    repository, _, _, task_budget = _queued_host(actor, tmp_path, monkeypatch)
+    upstream = FastAPI()
+    requests = []
+    response = "你好，今天有什么可以帮你？"
+
+    @upstream.post("/v1/responses")
+    async def respond(request: Request):
+        body = await request.json()
+        requests.append(body)
+        if body.get("tools") == []:
+            from tests.fixtures.xiaox_http_runtime import fixture_goal_review
+
+            prompt = json.loads(body["input"][1]["content"])
+            assert prompt["task"] == "verify_runtime_goal"
+            assert prompt["original_request"]["text"] == "你好"
+            assert response in json.dumps(prompt, ensure_ascii=False)
+            review = fixture_goal_review(prompt, kind="reply")
+            item = _message(2, json.dumps(review, ensure_ascii=False))
+            return StreamingResponse(
+                iter(_events(2, item, body["model"])), media_type="text/event-stream"
+            )
+        return StreamingResponse(
+            iter(_events(1, _message(1, response), body["model"])), media_type="text/event-stream"
+        )
+
+    with _pinned_runtime(upstream, tmp_path, monkeypatch):
+        result = run_runtime_chat(
+            message="你好",
+            user_id=str(actor.user_id),
+            file_context={},
+            context={
+                **actor.context,
+                "local_user_id": actor.user_id,
+                "turn_id": "hello-1",
+                "ai_cost_budget_units": task_budget,
+            },
+        )
+        assert result["execution_state"] == "queued" and not requests, result
+        run_id = result["runtime_context_update"]["agent_runtime_run_id"]
+        assert repository.get(run_id).metadata["runtime_completion_mode"] == "reply"
+        with actor.factory() as db:
+            engine = db.get_bind()
+        engine.dispose()
+        repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+        queue = SQLAlchemyTaskExecutionRepository(session_factory=actor.factory)
+        monkeypatch.setattr(gateway, "get_agent_run_repository", lambda: repository)
+        execution = queue.claim("greeting-worker", lease_seconds=120)
+        assert execution is not None and execution.run_id == run_id
+        task_dispatcher.AgentTaskDispatcher(
+            execution_repository=queue,
+            run_repository=repository,
+        )._execute_claim(execution, "greeting-worker")
+        parent = repository.get(run_id)
+        result = parent.final_output["xiaox_result"]
+        assert queue.get(run_id).state == "succeeded", result
+        assert parent.status == "completed" and result["ok"]
+        assert response in json.dumps(result, ensure_ascii=False)
+        assert parent.metadata["xiaox_runtime"]["calls"] == {}
+        assert len(requests) == 2
+        assert requests[0]["tools"] and requests[1]["tools"] == []
+        assert result["reply_completed"] and not result["business_completed"]
+        assert queue.get(run_id).execution_count == 1
+        assert queue.claim("second-worker", lease_seconds=120) is None
