@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 import { api } from '../../../../api'
-import { isPlannedDutyRosterPkgId as isDutyRosterEmployee } from '../../../../utils/workbenchEmployeeFilter'
+import { isRestrictedWorkbenchEmployee } from '../../../../utils/workbenchEmployeeFilter'
 
 const HIDDEN_PKG_IDS_KEY = 'modstore_emp_chat_hidden_pkg_ids'
 
@@ -36,7 +36,7 @@ export function useLeftRailEmployees(deps: {
 
   /** 仅显示未隐藏的非在岗员工；在岗员工不可操作，不在此列表 */
   const visibleEmployees = computed(() =>
-    employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isDutyRosterEmployee(e.id)),
+    employees.value.filter((e) => !hiddenPkgIds.value.has(e.id) && !isRestrictedWorkbenchEmployee(e.id)),
   )
   const _hasV1OnlyEmployees = computed(() => employees.value.some((e) => e.source === 'v1_catalog'))
 
@@ -79,8 +79,8 @@ export function useLeftRailEmployees(deps: {
 
   async function confirmDeleteEmployee(e: EmployeeRow) {
     if (!isAdmin.value) return
-    if (isDutyRosterEmployee(e.id)) {
-      window.alert('该员工属于编制在岗岗位包（与「员工工作流管理」矩阵一致），已锁定，禁止从工作台删除。')
+    if (isRestrictedWorkbenchEmployee(e.id)) {
+      window.alert('编制岗位和已转为技能的历史岗位不能从工作台删除。')
       return
     }
     const label = e.name || e.id
