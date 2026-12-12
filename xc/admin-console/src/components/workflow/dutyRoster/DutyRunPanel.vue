@@ -32,6 +32,7 @@ const props = defineProps<{
   runError: Deref<DutyRosterState['runError']>
   latestRun: Deref<DutyRosterState['latestRun']>
   employees: Deref<DutyRosterState['employees']>
+  pollRunDetail?: DutyRun['pollRunDetail']
   startGraphRun: Deref<DutyRun['startGraphRun']>
 }>()
 
@@ -155,6 +156,8 @@ const runAllowHighRisk = computed({
                 <p v-if="runError" class="dg-run-error">{{ runError }}</p>
                 <div v-if="latestRun" class="dg-run-summary">
                   <span class="dg-run-pill">#{{ latestRun.id }}</span>
+                  <button v-if="runError && pollRunDetail && ['running', 'pending'].includes(latestRun.status)"
+                    type="button" class="dg-btn" @click="pollRunDetail(latestRun.id)">重读原任务进度</button>
                   <span class="dg-run-pill">状态 {{ statusLabel(latestRun.status) }}</span>
                   <span class="dg-run-pill dg-run-pill--ok">成功 {{ latestRun.success_count }}</span>
                   <span class="dg-run-pill dg-run-pill--bad">失败 {{ latestRun.failed_count }}</span>

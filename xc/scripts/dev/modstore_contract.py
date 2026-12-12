@@ -42,7 +42,7 @@ PINNED_STORE_TREES = {
     # #1663: persisted Butler activation across versions and owner-scoped execution.
     # #1663: parse only text policy values, preserving empty historical defaults.
     # Desktop duty report analysis uses the existing Butler without tools (#1661).
-    "modstore_server": "31d52f6b60b59d748333e96de3bb757cf31e1078",
+    "modstore_server": "1618a9fcdc72df2b7510af67cfecb5565dbb34a5",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

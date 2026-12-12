@@ -214,7 +214,7 @@ const { loadNoKeyEmployees, alignSingleEmployeeToAuto, gotoAddKey } = nokey
 const panels = useDutyPanels(state, nokey)
 const { closeOtherPanels, togglePanel, openNoKeyPanel, isDetailOpen, toggleDetail } = panels
 const run = useDutyRun(state, data, exec, selection)
-const { startGraphRun, stopRunPolling, dispatchTask, publishTaskToButler } = run
+const { startGraphRun, pollRunDetail, stopRunPolling, dispatchTask, publishTaskToButler } = run
 const core = useDutyLoopCore(state, { focusEmployee, router })
 const {
   nodeLoopActive, employeeSpaceLocation, loopOpenRunCount, loopParticipantIdSet, loopParticipantIds,
@@ -397,6 +397,7 @@ onUnmounted(() => {
               :latest-run="latestRun"
               :employees="employees"
               :start-graph-run="startGraphRun"
+              :poll-run-detail="pollRunDetail"
             />
             <DutyAllHandsPanel
               v-model:all-hands-with-research="allHandsWithResearch"
