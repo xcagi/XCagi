@@ -34,7 +34,7 @@ from app.domain.task_lifecycle.machine import TERMINAL
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
-    from app.db.models.agent import AgentTaskExecutionRecord
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
 
 
 def _lock_first_queue_insertion(db: Session, run_id: str) -> None:
@@ -128,6 +128,41 @@ def _elapsed_approval_rows(
     return rows
 
 
+def _try_lock_expiry_rows(
+    db: Session, record: AgentTaskExecutionRecord, *, has_runs: bool
+) -> tuple[bool, AgentRunRecord | None]:
+    """A background sweep may defer one busy approval, never a direct decision."""
+    from sqlalchemy.exc import OperationalError
+
+    from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    try:
+        # A failed NOWAIT must release locks already taken for this approval
+        # without rolling back other expiries in the claim transaction.
+        with db.begin_nested():
+            saved = None
+            if has_runs:
+                saved = (
+                    db.query(AgentRunRecord)
+                    .filter_by(run_id=record.run_id)
+                    .with_for_update(nowait=True)
+                    .one_or_none()
+                )
+            db.query(AgentTaskExecutionRecord.run_id).filter_by(
+                run_id=record.run_id
+            ).with_for_update(nowait=True).one_or_none()
+            db.query(TaskLifecycleRecord.task_id).filter_by(
+                module="agent", tenant_id=str(record.tenant_id or ""), task_id=record.run_id
+            ).with_for_update(nowait=True).one_or_none()
+    except OperationalError as exc:
+        state = getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+        if exc.connection_invalidated or state != "55P03":
+            raise
+        return False, None
+    return True, saved
+
+
 def expire_sql_approvals(
     db: Session,
     book: Any,
@@ -146,7 +181,6 @@ def expire_sql_approvals(
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import TaskLifecycleError, remember
 
-    has_runs: bool | None = None
     elapsed = False
     if candidate is None:
         rows = _elapsed_approval_rows(db, current, timeout_seconds)
@@ -155,7 +189,16 @@ def expire_sql_approvals(
     else:
         rows = [candidate]
     _begin_queue_write(db)
+    # Standalone queues can precede run storage. Lock run before queue, as
+    # approval commits do, and recheck the original clock after acquiring locks.
+    has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
+    background_pg = candidate is None and db.get_bind().dialect.name == "postgresql"
     for record in rows:
+        saved = None
+        if background_pg:
+            acquired, saved = _try_lock_expiry_rows(db, record, has_runs=has_runs)
+            if not acquired:
+                continue
         try:
             body = book.get("agent", str(record.tenant_id or ""), str(record.run_id), strict=True)
         except TaskLifecycleError:
@@ -171,16 +214,13 @@ def expire_sql_approvals(
         # Xiaox parents park on delegated receipts, clarification or a
         # paused turn. Their child approval owns the human deadline. Read
         # the original run so rows persisted before this fix are safe too.
-        # A standalone queue can exist before run storage is provisioned.
-        if has_runs is None:
-            has_runs = inspect(db.connection()).has_table(AgentRunRecord.__tablename__)
-        # Approval commits lock run before queue. Keep that order here too;
-        # the conditional queue write below fences this unlocked candidate.
-        saved = (
-            db.query(AgentRunRecord).filter_by(run_id=record.run_id).with_for_update().one_or_none()
-            if has_runs
-            else None
-        )
+        if has_runs and not background_pg:
+            saved = (
+                db.query(AgentRunRecord)
+                .filter_by(run_id=record.run_id)
+                .with_for_update()
+                .one_or_none()
+            )
         parent = _record_to_run(saved) if saved is not None else None
         if (
             same_execution_run(parent, record)
@@ -559,7 +599,7 @@ class SQLAlchemyTaskExecutionRepository:
             if tenant_id is not None:
                 candidate_filter.append(AgentTaskExecutionRecord.tenant_id == str(tenant_id))
 
-            candidates = (
+            query = (
                 db.query(AgentTaskExecutionRecord, Lifecycle.body_json)
                 .outerjoin(
                     Lifecycle,
@@ -577,12 +617,21 @@ class SQLAlchemyTaskExecutionRepository:
                     AgentTaskExecutionRecord.run_id.asc(),
                 )
                 .limit(8)
-                .all()
             )
             book = SessionBook(db)
-            self._expire_approvals(db, book, current)
-            if candidates:
-                _begin_queue_write(db)
+            if db.get_bind().dialect.name == "postgresql":
+                # Preserve approval lock order. Fetch one available queue row at
+                # a time so another coordinator can still claim its neighbours.
+                self._expire_approvals(db, book, current)
+                candidates = iter(
+                    query.with_for_update(of=AgentTaskExecutionRecord, skip_locked=True).yield_per(1)
+                )
+            else:
+                snapshot = query.all()
+                self._expire_approvals(db, book, current)
+                if snapshot:
+                    _begin_queue_write(db)
+                candidates = iter(snapshot)
             for candidate, payload in candidates:
                 # Invalid history must not abort an entire poll or erase a
                 # possible side effect. Re-read the authoritative receipt after
@@ -658,7 +707,8 @@ class SQLAlchemyTaskExecutionRepository:
                         saved = db.get(AgentRunRecord, candidate.run_id)
                         run = _record_to_run(saved) if saved is not None else None
                         if (
-                            run is not None
+                            saved is not None
+                            and run is not None
                             and same_execution_run(run, candidate)
                             and saved.user_id == run.user_id
                             and saved.status == run.status
@@ -765,19 +815,35 @@ class SQLAlchemyTaskExecutionRepository:
         if not owner_id or type(execution_count) is not int or execution_count < 1:
             return False
         self._ensure_schema()
-        current = str(now or utc_now_iso())
         with self._session_scope() as db:
             from app.db.models.agent import AgentTaskExecutionRecord
 
+            owned = db.query(AgentTaskExecutionRecord).filter(
+                AgentTaskExecutionRecord.run_id == str(run_id or ""),
+                AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
+                AgentTaskExecutionRecord.lease_owner == str(owner_id or ""),
+                AgentTaskExecutionRecord.execution_count == execution_count,
+            )
+            connection = db.connection()
+            if connection.dialect.name == "sqlite":
+                # A busy writer is retried by the dispatcher. Do not spend
+                # every peer's lease waiting on a single database-wide lock.
+                budget = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
+                try:
+                    if budget > 50:
+                        connection.exec_driver_sql("PRAGMA busy_timeout=50")
+                    _begin_queue_write(db)
+                finally:
+                    if budget > 50:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+            elif connection.dialect.name == "postgresql":
+                if owned.with_for_update(nowait=True).one_or_none() is None:
+                    return False
+
+            # Connection checkout and writer contention count against the lease.
+            current = str(now or utc_now_iso())
             updated = (
-                db.query(AgentTaskExecutionRecord)
-                .filter(
-                    AgentTaskExecutionRecord.run_id == str(run_id or ""),
-                    AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
-                    AgentTaskExecutionRecord.lease_owner == str(owner_id or ""),
-                    AgentTaskExecutionRecord.execution_count == execution_count,
-                    AgentTaskExecutionRecord.lease_expires_at > current,
-                )
+                owned.filter(AgentTaskExecutionRecord.lease_expires_at > current)
                 .update(
                     {
                         AgentTaskExecutionRecord.heartbeat_at: current,
