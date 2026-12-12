@@ -15,6 +15,8 @@ const props = defineProps<{ ticketId?: number }>()
 const items = ref<DeliveryFollowup[]>([])
 const detail = ref<DeliveryFollowupDetail | null>(null)
 const busy = ref(false)
+const selected = ref(props.ticketId)
+const needsCheck = ref(false)
 const error = ref('')
 const notice = ref('')
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
@@ -43,14 +45,20 @@ function eventState(event: DeliveryFollowupEvent) {
   return event.kind === 'action' ? actionStates[event.status ?? ''] ?? '状态待核实' : ''
 }
 
-async function run(action: () => Promise<void>) {
-  if (busy.value) return
+async function run(action: () => Promise<void>, write = false) {
+  if (busy.value || (write && needsCheck.value)) return
   busy.value = true
   error.value = ''
   notice.value = ''
   try {
     await action()
+    needsCheck.value = false
   } catch (failure) {
+    if (write) {
+      needsCheck.value = true
+      error.value = '操作结果未确认，请刷新原工单核对。'
+      return
+    }
     error.value = errorMessage(failure, '暂时无法读取交付跟进，请重试。')
   } finally {
     busy.value = false
@@ -58,37 +66,57 @@ async function run(action: () => Promise<void>) {
 }
 
 function loadList() {
-  detail.value = null
   return run(async () => {
-    items.value = (await xiaocAdminApi.listFollowups()).items
+    selected.value = undefined
+    detail.value = null
+    items.value = []
+    const result = await xiaocAdminApi.listFollowups()
+    if (!Array.isArray(result?.items) || result.items.some(item => !Number.isSafeInteger(item?.ticket_id))) throw new Error('工单列表未确认，请刷新。')
+    items.value = result.items
   })
 }
 
 function applyDetail(next: DeliveryFollowupDetail) {
+  if (!next?.item || next.item.ticket_id !== selected.value || !Array.isArray(next.events) || next.events.some(event => !event?.id)) {
+    throw new Error('工单详情未确认，请刷新原工单。')
+  }
   detail.value = next
   items.value = items.value.map((item) => item.ticket_id === next.item.ticket_id ? next.item : item)
 }
 
 function openDetail(id: number) {
-  return run(async () => applyDetail(await xiaocAdminApi.followupDetail(id)))
+  return run(async () => {
+    selected.value = id
+    applyDetail(await xiaocAdminApi.followupDetail(id))
+  })
 }
 
 function toggleFollow(item: DeliveryFollowup) {
-  return run(async () => applyDetail(await xiaocAdminApi.follow(item.ticket_id, !item.following)))
+  return run(async () => {
+    const next = await xiaocAdminApi.follow(item.ticket_id, !item.following)
+    if (next?.item?.following !== !item.following) throw new Error('跟进状态未确认')
+    applyDetail(next)
+  }, true)
 }
 
 function resume(item: DeliveryFollowup) {
-  return run(async () => applyDetail(await xiaocAdminApi.resume(item.ticket_id)))
+  return run(async () => {
+    const next = await xiaocAdminApi.resume(item.ticket_id)
+    if (next?.item?.can_resume !== false) throw new Error('派发状态未确认')
+    applyDetail(next)
+  }, true)
 }
 
 function approve(item: DeliveryFollowup) {
   const { approval_id, approval_title, approval_reason } = item
-  if (!approval_id || !approval_title || !approval_reason) return
+  if (busy.value || needsCheck.value || !approval_id || !approval_title || !approval_reason) return
   if (!window.confirm(`确认通过工单 ${item.ticket_no} 的审批？\n\n${approval_title}\n${approval_reason}`)) return
   return run(async () => {
-    applyDetail(await xiaocAdminApi.approve(item.ticket_id, approval_id))
+    const next = await xiaocAdminApi.approve(item.ticket_id, approval_id)
+    if (next?.item?.approval_id !== null) throw new Error('审批状态未确认')
+    applyDetail(next)
     notice.value = '已记录审批。实际执行进展以工单记录为准。'
-  })
+  }, true)
 }
 
 onMounted(() => props.ticketId === undefined ? loadList() : openDetail(props.ticketId))
@@ -97,8 +125,8 @@ onMounted(() => props.ticketId === undefined ? loadList() : openDetail(props.tic
 <template>
   <section aria-label="交付跟进" :aria-busy="busy">
     <div class="xiaoc-toolbar">
-      <button v-if="detail" type="button" :disabled="busy" @click="loadList">返回列表</button>
-      <button type="button" :disabled="busy" @click="detail ? openDetail(detail.item.ticket_id) : loadList()">刷新</button>
+      <button v-if="selected !== undefined" type="button" :disabled="busy" @click="loadList">返回列表</button>
+      <button type="button" :disabled="busy" @click="selected !== undefined ? openDetail(selected) : loadList()">刷新</button>
       <span v-if="busy" class="xiaoc-muted" role="status">正在处理…</span>
     </div>
     <p v-if="error" class="xiaoc-error" role="alert">{{ error }}</p>
@@ -112,13 +140,13 @@ onMounted(() => props.ticketId === undefined ? loadList() : openDetail(props.tic
       </p>
       <p v-if="detail.item.attention_reason" class="xiaoc-error">{{ detail.item.attention_reason }}</p>
       <div class="xiaoc-toolbar">
-        <button v-if="detail.item.can_follow" type="button" :disabled="busy" @click="toggleFollow(detail.item)">
+        <button v-if="detail.item.can_follow" type="button" :disabled="busy || needsCheck" @click="toggleFollow(detail.item)">
           {{ detail.item.following ? '停止跟进' : '开始跟进' }}
         </button>
         <button
           v-if="detail.item.can_resume"
           type="button"
-          :disabled="busy"
+          :disabled="busy || needsCheck"
           @click="resume(detail.item)"
         >
           继续派发
@@ -131,7 +159,7 @@ onMounted(() => props.ticketId === undefined ? loadList() : openDetail(props.tic
       >
         <strong>{{ detail.item.approval_title }}</strong>
         <p>{{ detail.item.approval_reason }}</p>
-        <button type="button" :disabled="busy" @click="approve(detail.item)">确认审批</button>
+        <button type="button" :disabled="busy || needsCheck" @click="approve(detail.item)">确认审批</button>
       </aside>
       <h4>工单记录</h4>
       <ElTimeline v-if="detail.events.length" class="followup-timeline">
