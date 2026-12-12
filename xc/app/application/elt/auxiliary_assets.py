@@ -61,15 +61,13 @@ def _auxiliary_upload(data: dict[str, Any], owner_id: int) -> dict[str, str]:
 
 def _knowledge_receipt(data: dict[str, Any], owner_id: int) -> dict[str, Any]:
     """Keep the writer's receipt and bind it to the committed document and chunks."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
-    from app.application.dataset_rag.document_lifecycle import (
-        _snapshot_document,
-        agent_ingest_read_repository,
-    )
+    from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
+    from app.application.dataset_rag.document_readback import _snapshot_document
     from app.application.elt.auto_ingest_service import (
         _extract_text,
         get_auto_ingest_service,
     )
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     writer_started = False
     writer_receipt: dict[str, Any] | None = None
@@ -233,9 +231,9 @@ def _template_readback(
     run_id: str = "",
 ) -> dict[str, Any]:
     """Bind one new or reused template to its exact tenant row and owned file."""
-    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
     from app.application.elt.service_support import load_json
     from app.application.template_mutation_receipt import _db_id, _file_sha, _row
+    from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
     tenant = tenant_id_for_write()
     with get_db() as db:

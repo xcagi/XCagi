@@ -8,10 +8,10 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 from app.application.agent_orchestrator.verification_readback import _report
 from app.application.elt.service_support import load_json
 from app.db.models.elt import EltDynamicRow, EltDynamicTable, EltRun, EltUpload
+from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest as canonical_hash
 
 
 def capture_auxiliary_sources(run: EltRun) -> dict[str, str]:
@@ -26,9 +26,9 @@ def capture_auxiliary_sources(run: EltRun) -> dict[str, str]:
 def _knowledge_current(
     run: EltRun, upload: EltUpload, receipt: dict[str, Any], baseline: dict[str, Any]
 ) -> bool:
-    from app.application.dataset_rag.document_lifecycle import (
+    from app.application.dataset_rag.document_lifecycle import agent_ingest_read_repository
+    from app.application.dataset_rag.document_readback import (
         _snapshot_document,
-        agent_ingest_read_repository,
         document_content_mismatch,
     )
     from app.application.dataset_rag.models import DatasetAccessContext
