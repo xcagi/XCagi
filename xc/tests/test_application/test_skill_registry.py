@@ -436,6 +436,12 @@ def test_diagnostics_do_not_expose_io_error(tmp_path, monkeypatch):
         "<<: {? &key manual_only : true, ? *key : false}\nname: manual",
         "<<: {name: one, name: two}",
         "<<: {triggers: stock, triggers: other}\nname: manual",
+        "name: manual\n<<: {manual_only: true}\n<<: {manual_only: false}",
+        "name: manual\n<<: {manual_only: false}\n<<: {manual_only: true}",
+        "base: &b {<<: {manual_only: true}, <<: {manual_only: false}}\n<<: *b\nname: manual",
+        "base: &b {<<: {manual_only: true}, <<: {manual_only: false}}\n<<: [*b, {triggers: stock}]\nname: manual",
+        "name: manual\n<<: {manual_only: true}\n!!merge other: {manual_only: false}",
+        "name: manual\n? &key <<\n: {manual_only: true}\n? *key\n: {manual_only: false}",
     ],
 )
 def test_duplicate_explicit_metadata_is_rejected_without_disabling_healthy_skills(
@@ -523,6 +529,8 @@ def test_valid_yaml_scalar_metadata_still_loads(tmp_path, field):
         ("base: &b {manual_only: true}\n<<: [*b, *b]\nname: good", True),
         ("name: good\nmanual_only: true\nextra: {a: 1, a: 2}", True),
         ("name: good\nmanual_only: false\nextra: &a {loop: *a}", False),
+        ("name: good\n\"<<\": literal\n<<: {manual_only: true}", True),
+        ("name: good\nmanual_only: false\nextra: {<<: {a: 1}, <<: {b: 2}}", False),
         ("name: good\nmanual_only: false\nextra: {\"<<\": {manual_only: true, manual_only: false}}", False),
     ],
 )
