@@ -249,7 +249,7 @@ describe('useChatOrchestration deep', () => {
     } as never)
     const api = useChatOrchestration({ sessionId: ref('s') })
     await api.sendMessage('查5003A')
-    expect(productsApi.searchProducts).toHaveBeenCalledWith('5003A')
+    expect(productsApi.searchProducts).toHaveBeenCalledWith('5003A', undefined, expect.any(AbortSignal))
     expect(requestChatByModeWithTimeout).not.toHaveBeenCalled()
   })
 
