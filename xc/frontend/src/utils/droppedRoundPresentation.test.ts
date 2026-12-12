@@ -2,6 +2,42 @@ import { describe, expect, it } from 'vitest'
 import { droppedRoundFromHistory, droppedRoundPresentation } from './droppedRoundPresentation'
 
 describe('droppedRoundPresentation', () => {
+  const complete = { turn_id: 'turn', run_id: 'run', status: 'completed', message: '旧结果' }
+  const expected = { sessionId: 'session', runId: 'run' }
+  it.each([
+    { id: 'other', turn_receipt: complete },
+    { success: false, turn_receipt: complete },
+    { turn_receipt: { ...complete, run_id: 'other' } },
+    { turn_receipt: { ...complete, run_id: '', receipt_kind: 'turn', durable: true } },
+    { active_turn: { ...complete, run_id: 'other', status: 'running' } },
+    { turn_receipt: { ...complete, result: { outcome_unknown: true } } },
+    { turn_receipt: { ...complete, turn_id: 'other' } },
+    { turn_receipt: { ...complete, message_id: 7 }, durable: true },
+  ])('拒绝不匹配或待核对的历史回执 %j，包括附带的旧消息', fields => {
+    const shown = droppedRoundFromHistory({ ...fields, messages: [
+      { id: 7, role: 'assistant', content: '旧结果', metadata: { summary: {
+        turn_id: 'turn', run_id: 'other', success: true,
+      } } },
+    ] }, 'turn', expected)
+    expect(shown.status).toBe('unknown')
+    expect(shown.text).not.toContain('旧结果')
+    expect(shown.activeTurn).toBeUndefined()
+    expect(shown.savedMessage).toBeUndefined()
+  })
+
+  it('已知运行时仍可读回同会话同轮次同运行的回复', () => {
+    expect(droppedRoundFromHistory({ id: 'session', turn_receipt: complete }, 'turn', expected))
+      .toMatchObject({ status: 'completed', text: '旧结果' })
+  })
+
+  it.each(['queued', 'running', 'unknown'])('不把 %s 消息当作已完成的朗读正文', status => {
+    const shown = droppedRoundFromHistory({ durable: true, turn_receipt: { ...complete, message_id: 7 },
+      messages: [{ id: 7, role: 'assistant', content: '执行中', metadata: { summary: { status, turn_id: 'turn' } } }],
+    }, 'turn', expected)
+    expect(shown.savedMessage).toBeUndefined()
+    expect(shown.status).toBe('unknown')
+  })
+
   it('accepts an exact durable text turn and rejects an unproven missing run', () => {
     const turn_receipt = { turn_id: 'turn-text', status: 'completed', message: '持久文本回复' }
     expect(droppedRoundFromHistory({ turn_receipt }, 'turn-text').status).toBe('unknown')
