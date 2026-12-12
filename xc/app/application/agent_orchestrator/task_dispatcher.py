@@ -899,6 +899,7 @@ class AgentTaskDispatcher:
             return len(self._active) + len(self._retired)
 
     def _prune_and_heartbeat(self) -> None:
+        now = time.monotonic()
         with self._active_lock:
             for key, worker in list(self._retired.items()):
                 if not worker.thread.is_alive():
@@ -910,7 +911,7 @@ class AgentTaskDispatcher:
                     if self._active.get(run_id) is item:
                         self._active.pop(run_id, None)
                 continue
-            if time.monotonic() < item.next_heartbeat_at:
+            if now < item.next_heartbeat_at:
                 continue
             next_heartbeat_at = time.monotonic() + self._heartbeat_seconds
             try:
