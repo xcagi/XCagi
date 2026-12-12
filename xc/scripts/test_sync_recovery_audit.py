@@ -136,10 +136,12 @@ class SyncRecoveryTests(unittest.TestCase):
         first = self.audit(limit=2)
         self.assertTrue(first["has_more"])
         self.assertEqual(first["other_destination_rows"], 1)
-        resume = dict(after_id=first["next_after_id"],
-                      expected_source=first["source_sha256"],
-                      expected_peer=first["peer_sha256"],
-                      expected_scope=first["scope_sha256"])
+        resume = {
+            "after_id": first["next_after_id"],
+            "expected_source": first["source_sha256"],
+            "expected_peer": first["peer_sha256"],
+            "expected_scope": first["scope_sha256"],
+        }
         self.assertEqual([r["outbox_id"] for r in self.audit(**resume)["rows"]], [3])
         with self.assertRaises(ValueError):
             self.audit("modstore", **resume)
@@ -148,6 +150,25 @@ class SyncRecoveryTests(unittest.TestCase):
         self.source_row(5)
         with self.assertRaises(ValueError):
             self.audit(**resume)
+
+    def test_sparse_pages_preserve_ids_across_destinations(self):
+        for row_id in (1, 4, 7, 10, 15, 20):
+            self.source_row(row_id, host="other" if row_id == 7 else "")
+        page = self.audit(limit=2)
+        ids = []
+        for more in (True, True, False):
+            self.assertEqual(page["has_more"], more)
+            self.assertEqual(page["other_destination_rows"], 1)
+            self.assertEqual(page["source_status_totals"], {"failed": 5})
+            ids.extend(item["outbox_id"] for item in page["rows"])
+            if more:
+                page = self.audit(
+                    limit=2, after_id=page["next_after_id"],
+                    expected_source=page["source_sha256"],
+                    expected_peer=page["peer_sha256"],
+                    expected_scope=page["scope_sha256"],
+                )
+        self.assertEqual(ids, [1, 4, 10, 15, 20])
 
     def test_refuse_rows_outside_pagination_domain(self):
         self.source_row(1)
