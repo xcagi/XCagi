@@ -13,6 +13,9 @@ vi.mock('./core', () => ({
 import agentRunsApi from './agentRuns'
 import { writeActiveExtensionModIdToStorage } from '@/utils/xcagiStorageKeys'
 
+const controlOptions = { signal: expect.any(AbortSignal), timeoutMs: 15_000, retry: false }
+const confirmed = { success: true, data: { run_id: 'run/1', status: 'running' } }
+
 describe('agentRunsApi', () => {
   it('downloads artifacts through the authenticated client with encoded identities', async () => {
     await agentRunsApi.downloadArtifact('run/1', 'file/2')
@@ -102,7 +105,7 @@ describe('agentRunsApi', () => {
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks/task-1', {}, { timeoutMs: 30_000, quiet: true, retry: false })
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {})
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {}, controlOptions)
     expect(agentRunsApi.taskEventStreamPath()).toBe('/api/agent/tasks/events/stream')
   })
 
@@ -132,11 +135,12 @@ describe('agentRunsApi', () => {
     await agentRunsApi.listTasks()
     await agentRunsApi.listRuns()
     await agentRunsApi.listEvents('run/1')
+    apiMock.post.mockResolvedValueOnce(confirmed)
     await agentRunsApi.resumeRun('run/1')
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks', {}, { timeoutMs: 30000, quiet: true })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/runs', {}, { timeoutMs: 30000, quiet: true })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/runs/run%2F1/events', {}, { timeoutMs: 30000, quiet: true })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/resume', { runtime_context: {} }, { timeoutMs: 15000 })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/resume', { runtime_context: {} }, controlOptions)
     expect(agentRunsApi.eventStreamPath('run/1')).toBe('/api/agent/runs/run%2F1/events/stream')
   })
 
@@ -185,18 +189,57 @@ describe('agentRunsApi', () => {
     })
   })
 
+  it.each(['pauseRun', 'cancelRun', 'retryRun', 'resumeRun', 'archiveTask'] as const)(
+    'bounds %s even when the adapter ignores cancellation and never replays it', async command => {
+      vi.useFakeTimers()
+      try {
+        let resolve!: (value: unknown) => void
+        apiMock.post.mockReturnValueOnce(new Promise(r => { resolve = r }))
+        const outcome = agentRunsApi[command]('run/1').catch(error => error)
+        await vi.advanceTimersByTimeAsync(15_000)
+        expect(apiMock.post.mock.calls[0][2]?.signal?.aborted).toBe(true)
+        expect((await outcome).message).toContain('勿重复提交')
+        resolve(confirmed)
+        await vi.runAllTimersAsync()
+        expect(apiMock.post).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each([
+    { success: true },
+    { data: confirmed.data },
+    { success: true, data: { run_id: 'another', status: 'paused' } },
+    { success: true, data: { run_id: 'run/1', status: ' ' } },
+  ])('does not confirm an unrelated or incomplete receipt', async receipt => {
+    apiMock.post.mockResolvedValueOnce(receipt)
+    await expect(agentRunsApi.pauseRun('run/1')).rejects.toThrow('核对')
+    expect(apiMock.post).toHaveBeenCalledOnce()
+  })
+
+  it('keeps explicit rejection and accepts a new run on retry', async () => {
+    const rejected = { success: false, message: '任务已结束' }
+    const next = { success: true, data: { run_id: 'next', status: 'queued', task_id: 'task' } }
+    apiMock.post.mockResolvedValueOnce(rejected).mockResolvedValueOnce(next)
+    expect(await agentRunsApi.cancelRun('run/1')).toEqual(rejected)
+    expect(await agentRunsApi.retryRun('run/1')).toEqual(next)
+  })
+
   it('controls agent run lifecycle', async () => {
+    apiMock.post.mockResolvedValue(confirmed)
     await agentRunsApi.pauseRun('run/1')
     await agentRunsApi.resumeRun('run/1', { source: 'resume-test' })
     await agentRunsApi.retryRun('run/1')
     await agentRunsApi.cancelRun('run/1')
 
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/pause', {}, { timeoutMs: 15000 })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/pause', {}, controlOptions)
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/resume', {
       runtime_context: { source: 'resume-test' },
-    }, { timeoutMs: 15000 })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/retry', {}, { timeoutMs: 15000 })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/cancel', {}, { timeoutMs: 15000 })
+    }, controlOptions)
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/retry', {}, controlOptions)
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/cancel', {}, controlOptions)
   })
 
   it('requests read-only result verification without treating transport success as acceptance', async () => {

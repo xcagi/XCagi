@@ -99,6 +99,10 @@ def _authorized_registry(
     specs = build_tool_specs_v2() if specs is None else specs
     trusted = {key: value for key, value in context.items() if key != "_tool_approval_scope"}
 
+    # One bound actor and one synchronous projection. Never retain decisions
+    # on the actor, in the request context or in a subsequent dispatch.
+    permission_results: dict[str, bool] = {}
+
     def denied(tool_id, action, params):
         with catalog_listing():
             return actor_tool_denial(
@@ -108,6 +112,7 @@ def _authorized_registry(
                 params,
                 resolved_actor=actor,
                 resolved_spec=specs.get((tool_id, action)),
+                catalog_permission_results=permission_results,
             )
 
     visible: dict[str, Any] = {}

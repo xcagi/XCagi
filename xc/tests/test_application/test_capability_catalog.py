@@ -77,6 +77,27 @@ def test_execution_screen_projection_rechecks_live_actor_authority(trusted_actor
     assert workflow_registry({"user_id": str(actor.user_id)}, include_aiopen=True) == {}
 
 
+def test_catalog_checks_repeated_permission_once_per_projection(trusted_actor, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.application.agent_orchestrator.tool_permission import actor_tool_denial
+    from app.application.capability_catalog import authorized_tool_specs
+    from app.db.models.permission import Role
+    from app.domain.shared_services.auth_service import get_auth_service
+
+    actor = trusted_actor(permissions=["customer.view"])
+    service = get_auth_service()
+    check = Mock(wraps=service.has_permission)
+    monkeypatch.setattr(service, "has_permission", check)
+    visible = authorized_tool_specs(actor.context)
+    assert ("customers", "query") in visible and ("business_db", "read") in visible
+    assert sum(call.args[1] == "customer.view" for call in check.call_args_list) == 1
+    with actor.factory.begin() as db:
+        db.query(Role).filter_by(name="user").one().permissions = []
+    assert actor_tool_denial("customers", "query", actor.context) is not None
+    assert ("customers", "query") not in authorized_tool_specs(actor.context)
+
+
 def test_discovery_uses_live_permissions_and_entity_scope(trusted_actor):
     actor = trusted_actor(permissions=["customer.view"])
     result = discover_capabilities(actor.context, limit=500)

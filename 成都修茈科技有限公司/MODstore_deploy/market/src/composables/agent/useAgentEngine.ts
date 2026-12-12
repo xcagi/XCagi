@@ -29,6 +29,29 @@ interface AgentTurn {
   updateReply: (patch: Partial<AgentMessage>) => void
 }
 
+// Allow for context lookup, model generation and a host execution. A stalled
+// adapter must not hold the next turn even if it ignores request cancellation.
+const CHAT_RECEIPT_TIMEOUT_MS = 210_000
+
+async function requestChatReceipt(payload: Parameters<typeof api.agentButlerChat>[0], owner: AbortSignal) {
+  const request = new AbortController()
+  const stop = () => request.abort(owner.reason)
+  owner.throwIfAborted()
+  owner.addEventListener('abort', stop, { once: true })
+  const timer = setTimeout(() => {
+    request.abort(new Error(`等待回复超时，执行结果尚未确认。请核对原请求 ${payload.request_id}，勿重复提交。`))
+  }, CHAT_RECEIPT_TIMEOUT_MS)
+  const cancelled = new Promise<never>((_, reject) => {
+    request.signal.addEventListener('abort', () => reject(request.signal.reason), { once: true })
+  })
+  try {
+    return await Promise.race([api.agentButlerChat(payload, request.signal), cancelled])
+  } finally {
+    clearTimeout(timer)
+    owner.removeEventListener('abort', stop)
+  }
+}
+
 export function useAgentEngine() {
   const _router = useRouter()
   const route = useRoute()
@@ -158,7 +181,7 @@ export function useAgentEngine() {
 
     const messages = [systemMsg, ...historyMsgs, userApiMsg]
 
-    const response = (await api.agentButlerChat(
+    const response = (await requestChatReceipt(
       {
         messages,
         request_id: opts.requestId,

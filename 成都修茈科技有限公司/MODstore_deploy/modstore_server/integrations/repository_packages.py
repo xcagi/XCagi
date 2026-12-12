@@ -34,8 +34,13 @@ def load_repository_module(name: str) -> ModuleType:
     configured = (
         os.environ.get("MODSTORE_RETORT_ENGINE_ROOT") if package == "retort_engine" else None
     )
+    # The public checkout keeps both declared packages under xc/. Some
+    # deployments explicitly point the root at the application directory.
+    application = monorepo / "xc" if (monorepo / "xc").is_dir() else monorepo
     root = (
-        Path(configured).expanduser().resolve() if configured else monorepo / "packages" / package
+        Path(configured).expanduser().resolve()
+        if configured
+        else application / "packages" / package
     )
     if not (root / "pyproject.toml").is_file() or not (root / package / "__init__.py").is_file():
         raise ImportError(

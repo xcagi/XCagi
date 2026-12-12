@@ -64,3 +64,27 @@ def test_common_builder_has_no_application_or_retort_runtime_dependency():
         )
     }
     assert imports <= sys.stdlib_module_names
+
+
+def test_fresh_interpreter_uses_checkout_packages_without_installed_wheels(monkeypatch):
+    import subprocess
+
+    project = Path(__file__).resolve().parents[1]
+    monkeypatch.delenv("XCMAX_MONOREPO_ROOT", raising=False)
+    monkeypatch.delenv("MODSTORE_RETORT_ENGINE_ROOT", raising=False)
+    # Ignore installed wheels and the caller's import path. Only supply MODstore
+    # itself, so a release venv cannot conceal a broken checkout fallback.
+    script = """
+import sys
+from pathlib import Path
+project = Path(sys.argv[1])
+sys.path.insert(0, str(project))
+from modstore_server.integrations.repository_packages import load_repository_module
+for package in ("retort_engine", "xcagi_common"):
+    module = load_repository_module(package)
+    expected = project.parents[1] / "xc" / "packages" / package / package
+    assert Path(module.__file__).resolve().parent == expected.resolve()
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-S", "-c", script, str(project)], check=True, timeout=15
+    )

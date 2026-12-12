@@ -558,6 +558,57 @@ describe('agent task center store', () => {
     expect(store.actionPending).toBe('')
   })
 
+  it('releases a stalled preflight and never dispatches on late detail', async () => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let resolve!: (response: unknown) => void
+      apiMock.getTask.mockReturnValueOnce(new Promise(r => { resolve = r }))
+      const pending = store.controlTask(task.task_id, 'retry')
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(store.actionPending).toBe('')
+      expect(store.error).toContain('读取超时')
+      expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
+      await store.controlTask(task.task_id, 'pause')
+      expect(apiMock.pauseRun).toHaveBeenCalledOnce()
+      resolve({ success: true, data: task })
+      await pending
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels preflight on scope change without clearing the new command', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.getTask.mockReturnValueOnce(new Promise(() => {}))
+    const pending = store.controlTask(task.task_id, 'approve')
+    store.restartForScope()
+    expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
+    let resolve!: (response: unknown) => void
+    apiMock.getTask.mockReturnValueOnce(new Promise(r => { resolve = r }))
+    const current = store.controlTask(task.task_id, 'pause')
+    await pending
+    expect(store.actionPending).toBe('pause')
+    expect(apiMock.continueRun).not.toHaveBeenCalled()
+    resolve({ success: true, data: task })
+    await current
+    expect(apiMock.pauseRun).toHaveBeenCalledOnce()
+  })
+
+  it('checks nested run identity when both summaries omit the top-level run ID', async () => {
+    const store = useAgentTaskCenterStore()
+    const original = { ...task, active_run_id: undefined }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [original] })
+    await store.refresh()
+    apiMock.getTask.mockResolvedValueOnce({
+      success: true, data: { ...original, active_run: { ...task.active_run, run_id: 'replacement' } },
+    })
+    await store.controlTask(task.task_id, 'cancel')
+    expect(apiMock.cancelRun).not.toHaveBeenCalled()
+    expect(store.error).toContain('当前运行已变更')
+  })
+
   it('controls a routed workspace from a freshly loaded canonical task detail', async () => {
     const store = useAgentTaskCenterStore()
 

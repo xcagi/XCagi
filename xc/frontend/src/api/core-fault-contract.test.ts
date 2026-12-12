@@ -22,6 +22,31 @@ afterEach(() => {
 })
 
 describe('public API transport fault and correlation contract', () => {
+  it('stops waiting for a stalled control response body without replaying the POST', async () => {
+    vi.useFakeTimers()
+    try {
+      const response = success()
+      let finish!: (value: unknown) => void
+      const decode = vi.spyOn(response, 'json').mockReturnValue(new Promise(resolve => { finish = resolve }))
+      const fetcher = vi.fn().mockResolvedValue(response)
+      vi.stubGlobal('fetch', fetcher)
+      const pending = expect(agentRunsApi.cancelRun('run-1')).rejects.toThrow('勿重复提交')
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(decode).toHaveBeenCalledOnce()
+      const init = fetcher.mock.calls[0][1]
+      expect(init.method).toBe('POST')
+      expect(init.signal.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
+      await pending
+      expect(init.signal.aborted).toBe(true)
+      finish({ success: true, data: { run_id: 'run-1', status: 'cancelled' } })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(fetcher).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retries a failed read once and returns only the recovered server result', async () => {
     const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(success())
     vi.stubGlobal('fetch', fetcher)

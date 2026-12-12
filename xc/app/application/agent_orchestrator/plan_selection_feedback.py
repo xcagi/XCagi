@@ -728,7 +728,9 @@ def reconcile_selection_learning(
         elif dialect == "postgresql":
             valid = func.pg_input_is_valid(payload, "jsonb")
             safe = cast(case((valid, payload), else_="{}"), JSONB)
-            delivery = safe["metadata"]["selection_learning"]["delivery_status"].astext
+            delivery = func.jsonb_extract_path_text(
+                safe, "metadata", "selection_learning", "delivery_status"
+            )
         else:
             return 0
         rows = (

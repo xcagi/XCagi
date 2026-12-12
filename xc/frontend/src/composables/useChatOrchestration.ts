@@ -667,6 +667,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     if (!stageRead && Date.now() < observation.retryAt) return
     if (stageRead) observation.stageDue = false
     observation.checkingReceipt = true
+    let receiptUnavailable = false
     const read = new AbortController()
     const cancelRead = () => read.abort()
     observation.controller.signal.addEventListener('abort', cancelRead, { once: true })
@@ -726,6 +727,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         return
       }
     } catch (error) {
+      receiptUnavailable = true
       const status = Number(asRecord(error).status)
       if ([401, 403, 404, 410].includes(status)) {
         finishObservedTurn(observation, [401, 403].includes(status) ? 'waiting_auth' : 'unknown',
@@ -743,11 +745,16 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       if (interimRead && observation.terminalDue && observedTurn === observation) void reconcileObservedTurn()
     }
     if (observedTurn !== observation || !observation.isCurrent()) return
-    // A missing task list or interim summary says nothing about the outcome.
-    if (interimRead) return
-    const delay = Math.min(2000 * 2 ** Math.min(observation.failures++, 4), 30_000)
+    // If neither feed is available, task refreshes must respect the same
+    // backoff as terminal reads. A fresh task or live stage remains authoritative.
+    if (interimRead && (!receiptUnavailable || task || observation.terminalDue)) return
+    // When both sources are unavailable, retry once quickly, then poll at
+    // the idle ceiling. The task list may never emit another change.
+    const offline = !task && receiptUnavailable && !observation.terminalDue
+    const failures = observation.failures++
+    const delay = offline && failures > 0 ? 30_000 : Math.min(2000 * 2 ** Math.min(failures, 4), 30_000)
     observation.retryAt = Date.now() + delay
-    if (observation.terminalDue) {
+    if (observation.terminalDue || !task) {
       // The run feed can close at terminal before history is written. Do not
       // depend on another task snapshot or reopen the finished worker stream.
       window.clearTimeout(observation.receiptTimer)
@@ -1342,7 +1349,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     if (!message || !turnId) return { ok: false, message: '缺少本轮编号，无法核对。' }
     const scope = captureLocalScope()
     try {
-      const result = (await chatApi.reconcileTurn(turnId)) as {
+      const result = (await readWithDeadline(
+        signal => chatApi.reconcileTurn(turnId, signal), 8_000, '写入状态核对超时',
+      )) as {
         success?: boolean
         message?: string
         execution?: {
@@ -1358,6 +1367,9 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       if (!result?.success || !execution) {
         return { ok: false, message: String(result?.message || '核对失败，请稍后重试。') }
       }
+      if (execution.idempotency_key !== turnId) {
+        return { ok: false, message: '回执与当前轮次不符，请在原任务中核对。' }
+      }
       const recordedOutcome = message.execution && chatExecutionOutcome(message.execution)
       if ((execution.records === 0 || execution.effect === 'none')
         && (recordedOutcome === 'partial' || recordedOutcome === 'unknown' || ['unknown', 'blocked'].includes(message.workflowAction || ''))) {
@@ -1366,7 +1378,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
       messages.value[index] = {
         ...message,
         execution: {
-          idempotencyKey: String(execution.idempotency_key || turnId),
+          idempotencyKey: turnId,
           intent: String(execution.intent || 'chat_turn'),
           committed: execution.committed === true,
           effect: String(execution.effect || 'unknown'),

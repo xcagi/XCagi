@@ -1544,6 +1544,58 @@ def test_worker_start_failure_leaves_fenced_claim_recoverable_and_peers_availabl
         dispatcher.stop(timeout=2)
 
 
+@pytest.mark.parametrize("cancel_restart", [False, True])
+def test_restart_during_drain_preserves_old_stop_and_latest_intent(monkeypatch, cancel_restart):
+    repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=queue, run_repository=repository, max_workers=1, poll_seconds=0.02
+    )
+    first = repository.save(AgentRun("u", "first"))
+    second = repository.save(AgentRun("u", "second"))
+    queue.enqueue(first)
+    entered, release, resumed = (threading.Event() for _ in range(3))
+    calls = []
+
+    def execute(claim, owner):
+        calls.append(claim.run_id)
+        if claim.run_id == first.run_id:
+            entered.set()
+            assert release.wait(5)
+        queue.finish(claim.run_id, owner, "completed", execution_count=claim.execution_count)
+        if claim.run_id == second.run_id:
+            resumed.set()
+
+    monkeypatch.setattr(dispatcher, "_recover_outcomes", lambda: None)
+    monkeypatch.setattr(dispatcher, "_diagnose_runs", lambda: None)
+    monkeypatch.setattr(dispatcher, "_execute_claim", execute)
+    try:
+        dispatcher.start()
+        assert entered.wait(2)
+        generation = dispatcher._stop
+        coordinator = dispatcher._coordinator
+        dispatcher.stop(timeout=0.01)
+        queue.enqueue(second)
+        dispatcher.start()
+        dispatcher.start()
+        assert dispatcher._coordinator is coordinator
+        assert generation.is_set() and dispatcher.snapshot()["draining"]
+        if cancel_restart:
+            dispatcher.stop(timeout=0.01)
+        release.set()
+        if cancel_restart:
+            coordinator.join(2)
+            assert not coordinator.is_alive()
+            assert queue.get(second.run_id).state == "queued"
+            assert calls == [first.run_id]
+        else:
+            assert resumed.wait(2)
+            assert generation.is_set() and dispatcher.snapshot()["running"]
+            assert calls == [first.run_id, second.run_id]
+    finally:
+        release.set()
+        dispatcher.stop(timeout=2)
+
+
 def test_stop_drains_original_worker_lease_without_claiming_new_work(monkeypatch):
     repository, queue = InMemoryAgentRunRepository(), InMemoryTaskExecutionRepository()
     run = repository.save(AgentRun("u", "original"))

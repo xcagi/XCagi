@@ -149,6 +149,7 @@ class AgentTaskDispatcher:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._coordinator: threading.Thread | None = None
+        self._restart_requested = False
         self._outcome_workers: dict[str, _RecoveryObserver] = {}
         self._deferred_handoffs: dict[str, str] = {}
         self._startup_handoff_cutoff: str | None = None
@@ -181,7 +182,11 @@ class AgentTaskDispatcher:
     def start(self) -> None:
         with self._active_lock:
             if self._coordinator is not None and self._coordinator.is_alive():
+                if self._stop.is_set():
+                    self._restart_requested = True
+                    self._wake.set()
                 return
+            self._restart_requested = False
             # Older observers retain their stopped event after a timed-out stop.
             self._stop = threading.Event()
             coordinator = threading.Thread(
@@ -195,6 +200,7 @@ class AgentTaskDispatcher:
     def stop(self, *, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + max(0.0, float(timeout))
         with self._active_lock:
+            self._restart_requested = False
             self._stop.set()
             self._wake.set()
             coordinator = self._coordinator
@@ -266,7 +272,17 @@ class AgentTaskDispatcher:
         }
 
     def _run_loop(self) -> None:
-        while not self._stop.is_set() or self._active_count():
+        while True:
+            # Serialize retirement with start/stop. A restart requested during
+            # drain belongs to this coordinator, never to a second claim loop.
+            with self._active_lock:
+                if self._stop.is_set() and not self._active_count():
+                    if not self._restart_requested:
+                        self._coordinator = None
+                        return
+                    self._restart_requested = False
+                    # Old observers must retain their cancelled event.
+                    self._stop = threading.Event()
             try:
                 if self._stop.is_set():
                     # Keep admitted workers alive until their execution completes.

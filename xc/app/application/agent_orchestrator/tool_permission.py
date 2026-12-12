@@ -247,6 +247,7 @@ def actor_tool_denial(
     *,
     resolved_actor: Any | None = None,
     resolved_spec: ToolActionSpecV2 | None = None,
+    catalog_permission_results: dict[str, bool] | None = None,
 ) -> dict[str, Any] | None:
     """Deny when a sealed actor, tenant owner, or employee allowlist does not grant this tool.
 
@@ -447,7 +448,23 @@ def actor_tool_denial(
         if (tool_id, action) == ("business_db", "read"):
             entity = str((params or {}).get("entity") or "")
             permission = _ENTITY_READ_PERMISSIONS.get(entity, permission)
-        if permission and not get_auth_service().has_permission(actor, permission):
+        if not permission:
+            return None
+        # Only the final role permission is common to different catalog rows.
+        # Each action still runs its own scope, policy and parameter checks.
+        if (
+            _CATALOG_LISTING.get()
+            and resolved_actor is not None
+            and catalog_permission_results is not None
+        ):
+            if permission not in catalog_permission_results:
+                catalog_permission_results[permission] = get_auth_service().has_permission(
+                    actor, permission
+                )
+            allowed = catalog_permission_results[permission]
+        else:
+            allowed = get_auth_service().has_permission(actor, permission)
+        if not allowed:
             return _denial(
                 "tool_permission_denied",
                 "权限不足，已拒绝执行工具",
