@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -403,14 +406,14 @@ def test_diagnostics_bound_does_not_limit_healthy_skill_discovery(tmp_path):
 
 def test_diagnostics_do_not_expose_io_error(tmp_path, monkeypatch):
     _write_diagnostic_skill(tmp_path, "x", b"good")
-    original_open = Path.open
+    original_open = os.open
 
-    def deny(self, *args, **kwargs):
-        if self.name == "SKILL.md":
+    def deny(path, *args, **kwargs):
+        if Path(path).name == "SKILL.md":
             raise OSError("PRIVATE ERROR")
-        return original_open(self, *args, **kwargs)
+        return original_open(path, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", deny)
+    monkeypatch.setattr(os, "open", deny)
     diagnostics = []
     assert load_skills([tmp_path], diagnostics=diagnostics) == []
     assert diagnostics == [{"root_index": 0, "candidate_index": 0, "status": "unreadable"}]
@@ -541,3 +544,60 @@ def test_merge_source_validation_preserves_legal_precedence(tmp_path, front, man
     assert [skill.name for skill in skills] == ["good"]
     assert skills[0].manual_only is manual_only
     assert diagnostics[0]["status"] == "loaded"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes required")
+@pytest.mark.parametrize("kind", ["fifo", "linked-fifo", "replaced-after-stat"])
+def test_nonregular_skill_does_not_block_healthy_discovery(tmp_path, kind):
+    bad = tmp_path / "a-bad" / "SKILL.md"
+    bad.parent.mkdir()
+    if kind == "linked-fifo":
+        target = tmp_path / "pipe"
+        os.mkfifo(target)
+        bad.symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(bad)
+    else:
+        bad.write_text("initial", encoding="utf-8")
+    write_skill(tmp_path, "b-good", "name: good", "healthy")
+    # Bound the regression itself: the old synchronous FIFO open never returns.
+    script = """
+import os
+import sys
+from pathlib import Path
+from app.application.skills.skill_registry import load_skills
+
+root = Path(sys.argv[1])
+bad = root / "a-bad" / "SKILL.md"
+if sys.argv[2] == "replaced-after-stat":
+    original = Path.is_file
+
+    def replace_after_stat(self):
+        result = original(self)
+        if self == bad and result:
+            bad.unlink()
+            os.mkfifo(bad)
+        return result
+
+    Path.is_file = replace_after_stat
+diagnostics = []
+assert [skill.name for skill in load_skills([root], diagnostics=diagnostics)] == ["good"]
+assert [row["status"] for row in diagnostics] == ["unreadable", "loaded"]
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), kind],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_directory_skill_is_skipped_without_disabling_healthy_skills(tmp_path):
+    (tmp_path / "a-bad" / "SKILL.md").mkdir(parents=True)
+    write_skill(tmp_path, "b-good", "name: good", "healthy")
+    diagnostics = []
+    assert [skill.name for skill in load_skills([tmp_path], diagnostics=diagnostics)] == ["good"]
+    assert [row["status"] for row in diagnostics] == ["unreadable", "loaded"]
