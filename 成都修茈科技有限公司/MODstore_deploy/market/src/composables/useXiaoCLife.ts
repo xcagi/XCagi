@@ -135,7 +135,29 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
   }
 
   function save(change: XiaoCLifeChange, expectedRevision = state.value?.revision) {
-    return mutate((revision) => xiaocLifeApi.update(revision, change), expectedRevision)
+    const current = state.value
+    const owner = actor
+    return mutate(async (revision) => {
+      const next = await xiaocLifeApi.update(revision, change)
+      const requested = change.policy
+      if (requested) {
+        const actual = next.policy
+        const expiry = requested.authorization_expires_at
+        if (
+          next.scope !== 'enterprise' || next.identity_id !== current?.identity_id ||
+          next.owner_user_id !== owner || next.revision !== revision + 1 ||
+          actual.daily_token_limit !== requested.daily_token_limit ||
+          (actual.daily_token_unlimited ?? false) !== (requested.daily_token_unlimited ?? false) ||
+          (actual.authorization_indefinite ?? false) !== (requested.authorization_indefinite ?? false) ||
+          actual.daily_cycle_limit !== requested.daily_cycle_limit ||
+          actual.exploration_percent !== requested.exploration_percent ||
+          actual.wake_interval_seconds !== requested.wake_interval_seconds ||
+          (actual.retort_template_id ?? '') !== (requested.retort_template_id ?? '') ||
+          (expiry === null ? actual.authorization_expires_at !== null : Date.parse(actual.authorization_expires_at ?? '') !== Date.parse(expiry))
+        ) throw new Error('预算回执与原操作不一致')
+      }
+      return next
+    }, expectedRevision)
   }
 
   function promote(goalId: string) {
