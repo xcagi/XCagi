@@ -47,6 +47,7 @@ def _accepted_execution() -> dict:
                     "ok": True,
                     "summary": "根据真实目录扫描完成只读巡检",
                     "tool_calls_count": 1,
+                    "tool_call_succeeded": [True],
                     "tool_call_kinds": ["analyze_project_summary"],
                     "tool_call_success_count": 1,
                     "tool_call_failure_count": 0,
@@ -401,6 +402,7 @@ def test_acceptance_rejects_empty_or_mutating_agent_receipts() -> None:
     bad = _accepted_execution()
     output = bad["result"]["outputs"][0]
     output["tool_call_kinds"] = ["write_workspace_file"]
+    output["tool_call_succeeded"] = [False]
     output["tool_call_success_count"] = 0
     output["tool_call_failure_count"] = 1
     rejected = burnin.validate_burn_in_execution_result(bad)
@@ -418,6 +420,8 @@ def test_acceptance_rejects_empty_or_mutating_agent_receipts() -> None:
         "read_workspace_file",
         "analyze_project_summary",
     ]
+    explored_output["tool_calls_count"] = 2
+    explored_output["tool_call_succeeded"] = [False, True]
     explored_output["tool_call_success_count"] = 1
     explored_output["tool_call_failure_count"] = 1
     explored_result = burnin.validate_burn_in_execution_result(explored)
@@ -618,3 +622,75 @@ def test_agent_runner_enforces_read_only_tool_boundary(tmp_path) -> None:
     assert not (tmp_path / "should-not-exist.txt").exists()
     assert observed["ok"] is True
     assert observed["content"] == "proof"
+
+
+def test_model_success_cannot_substitute_for_failed_observation():
+    execution = _accepted_execution()
+    output = execution["result"]["outputs"][0]
+    output.update(
+        tool_calls_count=2,
+        tool_call_kinds=["read_workspace_file", "call_llm"],
+        tool_call_failure_count=1,
+        tool_call_succeeded=[False, True],
+    )
+    result = burnin.validate_burn_in_execution_result(execution)
+    assert result["passed"] is False
+    assert "no_successful_read_only_observation" in result["reasons"]
+    output["tool_call_succeeded"] = [True, False]
+    assert burnin.validate_burn_in_execution_result(execution)["passed"] is True
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("tool_call_succeeded", None),
+        ("tool_call_succeeded", [1]),
+        ("tool_call_succeeded", [True, False]),
+        ("tool_call_success_count", True),
+        ("tool_call_success_count", "1"),
+        ("tool_call_success_count", 2),
+        ("tool_call_failure_count", -1),
+        ("tool_calls_count", 51),
+        ("tool_call_kinds", [None]),
+    ],
+)
+def test_unbound_observation_counts_are_not_capability_evidence(field, value):
+    execution = _accepted_execution()
+    output = execution["result"]["outputs"][0]
+    output["tool_call_succeeded"] = [True]
+    output[field] = value
+    assert burnin.validate_burn_in_execution_result(execution)["passed"] is False
+
+
+@pytest.mark.parametrize("retry_read", [False, True])
+def test_agent_runner_binds_success_to_the_actual_read(tmp_path, monkeypatch, retry_read):
+    from modstore_server.employee_executor import _action_agent_runner
+
+    monkeypatch.setenv("XCMAX_MONOREPO_ROOT", str(tmp_path))
+    (tmp_path / "observed.txt").write_text("PRIVATE_OBSERVATION", encoding="utf-8")
+    replies = [
+        {"tool": "read_workspace_file", "input": {"path": "missing.txt"}},
+        {"tool": "call_llm", "input": {"messages": []}},
+        {"answer": "model-only"},
+    ]
+    if retry_read:
+        replies.append({"tool": "read_workspace_file", "input": {"path": "observed.txt"}})
+    replies.append({"answer": "done"})
+
+    async def respond(self, messages, **kwargs):
+        return {"ok": True, "content": json.dumps(replies.pop(0))}
+
+    monkeypatch.setattr(EmployeeAgentRunner, "_call_llm", respond)
+    output = _action_agent_runner(
+        {},
+        {"input": {"project_root": str(tmp_path), "burn_in_read_only": True}},
+        "检查只读能力",
+        "test-employee",
+        0,
+    )
+    assert not replies
+    assert output["tool_call_succeeded"] == ([False, True, True] if retry_read else [False, True])
+    assert "PRIVATE_OBSERVATION" not in json.dumps(output)
+    execution = _accepted_execution()
+    execution["result"]["outputs"] = [output]
+    assert burnin.validate_burn_in_execution_result(execution)["passed"] is retry_read

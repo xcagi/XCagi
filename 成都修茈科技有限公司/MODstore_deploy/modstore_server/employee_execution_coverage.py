@@ -7,7 +7,7 @@ import math
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, or_
+from sqlalchemy import func
 
 from modstore_server.models import EmployeeExecutionMetric, get_session_factory
 
@@ -39,6 +39,13 @@ def build_execution_coverage(
     production_cutoff = now - timedelta(hours=production_window_hours)
     sf = get_session_factory()
     with sf() as session:
+        # A metric defaults to success and an empty task. Only named work
+        # supplies evidence. Normalize label padding before classifying a
+        # burn-in so SQLite and PostgreSQL agree on production exclusions.
+        padding = " \t\r\n\v\f\u00a0\u3000"
+        trim = func.btrim if session.get_bind().dialect.name == "postgresql" else func.trim
+        task = trim(EmployeeExecutionMetric.task, padding)
+        is_burn_in = func.lower(task).like(f"{_BURN_IN_TASK_PREFIX}%")
         capability_rows = (
             session.query(
                 EmployeeExecutionMetric.employee_id,
@@ -46,6 +53,7 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
+                task != "",
                 EmployeeExecutionMetric.created_at.between(cutoff, now),
             )
             .group_by(EmployeeExecutionMetric.employee_id)
@@ -58,8 +66,9 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
+                task != "",
                 EmployeeExecutionMetric.created_at.between(cutoff, now),
-                EmployeeExecutionMetric.task.like(f"{_BURN_IN_TASK_PREFIX}%"),
+                is_burn_in,
             )
             .group_by(EmployeeExecutionMetric.employee_id)
             .all()
@@ -71,11 +80,9 @@ def build_execution_coverage(
             )
             .filter(
                 EmployeeExecutionMetric.status.in_(_SUCCESS_STATUSES),
+                task != "",
                 EmployeeExecutionMetric.created_at.between(production_cutoff, now),
-                or_(
-                    EmployeeExecutionMetric.task.is_(None),
-                    ~EmployeeExecutionMetric.task.like(f"{_BURN_IN_TASK_PREFIX}%"),
-                ),
+                ~is_burn_in,
             )
             .group_by(EmployeeExecutionMetric.employee_id)
             .all()
