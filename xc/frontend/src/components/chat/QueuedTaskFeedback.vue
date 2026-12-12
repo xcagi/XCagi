@@ -70,16 +70,22 @@ async function submit() {
   let retryOnActiveRun = false
   try {
     const version = props.artifactVersion
-    const result = version
-      ? await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
-      : await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
+    // The HTTP timeout may not cover adapter setup or a delayed response body.
+    // Preserve this request ID until the matching durable receipt is confirmed.
+    const result = await readWithDeadline(
+      () => version
+        ? agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
+        : agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id),
+      15_000,
+      '补充回执等待超时',
+    )
     if (!current()) return
     const receipt = result?.feedback_receipt
-    if (!result?.success || result.data?.run_id !== props.runId || receipt?.request_id !== id
+    if (result?.success !== true || result.data?.run_id !== props.runId || receipt?.request_id !== id
       || (version && (receipt?.artifact_version?.run_id !== version.run_id
         || receipt?.artifact_version?.artifact_id !== version.artifact_id
         || receipt?.artifact_version?.sha256 !== version.sha256))
-      || typeof receipt.event_id !== 'string' || !receipt.event_id) {
+      || typeof receipt.event_id !== 'string' || !receipt.event_id.trim()) {
       throw new Error('missing_feedback_receipt')
     }
     acknowledged = true

@@ -69,6 +69,47 @@ describe('explicit feedback for the original queued turn', () => {
     expect(wrapper.find('form').exists()).toBe(false)
   })
 
+  it('releases a stalled submission and keeps its identity even when the receipt arrives late', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: ReturnType<typeof receipt>) => void
+      const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
+        .mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+        .mockImplementationOnce(async (_run, _turn, _text, id) => receipt(id))
+      vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+      const wrapper = await form()
+      await wrapper.get('form').trigger('submit')
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(wrapper.get('button[type="submit"]').element).toHaveProperty('disabled', false)
+      expect(send).toHaveBeenCalledOnce()
+      const id = send.mock.calls[0][3]
+      finish(receipt(id))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.text()).toContain('未读到反馈回执')
+      expect(wrapper.text()).not.toContain('已收到')
+      expect(Object.values(sessionStorage)).toContain(id)
+      await wrapper.get('form').trigger('submit')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(send.mock.calls[1]).toEqual(send.mock.calls[0])
+      expect(wrapper.text()).toContain('原任务已收到补充')
+      expect(sessionStorage.length).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a blank event ID unconfirmed even when the run and request match', async () => {
+    const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback').mockImplementation(async (_run, _turn, _text, id) => ({
+      ...receipt(id), feedback_receipt: { request_id: id, event_id: '   ' },
+    }))
+    vi.spyOn(agentRunsApi, 'getRun').mockResolvedValue({ success: true, data: run('running') })
+    const wrapper = await form()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(wrapper.text()).toContain('未读到反馈回执')
+    expect(Object.values(sessionStorage)).toContain(send.mock.calls[0][3])
+  })
+
   it('restores the same retry ID after remount without storing the submitted text', async () => {
     const send = vi.spyOn(agentRunsApi, 'sendQueuedFeedback')
       .mockRejectedValueOnce(new TypeError('connection lost'))
