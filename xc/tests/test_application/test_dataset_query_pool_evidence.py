@@ -215,12 +215,11 @@ def test_selected_goal_timeout_discards_late_knowledge(recall_host, query_pool, 
 
     def stalled(**kwargs):
         started.set()
-        release.wait(timeout=2)
+        release.wait(timeout=recall._QUERY_TIMEOUT_SECONDS + 5)
         finished.set()
         return {"success": True, "chunks": [{"text": "late answer"}]}
 
     monkeypatch.setattr(recall_host.service, "query", stalled)
-    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 0.25)
     try:
         result = invoke(recall_host, "goal_selected")
         assert started.is_set() and not finished.is_set()
