@@ -749,7 +749,11 @@ def _default_employee_config_v2(
             ),
         },
         "collaboration": {"workflow": {"workflow_id": 0, "name": label or name or pid}},
-        "actions": {
+        # An explicit rankings capability consumes web evidence, not a workbook.
+        # Avoid changing the executor on a name/description keyword alone.
+        "actions": {"handlers": _facade()._normalize_action_handlers(None)}
+        if "web.rankings" in capabilities
+        else {
             "handlers": ["direct_python"],
             "direct_python": {
                 "module": _facade().sanitize_employee_stem(employee_id),
