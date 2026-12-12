@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -16,7 +17,10 @@ from modstore_server.infrastructure.http_clients import get_internal_client
 from modstore_server.models import User
 
 logger = logging.getLogger(__name__)
+_RECALL_TIMEOUT = 2.0
+_CONTEXT_TIMEOUT = 30.0
 router = APIRouter(prefix="/admin-memory")
+AdminUser = Annotated[User, Depends(require_admin)]
 MemoryId = Annotated[str, Path(min_length=1, max_length=80)]
 
 
@@ -42,13 +46,17 @@ async def _request(user: User, operation: str, **fields) -> dict:
     if not base or not token:
         raise HTTPException(503, "管理端小C上下文服务未配置")
     try:
-        response = await get_internal_client().post(
-            f"{base.rstrip('/')}/api/internal/xiaoc-admin/context",
-            headers={"X-Internal-Api-Key": token},
-            json={**fields, "market_user_id": user.id, "operation": operation},
-            timeout=2.0 if operation == "recall" else 30.0,
-            follow_redirects=False,
-        )
+        # HTTPX limits each I/O phase. Bound the entire body read as well,
+        # even if a slow host keeps delivering small chunks.
+        budget = _RECALL_TIMEOUT if operation == "recall" else _CONTEXT_TIMEOUT
+        async with asyncio.timeout(budget):
+            response = await get_internal_client().post(
+                f"{base.rstrip('/')}/api/internal/xiaoc-admin/context",
+                headers={"X-Internal-Api-Key": token},
+                json={**fields, "market_user_id": user.id, "operation": operation},
+                timeout=budget,
+                follow_redirects=False,
+            )
         if response.status_code in (403, 404, 409, 422):
             raise HTTPException(
                 response.status_code,
@@ -63,7 +71,7 @@ async def _request(user: User, operation: str, **fields) -> dict:
         result = response.json()
         if isinstance(result, dict):
             return result
-    except (httpx.HTTPError, ValueError):
+    except (httpx.HTTPError, ValueError, TimeoutError):
         logger.warning("admin XiaoC context bridge failed for %s", operation)
     if operation == "execute_capability":
         return {
@@ -213,22 +221,22 @@ async def admin_context_for_chat(user: User, query: str) -> str:
 
 
 @router.get("")
-async def list_admin_memories(user: User = Depends(require_admin)) -> dict:
+async def list_admin_memories(user: AdminUser) -> dict:
     return await _request(user, "list")
 
 
 @router.post("")
-async def save_admin_memory(body: MemoryText, user: User = Depends(require_admin)) -> dict:
+async def save_admin_memory(body: MemoryText, user: AdminUser) -> dict:
     return await _request(user, "save", memory=body.model_dump())
 
 
 @router.patch("/{memory_id}")
 async def correct_admin_memory(
-    memory_id: MemoryId, body: MemoryText, user: User = Depends(require_admin)
+    memory_id: MemoryId, body: MemoryText, user: AdminUser
 ) -> dict:
     return await _request(user, "correct", memory_id=memory_id, memory=body.model_dump())
 
 
 @router.delete("/{memory_id}")
-async def delete_admin_memory(memory_id: MemoryId, user: User = Depends(require_admin)) -> dict:
+async def delete_admin_memory(memory_id: MemoryId, user: AdminUser) -> dict:
     return await _request(user, "delete", memory_id=memory_id)

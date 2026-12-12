@@ -6,8 +6,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from modstore_server import xiaoc_admin_context as bridge
-from tests.test_xiaoc_life_chat import life_database as life_database
-from tests.test_xiaoc_life_chat import state as state
+from tests import test_xiaoc_life_chat as chat_fixtures
+
+life_database = chat_fixtures.life_database
+state = chat_fixtures.state
 
 pytestmark = pytest.mark.usefixtures("life_database")
 
@@ -350,3 +352,44 @@ async def test_capability_timeout_is_unknown_and_keeps_original_identity(monkeyp
         assert result["requires_reconciliation"] is True and result["retryable"] is False
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["recall", "capabilities", "execute_capability"])
+async def test_silent_host_has_one_total_deadline(monkeypatch, operation):
+    import asyncio
+
+    reached = []
+    closed = asyncio.Event()
+
+    class StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"success":'
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    def host(request):
+        reached.append(request)
+        return httpx.Response(200, stream=StalledBody())
+
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
+    monkeypatch.setattr(bridge, "_RECALL_TIMEOUT", 0.05)
+    monkeypatch.setattr(bridge, "_CONTEXT_TIMEOUT", 0.1)
+    user = SimpleNamespace(id=17, is_admin=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(host)) as client:
+        monkeypatch.setattr(bridge, "get_internal_client", lambda: client)
+        async with asyncio.timeout(1):
+            if operation == "recall":
+                assert await bridge.admin_context_for_chat(user, "今天的工作") == ""
+            elif operation == "capabilities":
+                assert await bridge.capability_tools_for_user(user) == []
+            else:
+                result = await bridge._request(user, operation, request_id="original")
+                assert result["request_id"] == "original"
+                assert result["execution_state"] == "unknown"
+                assert result["requires_reconciliation"] and not result["retryable"]
+        assert len(reached) == 1
+        assert closed.is_set()
