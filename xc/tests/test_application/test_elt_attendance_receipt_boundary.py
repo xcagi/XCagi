@@ -81,6 +81,7 @@ def test_read_rollback_receipt_rejects_out_of_range_created_id(tmp_path, monkeyp
         },
         "run_id": "run-2202",
         "file_sha256": "file-sha",
+        "request_sha256": "req-sha",
         "batch_id": 1,
         "row_receipts": [
             {
@@ -158,3 +159,42 @@ def test_preview_rejects_unusable_business_ids(tmp_path, proofs, verified):
     with pytest.raises(EltConflict) as raised:
         store.recorded_business_ids(ctx, verified=verified)
     assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+
+
+@pytest.mark.parametrize("request_digest", ["req-sha", "other-sha", None])
+def test_read_rollback_receipt_checks_original_request_digest(tmp_path, monkeypatch, request_digest):
+    ctx = _make_receipt_db(tmp_path, "{}", rolled_back=1)
+    receipt = {
+        "target_binding": ctx["attendance_target"],
+        "run_id": ctx["run_id"],
+        "file_sha256": ctx["file_sha256"],
+        "batch_id": 1,
+        "executed": 1,
+        "row_receipts": [
+            {
+                "business_id": "row-1",
+                "entities": [{"table": "attendance_employees", "id": 2, "created": True}],
+            }
+        ],
+    }
+    if request_digest is not None:
+        receipt["request_sha256"] = request_digest
+    path = tmp_path / "attendance.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE attendance_elt_receipts SET receipt_json=?", (json.dumps(receipt),))
+        conn.execute(
+            "CREATE TABLE attendance_account_bindings ("
+            "tenant_id INTEGER, account_id INTEGER, owner_key TEXT)"
+        )
+        conn.execute("INSERT INTO attendance_account_bindings VALUES (1, 7, 'owner-7')")
+        conn.execute("CREATE TABLE attendance_employees (id INTEGER)")
+        conn.execute("CREATE TABLE attendance_import_batches (id INTEGER)")
+    monkeypatch.setattr(store, "require_context_target", lambda c: c["attendance_target"])
+    before = path.read_bytes()
+    if request_digest == "req-sha":
+        assert store.read_rollback_receipt(ctx) == receipt
+    else:
+        with pytest.raises(EltConflict) as raised:
+            store.read_rollback_receipt(ctx)
+        assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+    assert path.read_bytes() == before
