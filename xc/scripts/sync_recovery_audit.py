@@ -188,13 +188,13 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         ).fetchone():
             raise ValueError("unpageable outbox row")
         totals = dict(src.execute(
-            "SELECT status,COUNT(*) FROM sync_outbox WHERE remote_host COLLATE BINARY=? GROUP BY status", (host,)
+            "SELECT status,COUNT(*) FROM sync_outbox WHERE remote_host COLLATE BINARY=? GROUP BY status COLLATE BINARY", (host,)
         ).fetchall())
         other_destinations = src.execute(
             "SELECT COUNT(*) FROM sync_outbox WHERE remote_host COLLATE BINARY<>?", (host,)
         ).fetchone()[0]
         inbox_totals = dict(src.execute(
-            "SELECT status,COUNT(*) FROM sync_inbox GROUP BY status"
+            "SELECT status,COUNT(*) FROM sync_inbox GROUP BY status COLLATE BINARY"
         ).fetchall())
         if not set(totals).issubset({"pending", "sent", "failed", "skipped"}):
             raise ValueError("unknown source outbox status")
