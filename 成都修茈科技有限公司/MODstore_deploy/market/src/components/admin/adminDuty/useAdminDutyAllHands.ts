@@ -6,6 +6,7 @@
 import { ApiError } from '../../../infrastructure/http/client'
 import { watch } from 'vue'
 import { useAuthStore } from '../../../stores/auth'
+import { waitForReceipt } from '../../../application/workbenchReceipt'
 import { readMeeting, startMeeting } from '../../../application/allHandsSession'
 import { api } from '../../../api'
 import { publishButlerTask } from '../../../utils/agent/butlerTaskBus'
@@ -23,11 +24,13 @@ export function useAdminDutyAllHands(s: AdminDutyState, panels: AdminDutyPanels,
   const {
     employees, showAllHandsPanel, allHandsBusy, allHandsError, allHandsReport,
     allHandsWithResearch, allHandsExpanded, allHandsPlainOpen, allHandsPlainText,
-    allHandsPlainLoading, allHandsPlainReqGen, allHandsMeetingMinutes,
+    allHandsPlainLoading, allHandsMeetingMinutes,
     allHandsMeetingMinutesEmail, allHandsSessionId, allHandsQuestion, allHandsProgress,
   } = s
   let allHandsPollTimer = 0
   let generation = 0
+  const explanations = new Map<string, AbortController>()
+  const failedExplanations = new Set<string>()
   let failures = 0
   let until = 0
   const auth = useAuthStore()
@@ -43,7 +46,7 @@ export function useAdminDutyAllHands(s: AdminDutyState, panels: AdminDutyPanels,
     allHandsPlainLoading.value = {}
     allHandsPlainOpen.value = {}
     allHandsExpanded.value = {}
-    allHandsPlainReqGen.value = {}
+    failedExplanations.clear()
     resetAllHandsProgress()
   }, { flush: 'sync' })
 
@@ -167,6 +170,12 @@ function downloadAllHandsMeetingMinutes() {
 
 function stopAllHandsPolling() {
   generation++
+  for (const [id, request] of explanations) {
+    request.abort()
+    allHandsPlainLoading.value[id] = false
+    allHandsPlainOpen.value[id] = false
+  }
+  explanations.clear()
   allHandsBusy.value = false
   clearPollTimer()
 }
@@ -273,7 +282,7 @@ async function runAllHands(opts: { withQuestion?: boolean; recheck?: boolean } =
   allHandsPlainOpen.value = {}
   allHandsPlainText.value = {}
   allHandsPlainLoading.value = {}
-  allHandsPlainReqGen.value = {}
+  failedExplanations.clear()
   allHandsMeetingMinutes.value = null
   allHandsMeetingMinutesEmail.value = null
   try {
@@ -324,8 +333,11 @@ async function requestPlainLang(row: AllHandsEmployeeRow) {
   const id = row.employee_id
   // toggle off if already open and loaded
   if (allHandsPlainOpen.value[id]) {
+    explanations.get(id)?.abort()
+    explanations.delete(id)
+    allHandsPlainLoading.value[id] = false
     allHandsPlainOpen.value = { ...allHandsPlainOpen.value, [id]: false }
-    allHandsPlainReqGen.value = { ...allHandsPlainReqGen.value, [id]: (allHandsPlainReqGen.value[id] ?? 0) + 1 }
+    if (failedExplanations.delete(id)) delete allHandsPlainText.value[id]
     return
   }
   allHandsPlainOpen.value = { ...allHandsPlainOpen.value, [id]: true }
@@ -337,11 +349,14 @@ async function requestPlainLang(row: AllHandsEmployeeRow) {
     }
     return
   }
-  const gen = (allHandsPlainReqGen.value[id] ?? 0) + 1
-  allHandsPlainReqGen.value = { ...allHandsPlainReqGen.value, [id]: gen }
+  // The same employee ID can appear again under another account or meeting.
+  const request = new AbortController()
+  explanations.set(id, request)
+  const current = () => explanations.get(id) === request && !request.signal.aborted
   allHandsPlainLoading.value = { ...allHandsPlainLoading.value, [id]: true }
   try {
-    const defaultLlm = (await api.llmResolveChatDefault()) as { provider: string; model: string } | null
+    const defaultLlm = await waitForReceipt(12_000, signal => api.llmResolveChatDefault(signal), request.signal)
+    if (!current()) return
     const provider = defaultLlm?.provider ?? 'openai'
     const model = defaultLlm?.model ?? 'gpt-4o-mini'
 
@@ -368,11 +383,15 @@ async function requestPlainLang(row: AllHandsEmployeeRow) {
       { role: 'user', content: userContent },
     ]
 
-    const res = (await api.llmChat(provider, model, messages, 1024)) as {
+    const res = (await waitForReceipt(
+      90_000,
+      signal => api.llmChat(provider, model, messages, 1024, null, true, crypto.randomUUID(), signal),
+      request.signal,
+    )) as {
       content?: string
       choices?: { message?: { content?: string } }[]
     }
-    if (allHandsPlainReqGen.value[id] !== gen) return
+    if (!current()) return
     const raw =
       String(res?.content ?? res?.choices?.[0]?.message?.content ?? '').trim() ||
       '爸爸，AI 没返回内容，可能是模型暂时不可用，稍后再试一下。'
@@ -383,13 +402,15 @@ async function requestPlainLang(row: AllHandsEmployeeRow) {
     }
     allHandsPlainText.value = { ...allHandsPlainText.value, [id]: text }
   } catch (e) {
-    if (allHandsPlainReqGen.value[id] !== gen) return
+    if (!current()) return
+    failedExplanations.add(id)
     allHandsPlainText.value = {
       ...allHandsPlainText.value,
       [id]: `爸爸，调用 AI 翻译时出错了：${e instanceof Error ? e.message : String(e)}`,
     }
   } finally {
-    if (allHandsPlainReqGen.value[id] === gen) {
+    if (current()) {
+      explanations.delete(id)
       allHandsPlainLoading.value = { ...allHandsPlainLoading.value, [id]: false }
     }
   }

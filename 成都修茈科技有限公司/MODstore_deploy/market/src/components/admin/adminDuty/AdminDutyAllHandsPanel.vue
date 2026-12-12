@@ -285,9 +285,8 @@ const allHandsQuestion = computed({
                         <button
                           type="button"
                           class="dg-btn dg-btn--ghost dg-btn--small dg-btn--plain"
-                          :disabled="allHandsPlainLoading[row.employee_id]"
                           @click="requestPlainLang(row)"
-                        >{{ allHandsPlainOpen[row.employee_id] ? '收起说人话' : '说人话' }}</button>
+                        >{{ allHandsPlainLoading[row.employee_id] ? '停止等待' : allHandsPlainOpen[row.employee_id] ? '收起说人话' : '说人话' }}</button>
                       </div>
                     </header>
 
