@@ -18,6 +18,7 @@ from modstore_server.xiaoc_life_checkpoint import (
 )
 from modstore_server.xiaoc_life_policy import IDENTITY_ID, utcnow
 from modstore_server.xiaoc_life_store import (
+    _cycle_details,
     _event,
     _mutate,
     get_session_factory,
@@ -33,10 +34,19 @@ def _verified_usage(steps: list[dict[str, Any]], owner: int) -> int | None:
     portfolios: set[str] = set()
     verified_calls: set[tuple[str, str, str]] = set()
     for step in steps:
+        if not isinstance(step, dict) or step.get("kind") not in ("model", "portfolio"):
+            return None
         if step["kind"] != "portfolio":
             continue
-        decision_id = step["decision_id"]
-        if decision_id in portfolios or "before_call_ids" not in step:
+        decision_id = step.get("decision_id")
+        prior = step.get("before_call_ids")
+        if (
+            not isinstance(decision_id, str)
+            or not decision_id.strip()
+            or decision_id in portfolios
+            or not isinstance(prior, list)
+            or not all(isinstance(call_id, str) and call_id for call_id in prior)
+        ):
             return None
         portfolios.add(decision_id)
         try:
@@ -44,7 +54,7 @@ def _verified_usage(steps: list[dict[str, Any]], owner: int) -> int | None:
         except PortfolioError:
             return None
         tasks = record.get("tasks", {})
-        before_calls = set(step["before_call_ids"])
+        before_calls = set(prior)
         # An existing task can receive additional calls when resumed; task IDs
         # alone are not sufficient to identify the current cycle's consumption.
         if any(task.get("status") not in {"completed", "failed"} for task in tasks.values()):
@@ -64,12 +74,16 @@ def _verified_usage(steps: list[dict[str, Any]], owner: int) -> int | None:
         for step in steps:
             if step["kind"] == "portfolio":
                 continue
-            if step["kind"] != "model":
+            request_id = step.get("request_id")
+            if not isinstance(request_id, str) or not request_id.strip():
                 return None
-            request_id = step["request_id"]
             if step.get("decision_id"):
                 # Every journaled portfolio call must have an original settled
                 # ledger entry, including calls on an already-known task.
+                if not isinstance(step["decision_id"], str) or not isinstance(
+                    step.get("opportunity_id"), str
+                ):
+                    return None
                 if (
                     step["decision_id"],
                     step.get("opportunity_id"),
@@ -159,7 +173,7 @@ def reconcile_usage() -> dict[str, int]:
         for event in events:
             pending.append(
                 {
-                    **json.loads(event.details_json),
+                    **(_cycle_details(event) or {}),
                     "cycle_id": event.id.removeprefix("cycle:"),
                     "domain": event.kind,
                     "active": False,
@@ -168,16 +182,25 @@ def reconcile_usage() -> dict[str, int]:
         return pending
 
     def resolve(item: dict[str, Any]) -> bool:
-        steps = item.get("steps", [])
-        if not isinstance(steps, list):
+        steps = item.get("steps")
+        owner = item.get("owner_user_id")
+        reservation = item.get("reservation")
+        if (
+            not isinstance(steps, list)
+            or type(owner) is not int
+            or owner <= 0
+            or type(reservation) is not int
+            or reservation < 0
+        ):
             return False
         if not steps:
             # A returned node may contradict an empty or incomplete journal.
             # Keep its reservation rather than inventing a verified zero charge.
             actual = (
                 0
-                if item.get("outbound_journal_version") == 1
-                and not item.get("outbound_attempted")
+                if type(item.get("outbound_journal_version")) is int
+                and item["outbound_journal_version"] == 1
+                and item.get("outbound_attempted") is False
                 and zero_usage_checkpoint_compatible(
                     item.get("graph_checkpoints", {}),
                     cycle_id=item["cycle_id"],
@@ -187,8 +210,8 @@ def reconcile_usage() -> dict[str, int]:
                 else None
             )
         else:
-            actual = _verified_usage(steps, item["owner_user_id"])
-        if actual is None or not 0 <= actual <= item["reservation"]:
+            actual = _verified_usage(steps, owner)
+        if actual is None or not 0 <= actual <= reservation:
             return False
         verified_actual = actual
 

@@ -824,6 +824,63 @@ def test_bad_model_receipt_does_not_stop_later_cycles_or_release_its_budget(data
     assert state["budget"]["reserved_tokens"] == 0
 
 
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "{",
+        "[]",
+        '{"owner_user_id":7,"reservation":10,"outbound_journal_version":1}',
+        '{"owner_user_id":7,"reservation":10,"outbound_journal_version":1,"steps":[]}',
+        '{"owner_user_id":7,"reservation":10,"steps":[null]}',
+        '{"owner_user_id":7,"reservation":10,"steps":[{"kind":"model"}]}',
+        '{"owner_user_id":7,"reservation":10,"steps":[{"kind":"model","request_id":[]}]}',
+        '{"owner_user_id":7,"reservation":10,"steps":[{"kind":"portfolio","decision_id":[]}]}',
+        '{"owner_user_id":7,"reservation":"10","steps":[],"outbound_journal_version":1}',
+        '{"reservation":10,"steps":[{"kind":"model","request_id":"a"}]}',
+    ],
+)
+def test_unreadable_cycle_journal_does_not_hide_or_settle_other_work(database, broken):
+    configure()
+
+    def seed(current, session):
+        current["budget"]["reserved_tokens"] = 20
+        current["unknown_usage"] = True
+        for key in ("a", "b"):
+            store._event(
+                session,
+                "cycle:" + key,
+                kind="enterprise",
+                status="unknown",
+                summary="等待核对",
+                evidence_refs=[],
+                actual_tokens=None,
+                details={
+                    "owner_user_id": 7,
+                    "reservation": 10,
+                    "steps": [],
+                    "outbound_journal_version": 1,
+                    "outbound_attempted": False,
+                },
+            )
+        session.flush()
+        session.get(XiaoCLifeEvent, "cycle:a").details_json = broken
+
+    store._mutate(seed)
+    assert reconcile.reconcile_usage() == {"resolved": 1, "waiting": 1}
+    assert reconcile.reconcile_usage() == {"resolved": 0, "waiting": 1}
+    state = store.read_state()
+    assert state["unknown_usage"] is True
+    assert state["budget"]["reserved_tokens"] == 10
+    original = next(row for row in state["events"] if row["id"] == "cycle:a")
+    if broken in ("{", "[]"):
+        assert original["details"] == {"reason": "cycle_details_unreadable"}
+    assert store.claim_cycle(domain="enterprise", reserve_tokens=1) is None
+    with database() as session:
+        assert session.get(XiaoCLifeEvent, "cycle:a").details_json == broken
+        assert session.get(XiaoCLifeEvent, "reconciled:cycle:a") is None
+        assert session.get(XiaoCLifeEvent, "reconciled:cycle:b").actual_tokens == 0
+
+
 @pytest.mark.parametrize("historical_reconciled", [True, False])
 def test_usage_scan_excludes_settled_history_and_rotates_unresolved_batches(
     database, historical_reconciled
