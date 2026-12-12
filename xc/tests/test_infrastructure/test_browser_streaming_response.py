@@ -143,7 +143,7 @@ def response_site():
         thread.join(timeout=2)
 
 
-def execute(origin, path, browser_executable, tmp_path, *, write=False):
+def execute(origin, path, browser_executable, tmp_path, *, write=False, read_budget=15):
     return asyncio.run(
         execute_browser_plan(
             {
@@ -159,7 +159,7 @@ def execute(origin, path, browser_executable, tmp_path, *, write=False):
             },
             artifact_dir=tmp_path,
             allowed_origins=frozenset({origin}),
-            deadline_monotonic=time.monotonic() + (6 if write else 15),
+            deadline_monotonic=time.monotonic() + (6 if write else read_budget),
             executable_path=browser_executable,
             before_action=lambda: None,
         )
@@ -172,8 +172,15 @@ def test_native_small_and_exact_boundary_document_remain_readable(
 ):
     origin, state = response_site
     state["size"] = size
-    result = execute(origin, "/payload", browser_executable, tmp_path)
-    assert result["success"] and result["verified"], result
+    # Capacity acceptance uses the original browser tool caller's 120s budget,
+    # including browser startup, transfer and parsing. The separate 1s deadline
+    # and cancellation regressions retain their original short budgets.
+    result = execute(origin, "/payload", browser_executable, tmp_path, read_budget=120)
+    assert result["success"] and result["verified"], (
+        f"error={result.get('error_code')} outcome={result.get('outcome')} "
+        f"limits={result.get('response_body_limits')} "
+        f"network={result.get('network_diagnostics')} request_count={len(state['requests'])}"
+    )
     assert result["response_body_limits"]["max_decoded_read_bytes"] == size
     assert state["requests"].count(("GET", "/payload")) == 1
     assert state["writes"] == 0
