@@ -567,7 +567,7 @@ import sys
 from pathlib import Path
 from app.application.skills.skill_registry import load_skills
 
-root = Path(sys.argv[1])
+root = Path(sys.argv[1]).resolve()
 bad = root / "a-bad" / "SKILL.md"
 if sys.argv[2] == "replaced-after-stat":
     original = Path.is_file
