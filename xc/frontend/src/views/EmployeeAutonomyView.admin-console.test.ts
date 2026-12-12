@@ -10,6 +10,7 @@ vi.mock('../../../admin-console/src/api/xcmaxEmployeeAutonomy', () => ({ xcmaxEm
     never_run_employee_ids: ['test-qa-runner'], approval_required_employee_ids: [],
   } }),
   executionCoverage: async () => ({ planned_count: 2, proven_count: 1, unproven_employee_ids: ['unknown-employee'] }),
+  approveSuggestion: vi.fn(), answerQuestion: vi.fn(), batchReview: vi.fn(),
   listSuggestions: async () => ({ items: [{ id: 3, source_employee_id: 'evolution-engine',
     target_employee_ids: ['test-qa-runner', 'site-content-editor'], summary: '核对失败的页面检查', status: 'pending' }] }),
   listQuestions: async () => ({ items: ['test-qa-runner', 'future-employee', undefined]
@@ -346,4 +347,102 @@ it.each([null, -1, '12', 13, 2.5, 10])('does not claim complete proof from inval
     wrapper.unmount()
     coverage.mockRestore()
   }
+})
+
+it('holds an unconfirmed approval until a read-only refresh, including duplicate clicks and late acknowledgments', async () => {
+  vi.useFakeTimers()
+  let finish!: (value: Record<string, unknown>) => void
+  const approve = vi.mocked(xcmaxEmployeeAutonomyApi.approveSuggestion)
+  approve.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.findAll('.tabs button')[1].trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    const button = wrapper.get('.ops button')
+    await button.trigger('click')
+    await button.trigger('click')
+    expect(approve).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(wrapper.get('[role=alert]').text()).toContain('未确认')
+    expect(button.attributes('disabled')).toBeDefined()
+    finish({ ok: true, suggestion_id: 3 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('[role=alert]').text()).toContain('未确认')
+    await wrapper.get('.page-header button').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('.ops button').attributes('disabled')).toBeUndefined()
+    expect(approve).toHaveBeenCalledTimes(1)
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('does not erase the current answer on a receipt for a different question', async () => {
+  vi.mocked(xcmaxEmployeeAutonomyApi.answerQuestion).mockResolvedValueOnce({ ok: true, status: 'answered', question_id: 99 })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.findAll('.tabs button')[2].trigger('click')
+    await flushPromises()
+    await wrapper.get('.qa-item input').setValue('继续核对原件')
+    await wrapper.get('.qa-item button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.qa-item input').element.value).toBe('继续核对原件')
+    expect(wrapper.get('[role=alert]').text()).toContain('未确认')
+  } finally { wrapper.unmount() }
+})
+
+it('shows a partial batch receipt without resending failed suggestions', async () => {
+  const batch = vi.mocked(xcmaxEmployeeAutonomyApi.batchReview)
+  batch.mockResolvedValueOnce({ ok: true, total: 1, success: 0, failed: 1, pending_count: 0, action: 'approve' })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.findAll('.tabs button')[1].trigger('click')
+    await flushPromises()
+    await wrapper.get('input[type=checkbox]').setValue(true)
+    await wrapper.get('.page-header .btn-primary').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('失败 1')
+    expect(batch).toHaveBeenCalledTimes(1)
+  } finally { wrapper.unmount() }
+})
+
+it('keeps the current tab when a pending approval finishes after navigation', async () => {
+  const approve = vi.mocked(xcmaxEmployeeAutonomyApi.approveSuggestion)
+  approve.mockClear()
+  let finish!: (receipt: Record<string, unknown>) => void
+  approve.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const questions = vi.spyOn(xcmaxEmployeeAutonomyApi, 'listQuestions')
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.findAll('.tabs button')[1].trigger('click')
+    await flushPromises()
+    await wrapper.get('.ops button').trigger('click')
+    await wrapper.findAll('.tabs button')[2].trigger('click')
+    await flushPromises()
+    expect(approve.mock.calls[0][1]?.aborted).toBe(true)
+    finish({ ok: true, suggestion_id: 3 })
+    await flushPromises()
+    expect(questions).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  } finally {
+    wrapper.unmount()
+    questions.mockRestore()
+  }
+})
+
+it('clears only the answered question after an exact successful acknowledgement', async () => {
+  vi.mocked(xcmaxEmployeeAutonomyApi.answerQuestion).mockResolvedValueOnce({ ok: true, status: 'answered', question_id: '0' })
+  const wrapper = mount(EmployeeAutonomyView)
+  try {
+    await wrapper.findAll('.tabs button')[2].trigger('click')
+    await flushPromises()
+    const inputs = wrapper.findAll('.qa-item input')
+    await inputs[0].setValue('已核对')
+    await inputs[1].setValue('保留')
+    await wrapper.get('.qa-item button').trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll<HTMLInputElement>('.qa-item input').map(input => input.element.value)).toEqual(['', '保留', ''])
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  } finally { wrapper.unmount() }
 })

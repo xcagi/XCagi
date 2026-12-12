@@ -5,10 +5,10 @@
         <h2>员工自治</h2>
       </div>
       <div class="header-actions">
-        <button class="btn btn-secondary" type="button" :disabled="loading" @click="refresh">
+        <button class="btn btn-secondary" type="button" :disabled="loading || acting" @click="refresh">
           {{ loading ? '刷新中…' : '刷新' }}
         </button>
-        <button class="btn btn-primary" type="button" :disabled="!selectedIds.length || acting" @click="batchApprove">
+        <button class="btn btn-primary" type="button" :disabled="!selectedIds.length || writeLocked" @click="batchApprove">
           批量通过 ({{ selectedIds.length }})
         </button>
       </div>
@@ -103,12 +103,12 @@
         <tbody>
           <tr v-for="row in suggestions" :key="String(row.id)">
             <td>
-              <input v-model="selectedIds" type="checkbox" :value="row.id" />
+              <input v-model="selectedIds" :disabled="writeLocked" type="checkbox" :value="row.id" />
             </td>
             <td><span>{{ employeeLabel(row.source_employee_id || row.employee_id || row.employee) }}</span><small v-if="Array.isArray(row.target_employee_ids)" class="suggestion-targets">{{ row.target_employee_ids.map(employeeLabel).join('、') }}</small></td>
             <td>{{ row.title || row.summary || row.suggestion || '—' }}</td>
             <td>{{ suggestionStates[String(row.status)] || row.status || '未记录' }}</td>
-            <td><div class="ops"><button type="button" class="link" @click="approveOne(row.id)">通过</button><button type="button" class="link danger" @click="rejectOne(row.id)">拒绝</button></div></td>
+            <td><div class="ops"><button type="button" class="link" :disabled="writeLocked" @click="approveOne(row.id)">通过</button><button type="button" class="link danger" :disabled="writeLocked" @click="rejectOne(row.id)">拒绝</button></div></td>
           </tr>
         </tbody>
       </table>
@@ -135,19 +135,19 @@
           <div v-for="sub in structuredQuestions(q)" :key="String(sub.id)" class="qa-sub">
             <label>{{ sub.question || sub.id }}</label>
             <input
-              v-model="structuredAnswers[answerKey(q.id, sub.id)]"
+              :disabled="acting" v-model="structuredAnswers[answerKey(q.id, sub.id)]"
               type="text"
               :placeholder="sub.blocking === false ? '可选补充' : '必答：确认意图/风险边界'"
             />
           </div>
           <div class="qa-answer">
-            <input v-model="answers[String(q.id)]" type="text" placeholder="或统一答复（覆盖全部必答题）" />
-            <button type="button" class="btn btn-primary" @click="answerOne(q)">提交</button>
+            <input :disabled="acting" v-model="answers[String(q.id)]" type="text" placeholder="或统一答复（覆盖全部必答题）" />
+            <button type="button" class="btn btn-primary" :disabled="writeLocked" @click="answerOne(q)">提交</button>
           </div>
         </div>
         <div v-else class="qa-answer">
-          <input v-model="answers[String(q.id)]" type="text" placeholder="输入答复（确认意图/风险边界）" />
-          <button type="button" class="btn btn-primary" @click="answerOne(q)">提交</button>
+          <input :disabled="acting" v-model="answers[String(q.id)]" type="text" placeholder="输入答复（确认意图/风险边界）" />
+          <button type="button" class="btn btn-primary" :disabled="writeLocked" @click="answerOne(q)">提交</button>
         </div>
       </div>
       <div v-if="!questions.length" class="empty">{{ sectionState['问答'] || '暂无待答问题' }}</div>
@@ -194,6 +194,9 @@ type Row = Record<string, any>
 const tab = ref<'consistency' | 'suggestions' | 'questions' | 'scorecard'>('consistency')
 const loading = ref(false)
 const acting = ref(false)
+const needsCheck = ref(false)
+const writeLocked = computed(() => loading.value || acting.value || needsCheck.value)
+let writing: AbortController | undefined
 const error = ref('')
 const suggestions = ref<Row[]>([])
 const questions = ref<Row[]>([])
@@ -384,6 +387,9 @@ function retireReads() {
 
 async function refresh() {
   if (disposed) return
+  writing?.abort()
+  writing = undefined
+  acting.value = false
   retireReads()
   const request = generation
   loading.value = true
@@ -451,6 +457,7 @@ async function refresh() {
     await loadSection('成绩单', signal => api.scorecard({ days: 7, top_n: 50 }, signal), data => { scorecard.value = asList(data) })
   }
   if (request === generation) {
+    needsCheck.value = failures.length > 0
     nowMs.value = Date.now()
     loading.value = false
   }
@@ -459,48 +466,69 @@ async function refresh() {
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
-async function approveOne(id: string | number) {
+async function submitAction(
+  send: (signal: AbortSignal) => Promise<Row>,
+  confirm: (receipt: Row) => string,
+) {
+  if (writeLocked.value || disposed) return
+  const controller = new AbortController()
+  writing = controller
   acting.value = true
+  error.value = ''
   try {
-    await xcmaxEmployeeAutonomyApi.approveSuggestion(id)
-    await refresh()
-  } catch (e: unknown) {
-    await appAlert(e instanceof Error ? e.message : String(e))
+    const receipt = await readWithDeadline(send, 30_000, '提交超时', controller)
+    if (writing !== controller || disposed) return
+    const message = confirm(receipt)
+    if (message) {
+      needsCheck.value = true
+      error.value = message + '，请刷新原列表核对。'
+      return
+    }
+    void refresh()
+  } catch {
+    if (writing === controller && !disposed) {
+      needsCheck.value = true
+      error.value = '操作结果未确认，请刷新原列表核对。'
+    }
   } finally {
-    acting.value = false
+    if (writing === controller) {
+      writing = undefined
+      acting.value = false
+    }
   }
+}
+
+function suggestionReceipt(receipt: Row, id: string | number) {
+  if (String(receipt?.suggestion_id) !== String(id)) return '建议回执未确认'
+  if (receipt.status === 'awaiting_host') return '已转交宿主，执行结果待核实'
+  return receipt.ok === true ? '' : '建议回执未确认'
+}
+
+function approveOne(id: string | number) {
+  return submitAction(signal => xcmaxEmployeeAutonomyApi.approveSuggestion(id, signal),
+    receipt => suggestionReceipt(receipt, id))
 }
 
 async function rejectOne(id: string | number) {
+  if (writeLocked.value) return
+  const request = generation
   const reason = await appPrompt('拒绝原因（可选）', '')
-  if (reason === null) return
-  acting.value = true
-  try {
-    await xcmaxEmployeeAutonomyApi.rejectSuggestion(id, reason || undefined)
-    await refresh()
-  } catch (e: unknown) {
-    await appAlert(e instanceof Error ? e.message : String(e))
-  } finally {
-    acting.value = false
-  }
+  if (reason === null || request !== generation) return
+  return submitAction(signal => xcmaxEmployeeAutonomyApi.rejectSuggestion(id, reason || undefined, signal),
+    receipt => suggestionReceipt(receipt, id))
 }
 
-async function batchApprove() {
-  if (!selectedIds.value.length) return
-  acting.value = true
-  try {
-    await xcmaxEmployeeAutonomyApi.batchReview({
-      ids: [...selectedIds.value],
-      action: 'approve',
-      dispatch_now: true,
-    })
-    selectedIds.value = []
-    await refresh()
-  } catch (e: unknown) {
-    await appAlert(e instanceof Error ? e.message : String(e))
-  } finally {
-    acting.value = false
-  }
+function batchApprove() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  return submitAction(signal => xcmaxEmployeeAutonomyApi.batchReview({
+    ids, action: 'approve', dispatch_now: true,
+  }, signal), receipt => {
+    const { total, success, pending_count: pending, failed } = receipt || {}
+    if (receipt?.ok !== true || receipt.action !== 'approve' || total !== ids.length ||
+      ![success, pending, failed].every(isCount) || success + pending + failed !== total) return '批量审批回执未确认'
+    return failed || pending ? `批量审批成功 ${success}，等待宿主 ${pending}，失败 ${failed}` : ''
+  })
 }
 
 async function answerOne(qOrId: Row | string | number) {
@@ -528,23 +556,18 @@ async function answerOne(qOrId: Row | string | number) {
     await appAlert('请输入答复')
     return
   }
-  acting.value = true
-  try {
-    await xcmaxEmployeeAutonomyApi.answerQuestion(
-      id,
-      freeform,
-      Object.keys(perQuestion).length ? perQuestion : undefined,
-    )
+  return submitAction(signal => xcmaxEmployeeAutonomyApi.answerQuestion(
+    id, freeform, Object.keys(perQuestion).length ? perQuestion : undefined, signal,
+  ), receipt => {
+    if (receipt?.ok !== true || receipt.status !== 'answered' || String(receipt.question_id) !== String(id)) {
+      return '答复结果未确认'
+    }
     answers[String(id)] = ''
     for (const key of Object.keys(structuredAnswers)) {
       if (key.startsWith(`${String(id)}::`)) structuredAnswers[key] = ''
     }
-    await refresh()
-  } catch (e: unknown) {
-    await appAlert(e instanceof Error ? e.message : String(e))
-  } finally {
-    acting.value = false
-  }
+    return ''
+  })
 }
 
 function applyTabFromRoute() {
@@ -566,6 +589,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   disposed = true
+  writing?.abort()
   retireReads()
   if (tickTimer) clearInterval(tickTimer)
 })
