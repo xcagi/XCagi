@@ -205,15 +205,24 @@ class ProcessTree:
         self.previous_at = time.monotonic()
 
     def living(self) -> list[psutil.Process]:
-        try:
-            children = self.root.children(recursive=True)
-        except psutil.NoSuchProcess:
-            children = []
-        for process in [self.root, *children]:
+        covered = set()
+        # A previously observed descendant may outlive the original root.
+        for key, process in list(self.known.items()):
+            if key in covered:
+                continue
             try:
-                self.known[(process.pid, process.create_time())] = process
+                if not process.is_running() or process.status() == psutil.STATUS_ZOMBIE:
+                    continue
+                children = process.children(recursive=True)
             except psutil.NoSuchProcess:
                 continue
+            for child in children:
+                try:
+                    child_key = (child.pid, child.create_time())
+                except psutil.NoSuchProcess:
+                    continue
+                self.known.setdefault(child_key, child)
+                covered.add(child_key)
         living = []
         for key, process in list(self.known.items()):
             try:
@@ -314,7 +323,12 @@ class ProcessTree:
             except psutil.AccessDenied:
                 incomplete = 1
         _, alive = psutil.wait_procs(alive, timeout=10)
-        return len(alive) + incomplete
+        remaining = set(alive)
+        try:
+            remaining.update(self.living())
+        except psutil.AccessDenied:
+            incomplete = 1
+        return len(remaining) + incomplete
 
 
 class Desktop:
