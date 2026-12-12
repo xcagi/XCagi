@@ -38,7 +38,8 @@ PINNED_STORE_TREES = {
     # catalog membership; no request replay or billing semantic change.
     # #2607: exact MiniMax 2056 recovery and loop-bound catalog HTTP pools.
     # Public checkout packages, employee evidence and admin XiaoC receipts (#1661, #1663).
-    "modstore_server": "e76443c92f1b63e8fa77f19cf2b7fdb5ab90c888",
+    # Combined cycle receipt isolation, database pool reuse and rankings scaffold (#2703–#2705).
+    "modstore_server": "fca8c476ed2064b9678647b4ba54dd3829f3cd2a",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

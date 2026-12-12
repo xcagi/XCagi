@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
@@ -122,7 +122,8 @@ def get_engine(db_path: Optional[Path] = None) -> Engine:
         _engine is not None
         and not compatibility_engine_injected
         and _engine is not _compatibility_engine_override
-        and str(_engine.url) != url
+        # String rendering masks passwords and can normalize query parameters.
+        and _engine.url != make_url(url)
     ):
         _engine.dispose()
         _engine = None
