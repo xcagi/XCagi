@@ -55,6 +55,9 @@ proactive-push = [
     "apprise>=1.12,<2",
 ]
 server-api = [
+    # requirements.txt is also installed standalone, without the base project.
+    "openai-codex==0.171.0",
+    "openai-codex-cli-bin==0.171.0",
     "fastapi>=0.136.1",
     "uvicorn[standard]>=0.27.0",
     "starlette>=1.3.1",

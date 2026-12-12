@@ -21,6 +21,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { agentRunsApi, type FeedbackArtifactVersion } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { createTraceId } from '@/utils/networkStability'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
@@ -42,7 +43,11 @@ const requestId = ref('')
 try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
 if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
 let active = true
-onBeforeUnmount(() => { active = false })
+let statusRead: AbortController | undefined
+onBeforeUnmount(() => {
+  active = false
+  statusRead?.abort()
+})
 
 function remember(id: string) {
   requestId.value = id
@@ -95,7 +100,13 @@ async function submit() {
   } finally {
     if (current()) {
       try {
-        const latest = await agentRunsApi.getRun(props.runId)
+        statusRead = new AbortController()
+        const latest = await readWithDeadline(
+          signal => agentRunsApi.getRun(props.runId, signal),
+          12_000,
+          '原任务状态读取超时',
+          statusRead,
+        )
         if (current() && latest?.success && latest.data?.run_id === props.runId) {
           const status = latest.data.status
           if (acknowledged || !requestId.value || !available.value) {
@@ -106,6 +117,7 @@ async function submit() {
       } catch {
         if (current()) notice.value += ' 暂时无法读取原任务状态。'
       } finally {
+        statusRead = undefined
         if (current()) busy.value = false
       }
     }

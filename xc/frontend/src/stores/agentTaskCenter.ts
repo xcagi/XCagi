@@ -100,6 +100,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const runtimeConfirmed = ref(false)
   let runtimeController: AbortController | null = null
   let listController: AbortController | null = null
+  let controlRead: AbortController | null = null
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
   let reconnectTimer: number | null = null
@@ -345,7 +346,9 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     actionPending.value = action
     error.value = ''
     try {
-      const response = await agentRunsApi.getTask(id)
+      const controller = new AbortController()
+      controlRead = controller
+      const response = await readTaskState('操作前任务详情', signal => agentRunsApi.getTask(id, undefined, signal), controller)
       if (requestedScopeVersion !== scopeVersion) return
       if (!hasRequestedDetail(response, id)) throw new Error('工作区任务不存在或状态读取失败')
       if (observed && (observed.active_run_id !== response.data.active_run_id || observed.attempt !== response.data.attempt)) {
@@ -362,7 +365,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       error.value = errorMessage(reason)
       stale.value = true
     } finally {
-      if (requestedScopeVersion === scopeVersion) actionPending.value = ''
+      if (requestedScopeVersion === scopeVersion) {
+        controlRead = null
+        actionPending.value = ''
+      }
     }
   }
 
@@ -434,6 +440,8 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function resetScopedReads(): void {
+    controlRead?.abort()
+    controlRead = null
     runtimeController?.abort()
     runtimeController = null
     runtimeConfirmed.value = false

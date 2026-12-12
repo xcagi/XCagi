@@ -14,6 +14,7 @@ from app.application.agent_orchestrator.plan_selection_feedback import (
     receive_selection_learning,
     reconcile_selection_learning,
     selection_learning_candidate,
+    stage_selection_learning,
 )
 from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
 from app.db.models.agent import AgentRunRecord
@@ -76,6 +77,9 @@ def delivery(monkeypatch, tmp_path, delivery_actor, request):
     run.metadata["runtime_context"].update(actor.context)
     assert selection_learning_candidate(run)["source"]["success"] is True
     repository = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    interrupted = getattr(request, "param", "") == "first_commit"
+    if interrupted:
+        stage_selection_learning(run)
     repository.save(run)
     ledger = tmp_path / "reflection.jsonl"
     monkeypatch.setenv("XCAGI_REFLECTION_LEDGER", str(ledger))
@@ -89,6 +93,8 @@ def delivery(monkeypatch, tmp_path, delivery_actor, request):
         return False
 
     monkeypatch.setattr("app.mod_sdk.neuro_bus_runtime.publish_neuro_event_runtime", publish)
+    if interrupted:
+        return actor, repository, run, ledger, handler, calls
     propose_selection_learning(repository, run)
     repository.save(run)
     assert run.metadata["selection_learning"]["delivery_status"] == "neurobus_unavailable"
@@ -113,6 +119,30 @@ def restore_bus(monkeypatch, handler, calls):
         return True
 
     monkeypatch.setattr("app.mod_sdk.neuro_bus_runtime.publish_neuro_event_runtime", publish)
+
+
+@pytest.mark.parametrize("delivery", ["first_commit"], indirect=True)
+@pytest.mark.parametrize("published", [False, True])
+def test_interrupted_first_delivery_recovers_without_reexecution(delivery, monkeypatch, published):
+    actor, repository, run, ledger, handler, calls = delivery
+    restore_bus(monkeypatch, handler, calls)
+    if published:
+        propose_selection_learning(repository, run)
+        # Simulate a crash after receiver ACK but before the sender saves its receipt.
+    restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    before = restarted.get(run.run_id)
+    intent = before.metadata["selection_learning"]
+    assert intent["delivery_status"] == "pending" and intent["queued"] is False
+    assert intent["candidate_id"] == selection_learning_candidate(before)["candidate_id"]
+    assert scan(restarted) == 1
+    if not published:
+        assert scan(restarted) == 1
+    assert scan(restarted) == 0
+    after = restarted.get(run.run_id)
+    assert after.metadata["selection_learning"]["delivery_status"] == "received"
+    assert after.status == before.status and after.steps == before.steps
+    assert [c.to_dict() for c in after.tool_calls] == [c.to_dict() for c in before.tool_calls]
+    assert len(calls) == 1 and len(ledger.read_text().splitlines()) == 1
 
 
 def test_original_failed_observation_recovers_once_across_restart(delivery, monkeypatch):

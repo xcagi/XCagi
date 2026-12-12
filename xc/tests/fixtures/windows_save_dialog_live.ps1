@@ -18,7 +18,7 @@ try {
     [void]$owner.Activate()
     $dialog = New-Object Microsoft.Win32.SaveFileDialog
     $dialog.Title = $env:XCAGI_SAVE_DIALOG_TITLE
-    $dialog.InitialDirectory = $env:XCAGI_SAVE_DIALOG_ROOT
+    $dialog.InitialDirectory = $env:XCAGI_SAVE_DIALOG_INITIAL
     $dialog.DefaultExt = '.txt'
     $dialog.Filter = 'Text documents (*.txt)|*.txt'
     [IO.File]::WriteAllText($env:XCAGI_SAVE_DIALOG_READY, [string]$PID)
