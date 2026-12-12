@@ -186,15 +186,37 @@ def test_readback_preflight_runs_without_checkout_and_rejects_invalid_sha(
 
 
 @pytest.mark.parametrize(
+    ("sha", "version"), [("invalid", "1.0.1.4"), ("a" * 40, "invalid")]
+)
+def test_readback_invalid_identity_leaves_no_artifacts(tmp_path, sha, version):
+    repo = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load(
+        (repo / ".github/workflows/fhd-release-convergence-readback.yml").read_text()
+    )
+    result = subprocess.run(
+        ["/bin/bash", "-c", workflow["jobs"]["readback"]["steps"][0]["run"]],
+        cwd=tmp_path,
+        env={
+            "RUNNER_TEMP": str(tmp_path),
+            "PATH": str(tmp_path),
+            "RELEASE_SHA": sha,
+            "PRODUCT_VERSION": version,
+        },
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
     ("field", "value", "blocker"),
     [
         ("ADMIN_TOKEN", "", "readback_authorization_unavailable"),
-        ("RELEASE_SHA", "private-invalid", "readback_release_identity_invalid"),
-        ("PRODUCT_VERSION", "private-invalid", "readback_release_identity_invalid"),
         ("ENDPOINT", "", "readback_endpoint_unavailable"),
     ],
 )
-def test_readback_preflight_always_replaces_stale_success_with_safe_failure(
+def test_readback_missing_configuration_replaces_stale_success_with_safe_failure(
     tmp_path, field, value, blocker
 ):
     repo = Path(__file__).resolve().parents[3]
