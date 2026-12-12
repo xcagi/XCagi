@@ -6,7 +6,8 @@
  * 对话复用当前会话的 sendMessage，朗读复用统一 TTS 入口。
  */
 import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
-import { apiFetch, apiUrl } from '@/utils/apiBase'
+import { apiUrl } from '@/utils/apiBase'
+import { createVoiceRecognition } from './voiceRecognition'
 import {
   speakText,
   stopSpeaking,
@@ -61,7 +62,6 @@ const MIN_UTTERANCE_MS = 700
 /** 连续有声帧数达到该值才认为真的开口，避免环境噪声单帧触发一轮对话。 */
 const VOICED_FRAMES_TO_START = 3
 const CALIBRATION_MS = 500
-const TRANSCRIPTION_TIMEOUT_MS = 90_000
 const MIME_CANDIDATES = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
 
 function clamp(value: number, min: number, max: number): number {
@@ -134,10 +134,15 @@ function encodeWav(samples: Float32Array, sampleRate = 16000): Blob {
 }
 
 /** 把 MediaRecorder 的压缩录音解码成 16 kHz WAV，供本地判停模型使用。 */
-async function blobToWav16k(blob: Blob): Promise<Blob | null> {
+async function blobToWav16k(blob: Blob, signal: AbortSignal): Promise<Blob | null> {
   const ctx = new AudioContext()
+  const close = () => { void ctx.close().catch(() => undefined) }
+  signal.addEventListener('abort', close, { once: true })
   try {
-    const decoded = await ctx.decodeAudioData(await blob.arrayBuffer())
+    const bytes = await blob.arrayBuffer()
+    signal.throwIfAborted()
+    const decoded = await ctx.decodeAudioData(bytes)
+    signal.throwIfAborted()
     const targetRate = 16000
     const frames = Math.max(1, Math.ceil(decoded.duration * targetRate))
     const offline = new OfflineAudioContext(1, frames, targetRate)
@@ -150,22 +155,8 @@ async function blobToWav16k(blob: Blob): Promise<Blob | null> {
   } catch {
     return null
   } finally {
-    void ctx.close()
-  }
-}
-
-/** 复刻 Pipecat Smart Turn：本地判断这段语音是否已经说完。失败时按“已说完”继续。 */
-async function requestTurnComplete(wav: Blob, threshold: number): Promise<boolean> {
-  try {
-    const form = new FormData()
-    form.append('file', wav, 'turn.wav')
-    form.append('threshold', String(threshold))
-    const response = await apiFetch('/api/voice/turn-detect', { method: 'POST', body: form })
-    if (!response.ok) return true
-    const payload = (await response.json()) as { data?: { complete?: boolean } }
-    return payload?.data?.complete !== false
-  } catch {
-    return true
+    signal.removeEventListener('abort', close)
+    if (!signal.aborted) close()
   }
 }
 
@@ -220,6 +211,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   let monitorTimer: number | undefined
   let tickTimer: number | undefined
   let chunks: Blob[] = []
+  const recognition = createVoiceRecognition(blobToWav16k)
   let cycleToken = 0
   let handlingTurn: { turn?: ChatTurnOrigin } | null = null
   let speechStartedAt = 0
@@ -315,8 +307,10 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   async function dispatchUtterance(
     text: string,
     wav: Blob | null,
+    token: number,
     turnCompletePromise?: Promise<boolean> | null,
   ): Promise<void> {
+    if (token !== cycleToken || !open.value || muted.value) return
     const now = Date.now()
     const merged = `${pendingTranscript}${text}`.trim()
     if (!merged) {
@@ -356,7 +350,8 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     if (wav && !expired) {
       const complete = turnCompletePromise
         ? await turnCompletePromise
-        : await requestTurnComplete(wav, effectiveTurnThreshold(noiseFloor))
+        : await recognition.turnComplete(wav, effectiveTurnThreshold(noiseFloor))
+      if (token !== cycleToken || !open.value || muted.value) return
       if (!complete && !hasIntent(merged) && compactText(merged).length < 40) {
         hold(merged)
         return
@@ -376,12 +371,11 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
 
   async function handleBargeUtterance(audio: Float32Array) {
     window.clearTimeout(bargeForceTimer)
+    const token = cycleToken
     try {
-      const controller = new AbortController()
-      const timer = window.setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS)
       const wav = encodeWav16k(audio)
-      const text = await requestTranscript(wav, 'wav', controller.signal).finally(() => window.clearTimeout(timer))
-      if (!open.value || muted.value) return
+      const text = await recognition.transcribe(wav, 'wav', 1)
+      if (token !== cycleToken || !open.value || muted.value) return
       const cleaned = normalizeVoiceTranscript(text)
       if (!cleaned || !hasTranscriptContent(cleaned)) {
         bargeUtteranceActive = false
@@ -408,20 +402,19 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       for (let i = 0; i < 60 && handlingTurn; i += 1) {
         await new Promise(resolve => window.setTimeout(resolve, 100))
       }
-      if (!open.value || muted.value) return
+      if (token !== cycleToken || !open.value || muted.value) return
       heardText.value = cleaned
-      await dispatchUtterance(cleaned, wav)
+      await dispatchUtterance(cleaned, wav, token)
     } catch {
-      bargeUtteranceActive = false
-      bargeCandidate = false
-      if (open.value && !muted.value) beginListening()
+      if (token === cycleToken && open.value && !muted.value) recordVoiceEvent('barge_asr_failed')
     } finally {
-      bargeUtteranceActive = false
-      bargeCandidate = false
-      // 插话轮结束了上一轮朗读时，上一轮的 finally 会主动跳过续听；这里补回聆听。
-      if (open.value && !muted.value && !handlingTurn && !recorder) {
-        await new Promise(resolve => window.setTimeout(resolve, SPEAK_TAIL_MS))
-        if (open.value && !muted.value && !handlingTurn && !recorder) beginListening()
+      if (token === cycleToken) {
+        bargeUtteranceActive = false
+        bargeCandidate = false
+        if (open.value && !muted.value && !handlingTurn && !recorder) {
+          await new Promise(resolve => window.setTimeout(resolve, SPEAK_TAIL_MS))
+          if (token === cycleToken && open.value && !muted.value && !handlingTurn && !recorder) beginListening()
+        }
       }
     }
   }
@@ -818,6 +811,9 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
 
   function beginListening() {
     if (!open.value || muted.value || stage.value === 'ended' || handlingTurn) return
+    recognition.cancel()
+    bargeUtteranceActive = false
+    bargeCandidate = false
     const token = ++cycleToken
     clearError()
     stage.value = 'listening'
@@ -914,14 +910,14 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       asrStartedAt = Date.now()
       stage.value = 'recognizing'
       // 转写与判停并行：等流式文本的同时就把 Smart Turn 跑起来。
-      const wav = await blobToWav16k(blob)
+      const wav = await recognition.decode(blob)
       if (token !== cycleToken || !open.value) return
-      const turnPromise = wav ? requestTurnComplete(wav, effectiveTurnThreshold(noiseFloor)) : null
+      const turnPromise = wav ? recognition.turnComplete(wav, effectiveTurnThreshold(noiseFloor)) : null
       const streamText = normalizeVoiceTranscript(await streamFinal)
       if (token !== cycleToken || !open.value) return
       if (streamText && hasTranscriptContent(streamText)) {
         heardText.value = streamText
-        await dispatchUtterance(streamText, wav, turnPromise)
+        await dispatchUtterance(streamText, wav, token, turnPromise)
         return
       }
       if (turnPromise) void turnPromise.catch(() => undefined)
@@ -929,39 +925,12 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     await transcribeAndReply(blob, mime, token)
   }
 
-  async function requestTranscript(blob: Blob, ext: string, signal: AbortSignal): Promise<string> {
-    const form = new FormData()
-    form.append('file', blob, `voice-call.${ext}`)
-    const response = await apiFetch('/api/voice/transcribe', {
-      method: 'POST',
-      body: form,
-      signal,
-    })
-    const raw = await response.text()
-    let data: { success?: boolean; detail?: string; message?: string; error?: string; data?: { text?: string } } | null = null
-    try { data = raw ? JSON.parse(raw) : null } catch { /* invalid json */ }
-    if (!response.ok || !data || data.success === false) {
-      throw new Error(String(data?.detail || data?.message || data?.error || raw || `HTTP ${response.status}`))
-    }
-    return normalizeVoiceTranscript(String(data.data?.text || ''))
-  }
-
   async function transcribeAndReply(blob: Blob, mime: string, token: number) {
     asrStartedAt = Date.now()
     stage.value = 'recognizing'
     const ext = mime.includes('webm') ? 'webm' : mime.includes('ogg') ? 'ogg' : /mp4|m4a/.test(mime) ? 'm4a' : 'wav'
-    const controller = new AbortController()
-    const timer = window.setTimeout(() => controller.abort(), TRANSCRIPTION_TIMEOUT_MS)
     try {
-      // 空转写、纯占位 token 或识别报错都视为失败：同一段录音自动重试一次。
-      let text = ''
-      for (let attempt = 0; attempt < 2 && !text; attempt += 1) {
-        try {
-          text = await requestTranscript(blob, ext, controller.signal)
-        } catch (error) {
-          if (controller.signal.aborted || attempt === 1) throw error
-        }
-      }
+      const text = await recognition.transcribe(blob, ext, 2)
       if (token !== cycleToken || !open.value) return
       if (!text || !hasTranscriptContent(text)) {
         recordVoiceCount('transcript_empty')
@@ -976,13 +945,12 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
         return
       }
       heardText.value = text
-      await dispatchUtterance(text, await blobToWav16k(blob))
+      const wav = await recognition.decode(blob)
+      await dispatchUtterance(text, wav, token)
     } catch (error) {
       if (token !== cycleToken || !open.value) return
-      setError(controller.signal.aborted ? '语音识别超时，请再说一次' : (error instanceof Error ? error.message : '语音识别失败'))
       beginListening()
-    } finally {
-      window.clearTimeout(timer)
+      setError(error instanceof Error ? error.message : '语音识别失败')
     }
   }
 
@@ -1140,8 +1108,9 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     tickTimer = window.setInterval(() => {
       if (open.value && stage.value !== 'ended') seconds.value += 1
     }, 1000)
+    const startToken = cycleToken
     window.setTimeout(() => {
-      if (open.value) beginListening()
+      if (startToken === cycleToken && open.value) beginListening()
     }, 400)
   }
 
@@ -1155,6 +1124,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     speechPaused.value = false
     asrStartedAt = 0
     cycleToken += 1
+    recognition.cancel()
     window.clearInterval(tickTimer)
     tickTimer = undefined
     teardownBargeIn()
@@ -1172,6 +1142,9 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     muted.value = true
     stage.value = 'muted'
     cycleToken += 1
+    recognition.cancel()
+    bargeUtteranceActive = false
+    disarmBargeIn()
     releaseAudio()
     stopSpeaking()
     speechPaused.value = false

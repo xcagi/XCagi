@@ -487,6 +487,81 @@ describe('useVoiceCall', () => {
     expect(call!.stage.value).toBe('listening')
   })
 
+  it('转写正文忽略取消也会退出识别，迟到结果不能发送或重试', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    let finish!: (text: string) => void
+    transcribeHandler = async () => ({
+      ok: true, text: () => new Promise<string>(resolve => { finish = resolve }),
+    } as Response)
+    await startCall()
+    await speakAndStop()
+    await completeTurn(90_000)
+    expect(call!.stage.value).toBe('listening')
+    finish(JSON.stringify({ success: true, data: { text: '帮我查库存' } }))
+    await flush()
+    expect(sendMessageMock).not.toHaveBeenCalled()
+    expect(vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('transcribe'))).toHaveLength(1)
+  })
+
+  it.each(['hangup', 'mute', 'timeout'])('语音判停延迟时只处理当前录音 %s', async outcome => {
+    vi.stubGlobal('WebSocket', undefined)
+    let finish!: (data: unknown) => void
+    let signal: AbortSignal | null | undefined
+    vi.mocked(apiFetch).mockImplementation(async (url, init) => {
+      if (String(url).includes('turn-detect')) {
+        signal = init?.signal
+        return { ok: true, json: () => new Promise(resolve => { finish = resolve }) } as Response
+      }
+      return jsonResponse({ success: true, data: { text: '帮我查库存' } })
+    })
+    await startCall()
+    await speakAndStop()
+    expect(call!.stage.value).toBe('recognizing')
+    if (outcome === 'hangup') {
+      call!.hangUp()
+      call!.start()
+    } else if (outcome === 'mute') {
+      call!.toggleMute()
+      call!.toggleMute()
+    }
+    await completeTurn(outcome === 'timeout' ? 4500 : 500)
+    expect(call!.stage.value).toBe('listening')
+    finish({ data: { complete: true } })
+    await flush()
+    expect(sendMessageMock).toHaveBeenCalledTimes(outcome === 'timeout' ? 1 : 0)
+    expect(signal?.aborted).toBe(true)
+  })
+
+  it('音频解码卡住时释放解码器，保留已有转写且只发送一次', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    const close = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('AudioContext', class extends MockAudioContext {
+      decodeAudioData = () => new Promise<{ duration: number }>(() => {})
+      close = close
+    })
+    await startCall()
+    await speakAndStop()
+    await completeTurn(5500)
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(sendMessageMock).toHaveBeenCalledExactlyOnceWith('帮我查下库存')
+    expect(call!.stage.value).toBe('listening')
+  })
+
+  it('挂断后不再重试旧录音的转写', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    let reject!: (reason: Error) => void
+    transcribeHandler = () => new Promise<Response>((_, fail) => { reject = fail })
+    await startCall()
+    await speakAndStop()
+    call!.hangUp()
+    call!.start()
+    reject(new Error('late'))
+    await completeTurn(500)
+    expect(vi.mocked(apiFetch).mock.calls.filter(([url]) => String(url).includes('transcribe'))).toHaveLength(1)
+    expect(sendMessageMock).not.toHaveBeenCalled()
+    expect(call!.stage.value).toBe('listening')
+  })
+
   it('转写超时给出重说提示', async () => {
     vi.stubGlobal('WebSocket', undefined as unknown as typeof WebSocket)
     transcribeHandler = (init?: { signal?: AbortSignal }) => new Promise<Response>((_resolve, reject) => {
