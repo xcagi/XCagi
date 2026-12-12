@@ -15,6 +15,45 @@ const bridge = () => useCanonicalChatTaskBridge({ sessionId: ref('session'), cre
 beforeEach(() => { vi.resetAllMocks() })
 
 describe('canonical task receipts', () => {
+  it('publishes a confirmed result while the task list is still loading', async () => {
+    vi.useFakeTimers()
+    try {
+      const refreshTasks = vi.fn(() => new Promise<void>(() => {}))
+      const api = useCanonicalChatTaskBridge({ sessionId: ref('s'), createTaskId: () => 'task', refreshTasks })
+      vi.mocked(agentRunsApi.createTask).mockResolvedValue(receipt('completed'))
+      const done = vi.fn()
+      const pending = api.executeCanonicalTask(task()).then(done)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(done).toHaveBeenCalledWith(expect.objectContaining({ ok: true }))
+      expect(refreshTasks).toHaveBeenCalledOnce()
+      expect(agentRunsApi.createTask).toHaveBeenCalledOnce()
+      await pending
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not replace the original submission error with a list failure', async () => {
+    const refreshTasks = vi.fn().mockRejectedValue(new Error('list unavailable'))
+    const api = useCanonicalChatTaskBridge({ sessionId: ref('s'), createTaskId: () => 'task', refreshTasks })
+    vi.mocked(agentRunsApi.createTask).mockRejectedValue(new Error('receipt timed out'))
+    const card = task()
+    await expect(api.executeCanonicalTask(card)).rejects.toThrow('receipt timed out')
+    expect(card).toMatchObject({ agentTaskId: 'task', agentReceiptPending: true })
+  })
+
+  it('keeps a successful approval when the follow-up list refresh throws', async () => {
+    const refreshTasks = vi.fn(() => { throw new Error('list unavailable') })
+    const api = useCanonicalChatTaskBridge({ sessionId: ref('s'), createTaskId: () => 'task', refreshTasks })
+    const waiting = { ...receipt('waiting_user'), approval: { grant: 'valid' } } as AgentRunResponse
+    vi.mocked(agentRunsApi.getRun).mockResolvedValue(waiting)
+    vi.mocked(agentRunsApi.createTask).mockResolvedValue(waiting)
+    vi.mocked(agentRunsApi.continueRun).mockResolvedValue(receipt('completed'))
+    const card = Object.assign(task(), { agentTaskId: 'task', agentRunId: 'original-run' })
+    const result = await api.executeCanonicalTask(card)
+    expect(await result!.json()).toMatchObject({ execution_state: 'completed', run_id: 'original-run' })
+    expect(refreshTasks).toHaveBeenCalledWith(true)
+    expect(agentRunsApi.continueRun).toHaveBeenCalledOnce()
+  })
+
   it('declines an API-only card without inventing a task identity or making a request', async () => {
     const card: ShipmentTask = { type: 'custom', api_url: '/api/unregistered', method: 'POST', payload: {} }
     const api = bridge()
