@@ -52,3 +52,58 @@ def pin_pr_diff(monkeypatch):
         }
 
     return pin
+
+
+@pytest.fixture
+def write_calibration_reports():
+    return _write_ready_reports
+
+
+@pytest.fixture
+def calibrated_review(tmp_path, monkeypatch, write_calibration_reports):
+    """Use test-only reports without adding operational records to the package."""
+    from functools import partial
+
+    from retort_engine import review_calibration_policy as policy
+
+    write_calibration_reports(tmp_path)
+    monkeypatch.setattr(
+        policy,
+        "build_review_calibration_policy",
+        partial(policy.build_review_calibration_policy, project=tmp_path),
+    )
+
+
+def _write_ready_reports(root: Path, *, blind: bool = True) -> None:
+    docs = root / "docs"
+    docs.mkdir(parents=True)
+    (docs / "retort_pr_holdout_blind_eval.json").write_text(
+        json.dumps(
+            {
+                "status": "ready",
+                "summary": {
+                    "blind_against_prior_reports": blind,
+                    "reviewed_pr_count": 24,
+                    "distinct_repo_count": 20,
+                    "distinct_extension_count": 12,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (docs / "retort_review_adjudication_calibration.json").write_text(
+        json.dumps({"status": "ready", "summary": {"pass_rate": 0.98}}),
+        encoding="utf-8",
+    )
+    (docs / "retort_pr_failure_rollback_replay.json").write_text(
+        json.dumps(
+            {
+                "status": "ready",
+                "summary": {
+                    "all_failures_rolled_back": True,
+                    "rollback_verified_count": 3,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )

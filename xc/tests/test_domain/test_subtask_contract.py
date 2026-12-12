@@ -354,3 +354,48 @@ def test_sibling_budget_is_additive_and_missing_caps_never_become_unlimited():
     with pytest.raises(SubtaskContractError) as missing:
         validate_contract_set([_frozen()], parent_budget={"cost_units": 20})
     assert missing.value.code == "contract_budget_missing"
+
+
+def test_input_schema_is_compiled_once_per_read_and_rechecked_on_next_read(monkeypatch):
+    from app.domain.task_lifecycle import subtask_contract as protocol
+
+    frozen = _frozen()
+    original = protocol._schema
+    inputs = []
+
+    def observe(schema):
+        if schema == frozen["input_schema"]:
+            inputs.append(copy.deepcopy(schema))
+        return original(schema)
+
+    monkeypatch.setattr(protocol, "_schema", observe)
+    validate_contract_input(frozen)
+    assert len(inputs) == 1
+    frozen["input_schema"]["properties"]["period"]["type"] = "integer"
+    with pytest.raises(SubtaskContractError) as error:
+        validate_contract_input(frozen)
+    assert error.value.code == "contract_invalid"
+    assert len(inputs) == 2
+
+
+def test_explicit_input_cannot_bypass_frozen_input_check():
+    frozen = _frozen()
+    with pytest.raises(SubtaskContractError) as error:
+        validate_contract_input(frozen, {"period": 1})
+    assert error.value.code == "contract_input_invalid"
+    frozen["input_data"]["period"] = 1
+    with pytest.raises(SubtaskContractError) as error:
+        validate_contract_input(frozen, {"period": "2026-11"})
+    assert error.value.code == "contract_invalid"
+
+
+def test_equal_boolean_is_not_a_valid_integer_override():
+    frozen = _frozen(
+        input_data={"count": 1},
+        input_schema={"type": "object", "properties": {"count": {"type": "integer"}}},
+    )
+    replacement = {"count": True}
+    assert replacement == frozen["input_data"]
+    with pytest.raises(SubtaskContractError) as error:
+        validate_contract_input(frozen, replacement)
+    assert error.value.code == "contract_input_invalid"

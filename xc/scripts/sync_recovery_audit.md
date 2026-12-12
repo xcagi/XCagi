@@ -17,6 +17,8 @@ python scripts/sync_recovery_audit.py --source /private/source-copy.db \
 
 使用输出 next_after_id 作为下一页 --after-id，同时传回两份 SHA256（--expected-source-sha256 / --expected-peer-sha256），以及 scope_sha256（--expected-scope-sha256）。保持同一 peer-kind 和 peer-host；不同分组单独从 0 开始。每页最多 1000，直到 has_more=false。每页结果只含状态、局部行编号与快照摘要，仍属内部数据，不公开。非零退出时不采用该页。
 
+源端 sync_outbox 和 sync_changes 均须以 id 为单列 INTEGER 主键。若发件编号非正整数或目标地址缺失、非文本，整页拒绝出具报告。空字符串仍是有效的独立目标，按原文区分大小写。遇到拒绝请核实原始快照和表结构，保留原编号与目标。
+
 ## 证据与恢复动作
 
 - receipt_verified_applied：原投递 UUID、完整指纹、收件行和状态一致。仍须核对权威业务对象；不能以收件状态冒充业务验收。

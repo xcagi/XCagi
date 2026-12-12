@@ -1,15 +1,20 @@
+import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AgentClarificationForm from './AgentClarificationForm.vue'
+const getRun = vi.hoisted(() => vi.fn())
+const receipt = (run_id: string, step_id: string) => ({
+  success: true, data: { run_id, status: 'queued', steps: [{ step_id, tool_id: 'clarify', status: 'completed', output: { answer_confirmed: true } }] },
+})
 const answer = vi.hoisted(() => vi.fn())
 const upload = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/chatArtifactContext', () => ({ uploadChatArtifactsDetailed: upload }))
-vi.mock('@/api/agentRuns', () => ({ agentRunsApi: { answerClarification: answer } }))
+vi.mock('@/api/agentRuns', () => ({ agentRunsApi: { answerClarification: answer, getRun } }))
 const question = { step_id: 's1', question: '请提供客户', fields: [{ key: 'unit_name', label: '客户单位', type: 'string' }] }
 describe('clarification form', () => {
   beforeEach(() => { answer.mockReset() })
   it('submits a numeric answer for only the missing quotation line field', async () => {
-    answer.mockResolvedValue({ success: true })
+    answer.mockResolvedValue(receipt('quote-run', 'price-step'))
     const wrapper = mount(AgentClarificationForm, { props: { runId: 'quote-run', question: {
       step_id: 'price-step', question: '请补充单价', fields: [{ key: 'items.0.unit_price', label: 'A100 · 单价', type: 'number' }],
     } } })
@@ -20,7 +25,7 @@ describe('clarification form', () => {
     expect(answer).toHaveBeenCalledWith('quote-run', { step_id: 'price-step', parameters: { 'items.0.unit_price': 25.5 } })
   })
   it('submits only entered fields to the exact run and step', async () => {
-    answer.mockResolvedValue({ success: true })
+    answer.mockResolvedValue(receipt('r1', 's1'))
     const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question } })
     await wrapper.get('input').setValue('客户甲')
     await wrapper.get('form').trigger('submit')
@@ -31,7 +36,7 @@ describe('clarification form', () => {
     expect(answer).toHaveBeenCalledTimes(1)
   })
   it('retains the answer and allows retry on failure', async () => {
-    answer.mockRejectedValue(new Error('稍后重试'))
+    answer.mockRejectedValue(Object.assign(new Error('稍后重试'), { status: 400 }))
     const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question } })
     await wrapper.get('input').setValue('客户甲')
     await wrapper.get('form').trigger('submit')
@@ -49,7 +54,7 @@ const choiceQuestion = {
 }
 
 it('requires an explicit choice and sends the original enum value', async () => {
-  answer.mockReset().mockResolvedValue({ success: true })
+  answer.mockReset().mockResolvedValue(receipt('original', 'finance-step'))
   const wrapper = mount(AgentClarificationForm, { props: { runId: 'original', question: choiceQuestion } })
   expect(wrapper.findAll('option').map(option => option.text())).toEqual(['请选择', 'revenue', 'expense'])
   expect((wrapper.get('select').element as HTMLSelectElement).selectedIndex).toBe(0)
@@ -104,7 +109,7 @@ async function choose(wrapper: ReturnType<typeof mount>, file?: File) {
 }
 
 it('submits one confirmed upload to the original run and step, then prevents repeats', async () => {
-  answer.mockReset().mockResolvedValue({ success: true })
+  answer.mockReset().mockResolvedValue(receipt('book-run', 'file-step'))
   upload.mockReset().mockResolvedValue([{ id: 'artifact', uploadId: 'owned-upload' }])
   const wrapper = mount(AgentClarificationForm, { props: { runId: 'book-run', question: workbook } })
   expect(wrapper.get('input').attributes('accept')).toBe('.xlsx')
@@ -183,7 +188,7 @@ async function chooseSide(wrapper: ReturnType<typeof mount>, index: number, name
 }
 
 it('requires both uploads and explicit left/right confirmation regardless of upload order', async () => {
-  answer.mockReset().mockResolvedValue({ success: true })
+  answer.mockReset().mockResolvedValue(receipt('original', 'join-step'))
   upload.mockReset().mockResolvedValueOnce([{ uploadId: 'right' }]).mockResolvedValueOnce([{ uploadId: 'left' }])
   const wrapper = mount(AgentClarificationForm, { props: { runId: 'original', question: pairQuestion } })
   await chooseSide(wrapper, 1, 'receipt.xlsx')
@@ -218,4 +223,96 @@ it('never submits partial, duplicate, failed, or replaced pairs without fresh co
   await chooseSide(wrapper, 1, 'changed.xlsx')
   await wrapper.get('form').trigger('submit')
   expect(answer).not.toHaveBeenCalled()
+})
+
+it.each([{ success: true }, receipt('other', 's1'), receipt('r1', 'other')])('requires the original answer receipt and rechecks without posting again', async result => {
+  answer.mockReset().mockResolvedValue(result)
+  getRun.mockReset().mockResolvedValueOnce(receipt('other', 's1')).mockResolvedValueOnce(receipt('r1', 's1'))
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question } })
+  await wrapper.get('input').setValue('客户甲')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('已提交')
+  await wrapper.get('form').trigger('submit')
+  await wrapper.get('button[type=button]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('已提交')
+  await wrapper.get('button[type=button]').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('已提交')
+  expect(getRun).toHaveBeenCalledWith('r1', expect.any(AbortSignal))
+  expect(answer).toHaveBeenCalledOnce()
+  wrapper.unmount()
+})
+
+it('stops waiting for an upload and ignores a late upload after replacement', async () => {
+  vi.useFakeTimers()
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'book-run', question: workbook } })
+  try {
+    let finish!: (rows: unknown[]) => void
+    upload.mockReset().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce([{ id: 'new', uploadId: 'new' }])
+    await choose(wrapper, new File(['a'], 'a.xlsx'))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(wrapper.text()).not.toContain('正在上传')
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    await choose(wrapper, new File(['b'], 'b.xlsx'))
+    finish([{ id: 'old', uploadId: 'old' }])
+    await vi.advanceTimersByTimeAsync(0)
+    answer.mockReset().mockResolvedValue(receipt('book-run', 'file-step'))
+    await wrapper.get('form').trigger('submit')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(answer).toHaveBeenCalledExactlyOnceWith('book-run', expect.objectContaining({ file_upload_id: 'new' }))
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('keeps the original input locked until the same waiting question is verified', async () => {
+  vi.useFakeTimers()
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question } })
+  try {
+    answer.mockReset().mockRejectedValueOnce(new Error('offline'))
+    const waiting = (prompt: string) => ({ success: true, data: {
+      run_id: 'r1', status: 'waiting_user', steps: [{ step_id: 's1', tool_id: 'clarify', status: 'waiting_user' }],
+      final_output: { clarification: { ...question, question: prompt } },
+    } })
+    getRun.mockReset().mockReturnValueOnce(new Promise(() => {}))
+      .mockResolvedValueOnce(waiting('另一问题')).mockResolvedValueOnce(waiting(question.question))
+    await wrapper.get('input').setValue('客户甲')
+    await wrapper.get('form').trigger('submit')
+    await vi.advanceTimersByTimeAsync(0)
+    await wrapper.get('button[type=button]').trigger('click')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(wrapper.text()).toContain('无法读取')
+    await wrapper.get('button[type=button]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeDefined()
+    await wrapper.get('button[type=button]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.get('button[type=submit]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('input').element.value).toBe('客户甲')
+    expect(answer).toHaveBeenCalledOnce()
+  } finally {
+    wrapper.unmount()
+    vi.useRealTimers()
+  }
+})
+
+it('retires the old form and its pending status read on an account switch', async () => {
+  answer.mockReset().mockRejectedValueOnce(new Error('offline'))
+  getRun.mockReset().mockReturnValueOnce(new Promise(() => {}))
+  const wrapper = mount(AgentClarificationForm, { props: { runId: 'r1', question } })
+  await wrapper.get('input').setValue('客户甲')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await wrapper.get('button[type=button]').trigger('click')
+  productReadAccountEpoch.value++
+  await flushPromises()
+  expect(wrapper.find('form').exists()).toBe(false)
+  expect(getRun.mock.calls[0][1].aborted).toBe(true)
+  expect(answer).toHaveBeenCalledOnce()
+  wrapper.unmount()
 })

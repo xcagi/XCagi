@@ -1,20 +1,23 @@
 export async function waitForReceipt<T>(
   ms: number,
   send: (signal: AbortSignal) => Promise<T>,
-  owner?: AbortSignal,
+  parent?: AbortSignal,
 ): Promise<T> {
-  owner?.throwIfAborted()
+  if (parent?.aborted) throw new Error('已停止等待回执')
   const controller = new AbortController()
-  const stop = () => controller.abort(owner?.reason)
-  owner?.addEventListener('abort', stop, { once: true })
+  const stop = () => controller.abort(new Error('已停止等待回执'))
   const timer = setTimeout(() => controller.abort(new Error('等待回执超时')), ms)
+  let rejectWait!: () => void
   const cancelled = new Promise<never>((_, reject) => {
-    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true })
+    rejectWait = () => reject(controller.signal.reason)
+    controller.signal.addEventListener('abort', rejectWait, { once: true })
   })
+  parent?.addEventListener('abort', stop, { once: true })
   try {
     return await Promise.race([send(controller.signal), cancelled])
   } finally {
     clearTimeout(timer)
-    owner?.removeEventListener('abort', stop)
+    controller.signal.removeEventListener('abort', rejectWait)
+    parent?.removeEventListener('abort', stop)
   }
 }

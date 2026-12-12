@@ -356,3 +356,93 @@ async def test_serpapi_http_failure_receipt_omits_request_details(monkeypatch, c
     )
     if isinstance(failure, int):
         assert str(failure) in result["message"]
+
+
+@pytest.fixture
+def provider_text_rows(monkeypatch):
+    import httpx
+
+    from app.infrastructure.web_search import service
+
+    real_client = httpx.AsyncClient
+
+    def setup(name, rows):
+        key = "results" if name == "tavily" else "organic_results"
+
+        def handler(request):
+            return httpx.Response(200, json={key: rows})
+
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+        )
+        return getattr(service, f"_{name}_search")
+
+    return setup
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "name,field",
+    [
+        ("tavily", "title"),
+        ("tavily", "content"),
+        ("tavily", "raw_content"),
+        ("serpapi", "title"),
+        ("serpapi", "snippet"),
+    ],
+)
+@pytest.mark.parametrize("value", [{"unexpected": "text"}, ["text"], False, 0])
+async def test_non_text_provider_member_is_not_evidence(provider_text_rows, name, field, value):
+    key = "url" if name == "tavily" else "link"
+    call = provider_text_rows(name, [{key: "https://example.org/bad", field: value}])
+    with pytest.raises(ValueError, match="未取得可核对的结果"):
+        await call("q", "fixture", 5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,field", [("tavily", "content"), ("serpapi", "snippet")])
+async def test_malformed_text_does_not_consume_hit_limit(provider_text_rows, name, field, caplog):
+    key = "url" if name == "tavily" else "link"
+    call = provider_text_rows(
+        name,
+        [
+            {key: "https://example.org/bad", field: ["bad"]},
+            {key: "https://example.org/good", field: "good"},
+        ],
+    )
+    hits = await call("q", "fixture", 1)
+    assert len(hits) == 1 and hits[0].snippet == "good"
+    assert "discarded 1 malformed" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name,field", [("tavily", "content"), ("serpapi", "snippet")])
+async def test_optional_text_remains_compatible(provider_text_rows, name, field):
+    key = "url" if name == "tavily" else "link"
+    call = provider_text_rows(
+        name,
+        [
+            {key: "https://example.org/a", "title": None, field: None},
+            {key: "https://example.org/b", "title": " title ", field: " text "},
+        ],
+    )
+    hits = await call("q", "fixture", 5)
+    assert [(h.title, h.snippet) for h in hits] == [
+        ("https://example.org/a", ""),
+        ("title", "text"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_text_fallback_preserves_source_scope(provider_text_rows):
+    call = provider_text_rows(
+        "tavily",
+        [
+            {"url": "https://other.org", "content": "outside"},
+            {"url": "https://example.org", "content": "", "raw_content": "raw"},
+        ],
+    )
+    hits = await call("q", "fixture", 5, include_domains=("example.org",))
+    assert len(hits) == 1 and hits[0].snippet == "raw"

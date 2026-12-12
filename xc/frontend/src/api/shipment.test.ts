@@ -35,8 +35,8 @@ describe('shipmentApi', () => {
 
   it('falls through failed order-number candidates and accepts the next-number shape', async () => {
     apiMock.get
-      .mockRejectedValueOnce(new Error('legacy endpoint unavailable'))
-      .mockResolvedValueOnce({ success: false, data: { order_number: 'ignored' } })
+      .mockRejectedValueOnce(Object.assign(new Error('missing route'), { status: 404 }))
+      .mockRejectedValueOnce(Object.assign(new Error('unsupported method'), { status: 405 }))
       .mockResolvedValueOnce({ success: true, data: { next_number: ' SO-42 ' } })
 
     await expect(shipmentApi.fetchNextOrderNumber()).resolves.toBe('SO-42')
@@ -50,4 +50,42 @@ describe('shipmentApi', () => {
     expect(resolveErpApiPathMock).toHaveBeenCalledWith(rawPath)
     expect(apiMock.get).toHaveBeenCalledWith(`/resolved${rawPath}`)
   })
+})
+
+it('bounds order lookup even when the first response hangs and does not start another lookup late', async () => {
+  vi.useFakeTimers()
+  try {
+    let finish!: (row: unknown) => void
+    apiMock.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const settled = vi.fn()
+    const lookup = shipmentApi.fetchNextOrderNumber().then(settled)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(settled).toHaveBeenCalledWith('')
+    expect(apiMock.get.mock.calls[0][2].signal.aborted).toBe(true)
+    finish({ success: false })
+    await lookup
+    await vi.advanceTimersByTimeAsync(0)
+    expect(apiMock.get).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('stops looking for a fallback number after the original conversation is gone', async () => {
+  let current = true
+  apiMock.get.mockImplementationOnce(async () => {
+    current = false
+    throw Object.assign(new Error('missing route'), { status: 404 })
+  })
+  await expect(shipmentApi.fetchNextOrderNumber(() => current)).resolves.toBe('')
+  expect(apiMock.get).toHaveBeenCalledOnce()
+})
+
+it.each([0, 403, 503])('does not reserve another number after failure status %s', async status => {
+  apiMock.get.mockRejectedValueOnce(Object.assign(new Error('failed'), { status }))
+    .mockResolvedValueOnce({ success: true, data: { order_number: 'DUPLICATE' } })
+  await expect(shipmentApi.fetchNextOrderNumber()).resolves.toBe('')
+  expect(apiMock.get).toHaveBeenCalledExactlyOnceWith('/api/shipment/orders/next_number?suffix=A', {},
+    { signal: expect.any(AbortSignal), retry: false })
 })

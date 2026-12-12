@@ -7,14 +7,14 @@ import { useAgentStore } from '../../stores/agent'
 import { useAuthStore } from '../../stores/auth'
 import { useButlerOrchestrator } from './useButlerOrchestrator'
 
-const mocks = vi.hoisted(() => ({ start: vi.fn(), read: vi.fn(), go: vi.fn() }))
+const mocks = vi.hoisted(() => ({ restore: vi.fn(), start: vi.fn(), read: vi.fn(), go: vi.fn() }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ name: 'mod-authoring', params: { modId: 'original-mod' } }),
   useRouter: () => ({ go: mocks.go }),
 }))
 vi.mock('../../api', () => ({
-  api: { butlerOrchestrateStart: mocks.start, workbenchGetSession: mocks.read },
+  api: { restoreModSnapshot: mocks.restore, butlerOrchestrateStart: mocks.start, workbenchGetSession: mocks.read },
 }))
 
 function deferred<T>() {
@@ -41,6 +41,95 @@ describe('orchestration account and conversation ownership', () => {
   afterEach(() => {
     vi.clearAllTimers()
     vi.useRealTimers()
+  })
+
+  function failedOverlay() {
+    useAgentStore().orchestrationSession = {
+      sessionId: 'A-session', steps: [], status: 'error',
+      artifact: { target_type: 'mod', target_id: 'original-mod', snapshot: { snap_id: 'abc123456789' } },
+    }
+    return mount(ButlerProgressOverlay)
+  }
+
+  it.each([{}, { ok: false }, { ok: true, manifest: { id: 'other' } }, new Error('offline')])(
+    'preserves the original failed task when rollback is not verified: %j', async (result) => {
+      if (result instanceof Error) mocks.restore.mockRejectedValueOnce(result)
+      else mocks.restore.mockResolvedValueOnce(result)
+      const wrapper = failedOverlay()
+      await wrapper.get('button').trigger('click')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.emitted('rollback')).toBeUndefined()
+      expect(mocks.go).not.toHaveBeenCalled()
+      expect(wrapper.text()).toContain('abc123456789')
+      expect(wrapper.text()).toContain('未确认')
+      wrapper.unmount()
+    },
+  )
+
+  it('holds an unknown rollback for inspection without reissuing it after timeout', async () => {
+    const late = deferred<unknown>()
+    mocks.restore.mockReturnValueOnce(late.promise)
+    const wrapper = failedOverlay()
+    await wrapper.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(mocks.restore.mock.calls[0][2].aborted).toBe(true)
+    expect(wrapper.text()).toContain('未确认')
+    expect(wrapper.text()).not.toContain('回滚中')
+    await wrapper.get('button').trigger('click')
+    late.resolve({ ok: true, manifest: { id: 'original-mod' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.restore).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('rollback')).toBeUndefined()
+    expect(mocks.go).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('ignores a late restore receipt after switching to a different session', async () => {
+    const late = deferred<unknown>()
+    mocks.restore.mockReturnValueOnce(late.promise)
+    const wrapper = failedOverlay()
+    await wrapper.get('button').trigger('click')
+    useAgentStore().orchestrationSession = { sessionId: 'next', status: 'running', steps: [] }
+    late.resolve({ ok: true, manifest: { id: 'original-mod' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.emitted('rollback')).toBeUndefined()
+    expect(mocks.go).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each(['account', 'close', 'unmount'])('never reloads after leaving the rollback view via %s', async (action) => {
+    const late = deferred<unknown>()
+    mocks.restore.mockReturnValueOnce(late.promise)
+    const wrapper = failedOverlay()
+    await wrapper.get('button').trigger('click')
+    if (action === 'unmount') wrapper.unmount()
+    else if (action === 'account') invalidate('account')
+    else await wrapper.get('.butler-overlay__btn--close').trigger('click')
+    late.resolve({ ok: true, manifest: { id: 'original-mod' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.go).not.toHaveBeenCalled()
+    if (action !== 'unmount') wrapper.unmount()
+  })
+
+  it.each([['workflow', 'abc123456789'], ['mod', 'bad-id']])('hides rollback for invalid references', (target, snap) => {
+    useAgentStore().orchestrationSession = {
+      sessionId: 'A-session', steps: [], status: 'error',
+      artifact: { target_type: target, target_id: 'original-mod', snapshot: { snap_id: snap } },
+    }
+    const wrapper = mount(ButlerProgressOverlay)
+    expect(wrapper.text()).not.toContain('回滚到快照')
+    expect(mocks.restore).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('refreshes exactly once on the matching manifest receipt', async () => {
+    mocks.restore.mockResolvedValueOnce({ ok: true, manifest: { id: 'original-mod' } })
+    const wrapper = failedOverlay()
+    await wrapper.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.emitted('rollback')).toHaveLength(1)
+    expect(mocks.go).toHaveBeenCalledExactlyOnceWith(0)
+    wrapper.unmount()
   })
 
   it('keeps explicit policy rejection distinct from a missing receipt', async () => {

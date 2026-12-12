@@ -182,7 +182,7 @@ describe('OrderListView', () => {
     let finishOlder!: (result: Awaited<ReturnType<typeof api.paymentOrders>>) => void
     vi.mocked(api.paymentOrders)
       .mockImplementationOnce(() => new Promise((resolve) => { finishOlder = resolve }))
-      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'NEW-PAID', status: 'paid', total_amount: 100 }] })
+      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'NEW-PAID', status: 'paid', total_amount: '99' }] })
     await router.push('/')
     await router.isReady()
     const wrapper = mount(OrderListView, { global: { plugins: [router] } })

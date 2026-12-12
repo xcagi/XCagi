@@ -158,9 +158,13 @@ def hierarchical_native_child(dynamic_chat_runtime, local_tools, monkeypatch):
     assert len(operation.tool_calls) == 1
     assert operation.tool_calls[0].output["data"][0]["id"] == 421
     original, alias = state.receipts
-    assert {
-        key: value for key, value in original.items() if key not in {"feedback", "complexity"}
-    } == {key: value for key, value in alias.items() if key not in {"feedback", "complexity"}}
+    # Aliases share a business operation, but each receipt identifies its own SDK call.
+    assert original["call_id"] == "original-call"
+    assert alias["call_id"] == "same-effect-alias"
+    per_call = {"call_id", "feedback", "complexity"}
+    assert {key: value for key, value in original.items() if key not in per_call} == {
+        key: value for key, value in alias.items() if key not in per_call
+    }
     assert original["feedback"]["call_id"] == "original-call"
     assert alias["feedback"] == {**original["feedback"], "call_id": "same-effect-alias"}
     if "complexity" in original:

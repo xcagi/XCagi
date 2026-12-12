@@ -7,6 +7,7 @@
  * 每种 source 有不同的 endpoint 和事件 schema，内部分流解析后对外暴露一致的接口。
  */
 
+import { watch } from 'vue'
 import { getAccessToken } from '../infrastructure/storage/tokenStore'
 import { useWorkbenchStore } from '../stores/workbench'
 import type { AgentRun, AgentEvent, AgentEventStatus, AgentRunSource } from '../stores/workbench'
@@ -103,7 +104,39 @@ function applyScriptWorkflowEvent(store: ReturnType<typeof useWorkbenchStore>, r
 
 // ─── Generic SSE reader ───────────────────────────────────────────────────────
 
-async function consumeSse(url: string, body: unknown, signal: AbortSignal, onEvent: (ev: Record<string, unknown>) => void) {
+const EVENT_WAIT_MS = 120_000
+
+async function consumeSse(url: string, body: unknown, ctrl: AbortController, onEvent: (ev: Record<string, unknown>) => boolean) {
+  const { signal } = ctrl
+  signal.throwIfAborted()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function arm() {
+    clearTimeout(timer)
+    timer = setTimeout(() => ctrl.abort(new Error('等待工作台事件超时，执行结果尚未确认')), EVENT_WAIT_MS)
+  }
+  const stopped = () => rejectWait(signal.reason)
+  let rejectWait: (reason: unknown) => void
+  const stop = new Promise<never>((_, reject) => {
+    rejectWait = reject
+  })
+  signal.addEventListener('abort', stopped)
+  arm()
+  try {
+    await Promise.race([
+      stop,
+      readEvents(url, body, signal, (ev) => {
+        if (ev.event || ev.type) arm()
+        return onEvent(ev)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', stopped)
+    ctrl.abort()
+  }
+}
+
+async function readEvents(url: string, body: unknown, signal: AbortSignal, onEvent: (ev: Record<string, unknown>) => boolean) {
   const token = getAccessToken()
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (token) headers['Authorization'] = `Bearer ${token}`
@@ -115,6 +148,7 @@ async function consumeSse(url: string, body: unknown, signal: AbortSignal, onEve
     signal,
   })
 
+  signal.throwIfAborted()
   if (!response.ok) {
     let msg = `HTTP ${response.status}`
     try {
@@ -131,25 +165,34 @@ async function consumeSse(url: string, body: unknown, signal: AbortSignal, onEve
 
   const decoder = new TextDecoder()
   let buffer = ''
+  const cancel = () => {
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener('abort', cancel)
   try {
     while (true) {
       const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
+      signal.throwIfAborted()
+      buffer += decoder.decode(value, { stream: !done })
       const lines = buffer.split('\n')
-      buffer = lines.pop() ?? ''
+      buffer = done ? '' : (lines.pop() ?? '')
       for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          try {
-            const ev = JSON.parse(line.slice(6))
-            onEvent(ev)
-          } catch {
-            /* ignore malformed */
-          }
+        if (!line.startsWith('data:')) continue
+        let ev: unknown
+        try {
+          ev = JSON.parse(line.slice(5))
+        } catch {
+          continue
         }
+        if (!ev || typeof ev !== 'object' || Array.isArray(ev)) continue
+        signal.throwIfAborted()
+        if (onEvent(ev as Record<string, unknown>)) return
       }
+      if (done) throw new Error('流意外结束')
     }
   } finally {
+    signal.removeEventListener('abort', cancel)
+    if (!signal.aborted) cancel()
     reader.releaseLock()
   }
 }
@@ -159,7 +202,7 @@ async function consumeSse(url: string, body: unknown, signal: AbortSignal, onEve
 export function useAgentLoop() {
   const store = useWorkbenchStore()
 
-  async function runEmployeeDraft(brief: string, opts?: { provider?: string; model?: string; suggestedId?: string }) {
+  async function runEmployeeDraft(brief: string, opts?: { provider?: string; model?: string; suggestedId?: string; signal?: AbortSignal }) {
     const runId = uid()
     const run: AgentRun = {
       id: runId,
@@ -176,6 +219,10 @@ export function useAgentLoop() {
     store.employeeDraftStatus.phase = 'running'
 
     const ctrl = new AbortController()
+    const stop = () => ctrl.abort()
+    const unwatch = watch([() => store.target, () => store.currentRunId], stop, { flush: 'sync' })
+    opts?.signal?.addEventListener('abort', stop)
+    if (opts?.signal?.aborted) stop()
     try {
       await consumeSse(
         '/api/workbench/employee-ai/draft',
@@ -185,27 +232,26 @@ export function useAgentLoop() {
           model: opts?.model || undefined,
           suggested_id: opts?.suggestedId || undefined,
         },
-        ctrl.signal,
-        (ev) => applyEmployeeDraftEvent(store, runId, ev),
+        ctrl,
+        (ev) => {
+          applyEmployeeDraftEvent(store, runId, ev)
+          return ev.event === 'pipeline_done' || ev.event === 'pipeline_error'
+        },
       )
-      if (store.employeeDraftStatus.phase === 'running') {
-        store.employeeDraftStatus.phase = 'error'
-        store.employeeDraftStatus.fatalError = '流意外结束'
-        store.pushRunEvent(runId, nowEvent('pipeline', '流意外结束', {}, 'error'))
-        store.finishRun(runId, 'error', null)
-      }
     } catch (e: unknown) {
-      if ((e as Error)?.name === 'AbortError') {
-        store.markEmployeeDraftPipelineAborted()
-        store.finishRun(runId, 'error', null)
-      } else {
-        if (store.employeeDraftStatus.phase === 'running') {
+      const run = store.agentRuns.find((item) => item.id === runId)
+      if (run?.status === 'running') {
+        const message = (e as Error)?.name === 'AbortError' ? '已停止等待' : (e as Error)?.message || String(e)
+        if (store.currentRunId === runId && store.employeeDraftStatus.phase === 'running') {
           store.employeeDraftStatus.phase = 'error'
-          store.employeeDraftStatus.fatalError = (e as Error)?.message || String(e)
+          store.employeeDraftStatus.fatalError = message
         }
-        store.pushRunEvent(runId, nowEvent('network', '网络错误', { error: String(e) }, 'error'))
+        store.pushRunEvent(runId, nowEvent('network', message, {}, 'error'))
         store.finishRun(runId, 'error', null)
       }
+    } finally {
+      unwatch()
+      opts?.signal?.removeEventListener('abort', stop)
     }
 
     return { runId, abort: () => ctrl.abort() }
@@ -227,12 +273,14 @@ export function useAgentLoop() {
 
     const ctrl = new AbortController()
     try {
-      await consumeSse('/api/script-workflows/sessions', payload, ctrl.signal, (ev) => applyScriptWorkflowEvent(store, runId, ev))
+      await consumeSse('/api/script-workflows/sessions', payload, ctrl, (ev) => {
+        applyScriptWorkflowEvent(store, runId, ev)
+        const event = ev.event ?? ev.type
+        return event === 'done' || event === 'error'
+      })
     } catch (e: unknown) {
-      if ((e as Error)?.name !== 'AbortError') {
-        store.pushRunEvent(runId, nowEvent('network', '网络错误', { error: String(e) }, 'error'))
-        store.finishRun(runId, 'error', null)
-      }
+      store.pushRunEvent(runId, nowEvent('network', '网络错误', { error: String(e) }, 'error'))
+      store.finishRun(runId, 'error', null)
     }
 
     return { runId, abort: () => ctrl.abort() }

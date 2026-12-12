@@ -564,11 +564,11 @@ describe('workbench canvas and rails coverage', () => {
     expect(vm.agentInput).toBe('make employee')
     vm.agentInput = 'draft employee'
     await vm.runAgentDraft()
-    expect(runEmployeeDraftMock).toHaveBeenCalledWith('draft employee')
+    expect(runEmployeeDraftMock).toHaveBeenCalledWith('draft employee', { signal: expect.any(AbortSignal) })
     expect(vm.view).toBe('agent')
 
     await vm.retryEmployeeDraft()
-    expect(runEmployeeDraftMock).toHaveBeenCalledWith('retry brief')
+    expect(runEmployeeDraftMock).toHaveBeenCalledWith('retry brief', { signal: expect.any(AbortSignal) })
     vm.currentAbort = vi.fn()
     vm.abortCurrentRun()
     expect(vm.agentRunning).toBe(false)

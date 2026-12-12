@@ -261,7 +261,7 @@ describe('useChatOrchestration batch/json', () => {
     expect(requestChatByModeWithTimeout).toHaveBeenCalled()
     expect(addMessage).toHaveBeenCalledWith('请确认', 'ai', { turnId: expect.any(String) }, expect.any(Object))
     expect(addAndSaveMessage).not.toHaveBeenCalled()
-    expect(agentListEvents).toHaveBeenCalledWith('run_1', {})
+    expect(agentListEvents).toHaveBeenCalledWith('run_1', {}, expect.any(AbortSignal))
     // A confirmation response has not executed a tool yet. It must remain a
     // queued workflow, rather than showing the user a false "agent success".
     expect(upsertTask).toHaveBeenCalledWith(

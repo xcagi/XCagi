@@ -22,6 +22,7 @@ type TaskListApi = ReturnType<typeof useChatTaskList>
 type ShipmentTaskApi = ReturnType<typeof useShipmentTask>
 
 export interface ChatOrchestrationTaskExecutionDeps {
+  captureCurrent: () => () => boolean
   currentTask: Ref<ShipmentTask | null>
   isExecuting: Ref<boolean>
   orderNumberFetching: Ref<boolean>
@@ -59,29 +60,41 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
     handleAutoAction,
   } = deps
 
+  const previews = new WeakMap<ShipmentTask, Promise<unknown>>()
+  let orderRevision = 0
+
   async function refetchTaskOrderNumber() {
     const t = currentTask.value
-    if (!t || t.type !== 'shipment_generate' || t.completed) return
+    if (!t || t.type !== 'shipment_generate' || t.completed || t.agentReceiptPending || orderNumberFetching.value || isExecuting.value) return
+    if (previews.has(t)) return
+    const revision = ++orderRevision
+    const current = deps.captureCurrent()
     orderNumberFetching.value = true
     try {
-      await hydrateTaskOrderNumber(t, { force: true })
+      await hydrateTaskOrderNumber(t, {
+        force: true, isCurrent: () => revision === orderRevision && current() && currentTask.value === t,
+      })
     } finally {
-      orderNumberFetching.value = false
+      if (currentTask.value === t) orderNumberFetching.value = false
     }
   }
 
   function setCustomOrderNumber(value: string) {
     const t = currentTask.value
-    if (!t) return
+    if (!t || t.agentReceiptPending || isExecuting.value) return
+    orderRevision++
     canonicalTaskBridge.invalidateStagedTask(t, value)
     t.customOrderNumber = value
+    if (value.trim()) t.orderNumberUnconfirmed = false
   }
 
   function showTaskConfirm(task: unknown) {
-    const nextTask = asShipmentTask(task)
-    currentTask.value = nextTask
+    orderNumberFetching.value = false
+    currentTask.value = asShipmentTask(task)
+    // Use the same Vue proxy that the order and product readers compare against.
+    const nextTask = currentTask.value
 
-    if (nextTask.completed || asRecord(nextTask).requires_token || nextTask.data?.requires_token
+    if (nextTask.completed || nextTask.orderNumberUnconfirmed || nextTask.agentReceiptPending || asRecord(nextTask).requires_token || nextTask.data?.requires_token
       || !canonicalTaskBridge.hasCanonicalTarget(nextTask)) return
     if (nextTask.type !== 'shipment_generate' || asRecord(nextTask).agentRunId) {
       void canonicalTaskBridge.stageCanonicalTask(nextTask).catch(() => {
@@ -103,8 +116,19 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
     }
 
     nextTask.customOrderNumber = ''
-    Promise.allSettled([hydrateTaskOrderNumber(nextTask), enrichShipmentPreviewProducts(nextTask)]).then(() => {
-      if (currentTask.value === nextTask) {
+    const current = deps.captureCurrent()
+    const revision = ++orderRevision
+    const isCurrent = () => current() && currentTask.value === nextTask
+    const preview = Promise.allSettled([
+      hydrateTaskOrderNumber(nextTask, { isCurrent: () => revision === orderRevision && isCurrent() }),
+      enrichShipmentPreviewProducts(nextTask, isCurrent),
+    ])
+    orderNumberFetching.value = true
+    previews.set(nextTask, preview)
+    void preview.then(() => {
+      previews.delete(nextTask)
+      if (currentTask.value === nextTask) orderNumberFetching.value = false
+      if (revision === orderRevision && isCurrent() && !isExecuting.value && nextTask.customOrderNumber) {
         void canonicalTaskBridge.stageCanonicalTask(nextTask).catch(() => {
           /* execution stays blocked */
         })
@@ -113,11 +137,11 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
   }
 
   async function confirmTask(): Promise<void> {
-    if (!currentTask.value || isExecuting.value) return
+    if (!currentTask.value || isExecuting.value || (orderNumberFetching.value && !previews.has(currentTask.value))) return
 
     const task = currentTask.value
     const waitingAuthorization = Boolean(asRecord(task).requires_token || task.data?.requires_token)
-    if (waitingAuthorization && !String(asRecord(task).agentRunId || '').trim()) {
+    if (waitingAuthorization && !task.agentReceiptPending && !String(asRecord(task).agentRunId || '').trim()) {
       const state = plannerExecutionState(task)
       const message = state === 'unknown' ? '原任务结果待核对，请在任务工作区核对；未重复提交。'
         : '原任务仍在等待授权，请在任务工作区处理；未重复提交。'
@@ -130,12 +154,22 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
       await addAndSaveMessage('[任务] ' + message, 'ai', { workflowAction: 'not_started' })
       return
     }
-    const payload = { ...(task.payload || {}) }
-
-    if (task?.type === 'shipment_generate' && !asRecord(task).agentRunId) {
-      if (!String(task?.customOrderNumber || '').trim()) {
-        await hydrateTaskOrderNumber(task)
+    const current = deps.captureCurrent()
+    const shipment = task.type === 'shipment_generate' && !task.agentReceiptPending && !asRecord(task).agentRunId
+    const preview = previews.get(task)
+    if (shipment && task.orderNumberUnconfirmed) return
+    if (shipment && (preview || !String(task.customOrderNumber || '').trim())) {
+      isExecuting.value = true
+      try {
+        await (preview ?? hydrateTaskOrderNumber(task))
+        if (task.orderNumberUnconfirmed) return
+        if (!current() || currentTask.value !== task) return
+      } finally {
+        isExecuting.value = false
       }
+    }
+    const payload = { ...(task.payload || {}) }
+    if (shipment) {
       const customOrderNumber = String(task?.customOrderNumber || '').trim()
       payload.params = { ...(payload.params || {}) }
       if (customOrderNumber) {
@@ -162,6 +196,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
 
     try {
       const canonicalResult = await canonicalTaskBridge.executeCanonicalTask(task, asRecord(payload.params))
+      if (!current() || currentTask.value !== task) return
       if (!canonicalResult) {
         const message = '任务未开始：缺少有效能力契约，请重新选择可用能力。'
         currentTask.value = { ...task, completed: false, description: message, data: { ...task.data, execution_state: 'not_started' } }
@@ -171,11 +206,13 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
       }
 
       const data = asRecord(await canonicalResult.json().catch(() => ({})))
+      if (!current() || currentTask.value !== task) return
 
       const executionState = String(data.execution_state || '')
       if (!['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].includes(executionState)) {
         const message = String(data.message || '任务结果待核对，请查看原任务进度。')
         await addAndSaveMessage('[任务] ' + message, 'ai')
+        if (!current() || currentTask.value !== task) return
         keepTaskCard = true
         currentTask.value = { ...task, completed: false, description: message }
         if (shipmentTaskId) upsertTask({
@@ -193,6 +230,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         const message = state === 'unknown' ? '原任务结果待核对，请在任务工作区核对。'
           : String(data.message || data.token_description || '原任务正在等待授权，请在任务工作区处理。').trim()
         await addAndSaveMessage('[任务] ' + message, 'ai', { workflowAction: state })
+        if (!current() || currentTask.value !== task) return
         keepTaskCard = true
         currentTask.value = {
           ...task,
@@ -209,6 +247,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         await addAndSaveMessage('[成功] ' + successMsg, 'ai', {
           ...(shipmentDocUrl ? { shipmentDownloadUrl: shipmentDocUrl } : {}),
         })
+        if (!current() || currentTask.value !== task) return
         if (task?.type === 'shipment_generate') {
           lastShipmentExecution.value = {
             ...extractShipmentExecutionContext(data),
@@ -250,6 +289,20 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
         }
       }
     } catch (e: unknown) {
+      if (!current() || currentTask.value !== task) return
+      const original = asRecord(task)
+      if (original.agentRunId || (original.agentTaskId && ![400, 422].includes(Number(asRecord(e).status)))) {
+        const detail = errorMessage(e, '网络错误')
+        const message = detail.includes('勿重复提交') ? detail : detail + '。原任务结果尚未确认，请先核对原任务，勿重复提交。'
+        keepTaskCard = true
+        currentTask.value = { ...task, agentReceiptPending: true, completed: false, description: message }
+        if (shipmentTaskId) upsertTask({
+          id: shipmentTaskId, type: 'shipment', source: 'shipment', title: '发货单生成任务',
+          status: 'blocked', stage: message, payload: { activeRunId: original.agentRunId, taskId: original.agentTaskId, rawRunStatus: 'unknown' },
+        })
+        await addAndSaveMessage('[任务] ' + message, 'ai')
+        return
+      }
       const msg = errorMessage(e, '网络错误')
       await addAndSaveMessage('[失败] 任务执行失败：' + msg, 'ai')
       if (shipmentTaskId) {
@@ -257,7 +310,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
       }
     } finally {
       isExecuting.value = false
-      if (!keepTaskCard) {
+      if (current() && !keepTaskCard && currentTask.value === task) {
         currentTask.value = null
       }
     }
@@ -266,6 +319,7 @@ export function useChatOrchestrationTaskExecution(deps: ChatOrchestrationTaskExe
   function cancelTask() {
     canonicalTaskBridge.cancelCanonicalTask(currentTask.value)
     currentTask.value = null
+    orderNumberFetching.value = false
     persistTaskPanelStateForSession()
   }
 

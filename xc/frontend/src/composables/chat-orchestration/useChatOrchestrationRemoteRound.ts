@@ -14,6 +14,7 @@ import type { ChatPlannerPayload } from '@/types/chat'
 import { useAiSdkChatRound } from './useAiSdkChatRound'
 import type { XcagiUIMessage } from './xcagiChatTransport'
 import productsApi from '@/api/products'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import { bindPendingFirstAiTaskRun } from '@/constants/productFlow'
 import { useModsStore } from '@/stores/mods'
@@ -330,9 +331,16 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
       round.setLoading(true)
       setLoadingProgress('正在查询产品库…', requestScope.sessionId)
       startWaitProgressTimer(requestScope.sessionId)
+      const controller = new AbortController()
+      const stop = () => controller.abort()
+      requestScope.signal?.addEventListener('abort', stop, { once: true })
+      if (requestScope.signal?.aborted) stop()
+      let answered = false
       try {
-        const resp = await productsApi.searchProducts(kwFast)
-        if (!isOwnerCurrent()) return
+        const resp = await readWithDeadline(
+          signal => productsApi.searchProducts(kwFast, undefined, signal), 15_000, '产品查询超时', controller,
+        )
+        if (!isOwnerCurrent() || requestScope.signal?.aborted) return
         const respRow = asRecord(resp)
         if (resp && resp.success === false) {
           throw new Error(String(resp.message || '产品库查询失败'))
@@ -364,9 +372,19 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
           unit: r.unit || '',
         }))
         const totalFromApi = typeof respRow.total === 'number' ? respRow.total : rows.length
-        await recordProductFastPathTask(requestScope.sessionId, primaryText, kwFast, mappedRows, totalFromApi, responseText)
+        // The product query already completed. Receipt or history failures must never dispatch it again.
+        answered = true
+        try {
+          await readWithDeadline(
+            signal => recordProductFastPathTask(requestScope.sessionId, primaryText, kwFast, mappedRows, totalFromApi, responseText, signal),
+            15_000, '产品查询任务记录超时', controller,
+          )
+        } catch {
+          payload.response = responseText + '\n任务记录未确认，请在任务中心核对原记录。'
+        }
+        if (!isOwnerCurrent() || requestScope.signal?.aborted) return
         await addRoundMessage(payload.response || '')
-        await Promise.all([
+        await Promise.allSettled([
           saveMessage('user', primaryText, requestScope.sessionId),
           saveMessage('ai', payload.response || '', requestScope.sessionId),
         ])
@@ -392,8 +410,10 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
         }
         return
       } catch {
-        /* 回退到下方 unified / chat 全链路 */
+        if (answered || requestScope.signal?.aborted) return
+        /* 仅查询本身未取得结果时回退到统一聊天 */
       } finally {
+        requestScope.signal?.removeEventListener('abort', stop)
         round.setLoading(false)
         if (isOwnerCurrent()) stopLoadingProgress(requestScope.sessionId)
       }

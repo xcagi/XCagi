@@ -234,3 +234,16 @@ it('reuses an empty normalized target and retains failed/saving fallback order',
   expect(save.mock.calls[0][0]).toMatchObject({ client_message_id: 'saving' })
   expect(messages.value).toHaveLength(3)
 })
+
+it('allows a manual retry after a synchronous save adapter failure', async () => {
+  const state = setup()
+  save.mockImplementationOnce(() => { throw new Error('adapter unavailable') })
+    .mockResolvedValueOnce({ success: true, saved: true, durable: true })
+  await state.api.saveMessage('user', '订单 A')
+  const message = state.messages.value[0]
+  expect(message.persistence?.status).toBe('failed')
+  await state.api.retryMessageSave(message.persistence!.id)
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0])
+  expect(message.persistence?.status).toBe('saved')
+})

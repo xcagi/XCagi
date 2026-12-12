@@ -44,7 +44,9 @@ export const llm = {
   llmStatus: (options?: Pick<RequestJsonInit, 'timeoutMs' | 'signal'>) => options
     ? req<LlmStatusResponse>('/api/llm/status', options)
     : req<LlmStatusResponse>('/api/llm/status'),
-  llmResolveChatDefault: () => req<{ provider?: string; model?: string }>('/api/llm/resolve-chat-default'),
+  llmResolveChatDefault: (signal?: AbortSignal) => signal
+    ? req<{ provider?: string; model?: string }>('/api/llm/resolve-chat-default', { signal })
+    : req<{ provider?: string; model?: string }>('/api/llm/resolve-chat-default'),
   llmCatalog: (refresh = false, options?: Pick<RequestJsonInit, 'timeoutMs' | 'signal'>) => options
     ? req<LlmCatalogResponse>(`/api/llm/catalog?refresh=${refresh ? 1 : 0}`, options)
     : req<LlmCatalogResponse>(`/api/llm/catalog?refresh=${refresh ? 1 : 0}`),
@@ -107,8 +109,10 @@ export const llm = {
     conversationId: number | null = null,
     allowFailover: boolean = true,
     clientRequestId: string = crypto.randomUUID(),
+    signal?: AbortSignal,
   ) => {
     const res = (await req('/api/llm/chat', {
+      ...(signal ? { signal } : {}),
       method: 'POST',
       body: JSON.stringify({
         provider,

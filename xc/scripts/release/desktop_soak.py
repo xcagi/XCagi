@@ -527,12 +527,21 @@ class Desktop:
             )
         except PlaywrightError:
             pass  # The target may close before key-up; process and lifecycle proofs still apply.
-        await asyncio.to_thread(self.child.wait, timeout=30)
-        _, remaining = await asyncio.to_thread(
-            psutil.wait_procs, list(self.tree.known.values()), timeout=15
-        )
+        deadline = time.monotonic() + 30
+        while self.child.poll() is None:
+            self.tree.living()
+            if time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(self.child.args, 30)
+            await asyncio.sleep(0.1)
+        # Keep observing known descendants during graceful shutdown. A fixed
+        # pre-quit snapshot misses children spawned by a surviving process.
+        deadline = time.monotonic() + 15
+        while self.tree.living():
+            if time.monotonic() >= deadline:
+                raise ValueError("unclean_exit_or_orphan_processes")
+            await asyncio.sleep(0.1)
         lifetime = json.loads((self.profile / "session-lifecycle.json").read_text())
-        if remaining or lifetime.get("clean") is not True or lifetime.get("pid") != self.child.pid:
+        if lifetime.get("clean") is not True or lifetime.get("pid") != self.child.pid:
             raise ValueError("unclean_exit_or_orphan_processes")
         await self.browser.close()
         self.browser = None

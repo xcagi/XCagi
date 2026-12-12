@@ -354,10 +354,12 @@ export interface CreateAgentTaskPayload {
 
 // Limit the wait for a receipt, including session refresh and response decoding.
 // Aborting a request cannot roll back a command already accepted by the server.
-function postForReceipt<T>(url: string, body: Record<string, unknown>): Promise<T> {
-  const timeoutMs = 15_000
+function postForReceipt<T>(url: string, body: unknown, timeoutMs = 15_000, activeModId?: string): Promise<T> {
   return readWithDeadline(
-    signal => api.post<T>(url, body, { signal, timeoutMs, retry: false }),
+    signal => api.post<T>(url, body, {
+      signal, timeoutMs, retry: false,
+      ...(activeModId ? { headers: { 'X-XCAGI-Active-Mod-Id': activeModId } } : {}),
+    }),
     timeoutMs, '任务操作回执超时，请核对原任务状态，勿重复提交。',
   )
 }
@@ -399,7 +401,7 @@ export const agentRunsApi = {
 
   createTask(payload: CreateAgentTaskPayload, signal?: AbortSignal): Promise<AgentRunResponse> {
     if (signal) return api.post<AgentRunResponse>('/api/agent/tasks', payload, { signal, retry: false })
-    return api.post<AgentRunResponse>('/api/agent/tasks', payload)
+    return postForReceipt<AgentRunResponse>('/api/agent/tasks', payload, 30_000)
   },
 
   listTasks(params: { limit?: number; include_archived?: boolean } = {}, signal?: AbortSignal): Promise<AgentTaskListResponse> {
@@ -443,19 +445,17 @@ export const agentRunsApi = {
     return result
   },
 
-  observeTool(payload: ObserveAgentToolPayload): Promise<ApiResponse<AgentRunReference>> {
-    return api.post<ApiResponse<AgentRunReference>>('/api/agent/runs/observed-tool', payload)
+  observeTool(payload: ObserveAgentToolPayload, signal?: AbortSignal): Promise<ApiResponse<AgentRunReference>> {
+    return api.post<ApiResponse<AgentRunReference>>('/api/agent/runs/observed-tool', payload, { signal, retry: false, timeoutMs: 15_000 })
   },
 
   continueRun(runId: string, payload: ContinueAgentRunPayload, activeModId?: string): Promise<AgentRunResponse> {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}/continue`
-    return activeModId
-      ? api.post<AgentRunResponse>(url, payload, { headers: { 'X-XCAGI-Active-Mod-Id': activeModId } })
-      : api.post<AgentRunResponse>(url, payload)
+    return postForReceipt<AgentRunResponse>(url, payload, 30_000, activeModId)
   },
 
   answerClarification(runId: string, payload: { step_id: string; parameters: Record<string, unknown>; file_upload_id?: string }): Promise<AgentRunResponse> {
-    return api.post<AgentRunResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/clarification`, payload)
+    return postForReceipt<AgentRunResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/clarification`, payload)
   },
 
   pauseRun(runId: string): Promise<ApiResponse<AgentRun>> {
@@ -500,8 +500,10 @@ export const agentRunsApi = {
     })
   },
 
-  listEvents(runId: string, params: { after_event_id?: string } = {}): Promise<AgentRunEventsResponse> {
-    return api.get<AgentRunEventsResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/events`, params, { timeoutMs: 30_000, quiet: true })
+  listEvents(runId: string, params: { after_event_id?: string } = {}, signal?: AbortSignal): Promise<AgentRunEventsResponse> {
+    return api.get<AgentRunEventsResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/events`, params, {
+      timeoutMs: 30_000, quiet: true, ...(signal ? { signal, retry: false } : {}),
+    })
   },
 
   eventStreamPath(runId: string, afterEventId?: string): string {

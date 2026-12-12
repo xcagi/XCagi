@@ -289,6 +289,53 @@ describe('useAgentEngine behavior', () => {
     expect(store.messages.map((message) => message.content)).toEqual(['new request', 'new answer'])
   })
 
+  it('stops a stalled capture before it can send anything and accepts a new question', async () => {
+    let finish!: (value: unknown) => void
+    mocks.captureViewport.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+    const engine = useAgentEngine()
+    const store = useAgentStore()
+    const pending = engine.handleInput('inspect', { withScreenshot: true })
+    await vi.waitFor(() => expect(mocks.captureViewport).toHaveBeenCalledOnce())
+    const options = mocks.captureViewport.mock.calls[0][0]
+    store.stopRequest()
+    await pending
+    expect(options.signal.aborted).toBe(true)
+    expect(options.enableCache).toBe(false)
+    expect(mocks.agentButlerChat).not.toHaveBeenCalled()
+    await engine.handleInput('next question')
+    finish({ ok: true, kind: 'image', dataUrl: 'data:image/png;base64,obsolete' })
+    await Promise.resolve()
+    expect(latestReply()).toBe('LLM reply')
+    expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+  })
+
+  it('releases the turn on capture timeout without sending text or reusing a late screenshot', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: unknown) => void
+      mocks.captureViewport.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      const store = useAgentStore()
+      const engine = useAgentEngine()
+      const pending = engine.handleInput('inspect', { withScreenshot: true })
+      await vi.waitFor(() => expect(mocks.captureViewport).toHaveBeenCalledOnce())
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(store.isLoading).toBe(false)
+      await pending
+      expect(store.requestController).toBeNull()
+      expect(mocks.captureViewport.mock.calls[0][0].signal.aborted).toBe(true)
+      expect(latestReply()).toContain('截图超时')
+      expect(mocks.agentButlerChat).not.toHaveBeenCalled()
+      await engine.handleInput('retake', { withScreenshot: true })
+      finish({ ok: true, kind: 'image', dataUrl: 'data:image/png;base64,late' })
+      await vi.advanceTimersByTimeAsync(1)
+      expect(latestReply()).toBe('LLM reply')
+      expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('截图等待期间切账号，不把旧页面和问题发送到新账号', async () => {
     const auth = useAuthStore()
     auth.user = { id: 11, username: 'A', is_admin: false }
@@ -588,7 +635,7 @@ it('截图无回执时解除输入等待，迟到图片不会进入下一轮', a
     void engine.handleInput('截图查看', { withScreenshot: true })
     await vi.advanceTimersByTimeAsync(30_000)
     expect(useAgentStore().isLoading).toBe(false)
-    expect(latestReply()).toContain('页面截图未取得')
+    expect(latestReply()).toContain('页面截图超时')
     finish({ ok: true, kind: 'image', dataUrl: 'data:image/png;base64,late' })
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.agentButlerChat).not.toHaveBeenCalled()

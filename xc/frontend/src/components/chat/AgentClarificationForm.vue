@@ -1,5 +1,5 @@
 <template>
-  <form class="agent-clarification" @submit.prevent="submit">
+  <form v-if="currentAccount()" class="agent-clarification" @submit.prevent="submit">
     <p>{{ question.question }}</p>
     <p v-if="question.input_deadline" role="status">
       补答截止 <time :datetime="question.input_deadline.at">{{ deadlineLabel }}</time>
@@ -11,27 +11,30 @@
           <legend>{{ field.label }}</legend>
           <label v-for="(side, index) in ['左表', '右表']" :key="side">
             {{ side }}
-            <input type="file" :accept="field.accept" :disabled="busy || submitted || expired" @change="selectWorkbook($event, field, index)" />
+            <input type="file" :accept="field.accept" :disabled="locked || expired" @change="selectWorkbook($event, field, index)" />
           </label>
           <span v-if="uploading" role="status">正在上传工作簿…</span>
-          <label v-else><input v-model="confirmed" type="checkbox" :disabled="!filesReady || busy || submitted || expired" />已核对左右表顺序</label>
+          <label v-else><input v-model="confirmed" type="checkbox" :disabled="!filesReady || locked || expired" />已核对左右表顺序</label>
         </fieldset>
         <label v-else>
           {{ field.label }}
         <template v-if="field.input_kind === 'workbook_upload'">
-          <input type="file" :accept="field.accept" :disabled="busy || submitted || expired" @change="selectWorkbook($event, field)" />
+          <input type="file" :accept="field.accept" :disabled="locked || expired" @change="selectWorkbook($event, field)" />
           <span v-if="uploading" role="status">正在上传工作簿…</span>
         </template>
-        <select v-else-if="field.options?.length" v-model="answers[field.key]" required :disabled="busy || submitted || expired">
+        <select v-else-if="field.options?.length" v-model="answers[field.key]" required :disabled="locked || expired">
           <option :value="undefined" disabled>请选择</option>
           <option v-for="option in field.options" :key="option" :value="option">{{ option }}</option>
         </select>
         <input v-else v-model="answers[field.key]" :type="field.type === 'number' || field.type === 'integer' ? 'number' : 'text'"
-          :step="field.type === 'integer' ? 1 : 'any'" required :disabled="busy || submitted || expired" />
+          :step="field.type === 'integer' ? 1 : 'any'" required :disabled="locked || expired" />
         </label>
       </template>
-      <button class="btn btn-primary btn-sm" type="submit" :disabled="busy || submitted || expired || uploading || !canSubmit">
-        {{ submitted ? '已提交，等待任务继续' : busy ? '正在提交…' : '补充信息并继续' }}
+      <button class="btn btn-primary btn-sm" type="submit" :disabled="locked || expired || uploading || !canSubmit">
+        {{ submitted ? '原步骤已提交补答' : uncertain ? '补答结果待核对' : busy ? '正在提交…' : '补充信息并继续' }}
+      </button>
+      <button v-if="uncertain" class="btn btn-secondary btn-sm" type="button" :disabled="busy" @click="recheck">
+        {{ busy ? '正在核对…' : '核对原任务' }}
       </button>
     </template>
     <p v-else>此问题需要补充明细，请打开任务对话查看。</p>
@@ -41,7 +44,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { agentRunsApi } from '@/api/agentRuns'
+import { readWithDeadline } from '@/utils/readDeadline'
+import { captureAuthSession } from '@/utils/authSessionCache'
+import { agentRunsApi, type AgentRunResponse } from '@/api/agentRuns'
 import { uploadChatArtifactsDetailed } from '@/utils/chatArtifactContext'
 
 interface ClarificationField {
@@ -64,6 +69,15 @@ const props = defineProps<{ runId: string; question: ClarificationQuestion }>()
 const answers = reactive<Record<string, string | number>>({})
 const busy = ref(false)
 const submitted = ref(false)
+const uncertain = ref(false)
+const locked = computed(() => busy.value || submitted.value || uncertain.value)
+const currentAccount = captureAuthSession()
+const uploads: Array<AbortController | undefined> = []
+let statusRead: AbortController | undefined
+function cancelReads() {
+  for (const upload of uploads) upload?.abort()
+  statusRead?.abort()
+}
 const pending = ref([false, false])
 const uploading = computed(() => pending.value.some(Boolean))
 const uploadIds = ref(['', ''])
@@ -91,8 +105,10 @@ watch(deadlineMs, updateClock, { immediate: true })
 const supported = computed(() => pair.value || props.question.fields?.length > 0 && props.question.fields.every(field => ['string', 'number', 'integer'].includes(field.type)))
 const questionIdentity = computed(() => JSON.stringify([props.runId, props.question.step_id, props.question.question, props.question.fields, props.question.input_deadline]))
 let revision = 0
-watch(questionIdentity, () => {
+watch([questionIdentity, currentAccount], () => {
   revision++
+  cancelReads()
+  uncertain.value = false
   pending.value = [false, false]
   uploadIds.value = ['', '']
   confirmed.value = false
@@ -101,13 +117,15 @@ watch(questionIdentity, () => {
   submitted.value = false
   error.value = ''
 })
-onBeforeUnmount(() => { clearTimeout(timer); revision++ })
+onBeforeUnmount(() => { clearTimeout(timer); revision++; cancelReads() })
 async function selectWorkbook(event: Event, field: ClarificationField, index = 0) {
+  if (locked.value || !currentAccount()) return
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   const attempt = ++uploadAttempts[index]
+  uploads[index]?.abort()
   const activeRevision = revision
-  const current = () => attempt === uploadAttempts[index] && activeRevision === revision
+  const current = () => attempt === uploadAttempts[index] && activeRevision === revision && currentAccount()
   pending.value[index] = false
   uploadIds.value[index] = ''
   confirmed.value = false
@@ -122,7 +140,12 @@ async function selectWorkbook(event: Event, field: ClarificationField, index = 0
   }
   pending.value[index] = true
   try {
-    const rows = await uploadChatArtifactsDetailed([file], current, () => {})
+    const controller = new AbortController()
+    uploads[index] = controller
+    const rows = await readWithDeadline(
+      signal => uploadChatArtifactsDetailed([file], current, () => {}, signal),
+      60_000, '工作簿上传超时', controller,
+    )
     if (!current() || expired.value) return
     if (rows.length !== 1 || !rows[0].uploadId) throw new Error()
     if (pair.value && rows[0].uploadId === uploadIds.value[1 - index]) throw new Error()
@@ -137,9 +160,48 @@ async function selectWorkbook(event: Event, field: ClarificationField, index = 0
     if (current()) pending.value[index] = false
   }
 }
+function checkReceipt(response: AgentRunResponse, readback = false) {
+  const run = response?.data
+  const step = response?.success === true && run?.run_id === props.runId && Array.isArray(run.steps)
+    ? run.steps.find(item => item.step_id === props.question.step_id && item.tool_id === 'clarify')
+    : undefined
+  if (step?.status === 'completed' && step.output?.answer_confirmed === true) {
+    submitted.value = true
+    uncertain.value = false
+    error.value = ''
+    return
+  }
+  if (readback && step?.status === 'waiting_user' && run?.status === 'waiting_user') {
+    const question = run.final_output?.clarification as ClarificationQuestion | undefined
+    if (question?.step_id === props.question.step_id && question.input_status !== 'input_expired'
+        && question.question === props.question.question && JSON.stringify(question.fields) === JSON.stringify(props.question.fields)
+        && question.input_deadline?.wait_event === props.question.input_deadline?.wait_event
+        && question.input_deadline?.at === props.question.input_deadline?.at) {
+      uncertain.value = false
+      error.value = '原任务仍在等待此问题，请核对内容后再提交。'
+      return
+    }
+  }
+  uncertain.value = true
+  error.value = '尚未核实本次补答，请核对原任务，勿重复提交。'
+}
+async function recheck() {
+  if (!uncertain.value || busy.value || !currentAccount()) return
+  const activeRevision = revision
+  busy.value = true
+  statusRead = new AbortController()
+  try {
+    const result = await readWithDeadline(signal => agentRunsApi.getRun(props.runId, signal), 15_000, '核对超时', statusRead)
+    if (activeRevision === revision && currentAccount()) checkReceipt(result, true)
+  } catch {
+    if (activeRevision === revision && currentAccount()) error.value = '暂时无法读取原任务，请稍后重新核对。'
+  } finally {
+    if (activeRevision === revision) busy.value = false
+  }
+}
 async function submit() {
   updateClock()
-  if (expired.value || busy.value || submitted.value || uploading.value || !canSubmit.value || !supported.value) return
+  if (!currentAccount() || expired.value || locked.value || uploading.value || !canSubmit.value || !supported.value) return
   const parameters: Record<string, unknown> = {}
   for (const field of props.question.fields) {
     if (pair.value) {
@@ -165,11 +227,15 @@ async function submit() {
     const response = await agentRunsApi.answerClarification(props.runId, {
       step_id: props.question.step_id, parameters, ...(needsWorkbook.value ? { file_upload_id: uploadIds.value[0] } : {}),
     })
-    if (activeRevision !== revision) return
-    if (response.success === false) throw new Error(response.message || '提交失败，请重试')
-    submitted.value = true
+    if (activeRevision !== revision || !currentAccount()) return
+    if (response?.success === false) error.value = response.message || '补答未通过，请检查输入'
+    else checkReceipt(response)
   } catch (cause) {
-    if (activeRevision === revision) error.value = cause instanceof Error ? cause.message : '提交失败，请重试'
+    if (activeRevision !== revision || !currentAccount()) return
+    const status = (cause as { status?: number })?.status
+    uncertain.value = status !== 400 && status !== 422
+    error.value = uncertain.value ? '补答结果尚未确认，请核对原任务，勿重复提交。'
+      : cause instanceof Error ? cause.message : '补答未通过，请检查输入'
   } finally { if (activeRevision === revision) busy.value = false }
 }
 </script>

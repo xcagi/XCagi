@@ -27,8 +27,16 @@ type AllHandsReport = {
 const POLL_INTERVAL_MS = 2000
 const MAX_POLL_MS = 5 * 60 * 1000
 
-function sleep(ms: number) {
-  return new Promise((resolve) => setTimeout(resolve, ms))
+function sleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal?.addEventListener('abort', finish, { once: true })
+  })
 }
 
 function extractQuestion(args: Record<string, unknown> | undefined, userMessage: string): string {
@@ -66,9 +74,9 @@ function summarizeReply(question: string, report: AllHandsReport): string {
 async function pollSession(sessionId: string, owner?: number, signal?: AbortSignal): Promise<AllHandsReport> {
   const t0 = Date.now()
   while (Date.now() - t0 < MAX_POLL_MS) {
-    if (signal?.aborted) throw new Error('已停止等待原会议')
-    const sess = (await readMeeting(sessionId, owner, MAX_POLL_MS - (Date.now() - t0))) as SessionSnapshot
-    if (signal?.aborted) throw new Error('已停止等待原会议')
+    if (signal?.aborted) throw new Error(`已停止等待原会议 ${sessionId}，请核对原会议，勿重复发起。`)
+    const sess = (await readMeeting(sessionId, owner, MAX_POLL_MS - (Date.now() - t0), signal)) as SessionSnapshot
+    if (signal?.aborted) throw new Error(`已停止等待原会议 ${sessionId}，请核对原会议，勿重复发起。`)
     if (sess.status === 'done') {
       const artifact = sess.artifact || {}
       const raw = (artifact as Record<string, unknown>).all_hands_report
@@ -82,7 +90,7 @@ async function pollSession(sessionId: string, owner?: number, signal?: AbortSign
     if (sess.status === 'error') {
       throw new Error(String(sess.error || '全员大会失败'))
     }
-    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, MAX_POLL_MS - (Date.now() - t0))))
+    await sleep(Math.min(POLL_INTERVAL_MS, Math.max(0, MAX_POLL_MS - (Date.now() - t0))), signal)
   }
   throw new Error(`请核对原会议 ${sessionId}，勿重复发起。`)
 }
@@ -117,7 +125,7 @@ export const askAllHandsSkill: AgentSkill = {
         with_research: false,
         max_employees: 20,
         concurrency: 2,
-      })
+      }, context.signal)
       const report = await pollSession(sid, context.userId, context.signal)
       const reply = summarizeReply(question, report)
       return {

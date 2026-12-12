@@ -4,14 +4,14 @@
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from contextlib import closing
 import hashlib
 import json
-from pathlib import Path
 import sqlite3
 import sys
 import uuid
+from collections import Counter
+from contextlib import closing
+from pathlib import Path
 
 
 def canonical(value):
@@ -63,7 +63,13 @@ def require_table(db, name, columns):
     ).fetchone()
     if row is None or row[0] != "table":
         raise ValueError("unsupported snapshot schema")
-    actual = {r[1] for r in db.execute(f"PRAGMA table_info({name})")}
+    info = db.execute(f"PRAGMA table_info({name})").fetchall()
+    actual = {r[1] for r in info}
+    # A page cursor and the original-change join must each identify one row.
+    if name in {"sync_outbox", "sync_changes"}:
+        keys = [(r[1], r[2].upper()) for r in info if r[5]]
+        if keys != [("id", "INTEGER")]:
+            raise ValueError("unsupported source key")
     if not set(columns).issubset(actual):
         raise ValueError("unsupported snapshot schema")
 
@@ -134,6 +140,8 @@ def classify(row, peer, namespace, receipt_table, inbox_table):
 
 def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
               expected_source=None, expected_peer=None, expected_scope=None):
+    if not isinstance(host, str):
+        raise ValueError("invalid destination")
     if not 1 <= limit <= 1000 or after_id < 0:
         raise ValueError("invalid page bounds")
     if after_id and (not expected_source or not expected_peer or not expected_scope):
@@ -173,11 +181,17 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         namespace = uuid.UUID(namespaces[0][0]) if len(namespaces) == 1 else None
         if len(namespaces) > 1:
             raise ValueError("ambiguous namespace")
+        # NULL destinations match neither = nor <>, and the first cursor is 0.
+        if src.execute(
+            "SELECT 1 FROM sync_outbox WHERE typeof(remote_host) != 'text' "
+            "OR typeof(id) != 'integer' OR id <= 0 LIMIT 1"
+        ).fetchone():
+            raise ValueError("unpageable outbox row")
         totals = dict(src.execute(
-            "SELECT status,COUNT(*) FROM sync_outbox WHERE remote_host=? GROUP BY status", (host,)
+            "SELECT status,COUNT(*) FROM sync_outbox WHERE remote_host COLLATE BINARY=? GROUP BY status", (host,)
         ).fetchall())
         other_destinations = src.execute(
-            "SELECT COUNT(*) FROM sync_outbox WHERE remote_host<>?", (host,)
+            "SELECT COUNT(*) FROM sync_outbox WHERE remote_host COLLATE BINARY<>?", (host,)
         ).fetchone()[0]
         inbox_totals = dict(src.execute(
             "SELECT status,COUNT(*) FROM sync_inbox GROUP BY status"
@@ -192,7 +206,7 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
             "c.entity_id AS original_entity_id,c.operation AS original_operation,"
             "c.payload_json AS original_payload FROM sync_outbox o "
             "LEFT JOIN sync_changes c ON c.id=o.change_id "
-            "WHERE o.remote_host=? AND o.id>? ORDER BY o.id LIMIT ?",
+            "WHERE o.remote_host COLLATE BINARY=? AND o.id>? ORDER BY o.id LIMIT ?",
             (host, after_id, limit + 1),
         ).fetchall()
         counts = Counter()
