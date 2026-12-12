@@ -206,6 +206,27 @@ class SyncRecoveryTests(unittest.TestCase):
                         db.execute(f"DROP TABLE {table}")
                         db.execute(f"ALTER TABLE saved RENAME TO {table}")
 
+    def test_outbox_status_case_is_checked_beyond_first_page(self):
+        with sqlite3.connect(self.source) as db:
+            db.execute("ALTER TABLE sync_outbox DROP COLUMN status")
+            db.execute("ALTER TABLE sync_outbox ADD COLUMN status TEXT COLLATE NOCASE")
+        self.source_row(1, status="failed")
+        self.source_row(2, status="FAILED")
+        before = digest(self.source)
+        with self.assertRaisesRegex(ValueError, "unknown source outbox status"):
+            self.audit(limit=1)
+        self.assertEqual(digest(self.source), before)
+
+    def test_inbox_status_case_is_checked_on_nocase_columns(self):
+        with sqlite3.connect(self.source) as db:
+            db.execute("DROP TABLE sync_inbox")
+            db.execute("CREATE TABLE sync_inbox(status TEXT COLLATE NOCASE)")
+            db.execute("INSERT INTO sync_inbox VALUES ('pending'), ('PENDING')")
+        before = digest(self.source)
+        with self.assertRaisesRegex(ValueError, "unknown source inbox status"):
+            self.audit()
+        self.assertEqual(digest(self.source), before)
+
     def test_exact_destination_even_with_nocase_column(self):
         with sqlite3.connect(self.source) as db:
             db.execute("ALTER TABLE sync_outbox DROP COLUMN remote_host")
