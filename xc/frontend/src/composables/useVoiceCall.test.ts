@@ -625,6 +625,81 @@ describe('useVoiceCall', () => {
     expect(call!.stage.value).toBe('listening')
   })
 
+  it.each(['回复', '系统回退', '确认音'])('%s丢失结束回调时保留回复并继续聆听，不重发消息', async kind => {
+    vi.stubGlobal('WebSocket', undefined)
+    const synth = { speak: vi.fn(), cancel: vi.fn(), speaking: true }
+    vi.stubGlobal('speechSynthesis', synth)
+    sendMessageMock.mockImplementation(async () => {
+      if (kind === '确认音') await new Promise(resolve => setTimeout(resolve, 2000))
+      messages.value.push({ role: 'ai', content: '库存还有 12 件', time: '10:00' })
+    })
+    vi.mocked(speakText).mockImplementationOnce(async (_, options) => {
+      if (kind === '系统回退') {
+        options?.onError?.(new Error('播放失败'))
+        return false
+      }
+      return new Promise<boolean>(() => {})
+    })
+    await startCall()
+    await speakAndStop()
+    await completeTurn(3000)
+    expect(call!.replyText.value).toBe('库存还有 12 件')
+    if (kind === '确认音') {
+      expect(speakText).toHaveBeenCalledTimes(2)
+    } else {
+      expect(call!.stage.value).toBe('speaking')
+      await completeTurn(70000)
+      expect(call!.noticeText.value).toContain('超时')
+    }
+    expect(synth.speak).toHaveBeenCalledTimes(kind === '系统回退' ? 1 : 0)
+    expect(call!.stage.value).toBe('listening')
+    expect(sendMessageMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('手动暂停不算超时，关闭免提立即解除等待，旧计时器不再停止播放', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    vi.mocked(speakText).mockReturnValueOnce(new Promise(() => {}))
+    await startCall()
+    await speakAndStop()
+    await completeTurn()
+    call!.toggleSpeechPause()
+    await completeTurn(120000)
+    expect(call!.speechPaused.value).toBe(true)
+    call!.toggleSpeaker()
+    await completeTurn(500)
+    expect(call!.stage.value).toBe('listening')
+    vi.mocked(stopSpeaking).mockClear()
+    await completeTurn(120000)
+    expect(stopSpeaking).not.toHaveBeenCalled()
+  })
+
+  it('挂断清理系统朗读回调，迟到的结束事件不打断重拨后的播放', async () => {
+    vi.stubGlobal('WebSocket', undefined)
+    const synth = { speak: vi.fn(), cancel: vi.fn(), speaking: true }
+    vi.stubGlobal('speechSynthesis', synth)
+    vi.mocked(speakText).mockImplementationOnce(async (_, options) => {
+      options?.onError?.(new Error('播放失败'))
+      return false
+    }).mockReturnValueOnce(new Promise(() => {}))
+    await startCall()
+    await speakAndStop()
+    await completeTurn()
+    const first = synth.speak.mock.calls[0][0]
+    const late = first.onend
+    call!.hangUp()
+    expect(first.onend).toBeNull()
+    expect(first.onerror).toBeNull()
+    call!.start()
+    await completeTurn(400)
+    await speakAndStop()
+    await completeTurn()
+    vi.mocked(stopSpeaking).mockClear()
+    late()
+    await completeTurn(500)
+    expect(call!.stage.value).toBe('speaking')
+    expect(stopSpeaking).not.toHaveBeenCalled()
+  })
+
   it('朗读失败时回退系统语音', async () => {
     vi.stubGlobal('WebSocket', undefined as unknown as typeof WebSocket)
     const systemSpeak = vi.fn((utterance: { onend?: () => void }) => { utterance.onend?.() })

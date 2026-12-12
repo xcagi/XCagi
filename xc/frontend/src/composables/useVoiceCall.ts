@@ -9,11 +9,10 @@ import { computed, getCurrentScope, onScopeDispose, ref, type Ref } from 'vue'
 import { apiFetch, apiUrl } from '@/utils/apiBase'
 import {
   speakText,
-  stopSpeaking,
-  createChineseUtterance,
   pauseSpeaking,
   resumeSpeaking,
 } from '@/utils/tts'
+import { createCallPlayback, playSystemVoice } from './voiceCallPlayback'
 import { plainTextFromChatHtml } from '@/utils/sanitizeHtml'
 import {
   hasTranscriptContent,
@@ -211,6 +210,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
   const muted = ref(false)
   const speakerOn = ref(true)
   const speechPaused = ref(false)
+  const playback = createCallPlayback(() => speechPaused.value)
 
   let stream: MediaStream | null = null
   let recorder: MediaRecorder | null = null
@@ -299,7 +299,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     window.clearTimeout(bargeForceTimer)
     bargeForceTimer = window.setTimeout(() => {
       // 用户持续说话超过确认窗口，视为真打断，先停下朗读以降低回授。
-      if (bargeCandidate && stage.value === 'speaking') stopSpeaking()
+      if (bargeCandidate && stage.value === 'speaking') playback.stop()
     }, BARGE_CONFIRM_MS)
   }
 
@@ -401,7 +401,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       bargeCandidate = false
       recordVoiceCount('barge_interrupt')
       if (stage.value === 'speaking') {
-        stopSpeaking()
+        playback.stop()
         speechPaused.value = false
       }
       // 等上一轮 finally 收尾，避免两轮同时占用 handlingTurn。
@@ -993,10 +993,14 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     const token = cycleToken
     const isCurrent = () => handlingTurn === request && open.value && token === cycleToken && (request.turn?.isCurrent() ?? true)
     // 模型思考常常要好几秒，纯静音会让人以为断线：超过 1.2s 还没回复就先垫一句口头确认。
-    let ack: Promise<unknown> | null = null
+    let acknowledging = false
     const ackTimer = speakerOn.value
       ? window.setTimeout(() => {
-        if (isCurrent() && !muted.value && speakerOn.value) ack = speakText(randomAckLine())
+        if (isCurrent() && !muted.value && speakerOn.value) {
+          acknowledging = true
+          const line = randomAckLine()
+          void playback.play(line, () => speakText(line)).catch(() => {}).finally(() => { acknowledging = false })
+        }
       }, ACK_DELAY_MS)
       : null
     try {
@@ -1026,8 +1030,11 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
         }
       }
       if (ackTimer) window.clearTimeout(ackTimer)
-      if (ack) await ack
-      if (!isCurrent()) return
+      if (acknowledging) {
+        playback.stop()
+        acknowledging = false
+        speechPaused.value = false
+      }
       const line = reply || (turn ? TURN_UNKNOWN_LINE : '当前无法开始新的对话，请查看聊天窗口。')
       replyText.value = line
       if (!reply) setError(turn ? '本轮结果待核对' : '本轮未开始')
@@ -1037,15 +1044,20 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
         // 不阻塞朗读：VAD 模型加载期间先正常播报，加载完成后自动生效。
         void armBargeIn()
         let speakFailed = false
-        await speakText(line, { onError: () => { speakFailed = true } })
+        const result = await playback.play(line, () => speakText(line, { onError: () => { speakFailed = true } }))
         if (!isCurrent()) return
         disarmBargeIn()
-        if (speakFailed && isCurrent()) {
+        if (result === 'timeout') {
+          noticeText.value = '朗读超时，请查看文字回复'
+        } else if (result === 'done' && speakFailed && speakerOn.value) {
           recordVoiceCount('tts_online_failed')
           recordVoiceEvent('tts_fallback')
           const speech = getVoiceSupport().speechSynthesis
-          await speakWithSystemVoice(line)
-          if (!speech) {
+          const fallback = await playback.play(line, signal => playSystemVoice(line, signal))
+          if (!isCurrent() || fallback === 'cancelled') return
+          if (fallback === 'timeout') {
+            noticeText.value = '朗读超时，请查看文字回复'
+          } else if (!speech) {
             recordVoiceCount('tts_unavailable')
             noticeText.value = '当前环境不支持朗读，可在语音设置中检查'
           }
@@ -1056,6 +1068,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     } finally {
       if (ackTimer) window.clearTimeout(ackTimer)
       if (handlingTurn === request) {
+        if (acknowledging) playback.stop()
         handlingTurn = null
         disarmBargeIn()
         speechPaused.value = false
@@ -1083,23 +1096,6 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
       if (!item.turnId && inOriginalTurn) localReply = item
     }
     return exactReply ?? localReply
-  }
-
-  function speakWithSystemVoice(text: string): Promise<void> {
-    const plain = String(text || '').trim()
-    if (!plain || !('speechSynthesis' in window)) return Promise.resolve()
-    return new Promise<void>(resolve => {
-      try {
-        window.speechSynthesis.cancel()
-        const utterance = createChineseUtterance(plain)
-        const done = () => resolve()
-        utterance.onend = done
-        utterance.onerror = done
-        window.speechSynthesis.speak(utterance)
-      } catch {
-        resolve()
-      }
-    })
   }
 
   function start() {
@@ -1159,7 +1155,7 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     tickTimer = undefined
     teardownBargeIn()
     releaseAudio()
-    stopSpeaking()
+    playback.stop()
   }
 
   function toggleMute() {
@@ -1173,14 +1169,14 @@ export function useVoiceCall({ sendMessage, messages, title = '通用助手' }: 
     stage.value = 'muted'
     cycleToken += 1
     releaseAudio()
-    stopSpeaking()
+    playback.stop()
     speechPaused.value = false
   }
 
   function toggleSpeaker() {
     speakerOn.value = !speakerOn.value
     if (!speakerOn.value) {
-      stopSpeaking()
+      playback.stop()
       speechPaused.value = false
       return
     }
