@@ -57,6 +57,22 @@ describe('corpIntakeSkill', () => {
     vi.mocked(api.agentCorpIntakeFill).mockReset()
   })
 
+  it.each(['chat', 'quick'])('does not apply a late %s draft after stop', async source => {
+    vi.mocked(waitForBridge).mockResolvedValue(bridge() as never)
+    const controller = new AbortController()
+    vi.mocked(api.agentCorpIntakeFill).mockImplementationOnce(async () => {
+      controller.abort()
+      return { success: true, draft: { userRole: 'old' } }
+    })
+    const pending = source === 'quick'
+      ? runCorpQuickTask({ label: '预填', task: 'intake_fill' }, controller.signal)
+      : executeCorpIntakeMatch({ kind: 'fill' }, { ...ctx('预填'), signal: controller.signal })
+    await pending.catch(() => undefined)
+    expect(api.agentCorpIntakeFill).toHaveBeenCalledOnce()
+    expect(applyDraftSafe).not.toHaveBeenCalled()
+    expect(scrollToIntake).not.toHaveBeenCalled()
+  })
+
   it('matches fill intent on contact page', () => {
     expect(matchCorpIntakeIntent(ctx('帮我填写需求问卷'))).toEqual({ kind: 'fill' })
     expect(matchCorpIntakeIntent(ctx('有哪些产品', '/index.html'))).toBeNull()
