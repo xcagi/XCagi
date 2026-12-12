@@ -141,9 +141,12 @@ def _load_skill_metadata(front: str) -> Any:
             ]
             if len(keys) != len(set(keys)):
                 raise yaml.YAMLError("duplicate skill metadata field")
-            pending.extend(
+            merge_sources = [
                 value for key, value in source.value if key.tag == "tag:yaml.org,2002:merge"
-            )
+            ]
+            if len(merge_sources) > 1:
+                raise yaml.YAMLError("duplicate skill metadata merge directive")
+            pending.extend(merge_sources)
         try:
             return loader.construct_document(node) if node is not None else None
         except (ValueError, LookupError, AttributeError, OverflowError) as exc:
