@@ -46,7 +46,7 @@ export const {
 export async function uploadChatArtifactsDetailed(
   files: File[],
   isCurrent: () => boolean = () => true,
-  addArtifacts = addChatArtifacts,
+  addArtifacts: (rows: UploadedChatArtifact[]) => void = addChatArtifacts,
   signal?: AbortSignal,
 ): Promise<UploadedChatArtifact[]> {
   if (!files.length) return []
