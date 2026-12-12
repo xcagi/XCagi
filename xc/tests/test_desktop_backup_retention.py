@@ -251,7 +251,11 @@ def test_pre_migration_snapshot_preserves_empty_schema_and_last_business_backup(
         db.execute(f"PRAGMA user_version = {version}")
     upgrade = Mock()
     monkeypatch.setattr(migrate, "run_alembic_upgrade", upgrade)
-    assert migrate.ensure_startup_migration(tmp_path)["action"] == "upgraded"
+    # Desktop startup sets DATABASE_URL and the runtime paths directly. Keep
+    # the empty migration database local to this test, including on failure.
+    with patch.dict(os.environ):
+        assert migrate.ensure_startup_migration(tmp_path)["action"] == "upgraded"
+        assert os.environ["DATABASE_URL"].endswith(live.as_posix())
     upgrade.assert_called_once_with(tmp_path)
     assert good is not None and good.is_file()
     before_migration, = set(dirs["backups"].glob("xcagi-*.db")) - {good}
