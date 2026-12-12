@@ -80,6 +80,24 @@ afterEach(() => {
 })
 
 describe('企业任务预算与原提案审批接线', () => {
+  it('员工目录卡住时解除等待，仅重新读取后恢复选择', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(employees.listEmployees).mockReturnValueOnce(new Promise(() => {}))
+      const wrapper = track(mount(XiaoCLifeTaskBudget, { props: { policy, busy: false }, global: globals }))
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(wrapper.text()).toContain('重新读取目录')
+      expect(wrapper.emitted('save')).toBeUndefined()
+      await click(wrapper, '重新读取目录')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(wrapper.text()).not.toContain('重新读取目录')
+      expect(employees.listEmployees).toHaveBeenCalledTimes(2)
+      expect(wrapper.findAllComponents(ElSelect)[0].props('disabled')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('真实 dialog 与真实下拉菜单在 body 中挂载和选择，不替换 Teleport', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
