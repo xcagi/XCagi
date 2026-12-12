@@ -15,15 +15,33 @@ WORKFLOW = Path(__file__).resolve().parents[3] / ".github/workflows/publish-rele
 
 
 @pytest.mark.parametrize(
-    "state", ["cold", "shadowed", "hit", "corrupt", "bad-download", "no-space", "bad-inventory", "low-cache"]
+    "state",
+    [
+        "cold",
+        "shadowed",
+        "hit",
+        "corrupt",
+        "bad-download",
+        "no-space",
+        "bad-inventory",
+        "low-cache",
+        "compressed-hit",
+    ],
 )
 def test_artifact_fetch_uses_verified_per_user_cache(tmp_path, state):
     source = tmp_path / "archive.zip"
     with zipfile.ZipFile(source, "w") as archive:
         archive.writestr("installer.txt", "test artifact")
+        if state == "compressed-hit":
+            archive.writestr("large.exe", bytes(32768), compress_type=zipfile.ZIP_DEFLATED)
         archive.writestr("win-unpacked/resources/archive.bin", "not shipped")
         archive.writestr("alternate.zip", "not shipped")
-        for name in ("Setup.exe", "Setup.exe.blockmap", "latest.yml", "windows-signing-receipt.json"):
+        for name in (
+            "Setup.exe",
+            "Setup.exe.blockmap",
+            "latest.yml",
+            "windows-signing-receipt.json",
+        ):
             archive.writestr(name, "kept")
     content = source.read_bytes()
     digest = "sha256:" + hashlib.sha256(content).hexdigest()
@@ -49,7 +67,7 @@ def test_artifact_fetch_uses_verified_per_user_cache(tmp_path, state):
     cache = home / ".xcagi-relay-cache"
     cache.mkdir(parents=True)
     for key in ids.values():
-        if key != target or state == "hit":
+        if key != target or state in ("hit", "compressed-hit"):
             (cache / f"{key}.zip").write_bytes(content)
     if state == "corrupt":
         (cache / f"{target}.zip").write_bytes(b"invalid old cache")
@@ -109,6 +127,10 @@ def test_artifact_fetch_uses_verified_per_user_cache(tmp_path, state):
     }
     if state == "shadowed":
         env["cache_dir"] = str(outer)
+    if state == "compressed-hit":
+        # The ZIP fits, but extracting the executable would consume the log reserve.
+        free = 512 * 1024 * 1024 + len(content) + 1
+        script = script.replace("free_bytes() {", f"free_bytes() {{ echo {free}; return 0;")
     if state in ("no-space", "low-cache"):
         free = 0 if state == "no-space" else 1024 * 1024 * 1024
         script = script.replace("free_bytes() {", f"free_bytes() {{ echo {free}; return 0;")
@@ -120,6 +142,12 @@ def test_artifact_fetch_uses_verified_per_user_cache(tmp_path, state):
     requests = tmp_path / "requests"
     requested = requests.read_text().splitlines() if requests.exists() else []
     assert link.is_symlink() and unrelated_zip.read_bytes() == b"unrelated"
+    if state == "compressed-hit":
+        assert result.returncode != 0 and not requested
+        assert "Insufficient relay space to extract" in result.stdout
+        assert not (tmp_path / "artifacts/windows/large.exe").exists()
+        assert (cache / f"{target}.zip").read_bytes() == content
+        return
     if state in ("bad-inventory", "no-space"):
         assert result.returncode != 0 and not requested
         assert stale.exists() == (state == "bad-inventory")
@@ -142,7 +170,12 @@ def test_artifact_fetch_uses_verified_per_user_cache(tmp_path, state):
             assert accepted.read_bytes() == content
         assert not (installed.parent / "win-unpacked").exists()
         assert not (installed.parent / "alternate.zip").exists()
-        for name in ("Setup.exe", "Setup.exe.blockmap", "latest.yml", "windows-signing-receipt.json"):
+        for name in (
+            "Setup.exe",
+            "Setup.exe.blockmap",
+            "latest.yml",
+            "windows-signing-receipt.json",
+        ):
             assert (installed.parent / name).read_text() == "kept"
         assert (tmp_path / "artifacts/macos-x64/alternate.zip").exists()
         assert installed.read_text() == "test artifact"

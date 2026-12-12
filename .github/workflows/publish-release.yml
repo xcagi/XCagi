@@ -303,9 +303,27 @@ jobs:
               python3 -c 'import shutil,sys; print(shutil.disk_usage(sys.argv[1]).free)' "$1"
             }
             extract_verified() {
-              # The outer ZIP mostly contains compressed installers. Also keep
-              # headroom on cache hits, which skip the range download check.
-              if [[ $(free_bytes "$dir") -lt $((size + reserve)) ]]; then
+              # Check extracted bytes even on a cache hit. Match the exclusions
+              # below so the alternate Windows data does not inflate this budget.
+              local expanded
+              expanded=$(python3 - "$cache" "$dir" <<'PY'
+          import sys, tarfile, zipfile
+          from pathlib import PurePosixPath
+          archive, target = sys.argv[1:]
+          def keep(name):
+              return target != "artifacts/windows" or not any(
+                  part == "win-unpacked" or part.endswith(".zip") for part in PurePosixPath(name).parts
+              )
+          if zipfile.is_zipfile(archive):
+              with zipfile.ZipFile(archive) as bundle:
+                  print(sum(row.file_size for row in bundle.infolist() if keep(row.filename)))
+          else:
+              with tarfile.open(archive) as bundle:
+                  print(sum(row.size for row in bundle if keep(row.name)))
+          PY
+              )
+              [[ "$expanded" =~ ^[0-9]+$ ]]
+              if [[ $(free_bytes "$dir") -lt $((expanded + reserve)) ]]; then
                 echo "::error::Insufficient relay space to extract artifact $id"
                 df -Pk "$dir"
                 return 1
