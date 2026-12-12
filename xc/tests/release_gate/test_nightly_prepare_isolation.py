@@ -1,6 +1,7 @@
 """Exercise the daily candidate on isolated real Git worktrees."""
 
 import json
+import shutil
 import subprocess
 
 import pytest
@@ -19,6 +20,15 @@ def checkout(tmp_path, monkeypatch):
     scripts = project / "scripts/dev"
     scripts.mkdir(parents=True)
     (project / "config").mkdir()
+    site = "成都修茈科技有限公司"
+    (root / site / "scripts").mkdir(parents=True)
+    shutil.copyfile(nightly.XC.parent / site / "scripts/build_public_site.py",
+                    root / site / "scripts/build_public_site.py")
+    for relative in ("config/saas_plans.json", "config/public_cases.json",
+                     "scripts/dev/verify_version_anchors.py"):
+        shutil.copyfile(nightly.XC / relative, project / relative)
+    (root / site / "site/data").mkdir(parents=True)
+    (root / site / "site/data/public-site.json").write_text('{"product":{"version":"1.0.0.9"}}\n')
     manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
     manifest.parent.mkdir(parents=True)
     manifest.write_text(json.dumps({"app": {"versionName": "1.0.0.9", "versionCode": 100011}}))
@@ -47,6 +57,8 @@ def test_daily_candidate_applies_verified_projection_once(checkout):
     changes = git(root, "diff", "--binary")
     assert "1.0.1.0" in (project / "VERSION.md").read_text()
     assert (project / "projection.txt").read_text() == "after\n"
+    summary = root / "成都修茈科技有限公司/site/data/public-site.json"
+    assert json.loads(summary.read_bytes())["product"]["version"] == "1.0.1.0"
     manifest = project / "mobile-flutter-poc/ohos/AppScope/app.json5"
     assert json.loads(manifest.read_bytes())["app"]["versionCode"] == 100012
     rows = json.loads((project / "config/download_release.json").read_text())["release_history"]
@@ -72,14 +84,16 @@ def test_bad_harmony_identity_preserves_entire_checkout(checkout, name, code):
     assert git(root, "status", "--porcelain") == ""
 
 
-@pytest.mark.parametrize("failure", ["missing_heading", "late_gate", "wrong_source", "stale_main", "overlap"])
+@pytest.mark.parametrize("failure", ["missing_heading", "late_gate", "invalid_site_data", "wrong_source", "stale_main", "overlap"])
 def test_daily_candidate_leaves_original_bytes_on_failure(checkout, failure):
     root, project = checkout
     if failure == "missing_heading":
         (project / "CHANGELOG.md").write_text("Historical release notes only\n")
     elif failure == "late_gate":
         (project / "scripts/dev/ssot_cli.py").write_text("raise SystemExit(3)\n")
-    if failure in {"missing_heading", "late_gate", "stale_main"}:
+    elif failure == "invalid_site_data":
+        (project / "config/public_cases.json").write_text("{}")
+    if failure in {"missing_heading", "late_gate", "invalid_site_data", "stale_main"}:
         git(root, "add", ".")
         git(root, "commit", "--allow-empty", "-qm", "fixture variant")
         if failure != "stale_main":

@@ -6,10 +6,10 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import tempfile
-from datetime import date
 import subprocess
 import sys
+import tempfile
+from datetime import date
 from pathlib import Path
 
 XC = Path(__file__).resolve().parents[2]
@@ -138,6 +138,7 @@ def _write_candidate(project: Path, current: str, day: str, main_sha: str) -> st
 
     for arguments in (
         ("scripts/dev/version_sync.py", "--apply"),
+        ("../成都修茈科技有限公司/scripts/build_public_site.py",),
         ("scripts/dev/product_lines_status.py", "generate"),
         ("scripts/dev/ssot_cli.py", "check", "version", "product-lines"),
     ):
