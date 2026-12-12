@@ -165,6 +165,14 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
 
 # Only host-defined codes are projected into chat prose. Raw failure_reason and
 # verification feedback may contain private business data or provider details.
+_REVIEW_FAILURE_MESSAGES = {
+    "goal_verification_timeout": "目标核验超时，尚不能确认任务完成。",
+    "goal_verification_unavailable": "目标核验服务暂时不可用，尚不能确认任务完成。",
+    "goal_verification_format_invalid": "目标核验结果格式无效，尚不能确认任务完成。",
+    "goal_verification_transport_error": "目标核验服务连接失败，尚不能确认任务完成。",
+    "goal_verification_budget_exhausted": "目标核验预算已用尽，尚不能确认任务完成。",
+    "goal_verification_context_exhausted": "目标核验内容超过上下文容量，尚不能确认任务完成。",
+}
 _EXECUTION_FAILURE_MESSAGES = {
     "model_request_timeout": "模型请求超时，本轮未确认任务完成。",
     "llm_timeout": "模型请求超时，本轮未确认任务完成。",
@@ -178,8 +186,7 @@ _EXECUTION_FAILURE_MESSAGES = {
     "tool_loop_detected": "检测到工具重复调用，已停止继续执行，任务尚未完成。",
     "react_no_progress_exhausted": "原任务没有新的已核验进展，已停止重复恢复。",
     "tool_timeout": "工具执行超时，本轮未确认任务完成。",
-    "goal_verification_timeout": "目标核验超时，尚不能确认任务完成。",
-    "goal_verification_unavailable": "目标核验服务暂时不可用，尚不能确认任务完成。",
+    **_REVIEW_FAILURE_MESSAGES,
     "goal_verification_required": "原任务目标尚未全部通过核验，不能确认任务完成。",
     "empty_reply": "模型没有返回可交付的正文，本轮回复未完成。",
     "agent_run_internal_error": "Agent 执行出现内部异常，本轮未确认任务完成。",
@@ -209,8 +216,23 @@ def actionable_execution_failure(result: dict[str, Any], *, state: str, text: st
         or result.get("needs_user_input")
         or result.get("reconciliation_required")
         or result.get("business_receipts")
-        or text.strip().rstrip("。") not in _GENERIC_EXECUTION_TEXT
     ):
+        return text
+    from app.domain.task_lifecycle.agent_runtime_results import INCOMPLETE_GOAL_MESSAGE
+
+    if text == INCOMPLETE_GOAL_MESSAGE:
+        # The original verdict stays blocked. Only expose the host's specific
+        # review failure, never a provider response or an unrelated tool error.
+        kind = result.get("failure_kind")
+        if (
+            result.get("failure_stage") == "goal_verification"
+            and result.get("exit_status") == "goal_verification_required"
+            and isinstance(kind, str)
+            and kind in _REVIEW_FAILURE_MESSAGES
+        ):
+            return _REVIEW_FAILURE_MESSAGES[kind] + "请在原任务中核对，勿重复提交。"
+        return text
+    if text.strip().rstrip("。") not in _GENERIC_EXECUTION_TEXT:
         return text
     for key in ("error_code", "failure_kind", "exit_status"):
         code = result.get(key)
