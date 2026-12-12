@@ -288,6 +288,8 @@ describe('ProductOnboardingView.vue', () => {
     })
     await flushPromises()
 
+    expect(wrapper.get('.industry-understanding').text()).toContain('已选：饰品包装')
+    await wrapper.get('#onboarding-industry-search').setValue('饰品包装')
     const selected = wrapper.get('[role="option"][aria-selected="true"]')
     expect(selected.text()).toContain('饰品包装')
     expect(selected.classes()).toContain('active')

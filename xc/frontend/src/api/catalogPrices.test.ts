@@ -26,7 +26,7 @@ describe('protected catalog transport', () => {
     await agentRunsApi.continueRun('run-a', { approval_grant: 'grant' }, 'selected-mod')
     expect(http.post.mock.calls).toEqual([
       [`${base}/7/edits`, body, headers],
-      ['/api/agent/runs/run-a/continue', { approval_grant: 'grant' }, headers],
+      ['/api/agent/runs/run-a/continue', { approval_grant: 'grant' }, { ...headers, signal: expect.any(AbortSignal), timeoutMs: 30_000, retry: false }],
     ])
   })
   it('reconciles only the original operation with exact explicit confirmation and selected Mod', async () => {

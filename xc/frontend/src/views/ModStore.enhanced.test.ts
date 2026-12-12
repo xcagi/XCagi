@@ -466,13 +466,11 @@ describe('ModStore.vue – mod card display', () => {
         source: 'local',
       },
     ]
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: { available: mods } }),
-    })
-    const wrapper = await mountModStore()
+    mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
+    const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
     // Check for install button text
+    expect(wrapper.text()).toContain('Mod A')
     const text = wrapper.text()
     expect(text).toContain('安装')
     wrapper.unmount()
@@ -491,12 +489,10 @@ describe('ModStore.vue – mod card display', () => {
         source: 'local',
       },
     ]
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: { available: mods } }),
-    })
+    mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    expect(wrapper.text()).toContain('Mod A')
     const text = wrapper.text()
     expect(text).toContain('卸载')
     wrapper.unmount()
@@ -516,12 +512,10 @@ describe('ModStore.vue – mod card display', () => {
         source: 'local',
       },
     ]
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: { available: mods } }),
-    })
+    mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    expect(wrapper.text()).toContain('Mod A')
     const text = wrapper.text()
     expect(text).toContain('更新')
     wrapper.unmount()
@@ -540,12 +534,10 @@ describe('ModStore.vue – mod card display', () => {
         source: 'local',
       },
     ]
-    mockApiFetch.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, data: { available: mods } }),
-    })
+    mockFetchMarketCatalog.mockResolvedValueOnce({ items: mods })
     const wrapper = await mountModStore({ type: 'module', tab: 'all' })
     await flushPromises()
+    expect(wrapper.text()).toContain('Mod A')
     const text = wrapper.text()
     expect(text).toContain('详情')
     wrapper.unmount()
