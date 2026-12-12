@@ -293,10 +293,21 @@ class AgentTaskDispatcher:
                 # Database startup, migration, or a transient outage must not
                 # escape the daemon thread as an unhandled exception.
                 logger.exception("agent task dispatcher cycle failed; retrying")
-                self._wake.wait(timeout=max(1.0, self._poll_seconds))
+                # Keep a small backoff even when storage fails before renewal.
+                delay = max(0.02, self._renewal_budget(max(1.0, self._poll_seconds)))
             else:
-                self._wake.wait(timeout=self._poll_seconds)
+                delay = self._renewal_budget(self._poll_seconds)
+            if self._stop.is_set() and not self._active_count():
+                continue
+            self._wake.wait(timeout=delay)
             self._wake.clear()
+
+    def _renewal_budget(self, delay: float) -> float:
+        with self._active_lock:
+            if not self._active:
+                return delay
+            due = min(worker.next_heartbeat_at for worker in self._active.values())
+        return min(delay, max(0.0, due - time.monotonic()))
 
     def _dispatch_available(self) -> None:
         assert_shared_task_storage(self._run_repo, self._execution_repo)
@@ -309,6 +320,10 @@ class AgentTaskDispatcher:
         for _ in range(self._max_workers):
             if self._stop.is_set() or self._active_count() >= self._max_workers:
                 break
+            # Earlier claims can become due while the next SQL preflight runs.
+            # Renew before spending another claim's latency on the same sweep.
+            if self._renewal_budget(self._poll_seconds) == 0:
+                self._prune_and_heartbeat()
             assert_shared_task_storage(self._run_repo, self._execution_repo)
             owner_id = f"{self._instance_id}:{uuid.uuid4().hex}"
             execution = self._execution_repo.claim(
@@ -884,7 +899,6 @@ class AgentTaskDispatcher:
             return len(self._active) + len(self._retired)
 
     def _prune_and_heartbeat(self) -> None:
-        now = time.monotonic()
         with self._active_lock:
             for key, worker in list(self._retired.items()):
                 if not worker.thread.is_alive():
@@ -896,7 +910,7 @@ class AgentTaskDispatcher:
                     if self._active.get(run_id) is item:
                         self._active.pop(run_id, None)
                 continue
-            if now < item.next_heartbeat_at:
+            if time.monotonic() < item.next_heartbeat_at:
                 continue
             next_heartbeat_at = time.monotonic() + self._heartbeat_seconds
             try:
