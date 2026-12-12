@@ -84,6 +84,30 @@ class TestResolveProductSkuDeep:
 
 
 class TestResolveFhdConfigDirDeep:
+    def test_source_symlink_directory_state_and_environment_stay_live(self, monkeypatch, tmp_path):
+        monkeypatch.delenv("XCAGI_FHD_ROOT", raising=False)
+        monkeypatch.delenv("XCAGI_REPO_ROOT", raising=False)
+        roots = [tmp_path / name for name in ("first", "second", "override")]
+        for root in roots:
+            source = root / "app/mod_sdk/host_profile.py"
+            source.parent.mkdir(parents=True)
+            source.touch()
+            (root / "config/host_profiles").mkdir(parents=True)
+        link = tmp_path / "active-profile.py"
+        link.symlink_to(roots[0] / "app/mod_sdk/host_profile.py")
+        monkeypatch.setattr(hp, "__file__", str(link))
+        assert hp.resolve_fhd_config_dir() == roots[0] / "config"
+        link.unlink()
+        link.symlink_to(roots[1] / "app/mod_sdk/host_profile.py")
+        assert hp.resolve_fhd_config_dir() == roots[1] / "config"
+        monkeypatch.setenv("XCAGI_FHD_ROOT", str(roots[2]))
+        assert hp.resolve_fhd_config_dir() == roots[2] / "config"
+        monkeypatch.delenv("XCAGI_FHD_ROOT")
+        (roots[1] / "config/host_profiles").rmdir()
+        assert hp.resolve_fhd_config_dir() is None
+        (roots[1] / "config/host_profiles").mkdir()
+        assert hp.resolve_fhd_config_dir() == roots[1] / "config"
+
     def test_env_takes_priority_over_repo_root(self, monkeypatch, tmp_path):
         config_dir = tmp_path / "config"
         config_dir.mkdir()

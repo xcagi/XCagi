@@ -17,7 +17,7 @@ from AppKit import (
     NSWindowAnimationBehaviorNone,
     NSWindowStyleMaskBorderless,
 )
-from Foundation import NSURL, NSUserDefaults
+from Foundation import NSURL, NSTimer, NSUserDefaults
 from Quartz import CGWarpMouseCursorPosition
 
 initial, marker = (Path(item) for item in sys.argv[1:3])
@@ -70,7 +70,12 @@ class Delegate(NSObject):
                 raise ValueError("unexpected fixture output location")
             with destination.open("xb") as output:
                 output.write(b"native dialog export\n")
-        app.terminate_(None)
+        # Keep the AX provider alive for the outstanding Save button reply.
+        # The real fixture still exits normally within its original six-second
+        # test deadline; no host action or file publication is repeated.
+        NSTimer.scheduledTimerWithTimeInterval_target_selector_userInfo_repeats_(
+            0.5, app, "terminate:", None, False
+        )
 
 
 delegate = Delegate.alloc().init()
