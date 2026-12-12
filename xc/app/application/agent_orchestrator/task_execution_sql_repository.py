@@ -583,14 +583,15 @@ class SQLAlchemyTaskExecutionRepository:
                 # Preserve approval lock order. Fetch one available queue row at
                 # a time so another coordinator can still claim its neighbours.
                 self._expire_approvals(db, book, current)
-                candidates = query.with_for_update(
-                    of=AgentTaskExecutionRecord, skip_locked=True
-                ).yield_per(1)
+                candidates = iter(
+                    query.with_for_update(of=AgentTaskExecutionRecord, skip_locked=True).yield_per(1)
+                )
             else:
-                candidates = query.all()
+                snapshot = query.all()
                 self._expire_approvals(db, book, current)
-                if candidates:
+                if snapshot:
                     _begin_queue_write(db)
+                candidates = iter(snapshot)
             for candidate, payload in candidates:
                 # Invalid history must not abort an entire poll or erase a
                 # possible side effect. Re-read the authoritative receipt after
@@ -666,7 +667,8 @@ class SQLAlchemyTaskExecutionRepository:
                         saved = db.get(AgentRunRecord, candidate.run_id)
                         run = _record_to_run(saved) if saved is not None else None
                         if (
-                            run is not None
+                            saved is not None
+                            and run is not None
                             and same_execution_run(run, candidate)
                             and saved.user_id == run.user_id
                             and saved.status == run.status
