@@ -646,7 +646,7 @@ describe('useChatOrchestration stream', () => {
     await api.sendMessage('hello')
     const turnId = api.messages.value[0].turnId
     expect(turnId).toMatch(/^turn_/)
-    expect(getConversation).toHaveBeenCalledWith('dropped-session', { turn_id: turnId })
+    expect(getConversation).toHaveBeenCalledWith('dropped-session', { turn_id: turnId }, expect.any(AbortSignal))
     expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, expect.stringContaining(text))
     expect(api.messages.value[0].workflowAction).toBe(status)
   })
@@ -684,6 +684,23 @@ describe('useChatOrchestration stream', () => {
     expect(getRun).not.toHaveBeenCalled()
   })
 
+  it.each([true, false])('bounds unresponsive history and checks only a still-current run (current=%s)', async current => {
+    vi.useFakeTimers()
+    try {
+      getConversation.mockReturnValueOnce(new Promise(() => {}))
+      getRun.mockReturnValueOnce(new Promise(() => {}))
+      const pending = readDroppedRoundOutcome('original', 'turn', 'run', () => current)
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(getConversation.mock.calls[0][2].aborted).toBe(true)
+      expect(getRun).toHaveBeenCalledTimes(current ? 1 : 0)
+      await vi.advanceTimersByTimeAsync(8_000)
+      if (current) expect(getRun.mock.calls[0][1].aborted).toBe(true)
+      expect((await pending).status).toBe('unknown')
+      expect(sendChatStream).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('preserves a blocked active turn before consulting an older run failure', async () => {
     getConversation.mockResolvedValueOnce({ active_turn: {
       turn_id: 'turn-blocked', run_id: 'run-blocked', status: 'blocked', message: '请先核对原任务的回执。',
@@ -706,7 +723,7 @@ describe('useChatOrchestration stream', () => {
     }).mockRejectedValueOnce(new TypeError('Failed to fetch'))
     getRun.mockResolvedValueOnce({ success: true, data: { run_id: 'run-budget', status: 'failed', error } })
     await api.sendMessage('hello')
-    expect(getRun).toHaveBeenCalledWith('run-budget')
+    expect(getRun).toHaveBeenCalledWith('run-budget', expect.any(AbortSignal))
     expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, error)
     expect(api.messages.value[0].workflowAction).toBe('failed')
   })

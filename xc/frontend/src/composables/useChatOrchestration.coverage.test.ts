@@ -828,7 +828,7 @@ describe('useChatOrchestration coverage – confirmTask 各分支', () => {
     expect(api.currentTask.value).toHaveProperty('agentRunId', 'coverage-run')
     await api.confirmTask()
     expect(agentRunsApi.createTask).toHaveBeenCalledTimes(1)
-    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('coverage-run')
+    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('coverage-run', expect.any(AbortSignal))
     expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
   })
 
@@ -1411,7 +1411,7 @@ describe('useChatOrchestration coverage – executeRemoteChatRound 流式', () =
     await api.sendMessage('hello')
     expect(mockApplyPlainTextToMessageIndex).toHaveBeenCalledWith(0, '连接中断，结果未知。请核对原任务后再决定是否重试，未标记为成功。')
     expect(api.messages.value[0].workflowAction).toBe('unknown')
-    expect(mockGetConversation).toHaveBeenCalledExactlyOnceWith('test-session', { turn_id: expect.any(String) })
+    expect(mockGetConversation).toHaveBeenCalledExactlyOnceWith('test-session', { turn_id: expect.any(String) }, expect.any(AbortSignal))
     expect(mockSendChatStream).toHaveBeenCalledOnce()
     expect(mockRequestChatByModeWithTimeout).not.toHaveBeenCalled()
     expect(mockSaveMessage).not.toHaveBeenCalled()
@@ -1606,7 +1606,7 @@ describe('useChatOrchestration coverage – errorMessage 间接覆盖', () => {
       payload: { tool_id: 'business_db', action: 'read', params: { entity: 'products' } },
     })
     await api.confirmTask()
-    expect(agentRunsApi.getRun).toHaveBeenCalledWith('coverage-run')
+    expect(agentRunsApi.getRun).toHaveBeenCalledWith('coverage-run', expect.any(AbortSignal))
     expect(agentRunsApi.createTask).not.toHaveBeenCalled()
     expect(mockAddAndSaveMessage).toHaveBeenCalledWith(expect.stringContaining('连接超时'), 'ai', undefined, expect.any(Object))
   })
@@ -1619,7 +1619,7 @@ describe('useChatOrchestration coverage – errorMessage 间接覆盖', () => {
       payload: { tool_id: 'business_db', action: 'read', params: { entity: 'products' } },
     })
     await api.confirmTask()
-    expect(agentRunsApi.getRun).toHaveBeenCalledWith('coverage-run')
+    expect(agentRunsApi.getRun).toHaveBeenCalledWith('coverage-run', expect.any(AbortSignal))
     expect(agentRunsApi.createTask).not.toHaveBeenCalled()
     expect(mockAddAndSaveMessage).toHaveBeenCalledWith(expect.stringContaining('网络错误'), 'ai', undefined, expect.any(Object))
   })

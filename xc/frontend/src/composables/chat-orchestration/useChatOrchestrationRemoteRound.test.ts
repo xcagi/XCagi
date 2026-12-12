@@ -582,7 +582,7 @@ describe('executeRemoteChatRound 流式回合', () => {
 
     await round.executeRemoteChatRound(['继续'], undefined, scope())
 
-    expect(h.getConversation).toHaveBeenCalledWith('session-1', { turn_id: 'turn-1' })
+    expect(h.getConversation).toHaveBeenCalledWith('session-1', { turn_id: 'turn-1' }, expect.any(AbortSignal))
     expect(appliedTexts().at(-1)).toBe('服务端已完成')
     expect(deps.showTaskConfirm).not.toHaveBeenCalled()
   })
@@ -1141,7 +1141,7 @@ describe('executeRemoteChatRound 非流式回退', () => {
       expect.objectContaining({ workflowAction: 'unknown', routeMetadata: route }),
       expect.any(Object),
     )
-    expect(h.getConversation).toHaveBeenCalledExactlyOnceWith('session-1', { turn_id: 'turn-1' })
+    expect(h.getConversation).toHaveBeenCalledExactlyOnceWith('session-1', { turn_id: 'turn-1' }, expect.any(AbortSignal))
     expect(deps.chatRequest.requestChatByModeWithTimeout).toHaveBeenCalledTimes(1)
   })
 
@@ -1163,7 +1163,7 @@ describe('executeRemoteChatRound 非流式回退', () => {
     } })
     await round.executeRemoteChatRound(batch ? ['a', 'b'] : ['a'], undefined, scope())
     expect(request).toHaveBeenCalledTimes(1)
-    expect(h.getConversation).toHaveBeenCalledExactlyOnceWith('session-1', { turn_id: 'turn-1' })
+    expect(h.getConversation).toHaveBeenCalledExactlyOnceWith('session-1', { turn_id: 'turn-1' }, expect.any(AbortSignal))
     expect(messages.value[0]).toMatchObject({ content: '原任务持久完成回执', workflowAction: 'completed' })
     expect(deps.handleAutoAction).not.toHaveBeenCalled()
   })
