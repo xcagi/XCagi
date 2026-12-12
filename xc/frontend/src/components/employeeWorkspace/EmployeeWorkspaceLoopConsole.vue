@@ -321,7 +321,9 @@ function openConversation() {
 }
 watch(() => tasks.value.find((t) => t.task_id === selectedTaskId.value), (next, previous) => {
   if (!workspaceActive || !next || next.task_id !== previous?.task_id) return
-  if (next.updated_at !== previous.updated_at || next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt) {
+  const changedRun = next.active_run_id !== previous.active_run_id || next.attempt !== previous.attempt
+  // Progress alone must not hide the read error and its retry button.
+  if (changedRun || (next.updated_at !== previous.updated_at && selectedDetailRead.value.status !== 'failed')) {
     void store.refreshDetail()
   }
 })
