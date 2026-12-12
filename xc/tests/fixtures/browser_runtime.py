@@ -9,6 +9,8 @@ import os
 import shutil
 import threading
 import time
+import traceback
+from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -17,11 +19,51 @@ import pytest
 @pytest.fixture(scope="module", autouse=True)
 def playwright_runtime():
     try:
-        return importlib.import_module("playwright.async_api")
+        runtime = importlib.import_module("playwright.async_api")
     except ImportError:
         if os.getenv("XCMAX_BROWSER_REQUIRE_REAL") == "1":
             pytest.fail("Required Playwright runtime is not installed")
         pytest.skip("Real Playwright runtime not installed; not acceptance evidence")
+
+    from app.infrastructure.browser.response_stream import BoundedResponses
+    from app.infrastructure.browser.target_session import TargetSessions
+
+    def diagnose(original, stage):
+        @wraps(original)
+        async def observed(self, *args, **kwargs):
+            try:
+                return await original(self, *args, **kwargs)
+            except Exception as error:
+                print(
+                    "BROWSER_STARTUP_FAILURE "
+                    + json.dumps(
+                        {
+                            "stage": stage,
+                            "exception_type": type(error).__name__,
+                            "errno": error.errno if isinstance(error, OSError) else None,
+                            "frames": [
+                                [os.path.basename(frame.filename), frame.lineno, frame.name]
+                                for frame in traceback.extract_tb(error.__traceback__)[-8:]
+                            ],
+                        }
+                    ),
+                    flush=True,
+                )
+                raise
+
+        return observed
+
+    # Diagnostic branch only: preserve the exception, timeout and original call.
+    # Never print exception text, browser endpoints, paths, arguments or payloads.
+    with pytest.MonkeyPatch.context() as patch:
+        for cls, method, stage in (
+            (runtime.BrowserType, "launch", "launch"),
+            (runtime.Browser, "new_context", "new_context"),
+            (BoundedResponses, "start", "response_start"),
+            (TargetSessions, "start", "target_start"),
+        ):
+            patch.setattr(cls, method, diagnose(getattr(cls, method), stage))
+        yield runtime
 
 
 @pytest.fixture(scope="module")
