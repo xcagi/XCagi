@@ -364,7 +364,8 @@ export const agentRunsApi = {
     return api.post<ApiResponse<AgentRun>>('/api/agent/runs', payload)
   },
 
-  createTask(payload: CreateAgentTaskPayload): Promise<AgentRunResponse> {
+  createTask(payload: CreateAgentTaskPayload, signal?: AbortSignal): Promise<AgentRunResponse> {
+    if (signal) return api.post<AgentRunResponse>('/api/agent/tasks', payload, { signal, retry: false })
     return api.post<AgentRunResponse>('/api/agent/tasks', payload)
   },
 

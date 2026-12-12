@@ -19,6 +19,7 @@ import {
 } from 'element-plus'
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { employeeDirectoryScope, fetchEmployeeDirectory, type DirectoryEmployee } from '@/api/employeeDirectory'
@@ -51,6 +52,7 @@ const taskText = ref('')
 const submitting = ref(false)
 const submitError = ref('')
 const pendingSubmission = ref<{ taskId: string; fingerprint: string } | null>(null)
+let dispatchController: AbortController | null = null
 let scopeVersion = 0
 let workspaceActive = true
 let selectionVersion = 0
@@ -213,6 +215,35 @@ function openCompose() {
   void loadEmployees()
   if (route.query.compose) void router.replace({ query: { ...route.query, compose: undefined } })
 }
+function clearConfirmedSubmission() {
+  pendingSubmission.value = null
+  compose.value = false
+  taskText.value = ''
+  submitError.value = ''
+}
+
+async function checkSubmission() {
+  const id = pendingSubmission.value?.taskId
+  if (!id || submitting.value) return
+  const version = scopeVersion
+  submitting.value = true
+  try {
+    await store.refresh()
+    if (version !== scopeVersion || pendingSubmission.value?.taskId !== id) return
+    const current = tasks.value.find(task => task.task_id === id)
+    if (stale.value || typeof current?.active_run_id !== 'string' || !current.active_run_id.trim() ||
+        !current.status.trim() ||
+        (current.active_run && current.active_run.run_id !== current.active_run_id)) {
+      submitError.value = stale.value ? '任务列表暂时不可用，请稍后核对。' : '最近任务中尚未查到原任务，派发结果仍待确认。'
+      return
+    }
+    clearConfirmedSubmission()
+    await selectTask(id)
+  } finally {
+    if (version === scopeVersion) submitting.value = false
+  }
+}
+
 async function submit() {
   if (!canSubmit.value) return
   const version = scopeVersion
@@ -224,12 +255,18 @@ async function submit() {
     submitError.value = '上次提交结果尚未确认，请先刷新任务列表；请勿更换内容后重复提交。'
     return
   }
+  const previouslyUnconfirmed = !!pendingSubmission.value
   pendingSubmission.value ||= { taskId: `employee-${crypto.randomUUID()}`, fingerprint }
+  const id = pendingSubmission.value.taskId
+  const controller = new AbortController()
+  dispatchController = controller
   submitting.value = true
   submitError.value = ''
   try {
-    const response = await agentRunsApi.createTask({
-      task_id: pendingSubmission.value.taskId,
+    // Bound only the wait for admission. Aborting the HTTP request does not
+    // cancel a task already accepted by the host or authorize a new ID.
+    const response = await readWithDeadline(signal => agentRunsApi.createTask({
+      task_id: id,
       title: params.task.slice(0, 80),
       message: params.task,
       tool_id: 'employee',
@@ -239,22 +276,22 @@ async function submit() {
         source: isAdminConsoleSpa() ? 'admin_employee_workspace' : 'desktop_employee_workbench',
         client_surface: isAdminConsoleSpa() ? 'admin_console' : 'enterprise_desktop',
       },
-    })
+    }, signal), 30_000, '派发回执等待超时，请先核对原任务', controller)
     if (version !== scopeVersion) return
-    if (response.success === false || !response.data?.run_id) throw new Error(response.message || '任务提交未确认')
-    const id = pendingSubmission.value.taskId
-    pendingSubmission.value = null
-    compose.value = false
-    taskText.value = ''
+    if (response?.success !== true || typeof response.data?.run_id !== 'string' || !response.data.run_id.trim()) {
+      throw new Error(response?.message || '任务提交未确认')
+    }
+    clearConfirmedSubmission()
     await store.refresh()
     if (version !== scopeVersion) return
     await selectTask(id)
   } catch (reason) {
     if (version !== scopeVersion) return
     const status = Number((reason as { status?: number })?.status || 0)
-    if ([400, 401, 403, 404, 422].includes(status)) pendingSubmission.value = null
+    if (!previouslyUnconfirmed && [400, 401, 403, 404, 422].includes(status)) pendingSubmission.value = null
     submitError.value = `${reason instanceof Error ? reason.message : '提交未确认'}${pendingSubmission.value ? '。再次提交将核对同一任务。' : ''}`
   } finally {
+    if (dispatchController === controller) dispatchController = null
     if (version === scopeVersion) submitting.value = false
   }
 }
@@ -294,6 +331,7 @@ watch(() => route.query.compose, (value) => {
 })
 watch(employeeDirectoryScope, () => {
   scopeVersion += 1
+  dispatchController?.abort()
   pendingSubmission.value = null
   compose.value = false
   employeeId.value = ''
@@ -328,7 +366,11 @@ function leaveWorkspace() {
   workspaceActive = false
   selectionVersion++
 }
-onBeforeUnmount(leaveWorkspace)
+onBeforeUnmount(() => {
+  scopeVersion++
+  dispatchController?.abort()
+  leaveWorkspace()
+})
 onDeactivated(leaveWorkspace)
 onActivated(() => {
   if (workspaceActive) return
@@ -555,10 +597,12 @@ onActivated(() => {
           ><code>{{ executor.workspace_root }}</code>
         </div>
         <el-alert v-if="submitError" :title="submitError" type="error" :closable="false" />
+        <p v-if="pendingSubmission && submitError">原任务编号 <code>{{ pendingSubmission.taskId }}</code></p>
         <div class="workspace-compose-actions">
+          <el-button v-if="pendingSubmission" :disabled="submitting" @click="checkSubmission">核对原任务</el-button>
           <el-button :disabled="submitting" @click="compose = false">关闭</el-button
           ><el-button type="primary" native-type="submit" :loading="submitting" :disabled="!canSubmit">{{
-            pendingSubmission ? '核对并重试提交' : '派发任务'
+            pendingSubmission ? '按原编号重试' : '派发任务'
           }}</el-button>
         </div>
       </form>
