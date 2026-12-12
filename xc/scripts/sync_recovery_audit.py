@@ -107,7 +107,7 @@ def classify(row, peer, namespace, receipt_table, inbox_table):
             return "peer_ledger_unavailable"
         receipts = peer.execute(
             f"SELECT origin_node,fingerprint,inbox_id FROM {receipt_table}"
-            " WHERE origin_node=? AND delivery_id=? LIMIT 2",
+            " WHERE origin_node COLLATE BINARY=? AND delivery_id COLLATE BINARY=? LIMIT 2",
             (origin, delivery),
         ).fetchall()
         if not receipts:
@@ -176,7 +176,7 @@ def reconcile(source, peer, peer_kind, host, after_id=0, limit=200,
         else:
             receipt_table = None
         namespaces = src.execute(
-            "SELECT value FROM sync_meta WHERE key='outbox_delivery_namespace_v1' LIMIT 2"
+            "SELECT value FROM sync_meta WHERE key COLLATE BINARY='outbox_delivery_namespace_v1' LIMIT 2"
         ).fetchall()
         namespace = uuid.UUID(namespaces[0][0]) if len(namespaces) == 1 else None
         if len(namespaces) > 1:
