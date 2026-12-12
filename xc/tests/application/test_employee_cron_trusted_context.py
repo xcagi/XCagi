@@ -190,8 +190,9 @@ def test_cron_registration_is_explicit_and_uses_trusted_scope(cron_http, monkeyp
     client, calls, _, _ = cron_http
     register = Mock(return_value={"success": True, "registration_enabled": True})
     monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
-    response = client.post("/cron/daily", headers={"x-session": "valid-admin"},
-                           json={"schedule_enabled": True})
+    response = client.post(
+        "/cron/daily", headers={"x-session": "valid-admin"}, json={"schedule_enabled": True}
+    )
     assert response.status_code == 200, response.text
     assert not calls
     assert register.call_args.kwargs["enabled"] is True
@@ -205,12 +206,25 @@ def test_cron_failure_notice_is_an_explicit_registration_option(cron_http, monke
     register = Mock(return_value={"success": True, "registration_enabled": True})
     monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
     headers = {"x-session": "valid-admin"}
-    assert client.post("/cron/daily", headers=headers,
-        json={"notify_on_execution_failure": True}).status_code == 400
-    assert client.post("/cron/daily", headers=headers,
-        json={"schedule_enabled": True, "notify_on_execution_failure": "yes"}).status_code == 400
-    response = client.post("/cron/daily", headers=headers,
-        json={"schedule_enabled": True, "notify_on_execution_failure": True})
+    assert (
+        client.post(
+            "/cron/daily", headers=headers, json={"notify_on_execution_failure": True}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/cron/daily",
+            headers=headers,
+            json={"schedule_enabled": True, "notify_on_execution_failure": "yes"},
+        ).status_code
+        == 400
+    )
+    response = client.post(
+        "/cron/daily",
+        headers=headers,
+        json={"schedule_enabled": True, "notify_on_execution_failure": True},
+    )
     assert response.status_code == 200, response.text
     assert not calls
     assert register.call_count == 1
@@ -225,9 +239,58 @@ def test_monthly_confirmation_is_registration_only(cron_http, monkeypatch):
     register = Mock(return_value={"success": True})
     monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
     headers = {"x-session": "valid-admin"}
-    assert client.post("/cron/monthly", headers=headers, json={"monthly_rule": "rule"}).status_code == 400
-    assert client.post("/cron/monthly", headers=headers, json={
-        "schedule_enabled": True, "monthly_rule": "rule",
-    }).status_code == 200
+    assert (
+        client.post("/cron/monthly", headers=headers, json={"monthly_rule": "rule"}).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            "/cron/monthly",
+            headers=headers,
+            json={
+                "schedule_enabled": True,
+                "monthly_rule": "rule",
+            },
+        ).status_code
+        == 200
+    )
     assert register.call_args.kwargs["monthly_rule"] == "rule"
+    assert not calls
+
+
+def test_result_notice_requires_explicit_boolean_on_original_registration(cron_http, monkeypatch):
+    from app.application.employee_runtime import scheduler
+
+    client, calls, _, _ = cron_http
+    register = Mock(return_value={"success": True, "registration_enabled": True})
+    monkeypatch.setattr(scheduler, "set_employee_cron_registration", register)
+    headers = {"x-session": "valid-admin"}
+    for body in (
+        {"notify_on_result_ready": True},
+        {"schedule_enabled": False, "notify_on_result_ready": True},
+        *(
+            {"schedule_enabled": True, "notify_on_result_ready": value}
+            for value in ("true", 1, None, [], {})
+        ),
+    ):
+        assert client.post("/cron/daily", headers=headers, json=body).status_code == 400
+    assert not register.called
+    for choice in (True, False):
+        response = client.post(
+            "/cron/daily",
+            headers=headers,
+            json={
+                "schedule_enabled": True,
+                "notify_on_result_ready": choice,
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert register.call_args.kwargs["notify_on_result_ready"] is choice
+        assert "notify_on_execution_failure" not in register.call_args.kwargs
+    # Legacy clients do not implicitly replace a current result grant.
+    assert (
+        client.post("/cron/daily", headers=headers, json={"schedule_enabled": True}).status_code
+        == 200
+    )
+    assert "notify_on_result_ready" not in register.call_args.kwargs
     assert not calls

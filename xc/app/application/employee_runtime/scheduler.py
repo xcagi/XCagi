@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 # 告警钩子签名：(job_id, error_message, job_dict) -> None
 AlertHook = Callable[[str, str, dict[str, Any]], None]
 
+
 def _truthy(raw: Any, *, default: bool) -> bool:
     if raw is None:
         return default
@@ -62,8 +63,12 @@ DAILY_WEEKDAYS = (1, 2, 3, 4, 5, 6, 7)
 
 
 def _calendar_slots(
-    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...],
-    monthdays: tuple[int, ...], direction: int = 1,
+    now: datetime,
+    hour: int,
+    minute: int,
+    weekdays: tuple[int, ...],
+    monthdays: tuple[int, ...],
+    direction: int = 1,
 ) -> Iterator[datetime]:
     # 31st to the next 31st is at most 61 days. Skip a missing local date
     # (zone change) rather than moving an opt-in to a different day.
@@ -78,7 +83,10 @@ def _calendar_slots(
 
 
 def _initial_scheduled_run(
-    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    now: datetime,
+    hour: int,
+    minute: int,
+    weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
     monthdays: tuple[int, ...] = (),
 ) -> datetime:
     """Today's configured slot, or the next enabled local calendar day."""
@@ -86,11 +94,17 @@ def _initial_scheduled_run(
 
 
 def _next_daily_run(
-    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    now: datetime,
+    hour: int,
+    minute: int,
+    weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
     monthdays: tuple[int, ...] = (),
 ) -> datetime:
-    return next(slot for slot in _calendar_slots(now, hour, minute, weekdays, monthdays)
-                if slot.astimezone(UTC) > now.astimezone(UTC))
+    return next(
+        slot
+        for slot in _calendar_slots(now, hour, minute, weekdays, monthdays)
+        if slot.astimezone(UTC) > now.astimezone(UTC)
+    )
 
 
 def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
@@ -100,11 +114,17 @@ def _initial_daily_run(now: datetime, hour: int, minute: int) -> datetime:
 
 
 def _latest_daily_run(
-    now: datetime, hour: int, minute: int, weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
+    now: datetime,
+    hour: int,
+    minute: int,
+    weekdays: tuple[int, ...] = DAILY_WEEKDAYS,
     monthdays: tuple[int, ...] = (),
 ) -> datetime:
-    return next(slot for slot in _calendar_slots(now, hour, minute, weekdays, monthdays, -1)
-                if slot.astimezone(UTC) <= now.astimezone(UTC))
+    return next(
+        slot
+        for slot in _calendar_slots(now, hour, minute, weekdays, monthdays, -1)
+        if slot.astimezone(UTC) <= now.astimezone(UTC)
+    )
 
 
 def _manual_daily_slot(job: EmployeeCronJob, now: datetime) -> datetime:
@@ -169,10 +189,19 @@ class EmployeeCronJob:
         """Bind new enrollment to the current local calendar, never infer old consent."""
         from app.utils.path_io.json_records import canonical_digest
 
-        return canonical_digest([
-            self.job_id, self.employee_id, self.task, self.hour, self.minute,
-            self.timezone, list(self.weekdays), list(self.monthdays), self.schedule_depends_on,
-        ])
+        return canonical_digest(
+            [
+                self.job_id,
+                self.employee_id,
+                self.task,
+                self.hour,
+                self.minute,
+                self.timezone,
+                list(self.weekdays),
+                list(self.monthdays),
+                self.schedule_depends_on,
+            ]
+        )
 
     @property
     def monthly_rule(self) -> str | None:
@@ -180,17 +209,26 @@ class EmployeeCronJob:
             return None
         from app.utils.path_io.json_records import canonical_digest
 
-        return canonical_digest([
-            self.job_id, self.employee_id, self.task, self.hour, self.minute,
-            self.timezone, list(self.monthdays), self.schedule_depends_on,
-        ])
+        return canonical_digest(
+            [
+                self.job_id,
+                self.employee_id,
+                self.task,
+                self.hour,
+                self.minute,
+                self.timezone,
+                list(self.monthdays),
+                self.schedule_depends_on,
+            ]
+        )
 
     def accepts_slot(self, slot: datetime) -> bool:
         local = slot.astimezone(ZoneInfo(self.timezone or "UTC"))
         if not self.monthdays:
             return local.isoweekday() in self.weekdays
         return local.day in self.monthdays and (
-            _initial_daily_run(local, self.hour, self.minute).astimezone(UTC) == slot.astimezone(UTC)
+            _initial_daily_run(local, self.hour, self.minute).astimezone(UTC)
+            == slot.astimezone(UTC)
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -223,8 +261,11 @@ class EmployeeCronJob:
             "timezone": self.timezone,
             "schedule_rule": self.schedule_rule,
             "weekdays": list(self.weekdays),
-            **({"monthdays": list(self.monthdays), "monthly_rule": self.monthly_rule}
-               if self.monthdays else {}),
+            **(
+                {"monthdays": list(self.monthdays), "monthly_rule": self.monthly_rule}
+                if self.monthdays
+                else {}
+            ),
             "enabled": enabled,
             "running": self.running,
             "state": state,
@@ -303,9 +344,18 @@ def refresh_employee_scheduler_jobs() -> dict[str, Any]:
 
 def _inherit_job_state(job: EmployeeCronJob, previous: EmployeeCronJob) -> None:
     """Keep the frozen due time for an unchanged schedule, never account state."""
-    if job.enabled and previous.enabled and (
-        job.hour, job.minute, job.timezone, job.weekdays, job.monthly_rule
-    ) == (previous.hour, previous.minute, previous.timezone, previous.weekdays, previous.monthly_rule):
+    if (
+        job.enabled
+        and previous.enabled
+        and (job.hour, job.minute, job.timezone, job.weekdays, job.monthly_rule)
+        == (
+            previous.hour,
+            previous.minute,
+            previous.timezone,
+            previous.weekdays,
+            previous.monthly_rule,
+        )
+    ):
         job.next_run_at = previous.next_run_at or job.next_run_at
         job.next_retry_at = previous.next_retry_at
         job.retry_count = previous.retry_count
@@ -333,7 +383,8 @@ def _restore_today_due_slot(job: EmployeeCronJob, now: datetime) -> None:
         return
     today = _initial_daily_run(now, job.hour, job.minute)
     if (
-        job.accepts_slot(today) and today.date() == now.date()
+        job.accepts_slot(today)
+        and today.date() == now.date()
         and today.astimezone(UTC) <= now.astimezone(UTC) < job.next_run_at.astimezone(UTC)
         and job.next_run_at.date() > today.date()
     ):
@@ -394,12 +445,19 @@ def get_employee_cron_jobs(
             )
             if pending:
                 job.next_run_at = None
-        result.append({
-            **job.to_dict(), **registration,
-            "registration_required": registered is not True and (original is None or restricted) and job.enabled,
-            "registration_enabled": registered if registered is not None else original is not None,
-            **({"result": original} if original is not None else {}),
-        })
+        result.append(
+            {
+                **job.to_dict(),
+                **registration,
+                "registration_required": registered is not True
+                and (original is None or restricted)
+                and job.enabled,
+                "registration_enabled": registered
+                if registered is not None
+                else original is not None,
+                **({"result": original} if original is not None else {}),
+            }
+        )
         if registered:
             try:
                 incident = scoped_status(job, runtime_context, repository, include_history=True)
@@ -411,8 +469,13 @@ def get_employee_cron_jobs(
 
 
 def set_employee_cron_registration(
-    job_id: str, *, enabled: bool, runtime_context: dict[str, Any],
-    window: dict | None = None, notify_on_execution_failure: bool | None = None,
+    job_id: str,
+    *,
+    enabled: bool,
+    runtime_context: dict[str, Any],
+    window: dict | None = None,
+    notify_on_execution_failure: bool | None = None,
+    notify_on_result_ready: bool | None = None,
     monthly_rule: str | None = None,
     schedule_rule: str | None = None,
 ) -> dict[str, Any]:
@@ -429,26 +492,46 @@ def set_employee_cron_registration(
         if job is None:
             return {"success": False, "error_code": "unknown_employee_cron_job"}
         if enabled and monthly_rule != job.monthly_rule:
-            return {"success": False, "error_code": "employee_cron_rule_changed",
-                    "message": "定时规则已变化，请刷新并确认最新日期和时刻"}
+            return {
+                "success": False,
+                "error_code": "employee_cron_rule_changed",
+                "message": "定时规则已变化，请刷新并确认最新日期和时刻",
+            }
         if enabled and (
             (schedule_rule is not None and schedule_rule != job.schedule_rule)
             or (job.timezone_explicit and schedule_rule is None)
         ):
-            return {"success": False, "error_code": "employee_cron_rule_changed",
-                    "message": "定时规则已变化，请刷新并确认最新日期、时刻和时区"}
+            return {
+                "success": False,
+                "error_code": "employee_cron_rule_changed",
+                "message": "定时规则已变化，请刷新并确认最新日期、时刻和时区",
+            }
         repository = get_agent_run_repository()
     if not isinstance(repository, SQLAlchemyAgentRunRepository):
         return {"success": False, "error_code": "employee_cron_storage_required"}
     try:
-        set_registration(job, runtime_context, enabled=enabled, repository=repository, window=window,
-                         notify_on_execution_failure=notify_on_execution_failure)
+        set_registration(
+            job,
+            runtime_context,
+            enabled=enabled,
+            repository=repository,
+            window=window,
+            notify_on_execution_failure=notify_on_execution_failure,
+            notify_on_result_ready=notify_on_result_ready,
+        )
     except UnifiedTaskConflictError:
         logger.warning("employee cron registration refused job_id=%s", job_id, exc_info=True)
-        return {"success": False, "error_code": "employee_cron_scope_conflict",
-                "message": "当前授权无法变更此定时登记"}
+        return {
+            "success": False,
+            "error_code": "employee_cron_scope_conflict",
+            "message": "当前授权无法变更此定时登记",
+        }
     except InvalidRegistrationWindow:
-        return {"success": False, "error_code": "invalid_cron_window", "message": "有效期须为含时区的起止时间，结束须晚于开始"}
+        return {
+            "success": False,
+            "error_code": "invalid_cron_window",
+            "message": "有效期须为含时区的起止时间，结束须晚于开始",
+        }
     return {"success": True, "job_id": job_id, "registration_enabled": enabled}
 
 
@@ -457,7 +540,9 @@ def get_employee_scheduler_status() -> dict[str, Any]:
         _ensure_jobs_locked()
         return {
             "enabled": _auto_cron_enabled() and any(job.enabled for job in _jobs.values()),
-            "running": bool(_started and _thread and _thread.is_alive() and not _stop_event.is_set()),
+            "running": bool(
+                _started and _thread and _thread.is_alive() and not _stop_event.is_set()
+            ),
             "stopping": bool(_thread and _thread.is_alive() and _stop_event.is_set()),
             "last_error": _last_error,
             "jobs": [job.to_dict() for job in sorted(_jobs.values(), key=lambda item: item.job_id)],
@@ -534,13 +619,17 @@ def _scheduler_loop() -> None:
             try:
                 candidates = discover_due_candidates(due, get_agent_run_repository())
             except RECOVERABLE_ERRORS:
-                logger.warning("batch cron discovery unavailable; retrying individual jobs", exc_info=True)
+                logger.warning(
+                    "batch cron discovery unavailable; retrying individual jobs", exc_info=True
+                )
         for job_id in due:
             if _stop_event.is_set():
                 break
             try:
                 if job_id in candidates:
-                    run_employee_cron_job(job_id, source="cron", _discovery_candidates=candidates[job_id])
+                    run_employee_cron_job(
+                        job_id, source="cron", _discovery_candidates=candidates[job_id]
+                    )
                 else:
                     run_employee_cron_job(job_id, source="cron")
             except RECOVERABLE_ERRORS as exc:
