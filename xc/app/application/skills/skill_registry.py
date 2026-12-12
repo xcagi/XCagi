@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import shlex
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -167,9 +168,19 @@ def _load_skill_metadata(front: str) -> Any:
         loader.dispose()
 
 
+def _open_skill_file(path: str, flags: int) -> int:
+    # A trusted directory can still contain an accidentally created FIFO.
+    # Avoid blocking if the file changes between the path check and open.
+    return os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
+
+
 def _parse_skill(path: Path, resolved: Path) -> tuple[Skill | None, str]:
     try:
-        with resolved.open("rb") as stream:
+        if not resolved.is_file():
+            return None, "unreadable"
+        with open(resolved, "rb", opener=_open_skill_file) as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                return None, "unreadable"
             raw = stream.read(_MAX_FILE_BYTES + 1)
         if len(raw) > _MAX_FILE_BYTES:
             return None, "oversized"
