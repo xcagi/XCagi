@@ -65,7 +65,7 @@
             </table>
             <div v-if="!currentTask.completed" class="task-actions">
               <button class="btn btn-success btn-sm" data-action="confirm-task" @click="$emit('confirm-task')" :disabled="isExecuting">
-                {{ isExecuting ? $t('chat.executing') : (currentTask?.type === 'excel_import' ? $t('chat.confirmImport') : $t('chat.confirmExecute')) }}
+                {{ currentTask.agentReceiptPending ? (isExecuting ? '正在核对…' : '核对原任务') : isExecuting ? $t('chat.executing') : (currentTask?.type === 'excel_import' ? $t('chat.confirmImport') : $t('chat.confirmExecute')) }}
               </button>
               <button class="btn btn-secondary btn-sm" data-action="cancel-task" @click="$emit('cancel-task')" :disabled="isExecuting">
                 {{ currentTask?.type === 'excel_import' ? $t('chat.cancelImport') : $t('chat.cancel') }}

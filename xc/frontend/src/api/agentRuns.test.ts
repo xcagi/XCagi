@@ -14,6 +14,7 @@ import agentRunsApi from './agentRuns'
 import { writeActiveExtensionModIdToStorage } from '@/utils/xcagiStorageKeys'
 
 const controlOptions = { signal: expect.any(AbortSignal), timeoutMs: 15_000, retry: false }
+const taskOptions = { ...controlOptions, timeoutMs: 30_000 }
 const confirmed = { success: true, data: { run_id: 'run/1', status: 'running' } }
 
 describe('agentRunsApi', () => {
@@ -60,14 +61,14 @@ describe('agentRunsApi', () => {
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/continue', {
       approval_grant: 'signed-grant',
       runtime_context: { source: 'test' },
-    })
+    }, taskOptions)
   })
 
   it('keeps Mod approval and clarification bound to the original encoded run', async () => {
     const approval = { approval_grant: 'fresh-grant' }
     await agentRunsApi.continueRun('run/1', approval, 'business-mod')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/continue', approval, {
-      headers: { 'X-XCAGI-Active-Mod-Id': 'business-mod' },
+      ...taskOptions, headers: { 'X-XCAGI-Active-Mod-Id': 'business-mod' },
     })
     const clarification = { step_id: 'step-1', parameters: { customer: 'Acme' } }
     const denied = new Error('clarification rejected')
@@ -163,7 +164,7 @@ describe('agentRunsApi', () => {
     const answer = { step_id: 'step/1', parameters: { customer_id: 'customer-1' } }
     expect(await agentRunsApi.answerClarification('run/1', answer)).toBe(rejected)
     expect(apiMock.post.mock.calls).toEqual([
-      ['/api/agent/tasks', payload],
+      ['/api/agent/tasks', payload, taskOptions],
       ['/api/agent/runs/run%2F1/clarification', answer, controlOptions],
     ])
   })
@@ -268,7 +269,7 @@ describe('agentRunsApi', () => {
     expect(apiMock.download).toHaveBeenCalledWith('/api/agent/runs/r1/artifacts/a1')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks', {
       title: 't', tool_id: 'orders', action: 'create', params: {},
-    })
+    }, taskOptions)
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' }, controlOptions)
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/clarification', {
       step_id: 's1', parameters: { ok: true },
@@ -278,6 +279,8 @@ describe('agentRunsApi', () => {
 
 describe('task result receipt deadlines', () => {
   it.each([
+    ['create', () => agentRunsApi.createTask({ title: '任务', tool_id: 'orders', action: 'query', params: {} }), 30_000],
+    ['continue', () => agentRunsApi.continueRun('run', { approval_grant: 'original' }), 30_000],
     ['clarification', () => agentRunsApi.answerClarification('run', { step_id: 's', parameters: {} }), 15_000],
     ['read', () => agentRunsApi.markTaskRead('task', 'version'), 15_000],
     ['delivery', () => agentRunsApi.getTaskDelivery('task'), 30_000],
