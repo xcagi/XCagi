@@ -129,6 +129,11 @@ def test_codex_executor_is_required_by_standard_installers(name: str) -> None:
     project = tomllib.loads((FHD_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     base = {item.name: item for item in map(Requirement, project["dependencies"])}
     assert str(base[name].specifier) == "==0.171.0"
+    server = {
+        item.name: item
+        for item in map(Requirement, project["optional-dependencies"]["server-api"])
+    }
+    assert server[name].specifier == base[name].specifier
     for manifest in (
         "requirements.txt",
         "requirements-server-api.txt",
