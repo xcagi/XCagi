@@ -591,8 +591,8 @@ def test_rejection_and_execution_claim_are_mutually_exclusive(
     def interrupted(*_args, **_kwargs):
         raise SystemExit("claim committed while the opposite reviewer holds an older request")
 
-    def read_then_claim(db, object_id):
-        req = read_request(db, object_id)
+    def read_then_claim(self, db, object_id):
+        req = read_request(self, db, object_id)
         if object_id == request_id and claim_after_read and not claimed:
             assert req.status == "pending"
             assert "agent_execution_claim" not in json.loads(req.business_data)
@@ -603,7 +603,7 @@ def test_rejection_and_execution_claim_are_mutually_exclusive(
                     approve_request(request_id, business.reviewer.request, body={}, x_user_id=None)
         return req
 
-    monkeypatch.setattr(ApprovalRepository, "request", staticmethod(read_then_claim))
+    monkeypatch.setattr(ApprovalRepository, "request", read_then_claim)
     with tenant_scope(actor.tenant_id):
         rejected = decide(
             request_id, rejector.request, body={"reason": "Opposite decision"}, x_user_id=None
