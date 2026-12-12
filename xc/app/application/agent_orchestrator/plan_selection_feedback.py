@@ -583,6 +583,23 @@ def selection_learning_metadata(run: AgentRun) -> dict[str, Any]:
     }
 
 
+def stage_selection_learning(run: AgentRun) -> None:
+    """Persist intent with the new terminal result, before any bus side effect."""
+    if run.status not in {"completed", "failed"} or "selection_learning" in run.metadata:
+        return
+    try:
+        candidate = selection_learning_candidate(run)
+    except (SelectionFeedbackBlocked, ValueError, TypeError, KeyError):
+        # Invalid observations must not prevent the business result from committing.
+        return
+    if candidate:
+        run.metadata["selection_learning"] = {
+            **candidate,
+            "queued": False,
+            "delivery_status": "pending",
+        }
+
+
 def propose_selection_learning(
     repository: Any, run: AgentRun, *, retry_unconfirmed: bool = False
 ) -> None:
@@ -684,6 +701,9 @@ def receive_selection_learning(payload: dict[str, Any]) -> Any:
     )
 
 
+_RETRYABLE_DELIVERIES = ("pending", "queued", "neurobus_unavailable")
+
+
 def reconcile_selection_learning(
     *, repository: Any, cursor: dict[str, str], stopped, limit=30
 ) -> int:
@@ -717,7 +737,7 @@ def reconcile_selection_learning(
                 AgentRunRecord.status.in_(("completed", "failed")),
                 AgentRunRecord.run_id > cursor.get("after", ""),
                 or_(
-                    delivery.in_(("queued", "neurobus_unavailable")),
+                    delivery.in_(_RETRYABLE_DELIVERIES),
                     ~valid
                     & payload.contains('"selection_learning"')
                     & payload.contains('"delivery_status"'),
@@ -738,7 +758,7 @@ def reconcile_selection_learning(
         receipt = original.metadata.get("selection_learning")
         if (
             not isinstance(receipt, dict)
-            or receipt.get("delivery_status") not in {"queued", "neurobus_unavailable"}
+            or receipt.get("delivery_status") not in _RETRYABLE_DELIVERIES
             or type(receipt.get("queued")) is not bool
         ):
             continue
