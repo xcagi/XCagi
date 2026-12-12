@@ -140,6 +140,13 @@ describe('agentRunsApi', () => {
     expect(agentRunsApi.eventStreamPath('run/1')).toBe('/api/agent/runs/run%2F1/events/stream')
   })
 
+  it('forwards the workspace dispatch signal with transport retries disabled', async () => {
+    const payload = { task_id: 'employee-1', title: '核对', tool_id: 'employee', action: 'execute', params: {} }
+    const { signal } = new AbortController()
+    await agentRunsApi.createTask(payload, signal)
+    expect(apiMock.post).toHaveBeenCalledExactlyOnceWith('/api/agent/tasks', payload, { signal, retry: false })
+  })
+
   it('preserves queued admission and rejected clarification receipts without resubmitting', async () => {
     const admission = { success: true, data: { task_id: 'task-1', status: 'queued', approval_status: 'pending' } }
     const rejected = { success: false, message: 'Original run was cancelled' }

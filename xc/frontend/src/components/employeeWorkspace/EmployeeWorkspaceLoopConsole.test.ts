@@ -272,6 +272,68 @@ async function submitTask() {
   await wrapper.find('form').trigger('submit')
   await flushPromises()
 }
+describe('employee dispatch confirmation', () => {
+  it.each(['', '1'])('releases a stalled dispatch and checks its original ID without resending (%s)', async admin => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', admin)
+    await setup()
+    await composeTask()
+    let late!: (response: unknown) => void
+    api.createTask.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await submitTask()
+      const [payload, signal] = api.createTask.mock.calls[0]
+      await vi.advanceTimersByTimeAsync(30_000)
+      await flushPromises()
+      expect(wrapper.text()).toContain('派发回执等待超时')
+      expect(signal.aborted).toBe(true)
+      expect(wrapper.text()).toContain(payload.task_id)
+      expect(wrapper.findAll('button').find(b => b.text() === '关闭')!.attributes('disabled')).toBeUndefined()
+      late({ success: true, data: { run_id: 'late' } })
+      await flushPromises()
+      expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+      await clickButton('核对原任务')
+      expect(wrapper.text()).toContain('尚未查到原任务')
+      expect(api.createTask).toHaveBeenCalledOnce()
+      const original = { ...task, task_id: payload.task_id }
+      api.listTasks.mockResolvedValueOnce({ success: true, data: [{ ...original, active_run_id: 'mismatch' }] })
+      await clickButton('核对原任务')
+      expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+      api.listTasks.mockResolvedValueOnce({ success: true, data: [original] })
+      api.getTask.mockResolvedValueOnce({ success: true, data: original })
+      await clickButton('核对原任务')
+      expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(false)
+      expect(wrapper.vm.$route.query.task).toBe(payload.task_id)
+      expect(api.createTask).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not forget an uncertain dispatch when a later request is denied', async () => {
+    await setup()
+    await composeTask()
+    api.createTask.mockRejectedValueOnce(new Error('连接中断'))
+      .mockRejectedValueOnce(Object.assign(new Error('禁止执行'), { status: 403 }))
+      .mockRejectedValueOnce(new Error('连接中断'))
+    await submitTask()
+    await submitTask()
+    await submitTask()
+    expect(new Set(api.createTask.mock.calls.map(([body]) => body.task_id)).size).toBe(1)
+  })
+
+  it.each([{ success: true, data: { run_id: '  ' } }, { data: { run_id: 'unconfirmed' } }])(
+    'keeps the form when admission has no confirmed run identity', async response => {
+      await setup()
+      await composeTask()
+      api.createTask.mockResolvedValueOnce(response)
+      await submitTask()
+      expect(wrapper.text()).toContain('任务提交未确认')
+      expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(true)
+    },
+  )
+})
+
 describe('workspace submission and navigation boundaries', () => {
   it('selects the acknowledged task and clears its compose form', async () => {
     await setup({ employee: 'auditor' })
@@ -464,6 +526,7 @@ describe('workspace submission and navigation boundaries', () => {
     await flushPromises()
     resolve({ success: true, data: { run_id: 'old-account-run' } })
     await flushPromises()
+    expect(api.createTask.mock.calls[0][1].aborted).toBe(true)
     expect(wrapper.vm.$route.query.task).not.toBe(oldId)
     expect(wrapper.findComponent(ElDialog).props('modelValue')).toBe(false)
     expect(api.createTask).toHaveBeenCalledOnce()
