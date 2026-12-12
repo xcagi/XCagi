@@ -751,18 +751,20 @@ def _default_employee_config_v2(
         "collaboration": {"workflow": {"workflow_id": 0, "name": label or name or pid}},
         # An explicit rankings capability consumes web evidence, not a workbook.
         # Avoid changing the executor on a name/description keyword alone.
-        "actions": {"handlers": _facade()._normalize_action_handlers(None)}
-        if "web.rankings" in capabilities
-        else {
-            "handlers": ["direct_python"],
-            "direct_python": {
-                "module": _facade().sanitize_employee_stem(employee_id),
-                "action": "convert",
-                "default_output_relpath": "outputs/employee_output.xlsx",
-                "default_template_relpath": "",
-                "default_use_personnel_roster": True,
-            },
-        },
+        "actions": (
+            {"handlers": _facade()._normalize_action_handlers(None)}
+            if "web.rankings" in capabilities
+            else {
+                "handlers": ["direct_python"],
+                "direct_python": {
+                    "module": _facade().sanitize_employee_stem(employee_id),
+                    "action": "convert",
+                    "default_output_relpath": "outputs/employee_output.xlsx",
+                    "default_template_relpath": "",
+                    "default_use_personnel_roster": True,
+                },
+            }
+        ),
         "metadata": {
             "framework_version": "2.0.0",
             "created_by": "employee_ai_scaffold",
