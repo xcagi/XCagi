@@ -111,9 +111,20 @@ def follow_platform_default(connection: Connection, client_factory: SyncClientFa
         response = client.put(
             f"{connection.platform_url}/api/llm/preferences", json={"mode": "platform"}
         )
-        status = _response_status_code(response)
-        if status >= 400:
-            raise MarketModelError({"status": status})
+        status = _response_status_code(response, default=502)
+        if status != 200:
+            raise MarketModelError({"status": status if status >= 400 else 502})
+        try:
+            receipt = response.json()
+        except ValueError as exc:
+            raise MarketModelError({"status": 502}) from exc
+        if not isinstance(receipt, dict) or receipt.get("ok") is not True:
+            raise MarketModelError({"status": 502})
+        # Older markets acknowledge only ok. If preferences are echoed, verify the saved mode.
+        if "preferences" in receipt:
+            saved = receipt["preferences"]
+            if not isinstance(saved, dict) or saved.get("mode") != "platform":
+                raise MarketModelError({"status": 502})
 
 
 @dataclass(frozen=True)

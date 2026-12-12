@@ -60,8 +60,9 @@ describe('chatApi thin wrappers', () => {
     expect(apiMock.get).toHaveBeenCalledWith('/api/conversation/model-status', {}, { timeoutMs: 20_000, cache: 'no-store' })
   })
   it('restores platform routing only through the session-bound preference endpoint', async () => {
-    await chatApi.followPlatformModel()
-    expect(apiMock.put).toHaveBeenCalledWith('/api/conversation/model-preference', { mode: 'platform' })
+    const { signal } = new AbortController()
+    await chatApi.followPlatformModel(signal)
+    expect(apiMock.put).toHaveBeenCalledWith('/api/conversation/model-preference', { mode: 'platform' }, { signal, retry: false, timeoutMs: 30_000 })
   })
   it('covers post/get endpoints', async () => {
     await chatApi.sendChat({ message: 'hi' } as never)
