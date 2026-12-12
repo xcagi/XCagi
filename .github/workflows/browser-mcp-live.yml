@@ -86,11 +86,8 @@ jobs:
             tests/test_infrastructure/test_browser_file_chooser.py \
             tests/test_infrastructure/test_browser_route_diagnostics.py \
             tests/test_infrastructure/test_browser_snapshot.py \
-            tests/test_application/test_browser_agent_e2e.py::test_native_observation_query_preserves_owned_receipt \
-            tests/test_application/test_browser_mcp_live.py \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_edits_work_order \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_browser_edits_work_order
+            tests/test_application/test_browser_agent_e2e.py \
+            tests/test_application/test_browser_mcp_live.py
           python - <<'PY'
           import os
           from pathlib import Path
@@ -113,6 +110,8 @@ jobs:
               "test_approved_computer_edits_work_order",
               "test_approved_browser_edits_work_order",
               "test_native_observation_query_preserves_owned_receipt",
+              "test_approved_agent_spawns_real_browser_and_reuses_durable_receipt",
+              "test_direct_attachment_is_bound_to_approved_run_and_read_back",
           }
           native = {
               case.get("name") for case in cases
