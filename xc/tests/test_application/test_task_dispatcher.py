@@ -1786,3 +1786,45 @@ def test_fast_backlog_yields_to_coordinator_between_bounded_admission_sweeps(mon
     dispatcher._dispatch_available()
     assert delivered == [run.run_id for run in runs]
     assert all(queue.get(run.run_id).execution_count == 1 for run in runs)
+
+
+@pytest.mark.parametrize("fault", ["before_commit", "lost_ack", "persistent", "cancel"])
+def test_worker_settlement_retries_only_same_sql_claim(plan_admission, monkeypatch, fault):
+    from types import SimpleNamespace
+
+    submit, repository, queue = plan_admission
+    run = submit("settlement")
+    claim = queue.claim("worker", lease_seconds=60)
+    calls, writes, observed = [], [], []
+    finish = queue.finish
+
+    def execute(run_id, **kwargs):
+        calls.append(run_id)
+        run.status = "completed"
+        return run
+
+    def faulty_finish(*args, **kwargs):
+        writes.append((args, kwargs))
+        if len(writes) == 1 or fault == "persistent":
+            if fault == "lost_ack":
+                finish(*args, **kwargs)
+            elif fault == "cancel":
+                queue.transition(run.run_id, "cancelled")
+            raise TimeoutError("queue unavailable")
+        return finish(*args, **kwargs)
+
+    dispatcher = AgentTaskDispatcher(
+        execution_repository=queue,
+        run_repository=repository,
+        orchestrator_factory=lambda _: SimpleNamespace(execute_dispatched_run=execute),
+    )
+    monkeypatch.setattr(queue, "finish", faulty_finish)
+    monkeypatch.setattr(dispatcher, "_observe_settled", observed.append)
+    dispatcher._execute_claim(claim, "worker")
+    assert dispatcher._wake.is_set()
+    assert calls == [run.run_id]
+    assert len(writes) == 2 and writes[0] == writes[1]
+    stored = queue.get(run.run_id)
+    assert stored.execution_count == 1
+    assert stored.state == {"persistent": "running", "cancel": "cancelled"}.get(fault, "succeeded")
+    assert len(observed) == int(fault == "before_commit")

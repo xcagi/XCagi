@@ -691,3 +691,48 @@ def test_desktop_workflow_routes_and_aggregates_all_three_native_architectures(t
     report = json.loads((directory / "verification.json").read_text())
     assert report["measurements_passed"] is True and set(report["per_platform"]) == set(TARGETS)
     assert report["passed"] is False  # Aggregation alone has no original-runner attestation.
+
+
+def test_autonomy_workflow_can_require_l4_independently(tmp_path, monkeypatch):
+    from tests.test_scripts import test_autonomy_operating_gate as gate
+
+    repo = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load((repo / ".github/workflows/fhd-closure-evidence-report.yml").read_text())
+    inputs = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert inputs["autonomy_target"]["default"] == "L6"
+    assert set(inputs["autonomy_target"]["options"]) == {"L4", "L6"}
+    step = next(
+        row for row in workflow["jobs"]["agent-stability"]["steps"]
+        if "AUTONOMY_TARGET" in row.get("env", {})
+    )
+    assert "inputs.autonomy_target" in step["env"]["AUTONOMY_TARGET"]
+    evidence = tmp_path / "agent-stability-evidence"
+    evidence.mkdir()
+    monkeypatch.setattr(gate, "NOW", datetime.now(UTC))
+    gate.write_fixture(evidence, lambda data: data["improvement"].update(paired_trials=[]))
+    manifest = json.loads((evidence / "manifest.json").read_bytes())
+    raw = json.dumps(dict(manifest, ci_run_id=12, ci_run_attempt=1)).encode()
+    (evidence / "manifest.json").write_bytes(raw)
+    (evidence / "manifest.hmac").write_text(gate.hmac.new(gate.KEY, raw, hashlib.sha256).hexdigest())
+    for target, expected in (("L4", 0), ("L6", 1), ("L1", 2)):
+        result = subprocess.run(
+            ["bash", "-ec", step["run"]],
+            cwd=repo / "xc",
+            env={
+                **os.environ,
+                "RUNNER_TEMP": str(tmp_path),
+                "RELEASE_SHA": gate.SHA,
+                "SOURCE_RUN_ID": "12",
+                "SOURCE_RUN_ATTEMPT": "1",
+                "AUTONOMY_TARGET": target,
+                "XCAGI_INDEPENDENT_AUDIT_HMAC_KEY": gate.KEY.decode(),
+            },
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == expected, result.stdout + result.stderr
+        if target in {"L4", "L6"}:
+            verdict = json.loads(result.stdout)
+            assert verdict["target"] == target
+            assert verdict["levels"]["L4"] == "PASS"
+            assert verdict["levels"]["L6"] == "BLOCKED"
