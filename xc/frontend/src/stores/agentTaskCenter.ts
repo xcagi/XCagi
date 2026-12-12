@@ -262,15 +262,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (!hasRequestedDetail(response, requestedTaskId)) {
         throw new Error('任务详情读取失败，请刷新核对')
       }
-      const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
-      const detail = response.data
-      const latest = mergeTaskSnapshot(mergeTaskSnapshot(detail, summary), selectedTask.value)
-      if (latest.active_run_id !== detail.active_run_id || latest.attempt !== detail.attempt) {
-        throw new Error('任务的当前运行已变更，请重新读取详情')
-      }
-      selectedTask.value = mergeDetailWithSummary(detail, latest)
-      detailRead.value = { taskId: requestedTaskId, status: 'ready', message: '' }
-      if (!stale.value) error.value = ''
+      publishDetail(response.data)
     } catch (reason) {
       if (!isCurrent()) return
       const message = reason instanceof Error && reason.message ? reason.message : '任务详情读取失败，请刷新核对'
@@ -279,6 +271,35 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     } finally {
       if (controller === detailController) detailController = null
     }
+  }
+
+  function publishDetail(detail: AgentTaskSummary, select = false) {
+    const requestedTaskId = detail.task_id
+    const summary = tasks.value.find((task) => task.task_id === requestedTaskId)
+    const latest = mergeTaskSnapshot(mergeTaskSnapshot(detail, summary), selectedTask.value)
+    if (latest.active_run_id !== detail.active_run_id || latest.attempt !== detail.attempt) {
+      throw new Error('任务的当前运行已变更，请重新读取详情')
+    }
+    if (select) {
+      showTaskList()
+      selectedTaskId.value = requestedTaskId
+    }
+    selectedTask.value = mergeDetailWithSummary(detail, latest)
+    detailRead.value = { taskId: requestedTaskId, status: 'ready', message: '' }
+    if (!stale.value) error.value = ''
+  }
+
+  // A submitted task may have left the 200-row window. Do not replace the
+  // current selection until the original detail and current run agree.
+  async function recoverSubmittedTask(id: string, controller: AbortController, current: () => boolean) {
+    const version = scopeVersion
+    const previousSelection = selectedTaskId.value
+    const response = await readTaskState('原任务', signal => agentRunsApi.getTask(id, undefined, signal), controller)
+    if (version !== scopeVersion || selectedTaskId.value !== previousSelection || !current() || controller.signal.aborted) return false
+    if (!hasRequestedDetail(response, id) || typeof response.data.active_run_id !== 'string'
+      || !response.data.active_run_id.trim()) return false
+    publishDetail(response.data, true)
+    return true
   }
 
   async function openTask(taskId: string): Promise<void> {
@@ -602,6 +623,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     controlTask,
     markTaskRead,
     openTask,
+    recoverSubmittedTask,
     refresh,
     refreshDetail,
     restartForScope,
