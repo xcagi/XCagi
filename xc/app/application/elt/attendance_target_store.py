@@ -355,19 +355,27 @@ def _existing(conn, context: dict, target: dict, rows_sha256: str | None = None)
     if row[:2] != (target["tenant_id"], target["owner_user_id"]) or row[4]:
         raise _conflict()
     receipt = _parse_receipt_json(row[3])
+    if receipt.get("file_sha256") != context["file_sha256"] or (
+        rows_sha256 is not None and row[2] != rows_sha256
+    ):
+        raise _conflict()
+    _verify_bound_receipt(conn, receipt, target, context["run_id"], row[2])
+    return receipt
+
+
+def _verify_bound_receipt(
+    conn, receipt: dict, target: dict, run_id: str, request_sha256: str
+) -> None:
     if (
         receipt.get("target_binding") != target
-        or receipt.get("run_id") != context["run_id"]
-        or receipt.get("file_sha256") != context["file_sha256"]
-        or receipt.get("request_sha256") != row[2]
-        or (rows_sha256 is not None and row[2] != rows_sha256)
+        or receipt.get("run_id") != run_id
+        or receipt.get("request_sha256") != request_sha256
     ):
         raise _conflict()
     try:
         _verify_rows(conn, receipt)
     except (KeyError, TypeError, AttributeError) as exc:
         raise _conflict() from exc
-    return receipt
 
 
 def read_original_receipt(context: dict) -> dict | None:
@@ -454,29 +462,43 @@ def recorded_business_ids(context: dict, *, verified: bool = False) -> set[str]:
     path = Path(target["db_path"])
     if not path.is_file():
         return set()
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
-        conn.execute("BEGIN")
-        if not conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE name='attendance_elt_receipts'"
-        ).fetchone():
-            return set()
-        result = set()
-        for (raw,) in conn.execute(
-            "SELECT receipt_json FROM attendance_elt_receipts WHERE tenant_id=? AND owner_user_id=? AND rolled_back=0",
-            (target["tenant_id"], target["owner_user_id"]),
-        ):
-            receipt = json.loads(raw)
-            if receipt.get("file_sha256") != context.get("file_sha256"):
-                continue
-            if verified:
-                if receipt.get("target_binding") != target:
+    try:
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            if not conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='attendance_elt_receipts'"
+            ).fetchone():
+                return set()
+            result = set()
+            for run_id, request_sha256, raw in conn.execute(
+                "SELECT run_id,request_sha256,receipt_json FROM attendance_elt_receipts "
+                "WHERE tenant_id=? AND owner_user_id=? AND rolled_back=0",
+                (target["tenant_id"], target["owner_user_id"]),
+            ):
+                receipt = _parse_receipt_json(raw)
+                if receipt.get("file_sha256") != context.get("file_sha256"):
                     continue
-                try:
-                    _verify_rows(conn, receipt)
-                except EltConflict:
-                    continue
-            result.update(row["business_id"] for row in receipt["row_receipts"])
-        return result
+                proofs = receipt.get("row_receipts")
+                if (
+                    not isinstance(proofs, list)
+                    or not proofs
+                    or any(
+                        not isinstance(proof, dict)
+                        or not isinstance(proof.get("business_id"), str)
+                        or not proof["business_id"].strip()
+                        for proof in proofs
+                    )
+                ):
+                    raise _conflict()
+                if verified:
+                    try:
+                        _verify_bound_receipt(conn, receipt, target, run_id, request_sha256)
+                    except EltConflict:
+                        continue
+                result.update(proof["business_id"] for proof in proofs)
+            return result
+    except (sqlite3.Error, OSError) as exc:
+        raise _target_unavailable() from exc
 
 
 def verified_business_ids(context: dict) -> set[str]:

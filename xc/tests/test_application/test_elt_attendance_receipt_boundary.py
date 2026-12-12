@@ -117,3 +117,44 @@ def test_read_original_receipt_sqlite_lock_raises_elt_conflict(tmp_path, monkeyp
     with pytest.raises(EltConflict) as raised:
         store.read_original_receipt(ctx)
     assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize(
+    "raw",
+    ["{", "null", "[]", '{"nested":' + "[" * 2000 + "0" + "]" * 2000 + "}"],
+    ids=["syntax", "null", "array", "deep"],
+)
+def test_preview_rejects_unreadable_receipts_without_writing(tmp_path, raw, verified):
+    ctx = _make_receipt_db(tmp_path, raw)
+    path = tmp_path / "attendance.db"
+    before = path.read_bytes()
+    with pytest.raises(EltConflict) as raised:
+        store.recorded_business_ids(ctx, verified=verified)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_preview_maps_unreadable_target_to_controlled_conflict(tmp_path, monkeypatch, verified):
+    ctx = _make_receipt_db(tmp_path, "{}")
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store.sqlite3, "connect", locked)
+    with pytest.raises(EltConflict) as raised:
+        store.recorded_business_ids(ctx, verified=verified)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize(
+    "proofs", [None, [], [None], [{}], [{"business_id": " "}], [{"business_id": []}]]
+)
+def test_preview_rejects_unusable_business_ids(tmp_path, proofs, verified):
+    raw = json.dumps({"batch_id": 1, "file_sha256": "file-sha", "row_receipts": proofs})
+    ctx = _make_receipt_db(tmp_path, raw)
+    with pytest.raises(EltConflict) as raised:
+        store.recorded_business_ids(ctx, verified=verified)
+    assert raised.value.code == "ELT_ATTENDANCE_RECEIPT_CHANGED"

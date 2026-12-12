@@ -618,3 +618,45 @@ def test_http_get_run_maps_second_read_lock_then_recovers_without_replay(
     finally:
         client.close()
         lock.close()
+
+
+@pytest.mark.parametrize("field", ["run_id", "request_sha256"])
+def test_preview_never_skips_rows_with_mismatched_receipt_identity(attendance_store, field):
+    from app.application.elt.targets.batch import AttendanceAdapter
+
+    store = attendance_store
+    assert _execute(store)["status"] == "completed"
+    with sqlite3.connect(store.attendance_db) as conn:
+        raw = conn.execute(
+            "SELECT receipt_json FROM attendance_elt_receipts WHERE run_id=?", (store.run_id,)
+        ).fetchone()[0]
+    receipt = json.loads(raw)
+    row = {
+        "employee_name": "SYNTHETIC-KEEP",
+        "business_id": receipt["row_receipts"][0]["business_id"],
+    }
+
+    def preview():
+        context = {
+            "attendance_target": store.attendance_target,
+            "upload_path": str(store.workbook),
+            "file_sha256": receipt["file_sha256"],
+            "run_id": "new-preview",
+        }
+        return AttendanceAdapter().preview(None, row, allowed_update_fields=[], context=context)
+
+    assert preview().action == "skip"
+    with sqlite3.connect(store.attendance_db) as conn:
+        conn.execute(
+            "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?",
+            (json.dumps({**receipt, field: "different"}), store.run_id),
+        )
+    before = store.attendance_db.read_bytes()
+    decision = preview()
+    assert decision.action == "error" and decision.reason == "attendance_replay_unverified"
+    assert store.attendance_db.read_bytes() == before
+    with sqlite3.connect(store.attendance_db) as conn:
+        conn.execute(
+            "UPDATE attendance_elt_receipts SET receipt_json=? WHERE run_id=?", (raw, store.run_id)
+        )
+    assert preview().action == "skip"
