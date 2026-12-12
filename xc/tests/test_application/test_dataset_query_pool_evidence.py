@@ -200,12 +200,35 @@ def test_saturation_marks_both_original_callers_unavailable_and_recovers(recall_
         goal = invoke(recall_host, "goal")
         assert len(goal) == 16
         assert all(row["status"] == "unavailable" and not row["chunks"] for row in goal)
+        assert_unavailable(invoke(recall_host, "goal_selected"), "goal_selected")
         assert query_pool._work_queue.qsize() == 16
     # A marker enqueued after the cancelled wrappers observes their actual dequeue.
     query_pool.submit(lambda: None).result(timeout=5)
     assert invoked == []
     assert invoke(recall_host, "chat")["chat_knowledge_incomplete"] is False
     assert all(row["status"] == "completed" for row in invoke(recall_host, "goal"))
+    assert invoke(recall_host, "goal_selected")[0]["chunks"]
+
+
+def test_selected_goal_timeout_discards_late_knowledge(recall_host, query_pool, monkeypatch):
+    started, release, finished = Event(), Event(), Event()
+
+    def stalled(**kwargs):
+        started.set()
+        release.wait(timeout=2)
+        finished.set()
+        return {"success": True, "chunks": [{"text": "late answer"}]}
+
+    monkeypatch.setattr(recall_host.service, "query", stalled)
+    monkeypatch.setattr(recall, "_QUERY_TIMEOUT_SECONDS", 0.25)
+    try:
+        result = invoke(recall_host, "goal_selected")
+        assert started.is_set() and not finished.is_set()
+        assert_unavailable(result, "goal_selected")
+    finally:
+        release.set()
+    assert finished.wait(timeout=3)
+    assert_unavailable(result, "goal_selected")
 
 
 def test_partial_failure_and_empty_catalog_have_different_receipts(
@@ -238,7 +261,7 @@ def test_partial_failure_and_empty_catalog_have_different_receipts(
     assert invoke(recall_host, "goal") == []
 
 
-@pytest.mark.parametrize("caller", ["chat", "goal"])
+@pytest.mark.parametrize("caller", ["chat", "goal", "goal_selected"])
 @pytest.mark.parametrize(
     "revoke", ["session", "permission", "tenant", "disabled_user", "session_owner", "document_acl"]
 )
@@ -260,7 +283,7 @@ def test_queued_original_queries_observe_revocation_before_reading(
         assert result["chat_knowledge_evidence"] == []
         assert result["chat_knowledge_incomplete"] is False
     else:
-        assert len(result) == 16
+        assert len(result) == (1 if caller == "goal_selected" else 16)
         assert all(not row["chunks"] and not row["citations"] for row in result)
         assert {row["status"] for row in result} == {"completed"}
 

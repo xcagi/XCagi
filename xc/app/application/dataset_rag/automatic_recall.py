@@ -185,10 +185,7 @@ def goal_dataset_evidence(
             return []
         scope: dict[str, Any] = {"tenant_id": tenant, "access_context": access}
         service = get_dataset_rag_app_service()
-        if selected:
-            source_revision = service.recall_revision()
-            result = service.query(dataset_id=selected, query=query, top_k=5, **scope)
-        else:
+        if not selected:
             catalog = service.status(include_documents=False, **scope)
             if not catalog.get("success"):
                 return [{"source": "dataset_catalog", "status": "unavailable"}]
@@ -196,13 +193,19 @@ def goal_dataset_evidence(
             if not targets:
                 return []
 
-            # One fused top-five across the visible catalog limits prompt size.
-            # The existing service applies document ACLs inside every dataset.
-            def query_datasets():
-                current = require_unchanged_recall_access(
-                    access, agent_dataset_access_context(context)
+        # A selected dataset can stall on the same storage or embedding work as
+        # a catalog lookup. Both use one slot and recheck access after queuing.
+        def query_datasets():
+            current = require_unchanged_recall_access(
+                access, agent_dataset_access_context(context)
+            )
+            revision = service.recall_revision()
+            if selected:
+                response = service.query(
+                    dataset_id=selected, query=query, top_k=5,
+                    tenant_id=tenant, access_context=current,
                 )
-                revision = service.recall_revision()
+            else:
                 response = service.multi_query(
                     dataset_ids=targets,
                     query=query[:4000],
@@ -210,14 +213,14 @@ def goal_dataset_evidence(
                     tenant_id=tenant,
                     access_context=current,
                 )
-                return response, revision
+            return response, revision
 
-            future = submit_dataset_query(query_datasets)
-            try:
-                result, source_revision = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
-            except TimeoutError:
-                future.cancel()
-                raise
+        future = submit_dataset_query(query_datasets)
+        try:
+            result, source_revision = future.result(timeout=_QUERY_TIMEOUT_SECONDS)
+        except TimeoutError:
+            future.cancel()
+            raise
         require_unchanged_recall_access(access, agent_dataset_access_context(context))
         if service.recall_revision() != source_revision:
             raise PermissionError("dataset evidence changed before publication")
