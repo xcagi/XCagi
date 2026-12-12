@@ -38,6 +38,7 @@ def owned_runtime(dynamic_chat_runtime, tmp_path, monkeypatch):
         assert prompt["response"] == state.reply
         assert prompt["evidence"] == []
         _assert_owned_artifact(prompt["original_request"]["attachments"], state)
+        assert any("含2段附件原文" in rule and "file_citations" in rule for rule in prompt["rules"])
         assessment = fixture_goal_review(prompt, kind="reply", source=state.source)
         (goal,) = assessment["goals"]
         document = prompt["file_evidence"][state.upload["upload_id"]]
@@ -49,6 +50,32 @@ def owned_runtime(dynamic_chat_runtime, tmp_path, monkeypatch):
             file_basis="passages",
             file_citations=[{"source_block_id": source_id, "response_block_id": response_id}],
         )
+        # Delivery review requires a distinct binding for each source span.
+        # Only the two known CSV lines and the explicit replacement reply are in scope.
+        attachment = f"attachment:{state.upload['upload_id']}"
+        for index, span in enumerate(prompt["source_batch"]):
+            if span["source_id"] == "request":
+                continue
+            excerpt = span["text"].strip()
+            if span["source_id"] == attachment:
+                assert excerpt in {"product,price", "paint,120"}
+                citation = next(k for k, v in document["blocks"].items() if excerpt in v)
+            else:
+                assert span["source_id"].startswith("answer:")
+                assert excerpt == "已重新上传价格文件"
+                citation = source_id
+            assessment["goals"].append(
+                {
+                    **goal,
+                    "goal_id": f"price-source-{index}",
+                    "source_id": span["source_id"],
+                    "source": excerpt,
+                    "source_span_ids": [span["span_id"]],
+                    "file_citations": [
+                        {"source_block_id": citation, "response_block_id": response_id}
+                    ],
+                }
+            )
         assessment["feedback_disposition"] = "none"
         return assessment
 
@@ -147,7 +174,11 @@ def test_authenticated_http_stages_upload_then_verifies_on_original_resume(owned
     _assert_owned_artifact(run["final_output"]["xiaox_result"]["artifacts"], state)
     assert len(state.runtime_inputs) == len(state.model_requests) == len(state.transports) == 1
     assert state.model_requests[0]["answers"] == []
-    assert run["metadata"]["runtime_goal_verification"]["accepted"] is True
+    verification = run["metadata"]["runtime_goal_verification"]
+    assert verification["accepted"] is True
+    coverage = verification["source_coverage"]
+    assert len(coverage["required_span_ids"]) == 3
+    assert set(coverage["covered_span_ids"]) == set(coverage["required_span_ids"])
     assert not run["tool_calls"]
 
     staged = state.client.post("/api/agent/runs", json=payload).json()["data"]
@@ -232,3 +263,31 @@ def test_real_chat_routes_resolve_owned_attachment_before_model(
         assert denied.status == "waiting_user"
         assert "重新上传" in denied.final_output["xiaox_result"]["output"]
         assert len(state.runtime_inputs) == len(state.model_requests) == len(state.transports) == 1
+
+
+def test_correct_price_without_attachment_span_review_stays_blocked(owned_runtime):
+    state = owned_runtime
+    full_review = state.review
+
+    def omit_attachment_review(prompt):
+        report = full_review(prompt)
+        report["goals"] = [g for g in report["goals"] if g["source_id"] == "request"]
+        return report
+
+    state.review = omit_attachment_review
+    response = state.client.post(
+        "/api/agent/runs",
+        json={"message": state.source, "auto_execute": False, "runtime_context": state.context},
+    )
+    assert response.status_code == 200, response.text
+    run_id = response.json()["data"]["run_id"]
+    assert state.client.post(f"/api/agent/runs/{run_id}/resume", json={}).status_code == 202
+    run = state.drain(run_id)
+    assert run.status == "blocked"
+    verification = run.metadata["runtime_goal_verification"]
+    assert verification["accepted"] is False
+    assert verification["error_code"] == "goal_verification_invalid_gap"
+    coverage = verification["source_coverage"]
+    missing = set(coverage["required_span_ids"]) - set(coverage["covered_span_ids"])
+    assert len(missing) == 2
+    assert all(span.startswith(f"attachment:{state.upload['upload_id']}@") for span in missing)
