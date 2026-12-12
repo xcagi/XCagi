@@ -77,7 +77,7 @@ describe('chatApi thin wrappers', () => {
     await chatApi.newConversation()
     expect(apiMock.post).toHaveBeenCalled()
     expect(apiMock.get).toHaveBeenCalledWith('/api/ai/context', { user_id: 'u' })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/conversations/message', { x: 1 }, { timeoutMs: 20_000 })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/conversations/message', { x: 1 }, { signal: expect.any(AbortSignal), timeoutMs: 20_000, retry: false })
   })
 
   it('merges market authorization header when token present', async () => {
@@ -203,4 +203,26 @@ describe('chatApi stream methods', () => {
     } as unknown as Response)
     await expect(chatApi.consumeChatStream({ message: 'hi' } as never, vi.fn())).rejects.toThrow()
   })
+})
+
+it.each(['message', 'turn'])('bounds the entire %s save even if the adapter ignores abort', async kind => {
+  vi.useFakeTimers()
+  try {
+    apiMock.post.mockReturnValueOnce(new Promise(() => {}))
+    const send = () => kind === 'message'
+      ? chatApi.saveMessage({ client_message_id: 'stable' })
+      : chatApi.retryTurnPersistence('room', 'turn', 4)
+    const settled = vi.fn()
+    const pending = send().catch(settled)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(settled).toHaveBeenCalledOnce()
+    await pending
+    expect(apiMock.post).toHaveBeenCalledOnce()
+    expect(apiMock.post.mock.calls[0][2]).toMatchObject({ retry: false, signal: expect.objectContaining({ aborted: true }) })
+    await send()
+    expect(apiMock.post.mock.calls[1].slice(0, 2)).toEqual(apiMock.post.mock.calls[0].slice(0, 2))
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

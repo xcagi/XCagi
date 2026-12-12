@@ -4,7 +4,7 @@ import agentRunsApi from '@/api/agentRuns'
 import { recordProductFastPathTask, useChatSessionActivity } from './useChatSessionActivity'
 
 vi.mock('@/api/agentRuns', () => ({
-  default: { observeTool: vi.fn().mockResolvedValue({ success: true }) },
+  default: { observeTool: vi.fn().mockResolvedValue({ success: true, data: { task_id: 'task-a', run_id: 'run-1', status: 'completed' } }) },
 }))
 
 describe('useChatSessionActivity', () => {
@@ -70,6 +70,11 @@ describe('useChatSessionActivity', () => {
           conversation_id: 'task-a',
         }),
       }),
+      undefined,
     )
+  })
+
+  it('rejects an observation receipt for another task', async () => {
+    await expect(recordProductFastPathTask('task-b', '查询 5003', '5003', [], 0, '无结果')).rejects.toThrow('未确认')
   })
 })

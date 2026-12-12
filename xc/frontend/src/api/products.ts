@@ -52,11 +52,12 @@ export const productsApi = {
     return api.download(`${erpBase()}/products/export.docx`, params)
   },
 
-  searchProducts(query: string, unit?: string): Promise<ApiResponse<Product[]>> {
+  searchProducts(query: string, unit?: string, signal?: AbortSignal): Promise<ApiResponse<Product[]>> {
     const params: Record<string, unknown> = { page: 1, per_page: 20 }
     const q = String(query || '').trim()
     if (q) params.keyword = q
     if (unit) params.unit = unit
+    if (signal) return api.get<ApiResponse<Product[]>>(`${erpBase()}/products/list`, params, { signal, retry: false })
     return api.get<ApiResponse<Product[]>>(`${erpBase()}/products/list`, params)
   },
 

@@ -118,8 +118,9 @@ export async function recordProductFastPathTask(
   rows: Record<string, unknown>[],
   total: number,
   response: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  await agentRunsApi.observeTool({
+  const receipt = await agentRunsApi.observeTool({
     message,
     tool_id: 'products',
     action: 'query',
@@ -134,5 +135,9 @@ export async function recordProductFastPathTask(
       task_title: message.slice(0, 80),
       route: 'products.searchProducts',
     },
-  })
+  }, signal)
+  if (receipt?.success !== true || receipt.data?.task_id !== sessionId || receipt.data.status !== 'completed'
+    || typeof receipt.data.run_id !== 'string' || !receipt.data.run_id.trim()) {
+    throw new Error('产品查询任务记录未确认')
+  }
 }

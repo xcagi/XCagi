@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { api, buildFullApiUrl } from './core'
 import { readCurrentMarketAccessToken } from './marketAccount'
 import { readCsrfTokenFromCookie } from '@/utils/csrfCookie'
@@ -74,6 +75,15 @@ export async function parseChatStreamErrorResponse(res: Response, onRouteMetadat
     /* ignore */
   }
   return msg
+}
+
+function saveForReceipt(path: string, payload: unknown): Promise<ApiResponse<unknown>> {
+  const timeoutMs = 20_000
+  return readWithDeadline(
+    signal => api.post<ApiResponse<unknown>>(path, payload, { signal, timeoutMs, retry: false }),
+    timeoutMs,
+    '消息保存未确认，请仅重试保存。',
+  )
 }
 
 export const chatApi = {
@@ -210,12 +220,12 @@ export const chatApi = {
   },
 
   retryTurnPersistence(sessionId: string, turnId: string, expectedRevision: number): Promise<ApiResponse<unknown>> {
-    return api.post(`/api/conversations/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/persist`,
-      { expected_revision: expectedRevision }, { timeoutMs: 20_000 })
+    return saveForReceipt(`/api/conversations/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/persist`,
+      { expected_revision: expectedRevision })
   },
 
   saveMessage(payload: unknown): Promise<ApiResponse<unknown>> {
-    return api.post<ApiResponse<unknown>>('/api/conversations/message', payload, { timeoutMs: 20_000 })
+    return saveForReceipt('/api/conversations/message', payload)
   },
 
   newConversation(data: Record<string, unknown> = {}): Promise<ApiResponse<{ session_id: string }>> {

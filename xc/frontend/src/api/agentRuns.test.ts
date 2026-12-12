@@ -47,8 +47,9 @@ describe('agentRunsApi', () => {
       params: { keyword: '5003' },
       output: { success: true, data: [] },
     }
-    await agentRunsApi.observeTool(payload)
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/observed-tool', payload)
+    const signal = new AbortController().signal
+    await agentRunsApi.observeTool(payload, signal)
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/observed-tool', payload, { signal, retry: false, timeoutMs: 15_000 })
   })
 
   it('continues an agent run', async () => {

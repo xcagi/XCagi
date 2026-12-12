@@ -281,7 +281,7 @@ describe('executeRemoteChatRound 产品快路径', () => {
     const followup = '查询刚才那个产品的价格历史，和上月比较，整理成表格'
     await round.executeRemoteChatRound([followup], undefined, scope({ turnId: 'turn-2' }))
 
-    expect(h.searchProducts).toHaveBeenCalledExactlyOnceWith('XCD-200')
+    expect(h.searchProducts).toHaveBeenCalledExactlyOnceWith('XCD-200', undefined, expect.any(AbortSignal))
     expect(deps.saveMessage).toHaveBeenCalledWith('user', '查一下 XCD-200 的价格', 'session-1')
     expect(deps.chatRequest.requestChatByModeWithTimeout).toHaveBeenCalledExactlyOnceWith(
       followup, 30_000, undefined, expect.objectContaining({ sessionId: 'session-1', turnId: 'turn-2' }),
@@ -305,7 +305,7 @@ describe('executeRemoteChatRound 产品快路径', () => {
 
     await round.executeRemoteChatRound(['查 5003A'], undefined, scope())
 
-    expect(h.searchProducts).toHaveBeenCalledWith('5003A')
+    expect(h.searchProducts).toHaveBeenCalledWith('5003A', undefined, expect.any(AbortSignal))
     expect(h.recordProductFastPathTask).toHaveBeenCalledWith(
       'session-1',
       '查 5003A',
@@ -313,6 +313,7 @@ describe('executeRemoteChatRound 产品快路径', () => {
       expect.arrayContaining([{ id: 1, model_number: '5003A', name: '清漆', price: 120, unit: '桶' }]),
       5,
       expect.stringContaining('预览命中 4 条'),
+      expect.any(AbortSignal),
     )
     expect(deps.saveMessage.mock.calls).toEqual([
       ['user', '查 5003A', 'session-1'],
@@ -1704,4 +1705,60 @@ describe('SSE rendering work bounds', () => {
       stop()
     }
   })
+})
+
+describe('产品查询完成后不重新派工', () => {
+  it.each(['lost', 'timeout'])('任务记录未确认时保留产品结果和提示 %s', async kind => {
+    vi.useFakeTimers()
+    const { round, deps, messages } = setup()
+    h.state.productKeyword = '5003A'
+    h.searchProducts.mockResolvedValueOnce({ success: true, data: [{ model_number: '5003A', name: '清漆' }] })
+    if (kind === 'timeout') h.recordProductFastPathTask.mockReturnValueOnce(new Promise(() => {}))
+    else h.recordProductFastPathTask.mockRejectedValueOnce(new Error('offline'))
+    const pending = round.executeRemoteChatRound(['查 5003A'], undefined, scope())
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(messages.value[0]?.content).toContain('任务记录未确认')
+    await pending
+    expect(messages.value[0].content).toContain('清漆')
+    expect(deps.handleAutoAction).toHaveBeenCalledOnce()
+    expect(h.sendChatStream).not.toHaveBeenCalled()
+    expect(deps.chatRequest.requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    expect(h.recordProductFastPathTask).toHaveBeenCalledOnce()
+    expect(deps.chatRequest.stopLoadingProgress).toHaveBeenCalledWith('session-1')
+  })
+
+  it('写入本地历史异常时不重复执行', async () => {
+    const { round, deps } = setup()
+    h.state.productKeyword = '5003A'
+    h.searchProducts.mockResolvedValueOnce({ success: true, data: [{ model_number: '5003A' }] })
+    deps.saveMessage.mockRejectedValueOnce(new Error('unavailable'))
+    await round.executeRemoteChatRound(['查 5003A'], undefined, scope())
+    expect(h.sendChatStream).not.toHaveBeenCalled()
+    expect(deps.chatRequest.requestChatByModeWithTimeout).not.toHaveBeenCalled()
+    expect(deps.handleAutoAction).toHaveBeenCalledOnce()
+    expect(h.recordProductFastPathTask).toHaveBeenCalledOnce()
+  })
+})
+
+it.each(['search', 'receipt'])('产品查询停止时中断 %s，迟到结果不触发聊天或副窗', async stage => {
+  vi.useFakeTimers()
+  const { round, deps, messages } = setup()
+  const owner = new AbortController()
+  h.state.productKeyword = '5003A'
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  if (stage === 'search') h.searchProducts.mockReturnValueOnce(pending)
+  else h.recordProductFastPathTask.mockReturnValueOnce(pending)
+  const work = round.executeRemoteChatRound(['查 5003A'], undefined, scope({ signal: owner.signal }))
+  await vi.advanceTimersByTimeAsync(0)
+  owner.abort()
+  await work
+  const call = stage === 'search' ? h.searchProducts.mock.calls[0] : h.recordProductFastPathTask.mock.calls[0]
+  expect((call as unknown[]).at(-1)).toMatchObject({ aborted: true })
+  release()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(messages.value).toHaveLength(0)
+  expect(h.sendChatStream).not.toHaveBeenCalled()
+  expect(deps.handleAutoAction).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
 })
