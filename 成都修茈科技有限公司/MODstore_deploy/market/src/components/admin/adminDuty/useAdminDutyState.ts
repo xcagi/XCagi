@@ -10,7 +10,7 @@ import type { LlmProviderStatus } from '../../../domain/llm/types'
 import type { EmployeeCapabilityView } from '../../../domain/butlerEmployeeProfile'
 import type { ClientWorkshop } from '../../../domain/clientWorkshops'
 import {
-  ALL_AREAS, AREA_COLORS, LLM_ACT_COLOR, LLM_ACT_LABEL, isVirtualEmployee, isDutyGraphMember,
+  ALL_AREAS, AREA_COLORS, isVirtualEmployee, isDutyGraphMember,
 } from './adminDutyConstants'
 import type {
   EmpRow, HealthSt, HealthLv, LlmProviderSt, EmpLlmCfg, LlmActLv, EmpCapability,
@@ -94,8 +94,6 @@ const allHandsPlainOpen = ref<Record<string, boolean>>({})
 const allHandsPlainText = ref<Record<string, string>>({})
 
 const allHandsPlainLoading = ref<Record<string, boolean>>({})
-
-const allHandsPlainReqGen = ref<Record<string, number>>({})
 
 const allHandsMeetingMinutes = ref<MeetingMinutesBlock | null>(null)
 
@@ -289,7 +287,6 @@ function capabilityLabel(id: string): string {
     allHandsPlainOpen,
     allHandsPlainText,
     allHandsPlainLoading,
-    allHandsPlainReqGen,
     allHandsMeetingMinutes,
     allHandsMeetingMinutesEmail,
     allHandsSessionId,
