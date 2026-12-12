@@ -412,6 +412,74 @@ describe('useAgentTaskWorkspace', () => {
     expect(state.workspace.taskControlStates.value[id].message).toContain('已重新核对')
   })
 
+  it('does not clear a lost cancellation with a list requested before the failure', async () => {
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    let release!: (value: unknown) => void
+    apiMock.listTasks.mockReturnValueOnce(new Promise(resolve => { release = resolve }))
+    const oldRead = workspace.refreshTasks()
+    apiMock.cancelRun.mockRejectedValueOnce(new Error('offline'))
+    await workspace.controlTask(id, 'cancel')
+    release({ success: true, data: [serverTask()] })
+    await oldRead
+    await workspace.controlTask(id, 'retry')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+  })
+
+  it('keeps an acknowledged pause unverified across missing and uncertain snapshots', async () => {
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await workspace.controlTask(id, 'pause')
+    expect(workspace.taskControlStates.value[id].error).toContain('当前结果无法核实')
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [serverTask('unknown')] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [serverTask('paused')] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+  })
+
+  it('waits for the acknowledged retry run before enabling another control', async () => {
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    const run = { ...serverRun('queued'), run_id: 'run-2' }
+    apiMock.retryRun.mockResolvedValueOnce({ success: true, data: run })
+    await workspace.controlTask(id, 'retry')
+    await workspace.refreshTasks()
+    await workspace.controlTask(id, 'retry')
+    expect(apiMock.retryRun).toHaveBeenCalledTimes(1)
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    const next = { ...serverTask('queued'), active_run_id: run.run_id, active_run: run, runs: [run] }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [next] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(false)
+  })
+
+  it('lets a confirmed newer attempt proceed after a lost retry response', async () => {
+    const { workspace, taskList } = setup()
+    await workspace.refreshTasks()
+    const id = taskList.value[0].id
+    apiMock.retryRun.mockRejectedValueOnce(new Error('offline'))
+    await workspace.controlTask(id, 'retry')
+    const run = { ...serverRun(), run_id: 'run-2' }
+    const next = { ...serverTask(), active_run_id: run.run_id, active_run: run, runs: [run] }
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [next] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].needsVerification).toBe(true)
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [{ ...next, attempt: 2 }] })
+    await workspace.refreshTasks()
+    expect(workspace.taskControlStates.value[id].message).toContain('已切换')
+    await workspace.controlTask(id, 'pause')
+    expect(apiMock.pauseRun).toHaveBeenCalledWith('run-2')
+  })
+
   it('preserves the last verified snapshot on outage and does not label acknowledged control as applied', async () => {
     const state = setup()
     await state.workspace.refreshTasks()

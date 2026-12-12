@@ -38,7 +38,11 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   let lifecycleVersion = 0
   let snapshotRevision = 0
 
-  function applyTaskItems(serverTasks: TaskItem[]): void {
+  // A list already in flight when a control settles cannot verify its outcome.
+  let readSequence = 0
+  const verification = new Map<string, { runId: string; attempt: number; after: number }>()
+
+  function applyTaskItems(serverTasks: TaskItem[], readId: number): void {
     snapshotRevision += 1
     const localTasks = options.taskList.value.filter((task) => !['agent_task', 'agent_run'].includes(task.type))
     options.taskList.value = [...serverTasks, ...localTasks]
@@ -50,12 +54,22 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     options.sortTaskList()
     options.onPersist?.()
     taskSyncState.value = { checking: false, stale: false, lastVerifiedAt: Date.now(), error: '' }
-    for (const state of Object.values(taskControlStates.value)) {
-      if (state.needsVerification) {
-        state.error = ''
-        state.message = '已重新核对任务状态，请查看当前状态后继续操作。'
-        state.needsVerification = false
-      }
+    for (const task of serverTasks) {
+      const check = verification.get(task.id)
+      if (!check || readId <= check.after) continue
+      const status = String(task.payload?.rawRunStatus || '').trim()
+      const currentRun = activeRunIdOfTask(task)
+      if (!status || status === 'unknown' || !currentRun) continue
+      const changed = currentRun !== check.runId
+      const attempt = Number(task.payload?.attempt)
+      if (changed && !(check.attempt > 0 && attempt > check.attempt)) continue
+      verification.delete(task.id)
+      const state = taskControlStates.value[task.id]
+      if (changed) state.message = '任务已切换到新的运行，请查看当前状态后继续操作。'
+      if (state.pending) continue
+      state.error = ''
+      state.message ||= '已重新核对任务状态，请查看当前状态后继续操作。'
+      state.needsVerification = false
     }
   }
 
@@ -68,7 +82,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
 
   function applyServerTasks(tasks: AgentTaskSummary[]): void {
     applyFirstTaskCompletionEvidence(tasks)
-    applyTaskItems(taskSummariesToTaskItems(tasks))
+    applyTaskItems(taskSummariesToTaskItems(tasks), ++readSequence)
     // A superseded list can still occupy a browser connection for a full timeout.
     refreshController?.abort()
   }
@@ -80,6 +94,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       await refreshInFlight
       if (!afterAction || requestedVersion !== lifecycleVersion || hiddenByLeave) return
     }
+    const readId = ++readSequence
     const requestedRevision = snapshotRevision
     const controller = new AbortController()
     refreshController = controller
@@ -104,10 +119,10 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
         if (!isCurrent() || controller.signal.aborted) return
         if (result.tasks) {
           applyFirstTaskCompletionEvidence(result.tasks)
-          applyTaskItems(taskSummariesToTaskItems(result.tasks))
+          applyTaskItems(taskSummariesToTaskItems(result.tasks), readId)
         } else {
           result.runs.forEach((run) => completeFirstAiTaskFromRun(run))
-          applyTaskItems(groupAgentRunsIntoTasks(result.runs))
+          applyTaskItems(groupAgentRunsIntoTasks(result.runs), readId)
         }
       } catch {
         if (isCurrent()) markStale()
@@ -190,6 +205,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
   function stop(): void {
     lifecycleVersion += 1
     refreshInFlight = null
+    verification.clear()
     taskControlStates.value = {}
     taskSyncState.value = { checking: false, stale: true, lastVerifiedAt: 0, error: '' }
     releaseHiddenPageTimers()
@@ -266,6 +282,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     const labels: Record<TaskControlAction, string> = { pause: '暂停', resume: '恢复', cancel: '取消', retry: '重试', approve: '审批' }
     taskControlStates.value[taskId] = { pending: action }
     const state = taskControlStates.value[taskId]
+    const check = { runId, attempt: Number(task.payload?.attempt) }
     let accepted = false
     try {
       const result = action === 'approve'
@@ -274,13 +291,18 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
       if (requestedVersion !== lifecycleVersion) return
       if (result?.success === false) throw new Error('task control rejected')
       accepted = true
+      check.runId = result.data?.run_id || runId
+      if (check.runId !== runId) check.attempt += 1
+      verification.set(taskId, { ...check, after: readSequence })
       await refreshTasks(true)
       if (requestedVersion !== lifecycleVersion) return
-      if (taskSyncState.value.stale) throw new Error('task readback failed')
-      state.message = `${labels[action]}请求已提交，已重新核对任务状态。`
+      if (taskSyncState.value.stale || verification.has(taskId)) throw new Error('task readback failed')
+      state.message ||= `${labels[action]}请求已提交，已重新核对任务状态。`
     } catch {
       if (requestedVersion !== lifecycleVersion) return
       state.error = `${labels[action]}${accepted ? '请求已提交，但当前结果无法核实' : '未确认成功'}。任务可能仍在执行，请先重新核对状态，勿重复提交。`
+      state.message = undefined
+      verification.set(taskId, { ...check, after: readSequence })
       state.needsVerification = true
       markStale()
     } finally {
