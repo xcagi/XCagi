@@ -38,7 +38,8 @@ let holdPush = false
 let holdCheck = false
 let checkCalls = 0
 let sequence = 0
-let baseUrl = ''
+let serverOrigin = ''
+const networkFetch = globalThis.fetch
 
 function reply(response: ServerResponse, data: unknown) {
   if (!response.destroyed) response.end(JSON.stringify({ data }))
@@ -148,13 +149,20 @@ beforeAll(async () => {
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
   if (!address || typeof address === 'string') throw new Error('missing loopback address')
-  baseUrl = `http://127.0.0.1:${address.port}/test-host`
+  serverOrigin = `http://127.0.0.1:${address.port}`
 })
 
 beforeEach(() => {
   jobs.clear(); pushes.length = 0; checks.length = 0; otherRequests.length = 0
   nextDelay = 5; holdPush = false; holdCheck = false; checkCalls = 0
-  ;(window as unknown as { __XCMAX_API_BASE__: string }).__XCMAX_API_BASE__ = baseUrl
+  ;(window as unknown as { __XCMAX_API_BASE__: string }).__XCMAX_API_BASE__ = '/test-host'
+  // Browsers resolve relative requests against the page. Node fetch needs an
+  // absolute URL. Keep the actual HTTP exchange inside this test's server.
+  vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
+    const url = new URL(path, serverOrigin)
+    if (url.origin !== serverOrigin) throw new Error('Unexpected deployment test origin')
+    return networkFetch(url, init)
+  })
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
 })
 
@@ -165,6 +173,7 @@ afterEach(async () => {
   vi.clearAllTimers()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
   delete (window as unknown as { __XCMAX_API_BASE__?: string }).__XCMAX_API_BASE__
 })
 
