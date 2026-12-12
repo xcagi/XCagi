@@ -214,7 +214,7 @@ const { loadNoKeyEmployees, alignSingleEmployeeToAuto, gotoAddKey } = nokey
 const panels = useDutyPanels(state, nokey)
 const { closeOtherPanels, togglePanel, openNoKeyPanel, isDetailOpen, toggleDetail } = panels
 const run = useDutyRun(state, data, exec, selection)
-const { startGraphRun, pollRunDetail, stopRunPolling, dispatchTask, publishTaskToButler } = run
+const { startGraphRun, pollRunDetail, stopRunPolling, dispatchTask, managementTaskId, managementRequestKey, publishTaskToButler } = run
 const core = useDutyLoopCore(state, { focusEmployee, router })
 const {
   nodeLoopActive, employeeSpaceLocation, loopOpenRunCount, loopParticipantIdSet, loopParticipantIds,
@@ -488,6 +488,8 @@ onUnmounted(() => {
               :task-snapshot="selectedTaskSnapshot"
               :fetch-exec-metrics="fetchExecMetrics"
               :dispatch-task="dispatchTask"
+              :management-task-id="managementTaskId"
+              :management-request-key="managementRequestKey"
               :publish-task-to-butler="publishTaskToButler"
               :is-detail-open="isDetailOpen"
               :toggle-detail="toggleDetail"

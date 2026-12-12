@@ -8,7 +8,8 @@ import type { RunNodeStatus, DutyGraphRun } from './dutyRosterTypes'
 import type { DutyData } from './useDutyRosterData'
 import type { DutyExec } from './useDutyExec'
 import type { DutySelection } from './useDutySelection'
-import { watch, onScopeDispose } from 'vue'
+import { managementTask, isManagementEmployee } from './managementTask'
+import { ref, watch, onScopeDispose } from 'vue'
 import { productReadAccountEpoch } from '@host/utils/productReadAccountScope'
 import { getAuthSessionEpoch } from '@host/utils/authSessionCache'
 import { publishButlerTask } from '@host/utils/butlerTaskBus'
@@ -21,10 +22,13 @@ export function useDutyRun(s: DutyRosterState, data: DutyData, exec: DutyExec, s
   const { fetchExecMetrics } = exec
   const { selectedHealth, selectedDeps, selectedCapabilityView, isSelectedVirtual, selectedLlm, selectedCapability, selectedRunNode } = selection
 
+const managementTaskId = ref('')
+const managementRequestKey = ref('')
 let taskGeneration = 0
 let taskWait: AbortController | undefined
 function resetTask() {
   taskGeneration++
+  managementTaskId.value = managementRequestKey.value = ''
   taskWait?.abort()
   taskWait = undefined
   taskRunning.value = false
@@ -185,7 +189,34 @@ function commandError(err: unknown) {
   return unknownResult
 }
 
+async function showManagementTask(input: Record<string, unknown>, key = '') {
+  const employee = selectedEmp.value?.id
+  if (!employee || !isManagementEmployee(employee) || taskRunning.value) return
+  const generation = ++taskGeneration
+  const current = () => generation === taskGeneration
+  taskRunning.value = true
+  taskError.value = taskResult.value = null
+  if (!key) managementTaskId.value = ''
+  try {
+    const receipt = await managementTask(employee, taskBrief.value.trim(), input, key, current)
+    if (!current()) return
+    managementRequestKey.value = receipt.key
+    managementTaskId.value = receipt.taskId || managementTaskId.value
+    if (receipt.error) taskError.value = receipt.message
+    else taskResult.value = receipt.message
+  } catch (error) {
+    if (current()) taskError.value = error instanceof Error ? error.message : unknownResult
+  } finally {
+    if (current()) taskRunning.value = false
+  }
+}
+
+async function refreshManagementTask() {
+  if (managementRequestKey.value) await showManagementTask({}, managementRequestKey.value)
+}
+
 async function dispatchTask() {
+  if (managementRequestKey.value) return refreshManagementTask()
   if (!selectedEmp.value || !taskBrief.value.trim() || taskRunning.value) return
   // 数字管家仅分析，不向员工执行接口派发。
   if (isVirtualEmployee(selectedEmp.value.id)) {
@@ -202,6 +233,7 @@ async function dispatchTask() {
     taskError.value = err instanceof Error ? err.message : String(err)
     return
   }
+  if (isManagementEmployee(selectedEmp.value.id)) return showManagementTask(inputData)
   const generation = ++taskGeneration
   const employee = selectedEmp.value
   taskRunning.value = true
@@ -286,6 +318,7 @@ async function publishTaskToButler() {
     stopRunPolling,
     pollRunDetail,
     startGraphRun,
+    managementTaskId, managementRequestKey, refreshManagementTask,
     dispatchTask,
     publishTaskToButler,
   }
