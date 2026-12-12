@@ -155,7 +155,15 @@ def _write_locked(rel_path: str, content: str, target: Path, ctx: Payload, undo_
         if not restored.get("ok"):
             details = {
                 key: restored[key]
-                for key in ("snapshot_status", "snapshot_reason")
+                for key in (
+                    "snapshot_id",
+                    "snapshot_status",
+                    "snapshot_reason",
+                    "retryable",
+                    "outcome_unknown",
+                    "reconciliation_required",
+                    "execution",
+                )
                 if key in restored
             }
             return _err(str(restored.get("error") or "撤销失败"), **details)

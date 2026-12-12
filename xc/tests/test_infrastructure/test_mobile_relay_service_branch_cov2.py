@@ -373,3 +373,46 @@ class TestPublicDesktop:
         assert result["last_seen_at"] == "2026-01-01"
         assert result["created_at"] == "2026-01-01"
         assert result["updated_at"] == "2026-01-02"
+
+
+@pytest.mark.parametrize(
+    "host,port,expected",
+    [
+        ("::1", 17500, "http://[::1]:17500"),
+        ("fd00:0:0:0:0:0:0:2", 17501, "http://[fd00::2]:17501"),
+        ("fd00::2", "17501", "http://[fd00::2]:17501"),
+        ("fe80::2", 17500, "http://[fe80::2]:17500"),
+        ("[::1]", 17500, "http://[::1]:17500"),
+        ("192.168.1.1", 17500, "http://192.168.1.1:17500"),
+        ("desktop.local", 17500, "http://desktop.local:17500"),
+        ("192.168.1.1", 0, "http://192.168.1.1"),
+        ("::", 17500, ""),
+        ("0:0:0:0:0:0:0:0", 17500, ""),
+        ("ff02::1", 17500, ""),
+        ("2606:4700::1111", 17500, ""),
+        ("fe80::2%eth0", 17500, ""),
+        ("fd00::garbage", 17500, ""),
+        ("::1", 65536, ""),
+        ("0.0.0.0", 17500, ""),
+    ],
+)
+def test_public_desktop_legacy_ipv6_projection(host, port, expected):
+    from urllib.parse import urlsplit
+
+    capabilities = {"host": host, "port": port, "desktop": True}
+    data = {
+        "capabilities": capabilities,
+        "relay_id": "original",
+        "status": "paired",
+        "mobile_username": "synthetic",
+    }
+    result = MobileRelayService._public_desktop(MagicMock(), data)
+    assert result["local_base_url"] == expected
+    assert result["relay_id"] == "original"
+    assert result["status"] == "paired"
+    assert result["mobile_username"] == "synthetic"
+    assert result["capabilities"]["desktop"] is True
+    assert data["capabilities"] == {"host": host, "port": port, "desktop": True}
+    if expected:
+        parsed = urlsplit(result["local_base_url"])
+        assert parsed.hostname and (parsed.port or 0) == int(port)

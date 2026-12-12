@@ -234,14 +234,22 @@ async def _search(
     if len(q) > _MAX_QUERY_LEN:
         q = q[:_MAX_QUERY_LEN]
 
-    mr = (
-        max_results
-        if max_results is not None
-        else int(os.environ.get("WEB_SEARCH_MAX_RESULTS", str(_DEFAULT_MAX_RESULTS)))
-    )
+    provider = (os.environ.get("WEB_SEARCH_PROVIDER") or "").strip().lower()
+    try:
+        mr = (
+            max_results
+            if max_results is not None
+            else int(os.environ.get("WEB_SEARCH_MAX_RESULTS", str(_DEFAULT_MAX_RESULTS)))
+        )
+    except ValueError:
+        return {
+            "success": False,
+            "hits": [],
+            "provider": provider or None,
+            "message": "WEB_SEARCH_MAX_RESULTS 配置无效，未执行联网检索。",
+        }
     mr = max(1, min(mr, 10))
 
-    provider = (os.environ.get("WEB_SEARCH_PROVIDER") or "").strip().lower()
     if provider in ("", "none", "off", "0", "false"):
         return {
             "success": False,
@@ -298,8 +306,8 @@ async def _search(
             hits = await _serpapi_search(q, serp_key, mr)
         elif provider == "auto":
             if serp_key:
-                hits = await _serpapi_search(q, serp_key, mr)
                 provider = "serpapi"
+                hits = await _serpapi_search(q, serp_key, mr)
             else:
                 return {
                     "success": False,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
+from ipaddress import IPv6Address
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -271,6 +272,19 @@ def public_desktop(data: dict[str, Any]) -> dict[str, Any]:
     public_key = str(data.get("desktop_public_key") or "").strip()
     host = str(capabilities.get("host") or "").strip()
     port = _relay_port(capabilities.get("port"))
+    # First registration and legacy rows may hold an unbracketed IPv6 literal.
+    if ":" in host and not host.startswith("["):
+        try:
+            address = IPv6Address(host)
+        except ValueError:
+            host = ""
+        else:
+            if (address.is_private or address.is_loopback) and not (
+                address.is_unspecified or address.is_multicast or address.scope_id
+            ):
+                host = f"[{address}]"
+            else:
+                host = ""
     local_base_url = ""
     if port is None:
         # Do not advertise a guessed local endpoint for a legacy invalid row.
