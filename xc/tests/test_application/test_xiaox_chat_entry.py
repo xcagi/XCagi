@@ -690,3 +690,45 @@ def test_chat_public_exception_message_does_not_expose_unexpected_exception():
     public = chat_database_exception_message(RuntimeError("private runtime credential"))
     assert public.startswith("CHAT_INTERNAL_ERROR")
     assert "credential" not in public
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("goal_verification_format_invalid", "核验结果格式无效"),
+        ("goal_verification_timeout", "目标核验超时"),
+        ("goal_verification_transport_error", "核验服务连接失败"),
+        ("goal_verification_unavailable", "核验服务暂时不可用"),
+        ("goal_verification_budget_exhausted", "核验预算已用尽"),
+        ("goal_verification_context_exhausted", "核验内容超过上下文容量"),
+    ],
+)
+def test_goal_review_failure_shows_safe_reason_on_original_chat(kind, reason):
+    from app.application.agent_runtime.gateway import public_runtime_result
+
+    generic = "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
+    result = {
+        "ok": False,
+        "run_id": "greeting",
+        "execution_state": "blocked",
+        "exit_status": "goal_verification_required",
+        "failure_stage": "goal_verification",
+        "failure_kind": kind,
+        "failure_reason": "PRIVATE verification diagnostics",
+        "verification_feedback": "PRIVATE original answer",
+        "output": generic,
+        "retryable": True,
+    }
+    for row in (result, public_runtime_result(result)):
+        payload = chat.runtime_chat_payload(row)
+        assert reason in payload["response"]
+        assert payload["success"] is False
+        assert payload["runtime_context_update"]["agent_runtime_run_id"] == "greeting"
+        assert "PRIVATE" not in json.dumps(payload, ensure_ascii=False)
+    for override in (
+        {"failure_kind": "not_known"},
+        {"verified_operations": True},
+        {"business_receipts": [{"read_only": False}]},
+        {"failure_stage": "model"},
+    ):
+        assert chat.runtime_chat_payload({**result, **override})["response"] == generic
