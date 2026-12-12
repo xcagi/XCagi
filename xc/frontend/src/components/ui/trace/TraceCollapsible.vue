@@ -6,6 +6,7 @@ import { computed, ref } from 'vue'
 
 const props = withDefaults(defineProps<CollapsibleRootProps & { class?: HTMLAttributes['class'] }>(), {
   open: undefined,
+  unmountOnHide: true,
 })
 const emits = defineEmits<CollapsibleRootEmits>()
 const localOpen = ref(props.defaultOpen ?? false)
