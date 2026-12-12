@@ -64,6 +64,56 @@ def test_queued_result_keeps_the_run_pointer_for_event_following(entry):
     }
 
 
+def test_resume_after_executor_disconnect_keeps_uncertain_receipt(entry):
+    invoke, execute, _ = entry
+    execute.return_value = {
+        "ok": False,
+        "error_code": "runtime_unavailable",
+        "failure_stage": "runtime_execution",
+        "failure_kind": "transient",
+        "execution_state": "unknown",
+        "reconciliation_required": True,
+        "run_id": "parent",
+    }
+    reply = invoke({"session_id": "original", "agent_runtime_run_id": "parent"})
+    assert reply["execution_state"] == reply["data"]["execution_state"] == "unknown"
+    assert reply["runtime_context_update"]["status"] == "reconciliation_required"
+    assert reply["requires_reconciliation"] and "execution_started" not in reply
+    assert "执行阶段" in reply["response"] and "请勿重复提交" in reply["response"]
+    assert reply["run_id"] == "parent"
+    execute.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"failure_stage": ["unexpected"]}, "本轮执行未完成"),
+        ({"failure_kind": "unrecognized"}, "服务异常"),
+        ({"failure_kind": "permission"}, "访问被拒绝"),
+        ({"pending_approval": True}, "任务已进入审批"),
+        ({"needs_user_input": True}, "本轮执行未完成"),
+        ({"error": "已有明确说明"}, "已有明确说明"),
+        ({"business_completed": True}, "本轮执行未完成"),
+        ({"verified_operations": True}, "本轮执行未完成"),
+        ({"business_receipts": [{"read_only": True}]}, "本轮执行未完成"),
+    ],
+)
+def test_gateway_diagnostic_preserves_specific_receipts_and_controls(changes, expected):
+    result = {
+        "ok": False,
+        "error_code": "runtime_unavailable",
+        "failure_stage": "runtime_storage",
+        "failure_kind": "transient",
+        "failure_reason": "PRIVATE host details",
+        **changes,
+    }
+    reply = chat.runtime_chat_payload(result)
+    assert expected in reply["response"]
+    assert reply["response"] == reply["message"] == reply["data"]["text"]
+    assert "PRIVATE" not in str(reply)
+    assert "execution_started" not in reply
+
+
 def test_retired_pending_plan_cannot_select_another_executor(entry):
     invoke, execute, service = entry
     service._pending_workflows["owner"] = {"runtime_context": {"session_id": "original"}}
