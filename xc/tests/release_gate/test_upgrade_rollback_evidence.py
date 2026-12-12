@@ -185,6 +185,57 @@ def test_readback_preflight_runs_without_checkout_and_rejects_invalid_sha(
     assert result.returncode == 1, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "blocker"),
+    [
+        ("ADMIN_TOKEN", "", "readback_authorization_unavailable"),
+        ("RELEASE_SHA", "private-invalid", "readback_release_identity_invalid"),
+        ("PRODUCT_VERSION", "private-invalid", "readback_release_identity_invalid"),
+        ("ENDPOINT", "", "readback_endpoint_unavailable"),
+    ],
+)
+def test_readback_preflight_always_replaces_stale_success_with_safe_failure(
+    tmp_path, field, value, blocker
+):
+    repo = Path(__file__).resolve().parents[3]
+    workflow = yaml.safe_load(
+        (repo / ".github/workflows/fhd-release-convergence-readback.yml").read_text()
+    )
+    job = workflow["jobs"]["readback"]
+    artifact = tmp_path / "release-convergence.json"
+    artifact.write_text('{"ok":true,"data":{"converged":true}}')
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/sh\ntouch called\nexit 1\n")
+    curl.chmod(0o755)
+    env = {
+        "PATH": f"{tmp_path}:{os.environ['PATH']}",
+        "RUNNER_TEMP": str(tmp_path),
+        "ADMIN_TOKEN": "private-fixture",
+        "RELEASE_SHA": "a" * 40,
+        "PRODUCT_VERSION": "1.0.1.4",
+        "ENDPOINT": "private-fixture",
+        "GITHUB_RUN_ID": "1",
+    }
+    env[field] = value
+    result = subprocess.run(
+        ["bash", "-c", job["steps"][0]["run"]],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert not (tmp_path / "called").exists()
+    assert json.loads(artifact.read_text()) == {
+        "ok": False,
+        "data": {"converged": False, "blockers": [blocker]},
+    }
+    assert "private-" not in result.stdout + result.stderr + artifact.read_text()
+    assert job["steps"][1]["if"] == "always()"
+    assert job["steps"][-1]["if"] == "steps.convergence.outcome != 'success'"
+
+
 @pytest.fixture
 def convergence_readback(tmp_path):
     repo = Path(__file__).resolve().parents[3]
