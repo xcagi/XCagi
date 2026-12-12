@@ -6,7 +6,7 @@
     </div>
 
     <div class="skill-market__toolbar">
-      <button type="button" class="sm-btn" @click="fetchSkills">刷新</button>
+      <button type="button" class="sm-btn" :disabled="loading" @click="fetchSkills()">刷新</button>
     </div>
 
     <div v-if="loading" class="skill-market__loading">加载中…</div>
@@ -44,38 +44,64 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onScopeDispose, watch } from 'vue'
 import { api } from '../../api'
+import { useAuthStore } from '../../stores/auth'
+import { checkToggle, skillList, skillRevision } from '../../application/butlerSkills'
+import { waitForReceipt } from '../../application/workbenchReceipt'
 import type { ESkillDef } from '../../types/agent'
 
 const skills = ref<ESkillDef[]>([])
 const loading = ref(false)
 const error = ref('')
+const auth = useAuthStore()
+let current: AbortController | undefined
 
-async function fetchSkills() {
+function clear() {
+  current?.abort()
+  current = undefined
+  skills.value = []
+  loading.value = false
+  error.value = ''
+}
+
+async function fetchSkills(change?: { id: number; active: boolean }) {
+  if (loading.value || !auth.user?.id) return
+  const request = new AbortController()
+  current = request
   loading.value = true
   error.value = ''
   try {
-    const data = await api.listButlerSkills()
-    skills.value = Array.isArray(data) ? data : []
+    if (change) {
+      const { id, active } = change
+      const receipt = await waitForReceipt(30_000,
+        signal => api.updateButlerSkillActive(id, active, signal), request.signal)
+      checkToggle(receipt, id, active)
+    }
+    const data = await waitForReceipt(12_000, signal => api.listButlerSkills(signal), request.signal)
+    if (request.signal.aborted) return
+    skills.value = skillList(data)
+    if (change && skills.value.find(row => row.id === change.id)?.is_active !== change.active) {
+      throw new Error('读取结果与设置不一致，请刷新核对')
+    }
   } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : String(e)
+    if (!request.signal.aborted) error.value = e instanceof Error ? e.message : String(e)
   } finally {
-    loading.value = false
+    if (change) skillRevision.value++
+    if (current === request) loading.value = false
   }
 }
 
-async function toggleSkill(skill: ESkillDef) {
-  try {
-    // 复用 createESkill / updateESkill 或专用端点
-    await api.updateButlerSkillActive(skill.id, !skill.is_active)
-    skill.is_active = !skill.is_active
-  } catch (e: unknown) {
-    error.value = e instanceof Error ? e.message : String(e)
-  }
+function toggleSkill(skill: ESkillDef) {
+  void fetchSkills({ id: skill.id, active: !skill.is_active })
 }
 
-onMounted(fetchSkills)
+watch(() => auth.user?.id, () => {
+  clear()
+  void fetchSkills()
+}, { flush: 'sync' })
+onMounted(() => fetchSkills())
+onScopeDispose(clear)
 </script>
 
 <style scoped>

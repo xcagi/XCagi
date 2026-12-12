@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import _get_current_user
+from modstore_server.butler_skill_policy import ButlerSkillDisabled
 from modstore_server.eskill_runtime import default_eskill_runtime
 from modstore_server.infrastructure.db import get_db
 from modstore_server.models import ESkill, ESkillRun, ESkillVersion, User
@@ -198,5 +199,7 @@ async def run_eskill(
             force_dynamic=body.force_dynamic,
             solidify=body.solidify,
         )
+    except ButlerSkillDisabled as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc

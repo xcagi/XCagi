@@ -570,3 +570,74 @@ describe('useAgentEngine behavior', () => {
     expect(store.isLoading).toBe(false)
   })
 })
+
+describe('小 C 多步操作', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    mocks.matchByIntent.mockReset().mockReturnValue(null)
+    mocks.agentButlerChat.mockReset().mockResolvedValue({ tool_calls: [tool('navigate', { name: 'orders' }), tool('read')] })
+  })
+
+  it('按顺序执行并保留两步回执', async () => {
+    await useAgentEngine().handleInput('打开并读取订单')
+    expect(mocks.executor.read).toHaveBeenCalledOnce()
+    expect(mocks.executor.navigate.mock.invocationCallOrder[0]).toBeLessThan(mocks.executor.read.mock.invocationCallOrder[0])
+    expect(latestReply()).toContain('navigated')
+    expect(latestReply()).toContain('read page')
+    expect(mocks.agentButlerChat).toHaveBeenCalledOnce()
+  })
+
+  it('权限变化后保留已完成步骤并停止余下工具', async () => {
+    const auth = useAuthStore()
+    auth.user = { id: 11, username: 'admin', is_admin: true }
+    auth.currentMode = 'admin'
+    const read = vi.spyOn(xiaocLifeApi, 'read')
+      .mockResolvedValueOnce({ scope: 'enterprise', level: 3 } as XiaoCLifeState)
+      .mockResolvedValue({ scope: 'enterprise', level: 2 } as XiaoCLifeState)
+    try {
+      await useAgentEngine().handleInput('打开并读取订单')
+      expect(mocks.executor.navigate).toHaveBeenCalledOnce()
+      expect(mocks.executor.read).not.toHaveBeenCalled()
+      expect(latestReply()).toContain('navigated')
+      expect(latestReply()).toContain('多步骤')
+      expect(useAgentStore().messages.at(-1)?.isError).toBe(true)
+    } finally { read.mockRestore() }
+  })
+
+  it('第二步失败后不继续提交剩余操作', async () => {
+    mocks.agentButlerChat.mockResolvedValue({ tool_calls: [tool('read'), tool('click'), tool('fill')] })
+    mocks.executor.click.mockResolvedValueOnce({ success: false, message: '用户已取消' })
+    await useAgentEngine().handleInput('按顺序处理')
+    expect(mocks.executor.click).toHaveBeenCalledOnce()
+    expect(mocks.executor.fill).not.toHaveBeenCalled()
+    expect(latestReply()).toContain('用户已取消')
+    expect(latestReply()).toContain('未执行')
+    expect(useAgentStore().isLoading).toBe(false)
+  })
+
+  it('重复的调用编号不执行两次或部分执行', async () => {
+    mocks.agentButlerChat.mockResolvedValue({ tool_calls: [tool('click'), tool('click')] })
+    await useAgentEngine().handleInput('确认操作')
+    expect(mocks.executor.click).not.toHaveBeenCalled()
+    expect(useAgentStore().messages.at(-1)?.isError).toBe(true)
+  })
+})
+
+it('截图无回执时解除输入等待，迟到图片不会进入下一轮', async () => {
+  setActivePinia(createPinia())
+  vi.clearAllMocks()
+  vi.useFakeTimers()
+  try {
+    let finish!: (result: unknown) => void
+    mocks.captureViewport.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const engine = useAgentEngine()
+    void engine.handleInput('截图查看', { withScreenshot: true })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(useAgentStore().isLoading).toBe(false)
+    expect(latestReply()).toContain('页面截图超时')
+    finish({ ok: true, kind: 'image', dataUrl: 'data:image/png;base64,late' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.agentButlerChat).not.toHaveBeenCalled()
+  } finally { vi.useRealTimers() }
+})

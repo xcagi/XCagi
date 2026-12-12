@@ -1,5 +1,18 @@
+import { navigateAgentPage } from '../agentNavigation'
 import type { AgentSkill } from '../../../types/agent'
 import { ROUTE_NAME_MAP } from '../../../utils/agent/agentActionTypes'
+
+function navigationTarget(message: string): string | undefined {
+  const target = message.trim().toLowerCase()
+    .replace(/^(?:请|麻烦)?(?:帮我|给我|我要|我想)?\s*/, '')
+    .replace(/[。！!]+$/, '')
+    .replace(/^(?:跳转到?|导航到?|打开|进入|去|到|go to |open |navigate to )\s*/, '')
+    .trim()
+  const key = Object.keys(ROUTE_NAME_MAP).find(alias =>
+    [target, target.replace(/(?:页面|页)$/, '')].includes(alias.toLowerCase()),
+  )
+  return key ? ROUTE_NAME_MAP[key] : undefined
+}
 
 export function createNavigateSkill(router: ReturnType<typeof import('vue-router').useRouter>): AgentSkill {
   return {
@@ -8,23 +21,12 @@ export function createNavigateSkill(router: ReturnType<typeof import('vue-router
     description: '帮助用户跳转到指定页面',
     version: '1.0.0',
     trigger: {
-      keywords: ['去', '跳转', '打开', '进入', '导航', 'go', 'open', '到'],
-      intent: ['navigate', '页面'],
+      matchesCommand: command => /^(?:跳转|导航|打开|进入|去|到|go to |open |navigate to )/.test(command) && !!navigationTarget(command),
     },
     permission: 'execute',
     metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },
     async execute(context) {
-      const text = context.userMessage.toLowerCase()
-
-      // 尝试从消息中提取目标路由
-      let targetRouteName = ''
-      for (const [kw, routeName] of Object.entries(ROUTE_NAME_MAP)) {
-        if (text.includes(kw.toLowerCase())) {
-          targetRouteName = routeName
-          break
-        }
-      }
-
+      const targetRouteName = navigationTarget(context.userMessage)
       if (!targetRouteName) {
         return {
           success: false,
@@ -33,7 +35,7 @@ export function createNavigateSkill(router: ReturnType<typeof import('vue-router
       }
 
       try {
-        await router.push({ name: targetRouteName })
+        await navigateAgentPage(router, { name: targetRouteName }, context.signal)
         return {
           success: true,
           message: `已跳转到 ${targetRouteName}`,

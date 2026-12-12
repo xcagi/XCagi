@@ -1948,32 +1948,13 @@ async def list_butler_skills(
     user: _facade().User = _facade().Depends(_facade()._get_current_user),
 ):
     """返回 butler 类型的 E-Skill 列表（供前端运行时加载）。"""
-    try:
-        from modstore_server.models import ESkill
+    from modstore_server.butler_skill_policy import list_skills
 
-        rows = db.query(ESkill).filter(ESkill.domain == "butler").all()
-        return {
-            "items": [
-                {
-                    "id": r.id,
-                    "skill_id": f"eskill_{r.id}",
-                    "name": r.name,
-                    "description": r.description,
-                    "version": str(r.active_version),
-                    "kind": "butler",
-                    "trigger_keywords": [],
-                    "trigger_intent": [],
-                    "permission": "execute",
-                    "is_active": True,
-                    "usage_count": 0,
-                    "created_at": r.created_at.isoformat() if r.created_at else "",
-                }
-                for r in rows
-            ]
-        }
+    try:
+        return {"items": list_skills(db, user)}
     except RECOVERABLE_ERRORS as exc:
         _facade().logger.warning("list butler skills failed: %s", exc)
-        return {"items": []}
+        raise _facade().HTTPException(503, "暂时无法读取技能列表") from exc
 
 
 @_facade().router.patch("/skills/{skill_id}")
@@ -1986,18 +1967,17 @@ async def update_butler_skill_active(
     """更新 butler 技能激活状态（管理员操作）。"""
     if not getattr(user, "is_admin", False):
         raise _facade().HTTPException(403, "仅管理员可操作")
-    try:
-        from modstore_server.models import ESkill
+    from modstore_server.butler_skill_policy import set_enabled
 
-        row = db.query(ESkill).filter(ESkill.id == skill_id).first()
-        if not row:
-            raise _facade().HTTPException(404, "技能不存在")
-        db.commit()
+    try:
+        if not set_enabled(db, skill_id, body.is_active):
+            raise _facade().HTTPException(404, "管家技能不存在或缺少初始版本")
         return {"ok": True, "id": skill_id, "is_active": body.is_active}
     except _facade().HTTPException:
         raise
     except RECOVERABLE_ERRORS as exc:
-        raise _facade().HTTPException(500, str(exc)) from exc
+        db.rollback()
+        raise _facade().HTTPException(503, "技能状态保存失败") from exc
 
 
 "Implementation extracted from the public facade module."

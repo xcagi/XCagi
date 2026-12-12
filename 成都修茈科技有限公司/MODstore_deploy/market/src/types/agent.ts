@@ -108,6 +108,8 @@ export interface AgentSkill {
   description: string
   version: string
   trigger: {
+    /** Explicit local shortcuts take precedence over substring scoring. */
+    matchesCommand?: (text: string) => boolean
     keywords?: string[]
     intent?: string[]
     /** 路由前缀匹配 */
@@ -158,6 +160,7 @@ export interface LLMResponse {
 
 // ─── E-Skill ──────────────────────────────────────────────────────────
 export interface ESkillDef {
+  can_execute?: boolean
   id: number
   skill_id: string
   name: string

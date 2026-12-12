@@ -456,7 +456,7 @@ export const butler = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  listButlerSkills: () => req('/api/agent/butler/skills'),
+  listButlerSkills: (signal?: AbortSignal) => signal ? req('/api/agent/butler/skills', { signal }) : req('/api/agent/butler/skills'),
   recordButlerAction: (payload: {
     route: string
     action: string
@@ -464,8 +464,9 @@ export const butler = {
     risk: string
     status: 'success' | 'failed' | 'cancelled'
   }) => req('/api/agent/butler/actions', { method: 'POST', body: JSON.stringify(payload) }),
-  updateButlerSkillActive: (id: number | string, isActive: boolean) =>
+  updateButlerSkillActive: (id: number | string, isActive: boolean, signal?: AbortSignal) =>
     req(`/api/agent/butler/skills/${encodeURIComponent(String(id))}`, {
+      ...(signal ? { signal } : {}),
       method: 'PATCH',
       body: JSON.stringify({ is_active: isActive }),
     }),

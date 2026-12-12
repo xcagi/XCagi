@@ -30,6 +30,7 @@
 
     <AgentActionPreview
       v-if="pendingAction"
+      :key="pendingAction.id"
       :action="pendingAction"
       @confirm="pendingAction?.resolve(true)"
       @cancel="pendingAction?.resolve(false)"
