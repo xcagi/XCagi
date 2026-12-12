@@ -295,7 +295,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       const response = await agentRunsApi.markTaskRead(id, observedVersion)
       if (requestedScopeVersion !== scopeVersion) return
       const updated = response.data
-      if (!response.success || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
+      if (response.success !== true || updated?.task_id !== id || updated.result_read_version !== observedVersion ||
           updated.attention_state !== '') return
       const summary = tasks.value.find((task) => task.task_id === id)
       for (const current of [summary, selectedTask.value]) {

@@ -8,7 +8,7 @@ import { downloadBlob } from '@/utils'
 import { productReadAccountEpoch } from '@/utils/productReadAccountScope'
 import { invalidateEnterpriseSessionCache } from '@/utils/authSessionCache'
 import { writeActiveExtensionModIdToStorage } from '@/utils/xcagiStorageKeys'
-import type { AgentDeliveryReview, AgentRunResponse, AgentTaskSummary, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
+import type { AgentDeliveryReview, AgentRun, AgentRunResponse, AgentTaskSummary, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
 import { taskSummariesToTaskItems } from '@/utils/agentTaskWorkspaceModel'
 
 vi.mock('@/utils', () => ({ downloadBlob: vi.fn() }))
@@ -58,6 +58,8 @@ describe('AgentTaskRuntimePanel', () => {
     expect(view.text()).toContain('original-request')
     expect(view.text()).not.toContain('30500')
   })
+
+  const verifiedRun = { run_id: 'run-1', status: 'queued' } as AgentRun
 
   function verificationTask(status: AgentVerificationStatus = 'inconclusive') {
     const report: AgentVerificationReport = {
@@ -434,7 +436,7 @@ describe('AgentTaskRuntimePanel', () => {
     await action.trigger('click')
     expect(verify).toHaveBeenCalledTimes(1)
     expect(verify).toHaveBeenCalledWith('run-1')
-    resolve({ success: true, verification: source.payload.finalOutput.verification })
+    resolve({ success: true, data: verifiedRun, verification: source.payload.finalOutput.verification })
     await flushPromises()
     expect(action.attributes('disabled')).toBeUndefined()
     expect(wrapper.get('.agent-result-verification [role="status"]').text()).toContain('结果仍待核验')
@@ -445,7 +447,7 @@ describe('AgentTaskRuntimePanel', () => {
   })
 
   it('refreshes an accepted report through the original task flow without setting completed locally', async () => {
-    vi.spyOn(agentRunsApi, 'verifyRun').mockResolvedValue({ success: true, verification: verificationTask('verified').payload.finalOutput.verification })
+    vi.spyOn(agentRunsApi, 'verifyRun').mockResolvedValue({ success: true, data: verifiedRun, verification: verificationTask('verified').payload.finalOutput.verification })
     const source = verificationTask()
     const wrapper = mountTask(source)
     await wrapper.get('.agent-verification-action').trigger('click')
@@ -471,7 +473,7 @@ describe('AgentTaskRuntimePanel', () => {
     expect(wrapper.emitted('refresh')).toHaveLength(1)
   })
 
-  it.each(['run', 'task', 'account', 'mod', 'unmount'])('retires a late verification response when the %s changes', async (change) => {
+  it.each(['run', 'task', 'version', 'attempt', 'account', 'mod', 'unmount'])('retires a late verification response when the %s changes', async (change) => {
     let resolve!: (response: AgentRunResponse) => void
     vi.spyOn(agentRunsApi, 'verifyRun').mockImplementation(() => new Promise((done) => { resolve = done }))
     const source = verificationTask()
@@ -479,10 +481,12 @@ describe('AgentTaskRuntimePanel', () => {
     await wrapper.get('.agent-verification-action').trigger('click')
     if (change === 'run') await wrapper.setProps({ task: { ...source, payload: { ...source.payload, activeRunId: 'run-2' } } })
     if (change === 'task') await wrapper.setProps({ task: { ...source, id: 'agent_task_task-2' } })
+    if (change === 'version') await wrapper.setProps({ task: { ...source, updatedAt: 3 } })
+    if (change === 'attempt') await wrapper.setProps({ task: { ...source, payload: { ...source.payload, attempt: 3 } } })
     if (change === 'account') productReadAccountEpoch.value++
     if (change === 'mod') writeActiveExtensionModIdToStorage('another-mod')
     if (change === 'unmount') wrapper.unmount()
-    resolve({ success: true, verification: verificationTask('verified').payload.finalOutput.verification })
+    resolve({ success: true, data: verifiedRun, verification: verificationTask('verified').payload.finalOutput.verification })
     await flushPromises()
     expect(wrapper.emitted('refresh')).toBeUndefined()
     if (change !== 'unmount') {
@@ -500,7 +504,7 @@ describe('AgentTaskRuntimePanel', () => {
     manifest: { protocol: 'xcagi.delivery.v1', run_id: 'run-1', task_id: 'task-1',
       scope: { user_id: 'owner', tenant_id: 'tenant', mod_id: 'mod' },
       goal_digest: 'g', verification_report_digest: 'v', evidence_digest: 'e', response_digest: 'r',
-      result_digest: 'result-1', generation: 1, artifacts: [], manifest_sha256: 'a'.repeat(64),
+      result_digest: 'c'.repeat(64), generation: 1, artifacts: [], manifest_sha256: 'a'.repeat(64),
     }, acceptance: null,
   })
 
@@ -527,7 +531,7 @@ describe('AgentTaskRuntimePanel', () => {
   it('requires explicit version review and a separate customer decision, without marking read as acceptance', async () => {
     const read = vi.spyOn(agentRunsApi, 'getTaskDelivery').mockResolvedValue({ success: true, data: deliveryReview() })
     const decide = vi.spyOn(agentRunsApi, 'decideTaskDelivery').mockImplementation(async (_task, body) => ({
-      success: true, data: { ...deliveryReview(), acceptance: { ...body, result_digest: 'result-1',
+      success: true, data: { ...deliveryReview(), acceptance: { ...body, result_digest: 'c'.repeat(64),
         decided_by: 'owner', decided_at: '2026-11-30T00:00:00Z', repair_requested: false,
       } },
     }))
@@ -618,7 +622,7 @@ describe('AgentTaskRuntimePanel', () => {
     if (change === 'mod') writeActiveExtensionModIdToStorage('another-decision-mod')
     if (change === 'unmount') wrapper.unmount()
     finish({ success: true, data: { ...deliveryReview(), acceptance: {
-      ...decide.mock.calls[0]![1], result_digest: 'result-1', decided_by: 'owner',
+      ...decide.mock.calls[0]![1], result_digest: 'c'.repeat(64), decided_by: 'owner',
       decided_at: '2026-11-30T00:00:00Z', repair_requested: false,
     } } }); await flushPromises()
     if (change !== 'unmount') {
@@ -634,7 +638,7 @@ describe('AgentTaskRuntimePanel', () => {
     vi.spyOn(agentRunsApi, 'decideTaskDelivery').mockImplementation(async (_task, body) => ({
       success: true, data: { ...deliveryReview(),
         manifest: { ...deliveryReview().manifest, manifest_sha256: 'b'.repeat(64) },
-        acceptance: { ...body, manifest_sha256: 'b'.repeat(64), result_digest: 'result-1',
+        acceptance: { ...body, manifest_sha256: 'b'.repeat(64), result_digest: 'c'.repeat(64),
           decided_by: 'owner', decided_at: '2026-11-30T00:00:00Z', repair_requested: false,
         },
       },
