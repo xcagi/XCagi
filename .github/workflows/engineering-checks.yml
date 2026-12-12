@@ -701,6 +701,29 @@ jobs:
                   assert name in cases, f"Missing original learning checkpoint evidence: {name}"
                   assert all(cases[name].find(tag) is None for tag in ("skipped", "failure", "error")), name
           PY
+          uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/knowledge-original-acl.xml" \
+            tests/test_routes/test_knowledge_standalone_approval.py
+          python - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(
+              Path(os.environ["RUNNER_TEMP"]) / "knowledge-original-acl.xml"
+          ).iter("testcase"))
+          assert cases and all(
+              all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+              for case in cases
+          ), "Original knowledge ownership scenarios must execute without skips"
+          names = {case.attrib["name"] for case in cases}
+          for backend in ("sqlite", "postgres"):
+              for scenario in ("foreign_cold", "foreign", "hidden", "unknown", "mixed", "owned", "new",
+                               "changed_after_preflight"):
+                  assert f"test_original_http_approval_preserves_standalone_ownership[{backend}-{scenario}]" in names
+          for owned in (False, True):
+              for legacy in (False, True):
+                  assert f"test_readonly_preflight_preserves_supported_legacy_snapshot[{owned}-{legacy}]" in names
+          PYTHON
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/selection-delivery.xml" \
             tests/test_application/test_terminal_memory_recovery.py::test_postgres_recovery_of_unconfirmed_delivery \
             tests/test_application/test_selection_learning_delivery.py \
@@ -760,6 +783,7 @@ jobs:
             ${{ runner.temp }}/task-scope-snapshot.xml
             ${{ runner.temp }}/learning-checkpoint.xml
             ${{ runner.temp }}/selection-delivery.xml
+            ${{ runner.temp }}/knowledge-original-acl.xml
           if-no-files-found: error
       - name: Verify NeuroBus delivery and recovery on Redis
         env:

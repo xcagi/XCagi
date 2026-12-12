@@ -39,7 +39,8 @@ _DEFAULT_LOCAL_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 # fastembed（Apache-2.0，ONNX Runtime，不依赖 torch）：中文默认 bge-small-zh
 _DEFAULT_FASTEMBED_MODEL = "BAAI/bge-small-zh-v1.5"
 _HASH_EMBED_DIM = 192
-_CACHED_MODEL_LOAD_ERRORS = RECOVERABLE_ERRORS + (RuntimeError,)
+_FASTEMBED_ERRORS = RECOVERABLE_ERRORS + (MemoryError,)
+_CACHED_MODEL_LOAD_ERRORS = _FASTEMBED_ERRORS + (RuntimeError,)
 
 
 def _local_inference_errors() -> tuple[type[Exception], ...]:
@@ -335,7 +336,7 @@ class EmbeddingService(EmbedderPort):
                 self._model = SentenceTransformer(model_name)
                 logger.info("EmbeddingService local 模型加载完成: %s", model_name)
                 return self._model
-            except RECOVERABLE_ERRORS as e:
+            except _local_inference_errors() as e:
                 logger.warning("sentence-transformers 不可用，embedding 降级为空: %s", e)
                 return None
 
@@ -350,7 +351,7 @@ class EmbeddingService(EmbedderPort):
             if result and self._dim_cache is None:
                 self._dim_cache = len(result[0])
             return result
-        except (MemoryError, *RECOVERABLE_ERRORS) as e:
+        except _FASTEMBED_ERRORS as e:
             logger.warning("fastembed encode 失败: %s", e)
             return []
 
@@ -374,7 +375,7 @@ class EmbeddingService(EmbedderPort):
                 )
                 logger.info("EmbeddingService fastembed 模型加载完成: %s", model_name)
                 return self._fastembed_model
-            except RECOVERABLE_ERRORS as e:
+            except _FASTEMBED_ERRORS as e:
                 logger.warning("fastembed 不可用，embedding 降级为空: %s", e)
                 return None
 

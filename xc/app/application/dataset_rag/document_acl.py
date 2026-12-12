@@ -8,13 +8,16 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from functools import lru_cache
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.application.dataset_rag.access_policy import (
     DATASET_ADMIN_PERMISSION,
     _coerce_access_context,
 )
 from app.application.dataset_rag.models import DatasetAccessContext, DatasetDocument
+
+if TYPE_CHECKING:
+    from app.application.dataset_rag.repository import DatasetRepository
 
 ACL_METADATA_KEY = "acl"
 ACL_ALLOW_ACTORS = "allow_actors"
@@ -84,9 +87,11 @@ def document_visible_to(
 
 
 def document_chunks_visible(
-    chunks: Iterable[Any], document_id: str,
+    chunks: Iterable[Any],
+    document_id: str,
     access_context: DatasetAccessContext | dict[str, Any] | None,
-    *, tenant_id: str | None = None,
+    *,
+    tenant_id: str | None = None,
 ) -> bool:
     """Check matching originals on the caller's locked snapshot.
 
@@ -104,7 +109,8 @@ def document_chunks_visible(
 
 
 def document_object_visible(
-    original: DatasetDocument, chunks: Iterable[Any],
+    original: DatasetDocument,
+    chunks: Iterable[Any],
     access_context: DatasetAccessContext | dict[str, Any] | None,
 ) -> bool:
     """Preserve the manifest and its chunks' existing ACL boundary."""
@@ -114,7 +120,8 @@ def document_object_visible(
 
 
 def document_read_filter(
-    dataset_id: str, access_context: DatasetAccessContext | dict[str, Any] | None,
+    dataset_id: str,
+    access_context: DatasetAccessContext | dict[str, Any] | None,
 ) -> Callable[[dict[str, Any] | None], bool]:
     """Combine the document ACL with the live local source grant for this read."""
     from app.application.local_file_access.service import DATASET_ID
@@ -133,14 +140,23 @@ def document_read_filter(
 
         try:
             with tenant_scope(tenant), get_db() as db:
-                rows = db.query(
-                    LocalFileGrant.id, LocalFileGrant.is_active, LocalFileDocument.document_id,
-                ).outerjoin(LocalFileDocument, and_(
-                    LocalFileGrant.is_active.is_(False),
-                    LocalFileDocument.grant_id == LocalFileGrant.id,
-                    LocalFileDocument.tenant_id == tenant,
-                    LocalFileDocument.owner_user_id == LocalFileGrant.owner_user_id,
-                )).filter(LocalFileGrant.tenant_id == tenant)
+                rows = (
+                    db.query(
+                        LocalFileGrant.id,
+                        LocalFileGrant.is_active,
+                        LocalFileDocument.document_id,
+                    )
+                    .outerjoin(
+                        LocalFileDocument,
+                        and_(
+                            LocalFileGrant.is_active.is_(False),
+                            LocalFileDocument.grant_id == LocalFileGrant.id,
+                            LocalFileDocument.tenant_id == tenant,
+                            LocalFileDocument.owner_user_id == LocalFileGrant.owner_user_id,
+                        ),
+                    )
+                    .filter(LocalFileGrant.tenant_id == tenant)
+                )
                 active: set[int] = set()
                 withdrawn: set[str] = set()
                 for grant_id, is_active, doc_id in rows:
@@ -174,7 +190,9 @@ def document_read_filter(
         # index identity before deciding whether they are independent records.
         if doc_key and (not isinstance(doc_key, str) or doc_key in withdrawn):
             return False
-        return not marked or (type(metadata.get("grant_id")) is int and metadata["grant_id"] in active)
+        return not marked or (
+            type(metadata.get("grant_id")) is int and metadata["grant_id"] in active
+        )
 
     return visible
 
@@ -182,11 +200,73 @@ def document_read_filter(
 def filter_chunks_by_acl(
     chunks: list[Any],
     access_context: DatasetAccessContext | dict[str, Any] | None,
-    *, dataset_id: str = "",
+    *,
+    dataset_id: str = "",
 ) -> list[Any]:
     visible = document_read_filter(dataset_id, access_context)
-    return [
-        chunk
-        for chunk in chunks
-        if visible(getattr(chunk, "metadata", None))
-    ]
+    return [chunk for chunk in chunks if visible(getattr(chunk, "metadata", None))]
+
+
+def document_replacement_denial(
+    previous: DatasetDocument | None,
+    chunks: Iterable[Any],
+    document_id: str,
+    tenant_id: str,
+    access_context: DatasetAccessContext | dict[str, Any] | None,
+) -> str | None:
+    """The same original-object rule applies before and inside the write lock."""
+    if previous is not None:
+        if previous.tenant_id != tenant_id:
+            return "dataset_document_conflict"
+        if not document_object_visible(previous, chunks, access_context):
+            return "dataset_document_not_found"
+    elif not document_chunks_visible(chunks, document_id, access_context, tenant_id=tenant_id):
+        return "dataset_document_conflict"
+    return None
+
+
+def read_document_replacement_denial(
+    repository: DatasetRepository,
+    dataset_id: str,
+    document_id: str,
+    tenant_id: str,
+    access_context: DatasetAccessContext | dict[str, Any] | None,
+) -> str | None:
+    """Reject known inaccessible originals without initializing vector projections.
+
+    This atomic committed snapshot can only reject. It never authorizes a write;
+    the caller must repeat the original-object check under its current write lock.
+    """
+    from app.application.dataset_rag.models import _dict_to_retrieved_chunk, _document_from_dict
+
+    if not document_id:
+        return None
+    from app.application.dataset_rag.repository import _load_snapshot
+
+    snapshot = _load_snapshot(repository.storage_path).get(dataset_id)
+    if snapshot is None:
+        return None
+    if not isinstance(snapshot, dict) or snapshot.get("dataset_id", dataset_id) != dataset_id:
+        raise ValueError("invalid original dataset identity")
+    documents, rows = snapshot.get("documents"), snapshot.get("chunks")
+    if (
+        not isinstance(documents, dict)
+        or not isinstance(rows, list)
+        or any(not isinstance(row, dict) for row in rows)
+    ):
+        raise ValueError("invalid original dataset objects")
+    raw = documents.get(document_id)
+    if raw is not None and not isinstance(raw, dict):
+        raise ValueError("invalid original dataset document")
+    return document_replacement_denial(
+        _document_from_dict(raw) if raw is not None else None,
+        (
+            _dict_to_retrieved_chunk(row)
+            for row in rows
+            if not isinstance(row.get("metadata"), dict)
+            or row["metadata"].get("document_id") == document_id
+        ),
+        document_id,
+        tenant_id,
+        access_context,
+    )
