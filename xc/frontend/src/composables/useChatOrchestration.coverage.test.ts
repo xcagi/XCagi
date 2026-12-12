@@ -632,7 +632,7 @@ describe('useChatOrchestration coverage – refetchTaskOrderNumber / setCustomOr
     const api = createApi()
     api.currentTask.value = { type: 'shipment_generate', completed: false, payload: shipmentPayload() } as never
     await api.refetchTaskOrderNumber()
-    expect(mockHydrateTaskOrderNumber).toHaveBeenCalledWith(expect.anything(), { force: true })
+    expect(mockHydrateTaskOrderNumber).toHaveBeenCalledWith(expect.anything(), { force: true, isCurrent: expect.any(Function) })
     expect(api.orderNumberFetching.value).toBe(false)
   })
 
@@ -679,6 +679,56 @@ describe('useChatOrchestration coverage – showTaskConfirm shipment_generate', 
     setActivePinia(createPinia())
     localStorage.clear()
     resetMockState()
+  })
+
+  it('预览和双击确认只取一次单号，只提交一次原任务', async () => {
+    const api = createApi()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    mockHydrateTaskOrderNumber.mockImplementation(async (task: { customOrderNumber: string }) => {
+      await pending
+      task.customOrderNumber = 'SO-READ'
+    })
+    api.showTaskConfirm({ type: 'shipment_generate', payload: shipmentPayload() })
+    const original = api.currentTask.value
+    const first = api.confirmTask()
+    const second = api.confirmTask()
+    finish()
+    await Promise.all([first, second])
+    expect(mockHydrateTaskOrderNumber).toHaveBeenCalledOnce()
+    expect(mockHydrateTaskOrderNumber.mock.calls[0][0]).toBe(original)
+    expect(agentRunsApi.createTask).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      params: expect.objectContaining({ order_number: 'SO-READ' }),
+    }))
+  })
+
+  it('取单号期间切换任务，旧确认不能发起任务或清除新卡片', async () => {
+    const api = createApi()
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    mockHydrateTaskOrderNumber.mockReturnValue(pending)
+    api.showTaskConfirm({ type: 'shipment_generate', payload: shipmentPayload() })
+    const first = api.confirmTask()
+    api.showTaskConfirm({ type: 'custom', title: '新任务', completed: true })
+    finish()
+    await first
+    expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+    expect(api.currentTask.value?.title).toBe('新任务')
+  })
+
+  it('手工填写新单号后，旧取号结果不能覆盖用户输入', async () => {
+    const api = createApi()
+    let finish!: () => void
+    mockHydrateTaskOrderNumber.mockImplementationOnce(async (task: { customOrderNumber: string }, opts: { isCurrent?: () => boolean }) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      if (!opts.isCurrent || opts.isCurrent()) task.customOrderNumber = 'LATE'
+    })
+    api.currentTask.value = { type: 'shipment_generate', customOrderNumber: 'OLD', payload: shipmentPayload() }
+    const pending = api.refetchTaskOrderNumber()
+    api.setCustomOrderNumber('MANUAL')
+    finish()
+    await pending
+    expect(api.currentTask.value.customOrderNumber).toBe('MANUAL')
   })
 
   it('有已存在 order_number 时不调用 hydrate', () => {

@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import { api } from './core'
 import type { ApiResponse } from '@/types/api'
 import { resolveErpApiPath } from '@/utils/erpDomainPaths'
@@ -38,7 +39,7 @@ const ORDER_NUMBER_CANDIDATES = [
 
 export const shipmentApi = {
   /** 发货预览补全：按型号查询产品元信息（保持宿主 /api/products/list 路径，与原有裸 fetch 行为一致） */
-  getProductMetaForPreview(params: { model: string; unitName?: string }): Promise<ApiResponse<unknown[]>> {
+  getProductMetaForPreview(params: { model: string; unitName?: string }, signal?: AbortSignal): Promise<ApiResponse<unknown[]>> {
     const query: Record<string, string | number> = {
       keyword: params.model,
       model_number: params.model,
@@ -48,25 +49,28 @@ export const shipmentApi = {
     if (params.unitName) {
       query.unit = params.unitName
     }
+    if (signal) return api.get<ApiResponse<unknown[]>>('/api/products/list', query, { signal, retry: false })
     return api.get<ApiResponse<unknown[]>>('/api/products/list', query)
   },
 
-  /** 依次尝试候选端点，返回第一个合法订单号；全部失败返回空串 */
-  async fetchNextOrderNumber(): Promise<string> {
-    for (const url of ORDER_NUMBER_CANDIDATES) {
-      try {
-        const data = await api.get<ApiResponse<OrderNumberResult> & { order_number?: string }>(url)
-        const orderNo = String(
-          data?.data?.order_number || (data as { order_number?: string })?.order_number || data?.data?.next_number || '',
-        ).trim()
-        if (orderNo && data?.success !== false) {
-          return orderNo
+  /** 三个地址共享同一预留操作。只有明确不支持该路由时才切换地址。 */
+  async fetchNextOrderNumber(isCurrent: () => boolean = () => true): Promise<string> {
+    return readWithDeadline(async signal => {
+      for (const url of ORDER_NUMBER_CANDIDATES) {
+        if (signal.aborted || !isCurrent()) return ''
+        try {
+          const data = await api.get<ApiResponse<OrderNumberResult> & { order_number?: string }>(url, {}, { signal, retry: false })
+          const orderNo = String(
+            data?.data?.order_number || (data as { order_number?: string })?.order_number || data?.data?.next_number || '',
+          ).trim()
+          return data?.success !== false ? orderNo : ''
+        } catch (error) {
+          const status = (error as { status?: number } | null)?.status
+          if (status !== 404 && status !== 405) return ''
         }
-      } catch {
-        // 单端点失败继续尝试下一个候选
       }
-    }
-    return ''
+      return ''
+    }, 12_000, '获取单号超时').catch(() => '')
   },
 
   /** 打印完成后拉取出货记录 */

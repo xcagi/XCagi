@@ -130,3 +130,51 @@ it('retires a deactivated check and rechecks only the active scope on return', a
   await flushPromises()
   expect(resolveRoute).toHaveBeenCalledTimes(2)
 })
+
+it('releases a stalled recovery and ignores its late acknowledgement', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const changed = vi.fn()
+  window.addEventListener(PLATFORM_MODEL_CHANGED_EVENT, changed)
+  try {
+    resolveRoute.mockRejectedValue(preferenceError())
+    let finish!: (value: unknown) => void
+    followPlatform.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const wrapper = mount(ChatModelRecovery)
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(wrapper.text()).toContain('恢复未确认')
+    expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+    expect(followPlatform.mock.calls[0][0].aborted).toBe(true)
+    finish({ ok: true })
+    await flushPromises()
+    expect(changed).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('恢复未确认')
+    expect(followPlatform).toHaveBeenCalledOnce()
+  } finally {
+    window.removeEventListener(PLATFORM_MODEL_CHANGED_EVENT, changed)
+    vi.useRealTimers()
+  }
+})
+
+it('keeps recovery available for a malformed acknowledgement', async () => {
+  resolveRoute.mockRejectedValue(preferenceError())
+  followPlatform.mockResolvedValue({ ok: 'false' })
+  const wrapper = mount(ChatModelRecovery)
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await flushPromises()
+  expect(wrapper.text()).toContain('恢复未确认')
+})
+
+it('cancels pending recovery when the chat scope changes', async () => {
+  resolveRoute.mockRejectedValue(preferenceError())
+  followPlatform.mockReturnValue(new Promise(() => {}))
+  const wrapper = mount(ChatModelRecovery)
+  await flushPromises()
+  await wrapper.get('button').trigger('click')
+  await wrapper.setProps({ scopeKey: 'another-chat' })
+  await flushPromises()
+  expect(followPlatform.mock.calls[0][0].aborted).toBe(true)
+  expect(wrapper.get('button').attributes('disabled')).toBeUndefined()
+})

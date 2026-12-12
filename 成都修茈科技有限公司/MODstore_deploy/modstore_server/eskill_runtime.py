@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from sqlalchemy.orm import Session
 
+from modstore_server.butler_skill_policy import require_enabled
 from modstore_server.eskill_adapter import RuleBasedESkillAdapter
 from modstore_server.eskill_adapter import dumps as _dumps
 from modstore_server.eskill_adapter import loads as _loads
@@ -51,6 +52,7 @@ class ESkillRuntime:
         )
         if not skill:
             raise ValueError(f"ESkill 不存在或无权访问: {eskill_id}")
+        require_enabled(db, skill)
         version = (
             db.query(ESkillVersion)
             .filter(

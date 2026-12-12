@@ -53,6 +53,8 @@ vi.mock('vue-router', () => ({ useRoute: () => mockRoute }))
 vi.mock('./utils/agent/agentSkillRegistry', () => ({
   skillRegistry: {
     register: (skill: UnsafeTestValue) => mockRegisteredSkills.push(skill),
+    getById: (id: string) => mockRegisteredSkills.find(skill => skill.id === id),
+    unregister: vi.fn(),
   },
 }))
 vi.mock('./composables/useSpeechRecognition', () => ({ useSpeechRecognition: () => mockSpeech }))

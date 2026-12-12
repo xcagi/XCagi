@@ -91,8 +91,8 @@ export const chatApi = {
     return api.get('/api/conversation/model-status', {}, { timeoutMs: 20_000, cache: 'no-store' })
   },
 
-  followPlatformModel(): Promise<{ ok: boolean }> {
-    return api.put('/api/conversation/model-preference', { mode: 'platform' })
+  followPlatformModel(signal?: AbortSignal): Promise<{ ok: boolean }> {
+    return api.put('/api/conversation/model-preference', { mode: 'platform' }, { signal, retry: false, timeoutMs: 30_000 })
   },
 
   sendChat(payload: ChatRequest, options: RequestOptions = {}): Promise<ApiResponse<ChatResponse>> {

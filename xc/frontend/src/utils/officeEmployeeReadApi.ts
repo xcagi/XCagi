@@ -47,11 +47,12 @@ async function resolveWorkspaceRoot(fromUpload?: string): Promise<string> {
   return root
 }
 
-async function postOfficeFile(file: File, endpoint: string): Promise<Record<string, unknown>> {
+async function postOfficeFile(file: File, endpoint: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
   await ensureCsrf()
+  signal?.throwIfAborted()
   const fd = new FormData()
   fd.append('file', file)
-  const res = await apiFetch(endpoint, { method: 'POST', body: fd })
+  const res = await apiFetch(endpoint, { method: 'POST', body: fd, ...(signal ? { signal } : {}) })
   const body = await res.json().catch(() => ({}))
   if (!res.ok || body?.success === false) {
     throw new Error(String(body?.message || body?.error || `上传失败 HTTP ${res.status}`))
@@ -75,8 +76,8 @@ async function uploadOfficeFile(file: File, endpoint: string): Promise<OfficeFil
   }
 }
 
-export async function uploadChatWordAttachment(file: File): Promise<{ uploadId: string; name: string }> {
-  const data = await postOfficeFile(file, `${CHAT_OFFICE_UPLOAD}?attachment_only=true`)
+export async function uploadChatWordAttachment(file: File, signal?: AbortSignal): Promise<{ uploadId: string; name: string }> {
+  const data = await postOfficeFile(file, `${CHAT_OFFICE_UPLOAD}?attachment_only=true`, signal)
   const uploadId = asString(data.upload_id).trim()
   if (!uploadId) throw new Error('上传未返回附件凭证')
   return { uploadId, name: asString(data.filename).trim() || file.name }

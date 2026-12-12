@@ -181,3 +181,10 @@ it('labels the next action as a status check after losing a receipt', async () =
   const { view } = await open({ currentTask: { type: 'shipment_generate', agentReceiptPending: true } })
   expect(view.get('[data-action=confirm-task]').text()).toBe('核对原任务')
 })
+
+it('keeps a lost number reservation visible with manual recovery but no confirmation', async () => {
+  const { view } = await open({ currentTask: { type: 'shipment_generate', orderNumberUnconfirmed: true } })
+  expect(view.text()).toContain('未确认取号结果')
+  expect(view.get('[data-action=confirm-task]').attributes('disabled')).toBeDefined()
+  expect(view.get('.task-order-number-row input').attributes('disabled')).toBeUndefined()
+})

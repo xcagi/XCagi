@@ -266,3 +266,39 @@ describe('shipment preview fallbacks and asynchronous edits', () => {
     expect(task.value!.customOrderNumber).toBeUndefined()
   })
  })
+
+it('bounds a whole multi-row preview and ignores a late product response', async () => {
+  vi.useFakeTimers()
+  try {
+    const products = Array.from({ length: 50 }, (_, index) => ({ model_number: 'M' + index, quantity: 1 }))
+    const task = ref<ShipmentTask | null>(shipmentTask(products))
+    const service = useShipmentTask(makeMessages(), task)
+    let finish!: (response: Response) => void
+    vi.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const settled = vi.fn()
+    const reading = service.enrichShipmentPreviewProducts(task.value!).then(settled)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(settled).toHaveBeenCalledOnce()
+    expect(fetch).toHaveBeenCalledOnce()
+    finish(new Response(JSON.stringify({ success: true, data: [{ model_number: 'M0', name: 'late', price: 99 }] }),
+      { headers: { 'Content-Type': 'application/json' } }))
+    await reading
+    await vi.advanceTimersByTimeAsync(0)
+    expect(task.value?.payload?.params?.products).toEqual(products)
+    expect(fetch).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('marks an unconfirmed reservation and clears it on explicit successful refetch', async () => {
+  const task = ref<ShipmentTask | null>(shipmentTask())
+  const service = useShipmentTask(makeMessages(), task)
+  mockFetchOnce({ success: false })
+  await service.hydrateTaskOrderNumber(task.value!)
+  expect(task.value?.orderNumberUnconfirmed).toBe(true)
+  mockFetchOnce({ success: true, data: { order_number: 'SO-NEW' } })
+  await service.hydrateTaskOrderNumber(task.value!, { force: true })
+  expect(task.value?.customOrderNumber).toBe('SO-NEW')
+  expect(task.value?.orderNumberUnconfirmed).toBeFalsy()
+})
