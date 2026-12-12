@@ -151,7 +151,7 @@ def test_original_plan_confirmation_and_stale_request(
             jobs["tokyo"].next_run_at = scheduler._initial_scheduled_run(
                 datetime.now(ZoneInfo("Asia/Tokyo")) + timedelta(days=1), 10, 0
             )
-            tokyo.get_by_role("button", name="保存有效期", exact=True).click()
+            tokyo.get_by_role("button", name="保存登记", exact=True).click()
             expect(page.get_by_role("alert")).to_contain_text("定时规则已变化")
             assert preferences() == before
             page.reload()
