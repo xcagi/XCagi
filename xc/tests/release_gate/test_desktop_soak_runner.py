@@ -547,3 +547,61 @@ def test_checkpoint_rejects_nonfinite_values_without_destroying_previous_evidenc
     with pytest.raises(ValueError):
         runner.checkpoint(path, {"samples": [float("nan")]})
     assert path.read_bytes() == before
+
+@pytest.mark.parametrize("root_state", ["running", "gone", "reused", "zombie"])
+def test_owned_descendants_remain_discoverable(runner, root_state):
+    class Process:
+        def __init__(self, pid, state="running"):
+            self.pid, self.state, self.descendants = pid, state, []
+            self.scans = 0
+
+        def create_time(self):
+            return 1.0
+
+        def is_running(self):
+            return self.state not in {"gone", "reused"}
+
+        def status(self):
+            return psutil.STATUS_ZOMBIE if self.state == "zombie" else psutil.STATUS_RUNNING
+
+        def children(self, recursive):
+            assert recursive
+            self.scans += 1
+            if self.state == "gone":
+                raise psutil.NoSuchProcess(self.pid)
+            return self.descendants
+
+    root = Process(100, root_state)
+    known = Process(200)
+    new_child = Process(300)
+    unrelated = Process(400)
+    known.descendants = [new_child]
+    root.descendants = [known, new_child] if root_state == "running" else [unrelated]
+    tree = runner.ProcessTree.__new__(runner.ProcessTree)
+    tree.root = root
+    tree.known = {(100, 1.0): root, (200, 1.0): known}
+    expected = {100, 200, 300} if root_state == "running" else {200, 300}
+    assert {p.pid for p in tree.living()} == expected
+    assert unrelated.scans == 0
+    assert known.scans == (0 if root_state == "running" else 1)
+
+
+@pytest.mark.parametrize("late", ["none", "child", "denied"])
+def test_cleanup_rechecks_owned_processes(runner, monkeypatch, late):
+    tree = runner.ProcessTree.__new__(runner.ProcessTree)
+    tree.known = {}
+    late_child = object()
+    calls = 0
+
+    def living():
+        nonlocal calls
+        calls += 1
+        if calls == 1 or late == "none":
+            return []
+        if late == "denied":
+            raise psutil.AccessDenied(123)
+        return [late_child]
+
+    tree.living = living
+    monkeypatch.setattr(runner.psutil, "wait_procs", lambda processes, timeout: ([], []))
+    assert tree.cleanup() == (0 if late == "none" else 1)

@@ -58,30 +58,29 @@ def _has_internal_heading(text: str) -> bool:
     return _HEADING.search(body, first.end() if first else 0) is not None
 
 
-def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -> str:
-    """把命中块扩展到同一章节的完整正文（small-to-big）；不跨文档/版本/章节。"""
+def _document_scope(metadata: dict[str, Any]) -> tuple[Any, Any, Any]:
+    return metadata.get("tenant_id"), metadata.get("document_id"), metadata.get("document_version")
+
+
+def _document_anchor(chunk: Any, siblings: list[Any]) -> tuple[list[Any], int | None]:
+    """Locate a hit in its explicitly identified document and version."""
     metadata = getattr(chunk, "metadata", None) or {}
-    text = str(getattr(chunk, "text", "") or "")
-    title = _leading_heading(text) or str(metadata.get("section") or "")
-    if not title or _has_internal_heading(text):
-        return text
-    document_id = str(metadata.get("document_id") or "")
-    if not document_id:
-        return text
-    version = metadata.get("document_version")
-    siblings_scoped = sorted(
+    identity = _document_scope(metadata)
+    if not identity[1]:
+        return [], None
+    ordered = sorted(
         (
             item
             for item in siblings
-            if str((getattr(item, "metadata", None) or {}).get("document_id") or "") == document_id
-            and (getattr(item, "metadata", None) or {}).get("document_version") == version
+            if _document_scope(getattr(item, "metadata", None) or {}) == identity
         ),
         key=lambda item: (item.char_start, item.chunk_index),
     )
+    text = str(getattr(chunk, "text", "") or "")
     position = next(
         (
             i
-            for i, item in enumerate(siblings_scoped)
+            for i, item in enumerate(ordered)
             if item.chunk_index == chunk.chunk_index
             and item.char_start == chunk.char_start
             and item.char_end == chunk.char_end
@@ -89,6 +88,17 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
         ),
         None,
     )
+    return ordered, position
+
+
+def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -> str:
+    """把命中块扩展到同一章节的完整正文（small-to-big）；不跨文档/版本/章节。"""
+    metadata = getattr(chunk, "metadata", None) or {}
+    text = str(getattr(chunk, "text", "") or "")
+    title = _leading_heading(text) or str(metadata.get("section") or "")
+    if not title or _has_internal_heading(text):
+        return text
+    siblings_scoped, position = _document_anchor(chunk, siblings)
     if position is None:
         return text
     # Find this occurrence, including its heading. Any later heading starts a
@@ -135,26 +145,9 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
 
 def expanded_context(chunk: Any, siblings: list[Any], *, side_chars: int = 500) -> str:
     """把命中块与同文档相邻块拼成上下文窗口；不跨文档、不跨版本。"""
-    metadata = getattr(chunk, "metadata", None) or {}
-    document_id = str(metadata.get("document_id") or "")
-    version = metadata.get("document_version")
-    scoped = [
-        item
-        for item in siblings
-        if str((getattr(item, "metadata", None) or {}).get("document_id") or "") == document_id
-        and (getattr(item, "metadata", None) or {}).get("document_version") == version
-    ]
-    if not scoped:
+    ordered, position = _document_anchor(chunk, siblings)
+    if position is None:
         return str(getattr(chunk, "text", "") or "")
-    ordered = sorted(scoped, key=lambda item: (item.char_start, item.chunk_index))
-
-    def _key(item: Any) -> tuple[Any, Any, Any]:
-        return (item.char_start, item.chunk_index, item.text[:32])
-
-    position = next(
-        (index for index, item in enumerate(ordered) if _key(item) == _key(chunk)),
-        0,
-    )
     parts: list[str] = []
     if position > 0:
         parts.append(ordered[position - 1].text[-side_chars:])
@@ -261,14 +254,11 @@ def _attach_document_contexts(
 ) -> None:
     """Project worksheet/table context from this query's current authorized chunks."""
 
-    def key(meta: dict[str, Any]) -> tuple[Any, Any, Any]:
-        return meta.get("tenant_id"), meta.get("document_id"), meta.get("document_version")
-
     hits: dict[tuple[Any, Any, Any], list[dict[str, Any]]] = {}
     for row in rows:
         meta = row.get("metadata") or {}
         if meta.get("document_id"):
-            hits.setdefault(key(meta), []).append(row)
+            hits.setdefault(_document_scope(meta), []).append(row)
     if not hits:
         return
 
@@ -276,7 +266,7 @@ def _attach_document_contexts(
         identity: [] for identity in hits
     }
     for chunk in scoped_chunks:
-        siblings = documents.get(key(chunk.metadata or {}))
+        siblings = documents.get(_document_scope(chunk.metadata or {}))
         if siblings is not None:
             siblings.append(chunk)
 
@@ -321,18 +311,17 @@ def _named_sheet_context(
 ) -> list[dict[str, Any]]:
     """Expand matching worksheet text without crossing document or tenant boundaries."""
     selected = {
-        ((c.metadata or {}).get("document_id"), (c.metadata or {}).get("document_version"))
+        _document_scope(c.metadata or {})
         for c in top
         if (c.metadata or {}).get("document_id")
     }
     contexts: list[dict[str, Any]] = []
-    for document_id, version in sorted(selected, key=lambda item: (str(item[0]), str(item[1]))):
+    for identity in sorted(selected, key=lambda item: (str(item[1]), str(item[2]), str(item[0]))):
         document = sorted(
             (
                 c
                 for c in scoped_chunks
-                if (c.metadata or {}).get("document_id") == document_id
-                and (c.metadata or {}).get("document_version") == version
+                if _document_scope(c.metadata or {}) == identity
             ),
             key=lambda c: c.char_start,
         )
