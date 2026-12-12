@@ -12,10 +12,16 @@ type DynamicShipmentTask = ShipmentTask & Record<string, unknown>
 interface CanonicalChatTaskBridgeOptions {
   sessionId: Ref<string>
   createTaskId: (prefix: string) => string
-  refreshTasks: () => Promise<void>
+  refreshTasks: (afterAction?: boolean) => Promise<void>
 }
 
 export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptions) {
+  // The workspace owns list deadlines and stale-state reporting. Its availability
+  // must never change the outcome of an individual task or delay its receipt.
+  async function refreshList(afterAction: boolean) {
+    try { await options.refreshTasks(afterAction) } catch { /* Keep the original receipt. */ }
+  }
+
   let generation = 0
   watch(options.sessionId, () => { generation++ }, { flush: 'sync' })
   function captureConversation() {
@@ -133,9 +139,9 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
         mutableTask.agentReceiptPending = true
       }
       throw error
-    }).finally(async () => {
+    }).finally(() => {
       staging.delete(taskId)
-      await options.refreshTasks()
+      void refreshList(true)
     })
     staging.set(taskId, pending)
     return pending
@@ -148,6 +154,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     const mutableTask = task as DynamicShipmentTask
     const checkConversation = captureConversation()
     const readOnly = Boolean(mutableTask.agentReceiptPending)
+    let refreshAfterRead = Boolean(mutableTask.agentRunId || readOnly)
     const created = await stageCanonicalTask(task, paramsOverride)
     checkConversation()
     if (!created) return null
@@ -181,10 +188,11 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
         if (JSON.stringify([canonicalTaskRequest(task), paramsOverride]) !== preview) {
           confirmationMessage = '预演在确认期间已变化，未批准执行；请核对最新内容后再次确认。'
         } else if (run.status === 'waiting_user' && !runHasUncertainReceipt(run) && !mutableTask.agentCancelRequested && checked.approval?.grant) {
+          refreshAfterRead = false
           const approved = await agentRunsApi.continueRun(run.run_id, {
             approval_grant: checked.approval.grant,
             runtime_context: { source: 'chat_task_card_approval' },
-          })
+          }).finally(() => { void refreshList(true) })
           checkConversation()
           if (approved.success !== true || approved.data?.run_id !== run.run_id || !approved.data.status) throw new Error('审批结果不可用，请核对原任务')
           run = approved.data
@@ -208,7 +216,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
         : terminal ? taskOutput.message || run.error || (completed ? '任务执行成功' : '任务执行未完成')
           : `任务${taskStatusLabel(status)}，请在任务工作区查看原任务进度。`),
     }
-    await options.refreshTasks()
+    if (refreshAfterRead) void refreshList(false)
     return {
       ok: completed,
       status: completed ? 200 : terminal || status === 'unknown' ? 409 : 202,
@@ -231,7 +239,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       delete mutableTask.agentCancelRequested
       delete mutableTask.agentRestageRequested
     }).catch(() => { /* Retain the original identity until cancellation is confirmed. */ })
-      .finally(() => options.refreshTasks())
+      .finally(() => { void refreshList(true) })
   }
 
   function cancelCanonicalTask(task: ShipmentTask | null): void {
@@ -240,7 +248,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
     mutableTask.agentCancelRequested = true
     const runId = String(mutableTask.agentRunId || '')
     if (runId) void agentRunsApi.cancelRun(runId).catch(() => { /* Read the original task to reconcile. */ })
-      .finally(() => options.refreshTasks())
+      .finally(() => { void refreshList(true) })
   }
 
   return { hasCanonicalTarget, stageCanonicalTask, executeCanonicalTask, invalidateStagedTask, cancelCanonicalTask }
