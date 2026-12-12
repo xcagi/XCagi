@@ -1,4 +1,5 @@
 import { api } from './core'
+import { readWithDeadline } from '@/utils/readDeadline'
 import type { ApiResponse } from '@/types/api'
 import type { DraftArtifactDownload } from '@/utils/agentArtifactDownloads'
 import { getActiveExtensionModHeaders } from '@/utils/apiBase'
@@ -351,6 +352,30 @@ export interface CreateAgentTaskPayload {
   runtime_context?: Record<string, unknown>
 }
 
+// Limit the wait for a receipt, including session refresh and response decoding.
+// Aborting a request cannot roll back a command already accepted by the server.
+function postForReceipt<T>(url: string, body: Record<string, unknown>): Promise<T> {
+  const timeoutMs = 15_000
+  return readWithDeadline(
+    signal => api.post<T>(url, body, { signal, timeoutMs, retry: false }),
+    timeoutMs, '任务操作回执超时，请核对原任务状态，勿重复提交。',
+  )
+}
+
+async function controlRun<T extends AgentRun | AgentRunReference>(
+  runId: string, action: 'pause' | 'resume' | 'cancel' | 'retry', body: Record<string, unknown> = {},
+): Promise<ApiResponse<T>> {
+  const result = await postForReceipt<ApiResponse<T>>(`/api/agent/runs/${encodeURIComponent(runId)}/${action}`, body)
+  if (result?.success === false) return result
+  const run = result?.data
+  // A retry may create a new run. All other lifecycle commands target the original.
+  if (result?.success !== true || typeof run?.run_id !== 'string' || !run.run_id.trim()
+    || (action !== 'retry' && run.run_id !== runId) || typeof run.status !== 'string' || !run.status.trim()) {
+    throw new Error('任务操作回执不完整或运行不符，请核对原任务状态，勿重复提交。')
+  }
+  return result
+}
+
 export const agentRunsApi = {
   downloadArtifact(runId: string, artifactId: string): Promise<Response> {
     return api.download(`/api/agent/runs/${encodeURIComponent(runId)}/artifacts/${encodeURIComponent(artifactId)}`)
@@ -402,7 +427,7 @@ export const agentRunsApi = {
   },
 
   async archiveTask(taskId: string): Promise<AgentTaskResponse> {
-    const result = await api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/archive`, {})
+    const result = await postForReceipt<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/archive`, {})
     if (result?.success !== true || result.data?.task_id !== taskId || typeof result.data.archived_at !== 'string' || !result.data.archived_at.trim()) {
       throw new Error('未取得该任务的归档回执，请刷新核对。')
     }
@@ -425,17 +450,15 @@ export const agentRunsApi = {
   },
 
   pauseRun(runId: string): Promise<ApiResponse<AgentRun>> {
-    return api.post<ApiResponse<AgentRun>>(`/api/agent/runs/${encodeURIComponent(runId)}/pause`, {}, { timeoutMs: 15000 })
+    return controlRun<AgentRun>(runId, 'pause')
   },
 
   cancelRun(runId: string): Promise<ApiResponse<AgentRun>> {
-    return api.post<ApiResponse<AgentRun>>(`/api/agent/runs/${encodeURIComponent(runId)}/cancel`, {}, { timeoutMs: 15000 })
+    return controlRun<AgentRun>(runId, 'cancel')
   },
 
   resumeRun(runId: string, runtimeContext: Record<string, unknown> = {}): Promise<ApiResponse<AgentRun>> {
-    return api.post<ApiResponse<AgentRun>>(`/api/agent/runs/${encodeURIComponent(runId)}/resume`, {
-      runtime_context: runtimeContext,
-    }, { timeoutMs: 15000 })
+    return controlRun<AgentRun>(runId, 'resume', { runtime_context: runtimeContext })
   },
 
   sendQueuedFeedback(runId: string, turnId: string, message: string, requestId: string, artifactVersion?: FeedbackArtifactVersion) {
@@ -447,7 +470,7 @@ export const agentRunsApi = {
   },
 
   retryRun(runId: string): Promise<ApiResponse<AgentRunReference>> {
-    return api.post<ApiResponse<AgentRunReference>>(`/api/agent/runs/${encodeURIComponent(runId)}/retry`, {}, { timeoutMs: 15000 })
+    return controlRun<AgentRunReference>(runId, 'retry')
   },
 
   verifyRun(runId: string): Promise<AgentRunResponse> {
