@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Index, Integer, String, Text, UniqueConstraint, event
+from sqlalchemy import Boolean, Index, Integer, String, Text, UniqueConstraint, event, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.db_base import Base
@@ -112,6 +112,7 @@ class AgentTaskExecutionRecord(Base):
             "lease_expires_at",
         ),
         Index("ix_agent_task_executions_task_updated", "task_id", "updated_at"),
+        Index("ix_agent_task_executions_result_notice", "result_notice_pending", "state", "run_id"),
     )
 
     run_id: Mapped[str] = mapped_column(String(96), primary_key=True)
@@ -126,6 +127,10 @@ class AgentTaskExecutionRecord(Base):
     heartbeat_at: Mapped[str | None] = mapped_column(String(48), nullable=True)
     execution_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     recovery_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # Opted-in new cron occurrences only; an indexed projection, never completion.
+    result_notice_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     requested_by: Mapped[str | None] = mapped_column(String(128), nullable=True)
     last_error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[str] = mapped_column(String(48), nullable=False)

@@ -935,13 +935,20 @@ def test_automatic_cron_waits_for_scheduled_dependency(canonical_cron, monkeypat
 
     from app.application.employee_runtime import scheduler_canonical
 
+    from tests.application.test_employee_cron_scoped_admission import enrolled
+
     case = canonical_cron
+    job, _ = enrolled(case, monkeypatch)
     original = case.invoke()["result"]
-    job = scheduler._jobs["daily-orchestrator"]
     dependency = copy.deepcopy(job)
     dependency.job_id = dependency.employee_id = "prerequisite"
     scheduler._jobs[dependency.job_id] = dependency
     job.schedule_depends_on = [dependency.job_id]
+    assert scheduler.set_employee_cron_registration(
+        job.job_id,
+        enabled=True,
+        runtime_context=case.actor.context,
+    )["success"]
     old = {**original, "scheduled_for": "2000-01-01T00:00:00+00:00"}
     monkeypatch.setattr(
         scheduler_canonical,
@@ -1732,18 +1739,25 @@ def test_monthdays_enrollment_rejects_stale_rule_and_legacy_monthly_run():
     from app.application.employee_runtime.scheduler_canonical import _legacy_daily_run
     from app.domain.employee.registration_window import registered_schedule_matches
 
-    job = scheduler.EmployeeCronJob("job", "job", "task", "monthly", 9, 0, "UTC", True,
-                                    weekdays=(), monthdays=(1, 15))
+    job = scheduler.EmployeeCronJob(
+        "job", "job", "task", "monthly", 9, 0, "UTC", True, weekdays=(), monthdays=(1, 15)
+    )
     record = {"weekdays": [], "monthdays": [1, 15], "monthly_rule": job.monthly_rule}
     assert registered_schedule_matches(record, job)
-    for changed in (replace(job, hour=7), replace(job, task="changed"), replace(job, timezone="Asia/Shanghai")):
+    for changed in (
+        replace(job, hour=7),
+        replace(job, task="changed"),
+        replace(job, timezone="Asia/Shanghai"),
+    ):
         assert not registered_schedule_matches(record, changed)
     assert not registered_schedule_matches({**record, "monthdays": [True, 15]}, job)
     daily = replace(job, schedule="daily", monthdays=(), weekdays=scheduler.DAILY_WEEKDAYS)
     assert not registered_schedule_matches(record, daily)
-    assert _legacy_daily_run(SimpleNamespace(metadata={}), daily)
+    assert not _legacy_daily_run(SimpleNamespace(metadata={}), daily)
+    bound = {"cron_schedule_rule": daily.schedule_rule}
+    assert _legacy_daily_run(SimpleNamespace(metadata=bound), daily)
     for key in ("cron_monthdays", "cron_monthly_rule"):
-        assert not _legacy_daily_run(SimpleNamespace(metadata={key: None}), daily)
+        assert not _legacy_daily_run(SimpleNamespace(metadata={**bound, key: None}), daily)
 
 
 def test_monthly_manual_run_cannot_become_daily_enrollment(canonical_cron):

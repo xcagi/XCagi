@@ -101,8 +101,11 @@ jobs:
           from pathlib import Path
           project = tomllib.loads(Path("pyproject.toml").read_text())
           browser = project["project"]["optional-dependencies"]["browser"]
-          if len(browser) != 1 or not re.fullmatch(r"playwright==\d+\.\d+\.\d+", browser[0]):
-              raise SystemExit("browser extra must pin one Playwright release")
+          pins = {value.split("==", 1)[0]: value for value in browser}
+          if set(pins) != {"playwright", "websockets"} or len(browser) != 2 or any(
+              not re.fullmatch(r"[a-z]+==\d+\.\d+(?:\.\d+)?", value) for value in browser
+          ):
+              raise SystemExit("browser extra must pin Playwright and websockets releases")
           packages = tomllib.loads(Path("uv.lock").read_text())["package"]
           requirements = list(browser)
           # Browser imports SQLAlchemy, tenant scopes import Starlette, and Computer Use uses Pydantic.

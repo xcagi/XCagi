@@ -271,6 +271,42 @@ def test_lan_manifest_fallback_uses_existing_source_locator(tmp_path, monkeypatc
     assert lan_compat.is_lan_via_mod_enabled() is False
 
 
+def test_source_locator_keeps_live_precedence_and_source_symlink(tmp_path, monkeypatch):
+    from app.mod_sdk import mod_source_paths
+
+    roots = [tmp_path / name for name in ("first", "second")]
+    for root in roots:
+        source = root / "app/mod_sdk/mod_source_paths.py"
+        source.parent.mkdir(parents=True)
+        source.touch()
+        layered = root / "mods/bridge/native-path-fixture"
+        layered.mkdir(parents=True)
+        (layered / "manifest.json").write_text("{}")
+    link = tmp_path / "active-source.py"
+    link.symlink_to(roots[0] / "app/mod_sdk/mod_source_paths.py")
+    monkeypatch.setattr(mod_source_paths, "__file__", str(link))
+    assert mod_source_paths.mod_source_dir("native-path-fixture") == (
+        roots[0] / "mods/bridge/native-path-fixture"
+    )
+    direct = roots[0] / "mods/native-path-fixture"
+    direct.mkdir()
+    manifest = direct / "manifest.json"
+    manifest.write_text("{}")
+    assert mod_source_paths.mod_source_dir("native-path-fixture") == direct
+    manifest.unlink()
+    assert mod_source_paths.mod_source_dir("native-path-fixture") != direct
+    link.unlink()
+    link.symlink_to(roots[1] / "app/mod_sdk/mod_source_paths.py")
+    assert mod_source_paths.mod_source_dir("native-path-fixture") == (
+        roots[1] / "mods/bridge/native-path-fixture"
+    )
+    (roots[1] / "mods/bridge/native-path-fixture/manifest.json").unlink()
+    assert mod_source_paths.mod_source_dir("native-path-fixture") is None
+    assert mod_source_paths.mod_source_dir("native-path-fixture", repo_root=roots[0]) == (
+        roots[0] / "mods/bridge/native-path-fixture"
+    )
+
+
 @pytest.mark.parametrize(
     ("module_name", "mod_id"),
     [

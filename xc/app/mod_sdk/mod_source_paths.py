@@ -3,11 +3,20 @@
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from app.mod_source_layout import MOD_SOURCE_LAYERS
+
+
+@lru_cache(maxsize=256)
+def _source_manifest_paths(root: Path, mod_id: str) -> tuple[tuple[Path, Path], ...]:
+    """Reuse bounded path objects; existence and precedence remain live."""
+    directories = (root / mod_id, *(root / layer / mod_id for layer in MOD_SOURCE_LAYERS))
+    return tuple((directory, directory / "manifest.json") for directory in directories)
 
 
 def mod_source_dir(mod_id: str, *, repo_root: Path | None = None) -> Path | None:
@@ -15,14 +24,15 @@ def mod_source_dir(mod_id: str, *, repo_root: Path | None = None) -> Path | None
     mid = (mod_id or "").strip()
     if not mid:
         return None
-    root = (repo_root or Path(__file__).resolve().parents[2]) / "mods"
-    direct = root / mid
-    if (direct / "manifest.json").is_file():
-        return direct
-    for layer in MOD_SOURCE_LAYERS:
-        candidate = root / layer / mid
-        if (candidate / "manifest.json").is_file():
-            return candidate
+    # Resolve the source location on every call, including symlink retargeting,
+    # without repeatedly parsing its transient filename into pathlib's intern pool.
+    if repo_root is None:
+        source_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+        repo_root = Path(source_root)
+    root = repo_root / "mods"
+    for directory, manifest in _source_manifest_paths(root, mid):
+        if manifest.is_file():
+            return directory
     return None
 
 

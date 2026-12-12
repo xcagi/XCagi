@@ -40,23 +40,21 @@ def test_explicit_empty_query_redirect_clears_original_query(
 def test_agent_redirect_rechecks_deadline_after_fetch(
     website, browser_executable, tmp_path, monkeypatch, expired
 ):
-    from playwright.async_api import Route
-
     from app.infrastructure.browser import runtime
+    from app.infrastructure.browser.response_stream import StreamResponse
 
     origin, state = website
-    original_fetch = Route.fetch
+    original_response = StreamResponse.__init__
     original_timeout = runtime._timeout
     original_intercept = runtime.ExplicitGetNavigation.intercept
     late = False
     interceptions = []
 
-    async def fetch(self, **kwargs):
+    def response_headers(self, *args, **kwargs):
         nonlocal late
-        response = await original_fetch(self, **kwargs)
-        if expired and response.status == 302:
+        original_response(self, *args, **kwargs)
+        if expired and self.status == 302:
             late = True
-        return response
 
     def timeout(deadline):
         if late:
@@ -67,7 +65,7 @@ def test_agent_redirect_rechecks_deadline_after_fetch(
         interceptions.append(True)
         return original_intercept(self, *args)
 
-    monkeypatch.setattr(Route, "fetch", fetch)
+    monkeypatch.setattr(StreamResponse, "__init__", response_headers)
     monkeypatch.setattr(runtime, "_timeout", timeout)
     monkeypatch.setattr(runtime.ExplicitGetNavigation, "intercept", intercept)
     first = "/empty-query?old=1"

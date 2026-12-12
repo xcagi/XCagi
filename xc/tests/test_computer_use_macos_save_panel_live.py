@@ -1,6 +1,7 @@
 """One native NSSavePanel approval, scoped output artifact, and read-only replay."""
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -27,6 +28,25 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
     from app.utils.path_io.path_utils import get_app_data_dir
 
     agent, _, actor = agent_setup
+    from app.desktop_automation import macos_save_panel
+
+    original_save = macos_save_panel.save_to_slot
+
+    def save_with_diagnostics(path, *args, **kwargs):
+        try:
+            return original_save(path, *args, **kwargs)
+        except Exception as error:
+            diagnostic = {"class": type(error).__name__, "owned_output_present": path.is_file()}
+            if error.args and isinstance(error.args[0], str) and (
+                error.args[0].startswith("AX") or error.args[0] == "AXPress outcome is unknown"
+            ):
+                diagnostic["stage"] = error.args[0]
+            if len(error.args) > 1 and isinstance(error.args[1], int):
+                diagnostic["native_error"] = error.args[1]
+            print("native_save_fixture_diagnostic=" + json.dumps(diagnostic), flush=True)
+            raise
+
+    monkeypatch.setattr(macos_save_panel, "save_to_slot", save_with_diagnostics)
     monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
     folder = Path(get_app_data_dir()).resolve()
     folder.mkdir(parents=True, exist_ok=True)
