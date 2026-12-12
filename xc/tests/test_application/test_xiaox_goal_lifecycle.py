@@ -63,7 +63,23 @@ def test_dynamic_clarification_and_actions_keep_original_goal_and_sql_parent(
         return "已分别读取first和second的原查询回执。"
 
     state.script = script
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="read")
+
+    def review(prompt):
+        from tests.fixtures.xiaox_goal_review import cite_review_sources
+
+        report = fixture_goal_review(prompt, kind="read")
+        sources = prompt["source_batch"]
+        answer = next(row for row in sources if row["source_id"].startswith("answer:"))
+        assert "first 和 second" in answer["text"]
+        report["goals"].append({
+            **report["goals"][0],
+            "goal_id": "product-names",
+            "source_id": answer["source_id"],
+            "source": "first 和 second",
+        })
+        return cite_review_sources(report, sources)
+
+    state.review = review
     waiting = asyncio.run(state.invoke())
     assert waiting["needs_user_input"] and not waiting["business_completed"]
     assert state.receipts == [] and state.model_requests == []

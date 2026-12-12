@@ -166,7 +166,8 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
         nonlocal stream_count
         body = await request.json()
         requests.append(body)
-        if not body.get("stream"):
+        if body.get("tools") == []:
+            assert body["stream"] is True
             from tests.fixtures.xiaox_http_runtime import fixture_goal_review
             from tests.test_application.test_xiaox_goal_verifier import response
 
@@ -184,7 +185,11 @@ def test_real_pinned_cli_private_gateway_clarification_resume_and_billing(
                 }
                 for index, span in enumerate(payload["source_batch"])
             ]
-            return response(review)
+            item = response(review)["output"][0]
+            return StreamingResponse(
+                iter(_events(f"review-{len(requests)}", item, body["model"])),
+                media_type="text/event-stream",
+            )
         stream_count += 1
         index = stream_count
         if index == 1:

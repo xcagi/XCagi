@@ -142,12 +142,12 @@ def test_revoked_coordinator_can_record_original_late_fact_without_regaining_aut
         },
     )
     assert receipt["verified"] is True
-    # The tool response adds current SDK feedback; late-fact recovery preserves
+    # The tool response adds the call ID and current SDK feedback; late-fact recovery preserves
     # the original SQL operation receipt, not that ephemeral presentation.
     original_receipt = copy.deepcopy(
         state.store.get(state.run.run_id).metadata["calls"]["original-read"]["receipt"]
     )
-    assert receipt == {**original_receipt, "feedback": receipt["feedback"]}
+    assert receipt == {**original_receipt, "call_id": "original-read", "feedback": receipt["feedback"]}
     receipt = original_receipt
     child = state.store.repository.get(receipt["run_id"]).to_dict()
 
