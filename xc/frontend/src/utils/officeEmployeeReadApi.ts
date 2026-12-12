@@ -239,8 +239,8 @@ export async function runOfficeEmployeeRead(
       workspace_root: workspaceRoot,
       retry_max: 1,
   }, {
-    post: (path, data) => request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
-    get: (path) => request(path, { method: 'GET' }),
+    post: (path, data, signal) => request(path, { signal, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+    get: (path, signal) => request(path, { signal, method: 'GET' }),
   })
   if (body.success !== true) throw new Error(adminEmployeeMessage(body))
   return unwrapLocalEmployeeData(body)

@@ -185,7 +185,7 @@ describe('xcmaxMarketProxy local duty api probe', () => {
     expect(apiPost).toHaveBeenCalledWith('/api/xcmax/local/employees/emp%201/execute', expect.objectContaining({
       task: 'daily.brief',
       input_data: { topic: 'ops' }, idempotency_key: expect.any(String), turn_id: expect.any(String),
-    }), { retry: false })
+    }), { signal: expect.any(AbortSignal), retry: false })
   })
 
   it('executeEmployeeTask reads its original key instead of posting to market after a 404', async () => {
@@ -198,7 +198,7 @@ describe('xcmaxMarketProxy local duty api probe', () => {
     expect(apiPost).toHaveBeenNthCalledWith(1, '/api/xcmax/local/employees/emp%202/execute', expect.objectContaining({
       task: 'daily.brief',
       input_data: { topic: 'ops' },
-    }), { retry: false })
-    expect(apiGet).toHaveBeenLastCalledWith(expect.stringContaining('/employees/emp%202/runs?idempotency_key='), {}, { retry: false })
+    }), { signal: expect.any(AbortSignal), retry: false })
+    expect(apiGet).toHaveBeenLastCalledWith(expect.stringContaining('/employees/emp%202/runs?idempotency_key='), {}, { signal: expect.any(AbortSignal), retry: false })
   })
 })

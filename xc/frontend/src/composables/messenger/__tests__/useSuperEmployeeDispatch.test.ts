@@ -94,7 +94,7 @@ describe('super employee dispatch and conversation transitions', () => {
     await s.onDutyEmployeeSend()
     expect(m.post).toHaveBeenCalledWith('/api/xcmax/local/employees/agent%2Ftest/execute', expect.objectContaining({ task: 'work', user_id: admin ? 7 : 0,
       idempotency_key: expect.any(String), turn_id: expect.any(String),
-      input_data: expect.objectContaining({ source: admin ? 'admin_im' : 'enterprise_im', client_surface: admin ? 'admin_console' : 'enterprise_client' }) }), { retry: false })
+      input_data: expect.objectContaining({ source: admin ? 'admin_im' : 'enterprise_im', client_surface: admin ? 'admin_console' : 'enterprise_client' }) }), { signal: expect.any(AbortSignal), retry: false })
     expect(s.activeDutyEmployeeMessages.value.map((row) => [row.role, row.body])).toEqual([['user', 'work'], ['assistant', 'done']])
     expect(s.systemEntryLastStatus(duty)).toBe('已回复')
     expect(s.dutyEmployeeDraft.value).toBe(''); expect(s.dutyEmployeeBusy.value).toBe(false)
@@ -140,7 +140,7 @@ describe('super employee dispatch and conversation transitions', () => {
     })
     expect(m.post).toHaveBeenCalledTimes(1)
     expect(m.get).toHaveBeenCalledTimes(1)
-    expect(m.get).toHaveBeenCalledWith(`/api/xcmax/local/employees/${encodeURIComponent(duty.id)}/runs?idempotency_key=${encodeURIComponent(original.request_key!)}`, {}, { retry: false, quiet: true })
+    expect(m.get).toHaveBeenCalledWith(`/api/xcmax/local/employees/${encodeURIComponent(duty.id)}/runs?idempotency_key=${encodeURIComponent(original.request_key!)}`, {}, { signal: expect.any(AbortSignal), retry: false, quiet: true })
     expect(localStorage.length).toBe(0)
     s.stopDutyReceiptPolling()
   })

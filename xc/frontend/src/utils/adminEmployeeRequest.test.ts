@@ -86,7 +86,7 @@ describe('admin employee request ownership', () => {
     const read = await executeAdminEmployee('clerk', body, { post, get })
     expect(read.execution_state).toBe('completed')
     expect(post).toHaveBeenCalledTimes(1)
-    expect(get).toHaveBeenLastCalledWith(`/api/xcmax/local/employees/clerk/runs?idempotency_key=${key}`)
+    expect(get).toHaveBeenLastCalledWith(`/api/xcmax/local/employees/clerk/runs?idempotency_key=${key}`, expect.any(AbortSignal))
     expect(localStorage.length).toBe(0)
   })
 
@@ -157,7 +157,7 @@ describe('admin employee request ownership', () => {
     for (const digest of [v2Request.ownerDigest, v2Request.employeeDigest, v2Request.serverDigest]) expect(migrated).not.toContain(digest)
     expect(migrated).not.toContain('clerk'); expect(migrated).not.toContain('localUserId')
     expect(migrated).not.toContain('http://original.test')
-    expect(get).toHaveBeenCalledWith('/api/xcmax/local/employees/clerk/runs?idempotency_key=original-request')
+    expect(get).toHaveBeenCalledWith('/api/xcmax/local/employees/clerk/runs?idempotency_key=original-request', expect.any(AbortSignal))
     expect(await readPendingAdminEmployeeReceipts('another-employee', { post, get })).toEqual([])
     get.mockResolvedValue(completed(legacyRequest.key))
     expect((await executeAdminEmployee('clerk', body, { post, get })).execution_state).toBe('completed')
@@ -356,5 +356,53 @@ describe('admin employee request ownership', () => {
 
   it('completion remains unknown with an unresolved result signal', () => {
     expect(adminEmployeeState({ ...completed('key'), requires_reconciliation: true })).toBe('unknown')
+  })
+})
+
+describe('employee receipt deadlines', () => {
+  it('releases a stalled POST and its stalled read, then reconciles without sending again', async () => {
+    const body = { task: 'stalled' }
+    vi.useFakeTimers()
+    try {
+      const post = vi.fn().mockImplementation(() => new Promise(() => {}))
+      const get = vi.fn().mockImplementation(() => new Promise(() => {}))
+      const first = executeAdminEmployee('clerk', body, { post, get })
+      await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+      const key = post.mock.calls[0][1].idempotency_key
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(get).toHaveBeenCalledTimes(1)
+      expect(post.mock.calls[0][2].aborted).toBe(true)
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(get.mock.calls[0][1].aborted).toBe(true)
+      expect(await first).toMatchObject({ execution_state: 'unknown', idempotency_key: key })
+      get.mockResolvedValue(completed(key))
+      expect(await executeAdminEmployee('clerk', body, { post, get })).toMatchObject({ success: true })
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(localStorage.length).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a stale poll cannot overwrite the next request for the same task', async () => {
+    const post = vi.fn().mockResolvedValue({})
+    let finish!: (result: unknown) => void
+    const get = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const first = await executeAdminEmployee('clerk', body, { post, get })
+    const poll = readPendingAdminEmployeeReceipts('clerk', { post, get })
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1))
+    get.mockResolvedValue(completed(String(first.idempotency_key)))
+    expect(await executeAdminEmployee('clerk', body, { post, get })).toMatchObject({ success: true })
+    const second = await executeAdminEmployee('clerk', body, { post, get })
+    expect(second.idempotency_key).not.toBe(first.idempotency_key)
+    finish(completed(String(first.idempotency_key)))
+    await poll
+    expect(requestRecord().record.key).toBe(second.idempotency_key)
+    expect(post).toHaveBeenCalledTimes(2)
+  })
+
+  it('a blank run identity cannot clear the only recovery key', async () => {
+    const post = vi.fn(async (_path, payload) => ({ ...completed(payload.idempotency_key), run_id: '   ' }))
+    const result = await executeAdminEmployee('clerk', body, { post, get: vi.fn() })
+    expect(result.execution_state).toBe('unknown')
+    expect(requestRecord().record.key).toBe(result.idempotency_key)
   })
 })

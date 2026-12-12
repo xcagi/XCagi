@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import type { AgentRun } from '@/api/agentRuns'
 import { getApiBase } from '@/utils/apiBase'
 import { runHasUncertainReceipt } from '@/utils/agentRunExecution'
@@ -7,8 +8,8 @@ import { asRecord, asString } from '@/utils/typeGuards'
 
 type Body = Record<string, unknown>
 export type EmployeeRequestTransport = {
-  post: (path: string, body: Body) => Promise<unknown>
-  get: (path: string) => Promise<unknown>
+  post: (path: string, body: Body, signal: AbortSignal) => Promise<unknown>
+  get: (path: string, signal: AbortSignal) => Promise<unknown>
 }
 const inFlight = new Map<string, Promise<Body>>()
 const requestPrefix = 'xcagi_admin_employee_request:'
@@ -32,7 +33,7 @@ function canonical(value: unknown): unknown {
 
 export function adminEmployeeState(result: Body): string {
   const state = asString(result.execution_state).trim().toLowerCase()
-  if (!state || !asString(result.run_id) || runHasUncertainReceipt({
+  if (!state || typeof result.run_id !== 'string' || !result.run_id.trim() || runHasUncertainReceipt({
     status: state, final_output: result, steps: [],
   } as unknown as AgentRun)) return 'unknown'
   return state
@@ -124,16 +125,23 @@ function unknown(saved: RequestIdentity): Body {
 }
 function conflict(): Error { return Object.assign(new Error('原请求标识与已有任务冲突，请核对原任务。'), { status: 409 }) }
 
+// A poll and the original submission can finish out of order. A receipt
+// must still own this slot before it binds a run or marks a conflict.
+function ownsSlot(storageKey: string, saved: StoredRequest): boolean {
+  return localStorage.getItem(storageKey) === JSON.stringify(canonical(saved))
+}
+
 function acceptReceipt(storageKey: string, saved: StoredRequest, result: Body): Body {
-  if (asString(result.idempotency_key || result.turn_id) !== saved.key || !asString(result.run_id)
-    || (saved.runId && saved.runId !== asString(result.run_id))) return unknown(saved)
+  if (!ownsSlot(storageKey, saved) || (result.idempotency_key || result.turn_id) !== saved.key
+    || typeof result.run_id !== 'string' || !result.run_id.trim()
+    || (saved.runId && saved.runId !== result.run_id)) return unknown(saved)
   if (!saved.runId) {
-    saved.runId = asString(result.run_id)
+    saved.runId = result.run_id
     try { persistRequest(storageKey, saved) } catch { return unknown(saved) }
   }
   const state = adminEmployeeState(result)
   if (['completed', 'failed', 'cancelled', 'rejected'].includes(state)) {
-    if (localStorage.getItem(storageKey) === JSON.stringify(canonical(saved))) localStorage.removeItem(storageKey)
+    if (ownsSlot(storageKey, saved)) localStorage.removeItem(storageKey)
   }
   return { ...result, execution_state: state, success: state === 'completed', retryable: false }
 }
@@ -145,7 +153,10 @@ async function readReceipt(
   if (saved.conflicted || !unchanged(saved, scope, ownerId)) return unknown(saved)
   let result: Body
   try {
-    result = asRecord(await transport.get(`/api/xcmax/local/employees/${encodeURIComponent(employeeId)}/runs?idempotency_key=${encodeURIComponent(saved.key)}`))
+    const path = `/api/xcmax/local/employees/${encodeURIComponent(employeeId)}/runs?idempotency_key=${encodeURIComponent(saved.key)}`
+    result = asRecord(await readWithDeadline(
+      signal => transport.get(path, signal), 8_000, '员工回执读取超时',
+    ))
   } catch { return unknown(saved) }
   if (!unchanged(saved, scope, ownerId)) return unknown(saved)
   return acceptReceipt(storageKey, saved, result)
@@ -204,11 +215,15 @@ export async function executeAdminEmployee(
     const path = `/api/xcmax/local/employees/${encodeURIComponent(employeeId)}`
     if (prior) return readReceipt(storageKey, saved, employeeId, binding, transport, ownerId)
     try {
-      const result = asRecord(await transport.post(`${path}/execute`, { ...body, idempotency_key: saved.key, turn_id: saved.key }))
+      const payload = { ...body, idempotency_key: saved.key, turn_id: saved.key }
+      const result = asRecord(await readWithDeadline(
+        signal => transport.post(`${path}/execute`, payload, signal), 30_000, '员工任务提交回执超时',
+      ))
       if (!unchanged(saved, binding, ownerId)) return unknown(saved)
       return acceptReceipt(storageKey, saved, result)
     } catch (error) {
       if (asRecord(error).status === 409) {
+        if (!ownsSlot(storageKey, saved)) return unknown(saved)
         saved.conflicted = true
         persistRequest(storageKey, saved)
         throw conflict()
