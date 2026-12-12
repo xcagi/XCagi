@@ -58,7 +58,7 @@
       <p>{{ resultSummary }}</p>
     </div>
     <AgentArtifactDownloadList :files="downloadableArtifacts" :scope="task.id" />
-    <div v-if="(resultSummary || downloadableArtifacts.length) && payload.attentionState === 'result_unread' && payload.resultReadVersion" class="task-actions">
+    <div v-if="runId && payload.taskId && (resultSummary || downloadableArtifacts.length) && payload.attentionState === 'result_unread' && payload.resultReadVersion" class="task-actions">
       <button type="button" class="btn btn-secondary btn-sm" :disabled="readPending || readReceipt === payload.resultReadVersion"
         :data-read-version="payload.resultReadVersion" :data-read-task="payload.taskId" @click="markObservedResult">
         {{ readReceipt === payload.resultReadVersion ? '已读' : '标记此成果已读' }}
@@ -131,6 +131,7 @@ import AgentClarificationForm, { type ClarificationQuestion } from './AgentClari
 import { activeRunIdOfTask } from '@/utils/agentTaskWorkspaceModel'
 import type { NativeContextCapacity, AgentArtifact, AgentDeliveryReview, AgentRunStep, AgentToolCall, AgentVerificationReport, AgentVerificationStatus } from '@/api/agentRuns'
 import agentRunsApi from '@/api/agentRuns'
+import { readReverification, verificationAccepted as acceptsReport } from '@/utils/agentReverification'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { readActiveModIdFromStorage } from '@/utils/chatStorageKeys'
@@ -200,29 +201,43 @@ const deliveryPending = ref(false)
 const deliveryNeedsRefresh = ref(false)
 let deliveryEpoch = 0
 let deliveryReviewScope = ''
-const deliveryScope = () => JSON.stringify([props.task.id, runId.value, getAuthSessionEpoch(), productReadScopeKey(readActiveModIdFromStorage()), payload.value.taskId, rawRunStatus.value, props.task.updatedAt])
+const taskReceiptScope = () => JSON.stringify([
+  props.task.id, runId.value, getAuthSessionEpoch(), productReadScopeKey(readActiveModIdFromStorage()),
+  payload.value.taskId, payload.value.attempt, payload.value.resultReadVersion, rawRunStatus.value, props.task.updatedAt,
+])
 const readPending = ref(false)
 const readReceipt = ref('')
 const readError = ref('')
-watch(deliveryScope, () => { readReceipt.value = ''; readError.value = '' }, { flush: 'sync' })
+let readEpoch = 0
+function retireRead(): void {
+  readEpoch++
+  readPending.value = false
+  readReceipt.value = ''
+  readError.value = ''
+}
+watch(taskReceiptScope, retireRead, { flush: 'sync' })
+onBeforeUnmount(retireRead)
 async function markObservedResult(event: MouseEvent): Promise<void> {
   const { readVersion, readTask } = (event.currentTarget as HTMLButtonElement).dataset
-  if (!readTask || !readVersion || readPending.value || document.hidden ||
+  if (!runId.value || !readTask || !readVersion || readPending.value || document.hidden ||
       readTask !== payload.value.taskId || readVersion !== payload.value.resultReadVersion) return
-  const scope = deliveryScope()
+  const scope = taskReceiptScope()
+  const epoch = ++readEpoch
+  const isCurrent = () => epoch === readEpoch && scope === taskReceiptScope()
   readPending.value = true
   readError.value = ''
   try {
     const updated = await useAgentTaskCenterStore().markTaskRead(readTask, readVersion)
-    if (scope !== deliveryScope()) return
+    if (!isCurrent()) return
     if (updated?.task_id !== readTask || updated.result_read_version !== readVersion ||
+        updated.active_run_id !== runId.value || (payload.value.attempt != null && updated.attempt !== payload.value.attempt) ||
         updated.attention_state !== '') throw new Error('unconfirmed')
     readReceipt.value = readVersion
     emit('refresh')
   } catch {
-    if (scope === deliveryScope()) readError.value = '已读状态未确认，请刷新并查看当前成果。'
+    if (isCurrent()) readError.value = '已读状态未确认，请刷新并查看当前成果。'
   } finally {
-    readPending.value = false
+    if (epoch === readEpoch) readPending.value = false
   }
 }
 function retireDelivery(): void {
@@ -234,18 +249,19 @@ function retireDelivery(): void {
   deliveryNeedsRefresh.value = false
   deliveryReviewScope = ''
 }
-watch(deliveryScope, retireDelivery, { flush: 'sync' })
+watch(taskReceiptScope, retireDelivery, { flush: 'sync' })
 onBeforeUnmount(retireDelivery)
 function deliveryCurrent(epoch: number, scope: string): boolean {
   if (epoch !== deliveryEpoch) return false
-  if (scope === deliveryScope()) return true
+  if (scope === taskReceiptScope()) return true
   retireDelivery()
   return false
 }
 function matchesDelivery(value: AgentDeliveryReview | undefined, taskId: string, activeRunId: string): value is AgentDeliveryReview {
   const manifest = value?.manifest
   return Boolean(manifest && manifest.protocol === 'xcagi.delivery.v1' && manifest.run_id === activeRunId &&
-    manifest.task_id === taskId && /^[a-f0-9]{64}$/.test(manifest.manifest_sha256) && Array.isArray(manifest.artifacts) &&
+    manifest.task_id === taskId && /^[a-f0-9]{64}$/.test(manifest.result_digest) &&
+    /^[a-f0-9]{64}$/.test(manifest.manifest_sha256) && Array.isArray(manifest.artifacts) &&
     manifest.artifacts.every(file => file && /^[A-Za-z0-9_-]{1,160}$/.test(file.run_id) &&
       /^[A-Za-z0-9_-]{1,160}$/.test(file.artifact_id) && /^[a-f0-9]{64}$/.test(file.sha256) &&
       file.uri === `/api/agent/runs/${file.run_id}/artifacts/${file.artifact_id}`) &&
@@ -256,7 +272,7 @@ async function loadDelivery(): Promise<void> {
   if (!canReviewDelivery.value || deliveryPending.value) return
   const taskId = payload.value.taskId!
   const activeRunId = runId.value
-  const scope = deliveryScope()
+  const scope = taskReceiptScope()
   const epoch = ++deliveryEpoch
   deliveryPending.value = true
   deliveryError.value = ''
@@ -277,21 +293,28 @@ async function loadDelivery(): Promise<void> {
 async function decideDelivery(decision: 'accept' | 'reject'): Promise<void> {
   if (!delivery.value || delivery.value.acceptance || deliveryPending.value || deliveryNeedsRefresh.value || props.controlState?.pending ||
       (decision === 'reject' && !deliveryNotes.value.trim())) return
-  if (deliveryReviewScope !== deliveryScope()) { retireDelivery(); return }
+  if (deliveryReviewScope !== taskReceiptScope()) { retireDelivery(); return }
   const taskId = payload.value.taskId!
   const activeRunId = runId.value
   const manifest = delivery.value.manifest
-  const scope = deliveryScope()
+  const scope = taskReceiptScope()
   const epoch = ++deliveryEpoch
   deliveryPending.value = true
   deliveryError.value = ''
   try {
-    const response = await agentRunsApi.decideTaskDelivery(taskId, {
-      decision, request_id: crypto.randomUUID(), manifest_sha256: manifest.manifest_sha256, notes: deliveryNotes.value.trim(),
-    })
+    const request = {
+      decision,
+      request_id: crypto.randomUUID(),
+      manifest_sha256: manifest.manifest_sha256,
+      notes: deliveryNotes.value.trim(),
+    }
+    const response = await agentRunsApi.decideTaskDelivery(taskId, request)
     if (!deliveryCurrent(epoch, scope)) return
     if (response.success !== true || !matchesDelivery(response.data, taskId, activeRunId) ||
-        response.data.manifest.manifest_sha256 !== manifest.manifest_sha256 || response.data.acceptance?.decision !== decision) throw new Error('delivery_decision_unconfirmed')
+        response.data.manifest.manifest_sha256 !== manifest.manifest_sha256 ||
+        response.data.manifest.result_digest !== manifest.result_digest ||
+        response.data.acceptance?.decision !== decision || response.data.acceptance.request_id !== request.request_id ||
+        response.data.acceptance.notes !== request.notes) throw new Error('delivery_decision_unconfirmed')
     delivery.value = response.data
   } catch {
     if (deliveryCurrent(epoch, scope)) {
@@ -303,7 +326,7 @@ async function decideDelivery(decision: 'accept' | 'reject'): Promise<void> {
   }
 }
 const verificationAccepted = computed(() => rawRunStatus.value !== 'unknown' &&
-  verification.value?.accepted === true && ['verified', 'not_required'].includes(verification.value.status),
+  acceptsReport(verification.value),
 )
 const verificationStatus = computed<AgentVerificationStatus>(() => {
   const status = verification.value?.status
@@ -323,33 +346,32 @@ const verificationPending = ref(false)
 const verificationMessage = ref('')
 const verificationError = ref('')
 let verificationEpoch = 0
-const verificationScope = () => JSON.stringify([props.task.id, runId.value, getAuthSessionEpoch(), productReadScopeKey(readActiveModIdFromStorage())])
 function retireVerification(): void {
   verificationEpoch++
   verificationPending.value = false
   verificationMessage.value = ''
   verificationError.value = ''
 }
-watch([verificationScope, rawRunStatus], retireVerification, { flush: 'sync' })
+watch(taskReceiptScope, retireVerification, { flush: 'sync' })
 onBeforeUnmount(retireVerification)
 function verificationCount(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
 }
 async function reverify(): Promise<void> {
   if (!canReverify.value || verificationPending.value || props.controlState?.pending) return
+  const original = verification.value
   const requestedRun = runId.value
-  const requestedScope = verificationScope()
+  const requestedScope = taskReceiptScope()
   const requestedEpoch = ++verificationEpoch
-  const isCurrent = () => requestedEpoch === verificationEpoch && requestedScope === verificationScope()
+  const isCurrent = () => requestedEpoch === verificationEpoch && requestedScope === taskReceiptScope()
   verificationPending.value = true
   verificationMessage.value = ''
   verificationError.value = ''
   try {
     const response = await agentRunsApi.verifyRun(requestedRun)
     if (!isCurrent()) return
-    if (response.success !== true) throw new Error('verification_request_failed')
-    const report = response.verification
-    verificationMessage.value = report?.accepted === true && ['verified', 'not_required'].includes(report.status)
+    const report = readReverification(response, requestedRun, original)
+    verificationMessage.value = report.accepted
       ? (report.status === 'verified' ? '结果核验已通过，正在更新任务状态。' : '输出契约检查已完成，正在更新任务状态。')
       : '结果仍待核验，请查看核验明细。'
     emit('refresh')
