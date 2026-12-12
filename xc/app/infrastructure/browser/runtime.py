@@ -10,21 +10,14 @@ import asyncio
 import hashlib
 import mimetypes
 import re
-import time
 from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, get_args
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from app.domain.browser_contract import (
-    BrowserAction,
-    BrowserConfirm,
-    BrowserObserve,
-    UnsupportedDownloadCount,
-    validate_download_count,
-)
-from app.domain.browser_policy import canonical_origin, css_selector, locator_strategy
+from app.domain.browser_contract import UnsupportedDownloadCount
+from app.domain.browser_policy import canonical_origin
 from app.domain.browser_policy import receipt_url as _receipt_url
 from app.domain.browser_receipt import download_display_name
 from app.infrastructure.browser.locators import resolve_locator as _locator
@@ -34,18 +27,25 @@ from app.infrastructure.browser.navigation import (
     UnconfirmedRedirect,
     same_navigation_target,
 )
+from app.infrastructure.browser.plan_validation import MAX_ARTIFACT_BYTES, _validate
+from app.infrastructure.browser.plan_validation import _validate_checks as _validate_checks
+from app.infrastructure.browser.response_stream import (
+    BoundedResponses,
+    ResponseLimitExceeded,
+    StreamResponse,
+)
+from app.infrastructure.browser.response_stream import _timeout as _timeout
 from app.infrastructure.browser.snapshot import (
     SCREENSHOT_MASK_SELECTOR,
     observation_snapshot,
     redacted_page_snapshot,
 )
+from app.infrastructure.browser.target_session import CDP_LAUNCH_ARGS
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
 
-MAX_ARTIFACT_BYTES = 25 * 1024 * 1024
 MAX_SNAPSHOT_CHARS = 30_000
-ACTIONS = frozenset(get_args(BrowserAction))
 
 
 class BrowserPolicyError(ValueError):
@@ -85,15 +85,8 @@ def _origin(url: str) -> str:
         raise BrowserPolicyError("unsupported_browser_destination") from None
 
 
-def _timeout(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("browser_deadline_exceeded")
-    return max(1, remaining * 1000)
-
-
 async def _check_response_size(response: Any, deadline: float) -> None:
-    """Bound forwarding, not the Playwright driver's already-buffered fetch."""
+    """Retain header checks and verify the original bounded protocol stream."""
     size = response.headers.get("content-length")
     if size is not None:
         value = size.strip()
@@ -102,112 +95,12 @@ async def _check_response_size(response: Any, deadline: float) -> None:
         digits = value.lstrip("0") or "0"
         if len(digits) > len(str(MAX_ARTIFACT_BYTES)) or int(digits) > MAX_ARTIFACT_BYTES:
             raise BrowserPolicyError("browser_response_size_limit")
-    # APIResponse.body reads this exact response; do not issue a second request.
+    # StreamResponse.body reads the same native request with a pre-allocation limit.
     async with asyncio.timeout(_timeout(deadline) / 1000):
         decoded = await response.body()
     if not isinstance(decoded, bytes) or len(decoded) > MAX_ARTIFACT_BYTES:
         raise BrowserPolicyError("browser_response_size_limit")
     _timeout(deadline)
-
-
-def _validate_checks(checks: Any, *, required: bool = False, tabs: set[str] | None = None) -> None:
-    if not isinstance(checks, list) or not int(required) <= len(checks) <= 30:
-        raise ValueError("browser_verification_required")
-    for check in checks:
-        if not isinstance(check, dict) or check.get("kind") not in {
-            "text",
-            "value",
-            "visible",
-            "checked",
-            "url",
-        }:
-            raise ValueError("invalid_browser_verification")
-        if tabs is not None and check.get("tab", "main") not in tabs:
-            raise ValueError("browser_tab_not_declared")
-        if check.get("frame") is not None:
-            if check["kind"] == "url":
-                raise ValueError("url_check_cannot_select_frame")
-            css_selector(check["frame"])
-        if check["kind"] != "url" and not isinstance(check.get("locator"), dict):
-            raise ValueError("browser_verification_locator_required")
-        if check["kind"] != "url":
-            locator_strategy(check["locator"])
-        if check["kind"] == "visible":
-            if check.get("expected", "true") not in {"true", "false"}:
-                raise ValueError("visibility_expectation_requires_boolean_text")
-        elif check["kind"] == "checked":
-            if check.get("expected") not in {"true", "false"}:
-                raise ValueError("checked_expectation_requires_boolean_text")
-        elif not isinstance(check.get("expected"), str):
-            raise ValueError("verification_expectation_requires_text")
-
-
-def _validate(plan: dict[str, Any]) -> None:
-    if plan.get("direct_attachment"):
-        from app.domain.browser_contract import BrowserAttachment
-
-        if plan.get("observe") or plan.get("direct_attachment") is not True:
-            raise ValueError("download_requires_execute")
-        BrowserAttachment.model_validate({k: v for k, v in plan.items() if k != "observe"})
-        return
-    if "query" in plan:
-        if not plan.get("observe"):
-            raise ValueError("query_requires_observe")
-        BrowserObserve.model_validate({"url": plan.get("url"), "query": plan["query"]})
-    steps = plan.get("steps", [])
-    if not isinstance(steps, list) or len(steps) > 30:
-        raise ValueError("invalid_browser_steps")
-    if plan.get("observe"):
-        if steps:
-            raise ValueError("observation_cannot_execute_steps")
-    tabs = {"main"}
-    for step in steps:
-        if (
-            not isinstance(step, dict)
-            or step.get("action") not in ACTIONS
-            or not isinstance(step.get("locator"), dict)
-        ):
-            raise ValueError("invalid_browser_action")
-        validate_download_count(step)
-        locator_strategy(step["locator"])
-        if step.get("frame") is not None:
-            css_selector(step["frame"])
-        if step.get("tab", "main") not in tabs:
-            raise ValueError("browser_tab_not_declared")
-        opened = step.get("open_tab")
-        if opened is not None:
-            if (
-                step["action"] != "click"
-                or not isinstance(opened, str)
-                or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", opened)
-                or opened in tabs
-                or len(tabs) >= 8
-            ):
-                raise ValueError("invalid_browser_popup_tab")
-            tabs.add(opened)
-        if "chooser_origin" in step:
-            if step["action"] != "upload" or step.get("frame") or opened or step.get("confirm"):
-                raise ValueError("invalid_file_chooser_scope")
-            canonical_origin(step["chooser_origin"], configured=True)
-        if step.get("confirm") is not None:
-            if step["action"] != "click" or step.get("frame") or step.get("open_tab"):
-                raise ValueError("unexpected_browser_confirm")
-            BrowserConfirm.model_validate(step["confirm"])
-        _validate_checks(step.get("verify", []), tabs=tabs)
-        if step["action"] == "upload":
-            files = step.get("files", [])
-            if not isinstance(files, list) or not files:
-                raise ValueError("upload_requires_resolved_files")
-            for file in files:
-                if not isinstance(file, dict) or not isinstance(file.get("buffer"), bytes):
-                    raise ValueError("upload_requires_resolved_bytes")
-                name = file.get("name", "")
-                if not name or "/" in name or "\\" in name:
-                    raise ValueError("invalid_upload_name")
-            if sum(len(file["buffer"]) for file in files) > MAX_ARTIFACT_BYTES:
-                raise ValueError("upload_too_large")
-    if not plan.get("observe"):
-        _validate_checks(plan.get("verify"), required=True, tabs=tabs)
 
 
 def _artifact(path: Path, artifacts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -259,6 +152,7 @@ async def execute_browser_plan(
         "artifacts": [],
     }
     attempted = False
+    streams: BoundedResponses | None = None
     browser: Browser | None = None
     context: BrowserContext | None = None
     page: Page | None = None
@@ -285,6 +179,8 @@ async def execute_browser_plan(
             raise BrowserPolicyError("browser_origin_not_allowed")
 
     def check_network(tab: str | None = None) -> Page:
+        if streams is not None:
+            streams.check()
         if blocked:
             raise BrowserPolicyError("browser_network_blocked")
         active = page if tab is None else tabs.get(tab)
@@ -347,9 +243,15 @@ async def execute_browser_plan(
     direct = plan.get("direct_attachment") is True
     attachment_response = False
 
+    def guard_response() -> None:
+        _timeout(deadline_monotonic)
+        if blocked or crashed:
+            raise BrowserPolicyError("browser_network_blocked")
+        if streams is not None:
+            streams.check()
+
     async def route_request(route: Any) -> None:
-        nonlocal attempted, attachment_response
-        response = None
+        nonlocal attempted
         fetching = False
         already_blocked = bool(blocked or crashed)
         try:
@@ -376,45 +278,12 @@ async def execute_browser_plan(
                 if before_action is not None:
                     before_action()
                 attempted = True
-            timeout = _timeout(deadline_monotonic)
+            if streams is None:
+                raise RuntimeError("browser_response_stream_unavailable")
+            await streams.prepare_request(route.request)
+            guard_response()
             fetching = True
-            response = await route.fetch(max_redirects=0, max_retries=0, timeout=timeout)
-            fetching = False
-            if direct:
-                disposition = (
-                    response.headers.get("content-disposition", "")
-                    .partition(";")[0]
-                    .strip()
-                    .lower()
-                )
-                if (
-                    response.status != 200
-                    or disposition != "attachment"
-                    or not same_navigation_target(response.url, plan["url"])
-                ):
-                    raise BrowserPolicyError("attachment_response_required")
-                attachment_response = True
-            if 300 <= response.status < 400 and response.headers.get("location"):
-                _timeout(deadline_monotonic)
-                if (
-                    blocked
-                    or crashed
-                    or navigation is None
-                    or page is None
-                    or not navigation.intercept(
-                        route.request,
-                        page.main_frame,
-                        response.status,
-                        response.headers["location"],
-                    )
-                ):
-                    raise BrowserPolicyError("browser_redirect_blocked")
-                await route.fulfill(**EMPTY_NAVIGATION_RESPONSE)
-                return
-            await _check_response_size(response, deadline_monotonic)
-            if blocked or crashed:
-                raise BrowserPolicyError("browser_network_blocked")
-            await route.fulfill(response=response)
+            await route.continue_()
         except (
             BrowserPolicyError,
             ValueError,
@@ -435,10 +304,80 @@ async def execute_browser_plan(
             blocked.add("request_denied_or_failed")
             with suppress(PlaywrightError):
                 await route.abort("blockedbyclient")
-        finally:
-            if response is not None:
-                with suppress(PlaywrightError):
-                    await response.dispose()
+
+    async def route_response(response: StreamResponse) -> None:
+        nonlocal attachment_response
+        already_blocked = bool(blocked or crashed)
+        try:
+            guard_response()
+            require_allowed(response.url)
+            if response.event.get("responseErrorReason"):
+                # Chromium may cancel an incidental read (for example an HTML
+                # favicon) before headers. No body was forwarded or write admitted.
+                # Main documents, writes, task cancellation and deadline failures
+                # retain their original failure/unknown receipt paths.
+                if (
+                    response.event["responseErrorReason"] == "Aborted"
+                    and response.event["request"]["method"] in {"GET", "HEAD"}
+                    and response.event.get("resourceType") != "Document"
+                ):
+                    await response.abort()
+                    return
+                raise PlaywrightError("browser_response_failed")
+            if direct:
+                disposition = (
+                    response.headers.get("content-disposition", "")
+                    .partition(";")[0]
+                    .strip()
+                    .lower()
+                )
+                if (
+                    response.status != 200
+                    or disposition != "attachment"
+                    or not same_navigation_target(response.url, plan["url"])
+                ):
+                    raise BrowserPolicyError("attachment_response_required")
+                attachment_response = True
+            if 300 <= response.status < 400 and response.headers.get("location"):
+                guard_response()
+                if (
+                    navigation is None
+                    or page is None
+                    or response.request is None
+                    or not navigation.intercept(
+                        response.request,
+                        page.main_frame,
+                        response.status,
+                        response.headers["location"],
+                    )
+                ):
+                    raise BrowserPolicyError("browser_redirect_blocked")
+                await response.fulfill(**EMPTY_NAVIGATION_RESPONSE)
+                return
+            try:
+                await _check_response_size(response, deadline_monotonic)
+            except ResponseLimitExceeded as exc:
+                raise BrowserPolicyError("browser_response_size_limit") from exc
+            guard_response()
+            await response.fulfill()
+        except (
+            BrowserPolicyError,
+            ValueError,
+            PlaywrightError,
+            TimeoutError,
+            OSError,
+            RuntimeError,
+        ) as exc:
+            if not already_blocked:
+                _record_route_failure(
+                    result,
+                    exc,
+                    fetching=True,
+                    playwright_timeout=PlaywrightTimeoutError,
+                    playwright_error=PlaywrightError,
+                )
+            blocked.add("request_denied_or_failed")
+            await response.abort()
 
     async def block_websocket(socket: Any) -> None:
         blocked.add("websocket_denied")
@@ -547,6 +486,7 @@ async def execute_browser_plan(
                     browser = await playwright.chromium.launch(
                         headless=True,
                         chromium_sandbox=True,
+                        args=CDP_LAUNCH_ARGS,
                         executable_path=executable_path,
                         timeout=_timeout(deadline_monotonic),
                     )
@@ -554,11 +494,23 @@ async def execute_browser_plan(
                         accept_downloads=True,
                         service_workers="block",
                     )
+                    streams = BoundedResponses(
+                        context,
+                        limit=MAX_ARTIFACT_BYTES,
+                        guard=guard_response,
+                        handle=route_response,
+                        protocol_error=PlaywrightError,
+                        pending_popup=lambda: opening_tab if opening_tab != "main" else None,
+                        admit=route_request,
+                    )
+                    await streams.start()
+                    result["response_body_limits"] = streams.metrics
                     await context.route("**/*", route_request)
                     await context.route_web_socket("**/*", block_websocket)
                     context.on("dialog", handle_dialog)
                     context.on("page", watch_page)
                     page = await context.new_page()
+                    await streams.prepare_page(page)
                     if tabs.get("main") is not page:
                         raise RuntimeError("browser_main_tab_unavailable")
                     if direct:
@@ -782,6 +734,9 @@ async def execute_browser_plan(
                         from app.domain.browser_receipt import mark_delivery_incomplete
 
                         mark_delivery_incomplete(result, "browser_screenshot_unavailable")
+                if streams is not None:
+                    with suppress(PlaywrightError, TimeoutError):
+                        await asyncio.wait_for(streams.close(), timeout=2)
                 for owned in (context, browser):
                     if owned is not None:
                         with suppress(PlaywrightError, TimeoutError):

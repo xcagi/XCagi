@@ -17,11 +17,17 @@ on:
       - "xc/app/domain/browser_receipt.py"
       - "xc/app/domain/browser_contract.py"
       - "xc/app/domain/browser_policy.py"
-      - "xc/app/infrastructure/browser/runtime.py"
-      - "xc/app/infrastructure/browser/snapshot.py"
+      - "xc/app/infrastructure/browser/**"
       - "xc/tests/test_infrastructure/test_browser_runtime.py"
       - "xc/tests/test_infrastructure/test_browser_navigation.py"
       - "xc/tests/test_infrastructure/test_browser_policy.py"
+      - "xc/tests/test_infrastructure/test_browser_streaming_response.py"
+      - "xc/tests/test_infrastructure/test_browser_response_size.py"
+      - "xc/tests/test_infrastructure/test_browser_direct_attachment.py"
+      - "xc/tests/test_infrastructure/test_browser_download_attribution.py"
+      - "xc/tests/test_infrastructure/test_browser_file_chooser.py"
+      - "xc/tests/test_infrastructure/test_browser_route_diagnostics.py"
+      - "xc/tests/test_infrastructure/test_browser_snapshot.py"
       - "xc/tests/fixtures/browser_runtime.py"
       - "xc/tests/fixtures/computer_use_runtime.py"
       - "xc/tests/test_application/test_browser_agent_e2e.py"
@@ -71,14 +77,17 @@ jobs:
             -o junit_suite_name="$GITHUB_SHA" \
             --junitxml="$RUNNER_TEMP/browser-mcp-live/results.xml" \
             tests/test_infrastructure/test_browser_policy.py \
-            tests/test_infrastructure/test_browser_runtime.py::test_long_observation_query_uses_existing_privacy_boundary \
-            tests/test_infrastructure/test_browser_runtime.py::test_explicit_multiple_downloads_are_declined_before_opening_the_site \
-            tests/test_infrastructure/test_browser_navigation.py::test_explicit_empty_query_redirect_clears_original_query \
-            tests/test_application/test_browser_agent_e2e.py::test_native_observation_query_preserves_owned_receipt \
-            tests/test_application/test_browser_mcp_live.py \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_browser_checks_real_control \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_computer_edits_work_order \
-            tests/test_application/test_browser_agent_e2e.py::test_approved_browser_edits_work_order
+            tests/test_infrastructure/test_browser_runtime.py \
+            tests/test_infrastructure/test_browser_navigation.py \
+            tests/test_infrastructure/test_browser_streaming_response.py \
+            tests/test_infrastructure/test_browser_response_size.py \
+            tests/test_infrastructure/test_browser_direct_attachment.py \
+            tests/test_infrastructure/test_browser_download_attribution.py \
+            tests/test_infrastructure/test_browser_file_chooser.py \
+            tests/test_infrastructure/test_browser_route_diagnostics.py \
+            tests/test_infrastructure/test_browser_snapshot.py \
+            tests/test_application/test_browser_agent_e2e.py \
+            tests/test_application/test_browser_mcp_live.py
           python - <<'PY'
           import os
           from pathlib import Path
@@ -101,7 +110,36 @@ jobs:
               "test_approved_computer_edits_work_order",
               "test_approved_browser_edits_work_order",
               "test_native_observation_query_preserves_owned_receipt",
+              "test_approved_agent_spawns_real_browser_and_reuses_durable_receipt",
+              "test_direct_attachment_is_bound_to_approved_run_and_read_back",
           }
+          native = {
+              case.get("name") for case in cases
+              if case.get("classname", "").endswith("test_browser_streaming_response")
+          }
+          required_native = {
+              "test_native_stream_deadline_cannot_report_a_complete_document",
+              "test_native_stream_cancellation_releases_the_original_connection",
+              "test_native_two_popups_cannot_share_one_declared_alias",
+              "test_native_two_declared_popups_may_share_url_but_keep_distinct_targets",
+          }
+          for size in (1024, 25 * 1024 * 1024):
+              required_native.add(f"test_native_small_and_exact_boundary_document_remain_readable[{size}]")
+          for mode in ("plain", "no_length", "gzip", "chunked", "bad_length", "unicode_no_length"):
+              required_native.add(f"test_native_oversize_response_is_not_forwarded_or_retried[{mode}]")
+          for mode in ("gzip", "drop"):
+              required_native.add(f"test_native_failure_after_one_real_post_keeps_unknown_write_receipt[{mode}]")
+          for value in (False, True):
+              required_native.add(f"test_native_two_frames_keep_independent_response_bounds[{value}]")
+              required_native.add(f"test_native_initial_opener_popup_post_keeps_original_authority_and_unknown_receipt[{value}]")
+              for oversize in (False, True):
+                  required_native.add(f"test_native_declared_popup_first_response_is_bounded_and_keeps_original_cookie[{value}-{oversize}]")
+          for blocked in ("revoked_post", "outside_origin"):
+              required_native.add(f"test_native_opener_first_document_script_still_uses_original_request_gate[{blocked}]")
+          assert native == required_native, (native - required_native, required_native - native)
+          assert all(
+              case.find(tag) is None for case in cases for tag in ("skipped", "failure", "error")
+          )
           assert all(suite.attrib[key] == "0" for key in ("skipped", "failures", "errors"))
           PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
