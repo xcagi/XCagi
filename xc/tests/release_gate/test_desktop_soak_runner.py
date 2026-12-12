@@ -605,3 +605,71 @@ def test_cleanup_rechecks_owned_processes(runner, monkeypatch, late):
     tree.living = living
     monkeypatch.setattr(runner.psutil, "wait_procs", lambda processes, timeout: ([], []))
     assert tree.cleanup() == (0 if late == "none" else 1)
+
+
+@pytest.mark.parametrize(
+    "case", ["clean", "late_drains", "late_remains", "denied", "root_timeout", "bad_lifecycle"]
+)
+def test_quit_observes_descendants_until_graceful_exit(runner, monkeypatch, tmp_path, case):
+    from unittest.mock import AsyncMock
+
+    clock = 0.0
+    observations = []
+
+    async def advance(seconds):
+        nonlocal clock
+        clock += seconds
+
+    def living():
+        observations.append(clock)
+        if clock >= 0.2 and case == "denied":
+            raise psutil.AccessDenied(300)
+        if case == "late_remains" and clock >= 0.1:
+            return [object()]
+        if case == "late_drains" and 0.1 <= clock < 0.5:
+            return [object()]
+        return []
+
+    monkeypatch.setattr(runner, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(
+        runner, "asyncio", SimpleNamespace(sleep=advance, to_thread=asyncio.to_thread)
+    )
+    monkeypatch.setattr(runner.psutil, "wait_procs", lambda *_args, **_kwargs: ([], []))
+    monkeypatch.setitem(sys.modules, "playwright.async_api", SimpleNamespace(Error=RuntimeError))
+
+    def wait(**_kwargs):
+        if case == "root_timeout":
+            raise subprocess.TimeoutExpired(["desktop"], 30)
+        return 0
+
+    desktop = runner.Desktop.__new__(runner.Desktop)
+    desktop.tree = SimpleNamespace(living=living, known={})
+    desktop.child = SimpleNamespace(
+        pid=100,
+        args=["desktop"],
+        poll=lambda: None if case == "root_timeout" or clock < 0.2 else 0,
+        wait=wait,
+    )
+    desktop.page = SimpleNamespace(keyboard=SimpleNamespace(press=AsyncMock()))
+    browser = desktop.browser = SimpleNamespace(close=AsyncMock())
+    desktop.profile = tmp_path
+    (tmp_path / "session-lifecycle.json").write_text(
+        json.dumps({"clean": case != "bad_lifecycle", "pid": 100})
+    )
+    if case == "root_timeout":
+        with pytest.raises(subprocess.TimeoutExpired):
+            asyncio.run(desktop.quit())
+    elif case == "denied":
+        with pytest.raises(psutil.AccessDenied):
+            asyncio.run(desktop.quit())
+    elif case in {"late_remains", "bad_lifecycle"}:
+        with pytest.raises(ValueError, match="unclean_exit_or_orphan_processes"):
+            asyncio.run(desktop.quit())
+    else:
+        assert asyncio.run(desktop.quit()) == 0
+        browser.close.assert_awaited_once()
+        if case == "late_drains":
+            assert any(0.1 <= point < 0.5 for point in observations)
+            assert observations[-1] >= 0.5
+    if case in {"root_timeout", "denied", "late_remains", "bad_lifecycle"}:
+        browser.close.assert_not_awaited()
