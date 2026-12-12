@@ -1,5 +1,6 @@
 import agentRunsApi from '@/api/agentRuns'
 import chatApi from '@/api/chat'
+import { readWithDeadline } from './readDeadline'
 import { asArray, asRecord, asString } from './typeGuards'
 
 export type DroppedRoundStatus =
@@ -145,6 +146,13 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string): 
   return droppedRoundPresentation({ reachable: true })
 }
 
+export function readDroppedTurnHistory(sessionId: string, turnId: string | undefined) {
+  return readWithDeadline(
+    signal => chatApi.getConversation(sessionId, { turn_id: turnId }, signal),
+    8_000, '原对话回执读取超时',
+  )
+}
+
 /** Read the persisted turn first; only an exact failed run may fill a missing receipt. */
 export async function readDroppedRoundOutcome(
   sessionId: string,
@@ -154,14 +162,17 @@ export async function readDroppedRoundOutcome(
 ): Promise<ReturnType<typeof droppedRoundPresentation>> {
   let presentation = droppedRoundPresentation({ reachable: false })
   try {
-    const convo = await chatApi.getConversation(sessionId, { turn_id: turnId })
+    const convo = await readDroppedTurnHistory(sessionId, turnId)
     presentation = droppedRoundFromHistory(convo, turnId || '')
   } catch {
     // The original conversation may not be available after disconnecting.
   }
   if (presentation.activeTurn || presentation.status !== 'unknown' || !runId || !isActive()) return presentation
   try {
-    const receipt = await agentRunsApi.getRun(runId)
+    const receipt = await readWithDeadline(
+      signal => agentRunsApi.getRun(runId, signal),
+      8_000, '原任务状态读取超时',
+    )
     const run = receipt.data
     if (receipt.success && run?.run_id === runId && run.status === 'failed') {
       return droppedRoundPresentation({ reachable: true, serverStatus: run.status, serverText: run.error })

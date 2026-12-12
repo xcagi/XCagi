@@ -275,6 +275,21 @@ describe('persisted chat turn observation through the real SDK and task workspac
     expect(originalReply()).toMatchObject({ workflowAction: 'completed', content: '原文件交付已恢复' })
   })
 
+  it('resets consecutive read failures when the original pending turn is reachable again', async () => {
+    let reads = 0
+    readReceipt = async () => {
+      reads++
+      if (reads === 3) return conversation()
+      if (reads === 5) return terminalHistory()
+      throw new TypeError('offline')
+    }
+    await vi.advanceTimersByTimeAsync(95_000)
+    await flushPromises()
+    expect(reads).toBe(5)
+    expect(originalReply()).toMatchObject({ workflowAction: 'completed', content: '原文件交付已恢复' })
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(0)
+  })
+
   it('keeps pending progress and ignores a late idle read after timeout', async () => {
     let release!: (value: unknown) => void
     readReceipt = () => new Promise(resolve => { release = resolve })

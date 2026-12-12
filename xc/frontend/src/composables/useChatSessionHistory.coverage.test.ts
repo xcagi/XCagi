@@ -134,6 +134,80 @@ describe('useChatSessionHistory — coverage ramp', () => {
     setRuntimeTenantStorageScopeInput(null)
   })
 
+  it('releases a stalled history list at one deadline and discards late pages', async () => {
+    vi.useFakeTimers()
+    try {
+      const { deps } = makeDeps()
+      const history = makeHistory(deps)
+      let resolve!: (value: unknown) => void
+      chatApiMock.getConversations.mockReturnValueOnce(new Promise(done => { resolve = done }))
+      const pending = history.showHistoryPanel()
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(history.historyLoading.value).toBe(false)
+      await pending
+      expect(history.historyError.value).toContain('超时')
+      expect(chatApiMock.getConversations).toHaveBeenCalledTimes(1)
+      expect(chatApiMock.getConversations.mock.calls[0][1].aborted).toBe(true)
+      chatApiMock.getConversations.mockResolvedValueOnce({ success: true, sessions: [] })
+      await history.refreshHistorySessions()
+      resolve({ success: true, sessions: [{ session_id: 'late' }] })
+      await nextTick()
+      expect(history.historySessions.value).toEqual([])
+    } finally { vi.useRealTimers() }
+  })
+
+  it('renaming during pagination does not keep the history list busy', async () => {
+    const { deps } = makeDeps()
+    const history = makeHistory(deps)
+    chatApiMock.getConversations.mockResolvedValueOnce({
+      success: true, sessions: [{ session_id: 'old', title: 'old' }], next_offset: 1, has_more: true,
+    })
+    await history.showHistoryPanel()
+    let finish!: (value: unknown) => void
+    chatApiMock.getConversations.mockReturnValueOnce(new Promise(done => { finish = done }))
+    const pending = history.loadMoreHistorySessions()
+    chatApiMock.renameConversation.mockResolvedValueOnce({ success: true })
+    expect(await history.renameSession('old', 'renamed')).toBe(true)
+    finish({ success: true, sessions: [{ session_id: 'stale' }], next_offset: 2 })
+    await pending
+    expect(history.historyLoadingMore.value).toBe(false)
+    expect(history.historySessions.value.map(row => row.title)).toEqual(['renamed'])
+  })
+
+  it.each(['timeout', 'dispose', 'switch'])('aborts a stalled conversation read on %s', async action => {
+    vi.useFakeTimers()
+    try {
+      const { deps, mocks } = makeDeps()
+      const history = makeHistory(deps)
+      const original = deps.sessionId.value
+      chatApiMock.getConversation.mockReturnValueOnce(new Promise(() => {}))
+      const pending = history.loadSession('unavailable')
+      if (action === 'timeout') await vi.advanceTimersByTimeAsync(12_000)
+      else if (action === 'dispose') scopes[scopes.length - 1].stop()
+      else history.newConversation()
+      expect(chatApiMock.getConversation.mock.calls[0][2].aborted).toBe(true)
+      await pending
+      expect(mocks.loadMessages).not.toHaveBeenCalled()
+      if (action === 'timeout') {
+        expect(deps.sessionId.value).toBe(original)
+        expect(history.historyError.value).toContain('超时')
+      } else expect(history.historyError.value).toBe('')
+    } finally { vi.useRealTimers() }
+  })
+
+  it('refuses a conversation returned for a different session', async () => {
+    const { deps, mocks } = makeDeps()
+    const history = makeHistory(deps)
+    const original = deps.sessionId.value
+    chatApiMock.getConversation.mockResolvedValueOnce({
+      success: true, id: 'different', messages: [{ role: 'assistant', content: 'wrong' }],
+    })
+    await history.loadSession('chosen')
+    expect(mocks.loadMessages).not.toHaveBeenCalled()
+    expect(deps.sessionId.value).toBe(original)
+    expect(history.historyError.value).toContain('不匹配')
+  })
+
   it('retains the destination scope session id before resetting its view', () => {
     const { deps } = makeDeps()
     const history = makeHistory(deps)
@@ -170,7 +244,7 @@ describe('useChatSessionHistory — coverage ramp', () => {
     chatApiMock.getConversation.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
     let allowed = true
     const pending = history.restoreLatestOwnedSession(() => allowed)
-    await vi.waitFor(() => expect(chatApiMock.getConversation).toHaveBeenCalledWith('latest'))
+    await vi.waitFor(() => expect(chatApiMock.getConversation).toHaveBeenCalledWith('latest', {}, expect.any(AbortSignal)))
     allowed = false
     finish({ success: true, messages: [{ role: 'assistant', content: 'old history' }] })
     await pending
@@ -1025,7 +1099,7 @@ describe('useChatSessionHistory — coverage ramp', () => {
     expect(history.historySessions.value).toHaveLength(25)
     expect(history.historySessions.value.map(row => row.session_id)).toContain('server-24')
     expect(history.historyHasMore.value).toBe(false)
-    expect(chatApiMock.getConversations).toHaveBeenLastCalledWith({ limit: 20, offset: 20 })
+    expect(chatApiMock.getConversations).toHaveBeenLastCalledWith({ limit: 20, offset: 20 }, expect.any(AbortSignal))
   })
 
   it.each(['message-b', ''])('keeps the first repeated message retryable when the server only saved the second (client id=%s)', async clientId => {

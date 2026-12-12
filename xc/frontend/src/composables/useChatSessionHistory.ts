@@ -1,6 +1,7 @@
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref } from 'vue'
 import { useModsStore } from '@/stores/mods'
 import chatApi from '../api/chat'
+import { readWithDeadline } from '@/utils/readDeadline'
 import {
   useChatHistoryPersistence,
   type LinkedExcelSheet,
@@ -88,10 +89,29 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
   let selectionEpoch = 0
   let clearingHistory = false
   let disposed = false
-  if (getCurrentScope()) onScopeDispose(() => { disposed = true; requestEpoch += 1 })
+  let pageRead: AbortController | undefined
+  let sessionRead: AbortController | undefined
+
+  function cancelHistoryReads() {
+    pageRead?.abort()
+    sessionRead?.abort()
+  }
+
+  if (getCurrentScope()) onScopeDispose(() => {
+    disposed = true
+    requestEpoch += 1
+    cancelHistoryReads()
+  })
 
   function captureRequest(selecting = false) {
     const epoch = selecting ? ++selectionEpoch : ++requestEpoch
+    if (selecting) sessionRead?.abort()
+    else if (pageRead) {
+      // A rename or deletion can supersede a pending page. The old finally
+      // block no longer owns the loading flags once the epoch changes.
+      pageRead.abort()
+      historyLoadingMore.value = false
+    }
     const modId = String(modsStore.activeModId || '')
     const tenant = resolveChatStorageScope()
     const isOwnerCurrent = captureAuthSession()
@@ -129,21 +149,21 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     historyLoading.value = !append
     historyLoadingMore.value = append
     historyError.value = ''
-    let data: Awaited<ReturnType<typeof chatApi.getConversations>> | undefined
-    let lastError: unknown
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      try {
-        data = await chatApi.getConversations({ limit: 20, offset: append ? nextHistoryOffset : 0 })
-        lastError = undefined
-        break
-      } catch (error) {
-        lastError = error
-        const text = error instanceof Error ? error.message : ''
-        if (!/500|502|504|超时|Network|Failed to fetch|network/i.test(text) || attempt === 2) break
-      }
-    }
+    const controller = new AbortController()
+    pageRead = controller
+    const params = { limit: 20, offset: append ? nextHistoryOffset : 0 }
     try {
-      if (lastError) throw lastError
+      const data = await readWithDeadline(async signal => {
+        for (let attempt = 1; ; attempt++) {
+          try {
+            return await chatApi.getConversations(params, signal)
+          } catch (error) {
+            const text = error instanceof Error ? error.message : ''
+            if (signal.aborted || !request.isCurrent() || attempt >= 3
+              || !/500|502|504|超时|Network|Failed to fetch|network/i.test(text)) throw error
+          }
+        }
+      }, 12_000, '历史列表读取超时，请重试', controller)
       if (!request.isCurrent()) return
       if (!data?.success) throw new Error(String(data?.message || '加载历史失败'))
       const dataRow = asRecord(data)
@@ -158,6 +178,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
       if (!append) historySessions.value = mergeHistorySessions([]) as HistorySessionItem[]
       historyError.value = e instanceof Error ? e.message : '加载历史失败，请稍后重试'
     } finally {
+      if (pageRead === controller) pageRead = undefined
       finishRequest(request.epoch)
     }
   }
@@ -190,10 +211,15 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     const canLoad = () => request.isCurrent() && sessionId.value === sid && canApply()
       && isRoundCurrent?.() !== false && !deps.isSessionBusy?.(sid)
 
+    const controller = new AbortController()
+    sessionRead = controller
     try {
-      const data = await chatApi.getConversation(sid)
+      const data = await readWithDeadline(
+        signal => chatApi.getConversation(sid, {}, signal), 12_000, '历史会话读取超时，请重试', controller,
+      )
       if (!canLoad()) return
       const dataRow = asRecord(data)
+      if (dataRow.id !== undefined && dataRow.id !== sid) throw new Error('历史会话编号不匹配，请重试')
       const serverMessages = asArray(dataRow.messages ?? asRecord(dataRow.data).messages)
       const ownedHistory = isDurableChatScope(resolveChatStorageScope())
       const localMessages = normalizeLocalMessages(readLocalMessagesBySession(sid)).filter(message => {
@@ -262,6 +288,8 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
         applyPersistedTaskPanelStateForSession(previousSessionId || 'default')
         console.error('加载会话失败:', e)
       }
+    } finally {
+      if (sessionRead === controller) sessionRead = undefined
     }
   }
 
@@ -271,6 +299,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     if (!confirmed) return
     const request = captureRequest()
     selectionEpoch += 1
+    sessionRead?.abort()
     clearingHistory = true
 
     historyLoading.value = true
@@ -377,6 +406,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
     if (clearingHistory) return
     selectionEpoch += 1
     requestEpoch += 1
+    cancelHistoryReads()
     historyLoading.value = false
     historyLoadingMore.value = false
     const prev = String(sessionId.value || '').trim() || 'default'
@@ -392,6 +422,7 @@ export function useChatSessionHistory(deps: UseChatSessionHistoryDeps) {
       () => {
         selectionEpoch += 1
         requestEpoch += 1
+        cancelHistoryReads()
         deps.onIdentityChange?.()
         historyLoading.value = false
         historyLoadingMore.value = false

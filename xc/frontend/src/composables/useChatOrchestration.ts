@@ -310,7 +310,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     clearLocalHistory: clearLocalTaskHistory,
   })
   let observedTurn: { turn: ActiveChatTurn; controller: AbortController; message: ChatMessage; checkingReceipt: boolean;
-    sessionId: string; revision?: number; isCurrent: () => boolean; retryAt: number; failures: number;
+    sessionId: string; revision?: number; isCurrent: () => boolean; retryAt: number; failures: number; interimErrors: number;
     stream?: AuthenticatedEventStream; reconnectTimer?: number; receiptTimer?: number; idleTimer?: number; lastEventId?: string;
     events: AgentRunEvent[]; seenEvents: Set<string>; resyncing: boolean; feedbackStatus: string; stageDue: boolean; terminalDue: boolean } | undefined
 
@@ -369,7 +369,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
     const controller = new AbortController()
     const scope = captureLocalScope()
     const observation = { turn, controller, message, checkingReceipt: false, sessionId: scope.sessionId,
-      revision: options.revision, isCurrent: () => scope.isCurrent() && options.isCurrent?.() !== false, retryAt: 0, failures: 0,
+      revision: options.revision, isCurrent: () => scope.isCurrent() && options.isCurrent?.() !== false, retryAt: 0, failures: 0, interimErrors: 0,
       events: [] as AgentRunEvent[], seenEvents: new Set<string>(), feedbackStatus: text, stream: undefined as AuthenticatedEventStream | undefined,
       reconnectTimer: undefined as number | undefined, idleTimer: undefined as number | undefined,
       lastEventId: undefined as string | undefined, resyncing: false, stageDue: false, terminalDue: false }
@@ -658,6 +658,7 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         8_000, '原任务回执读取超时', read,
       ))
       if (observedTurn !== observation || !observation.isCurrent()) return
+      observation.interimErrors = 0
       const binding = asRecord(data.turn_receipt || data.active_turn)
       if (interimRead && data.durable !== true && data.revision === undefined
         && !binding.turn_id && !binding.run_id) return
@@ -712,6 +713,11 @@ export function useChatOrchestration(options: UseChatViewOptions) {
         finishObservedTurn(observation, [401, 403].includes(status) ? 'waiting_auth' : 'unknown',
           [401, 403].includes(status) ? '当前授权无法读取原任务回执，请核对授权。' : '原对话已不可用，已停止读取交付回执。')
         return
+      }
+      // A successful pending read is still progress. Only consecutive transport
+      // failures count, and a new terminal event always gets its own read.
+      if (interimRead && !observation.terminalDue && ++observation.interimErrors >= 3) {
+        finishObservedTurn(observation, 'unknown', '暂时无法读取原任务回执，请在原对话中核对结果，勿重复提交。')
       }
     } finally {
       observation.controller.signal.removeEventListener('abort', cancelRead)
