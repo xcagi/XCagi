@@ -912,14 +912,20 @@ def claim_call_in_store(
             raise XiaoxBindingError(exc.code, str(exc)) from exc
         # Isolated file outputs retain write receipts and reservations, but
         # they do not spend the enterprise's business mutation allowance.
-        business_write = not read_only and not isolated_artifact
+        # Owner memory is a write subject to the selected level, approval and
+        # reservations, but does not require enterprise business entitlements.
+        owner_memory = tool_id == "memory_v2" and action in {
+            "propose_candidate", "confirm", "reject", "correct", "delete",
+        }
         level = (
-            workspace_execution_level(run.metadata.get("runtime_context") or {}, business_write=True)
-            if business_write
+            workspace_execution_level(
+                run.metadata.get("runtime_context") or {}, business_write=not owner_memory
+            )
+            if not read_only and not isolated_artifact
             else None
         )
         if level == 1:
-            raise XiaoxBindingError("autonomy_level_denied", "本企业当前为 L1，仅可对话和只读查询")
+            raise XiaoxBindingError("autonomy_level_denied", "当前为 L1，仅可对话和只读查询")
         if level == 2 and (
             tool_id in {"xcmax_workflow", "employee"}
             or any(
