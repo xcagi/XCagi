@@ -259,3 +259,60 @@ class TestKittenWebSearch:
                 result = await kitten_web_search("test")
                 assert result["success"] is False
                 assert "network error" in result["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", ["", "bad", "2.5", "x" * 5000])
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_invalid_result_limit_returns_failure_without_search(monkeypatch, bad, scoped):
+    from app.infrastructure.web_search import service
+
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.setenv("WEB_SEARCH_MAX_RESULTS", bad)
+    provider = AsyncMock()
+    monkeypatch.setattr(service, "_tavily_search", provider)
+    kwargs = {"include_domains": ["example.org"]} if scoped else {}
+    result = await kitten_web_search("query", **kwargs)
+    assert not result["success"] and result["hits"] == []
+    assert result["message"] == "WEB_SEARCH_MAX_RESULTS 配置无效，未执行联网检索。"
+    if scoped:
+        assert result["scope"] == {
+            "status": "unavailable",
+            "requested": ["example.org"],
+            "used": [],
+        }
+    provider.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ValueError("invalid receipt"), ConnectionError("offline")])
+async def test_auto_serpapi_failure_identifies_selected_provider(monkeypatch, error):
+    from app.infrastructure.web_search import service
+
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "auto")
+    monkeypatch.setenv("TAVILY_API_KEY", "")
+    monkeypatch.setenv("SERPAPI_API_KEY", "fixture")
+    monkeypatch.delenv("WEB_SEARCH_MAX_RESULTS", raising=False)
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    provider = AsyncMock(side_effect=error)
+    monkeypatch.setattr(service, "_serpapi_search", provider)
+    result = await kitten_web_search("query")
+    assert not result["success"] and result["hits"] == []
+    assert result["provider"] == "serpapi"
+    provider.assert_awaited_once_with("query", "fixture", 5)
+
+
+@pytest.mark.asyncio
+async def test_explicit_result_limit_still_overrides_environment(monkeypatch):
+    from app.infrastructure.web_search import service
+
+    monkeypatch.setenv("WEB_SEARCH_PROVIDER", "tavily")
+    monkeypatch.setenv("TAVILY_API_KEY", "fixture")
+    monkeypatch.setenv("WEB_SEARCH_MAX_RESULTS", "bad")
+    monkeypatch.setattr(service, "_rate_buckets", {})
+    provider = AsyncMock(return_value=[])
+    monkeypatch.setattr(service, "_tavily_search", provider)
+    result = await kitten_web_search("query", max_results=2)
+    assert result["success"]
+    provider.assert_awaited_once_with("query", "fixture", 2)

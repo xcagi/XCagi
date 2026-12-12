@@ -421,3 +421,137 @@ async def test_real_retrieval_emits_actual_budgeted_body_in_each_answer_mode(
         assert (section_start in prompts[0]) is expand_section
     assert [c["document_id"] for c in answer["citations"]] == ["approved-amount"]
     assert [c["source_url"] for c in answer["citations"]] == [source_url]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "legacy_a",
+        "legacy_b",
+        "faq",
+        "missing_anchor",
+        "prefix_collision",
+        "different_end",
+        "known_document",
+        "first",
+        "last",
+        "other_document",
+        "other_version",
+        "no_siblings",
+        "legacy_known_document",
+    ],
+)
+def test_context_expansion_requires_exact_document_anchor(case: str) -> None:
+    from app.application.dataset_rag.chunk_context import expanded_context, section_context
+    from app.infrastructure.rag import RetrievedChunk
+
+    def chunk(index, text, document="doc", version=1, end=None):
+        return RetrievedChunk(
+            text=text,
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 100,
+            char_end=index * 100 + len(text) if end is None else end,
+            metadata={
+                "document_id": document,
+                "document_version": version,
+                "section": "Terms",
+            },
+        )
+
+    left, hit, right = chunk(0, "left"), chunk(1, "hit"), chunk(2, "right")
+    a, b = chunk(0, "Refund", None, None), chunk(1, "Warranty", None, None)
+    prefix = "x" * 32
+    old_left = chunk(0, "left", version=None)
+    old_right = chunk(1, "right", version=None)
+    cases = {
+        "legacy_a": (a, [a, b], "Refund"),
+        "legacy_b": (b, [a, b], "Warranty"),
+        "faq": (chunk(0, "FAQ", None, None), [a, b], "FAQ"),
+        "missing_anchor": (chunk(4, "missing"), [left, hit, right], "missing"),
+        "prefix_collision": (
+            chunk(1, prefix + "B"),
+            [left, chunk(1, prefix + "A"), right],
+            prefix + "B",
+        ),
+        "different_end": (chunk(1, "hit", end=999), [left, hit, right], "hit"),
+        "known_document": (hit, [left, hit, right], "left\nhit\nright"),
+        "first": (left, [left, hit, right], "left\nhit"),
+        "last": (right, [left, hit, right], "hit\nright"),
+        "other_document": (hit, [left, hit, chunk(2, "other", "other")], "left\nhit"),
+        "other_version": (hit, [left, hit, chunk(2, "other", version=2)], "left\nhit"),
+        "no_siblings": (hit, [], "hit"),
+        "legacy_known_document": (old_left, [old_left, old_right], "left\nright"),
+    }
+    anchor, siblings, expected = cases[case]
+    assert expanded_context(anchor, siblings) == expected
+    if case not in {"first", "last"}:
+        assert section_context(anchor, siblings) == expected
+    else:
+        assert section_context(anchor, siblings) == "left\nhit\nright"
+
+
+@pytest.mark.parametrize("mode", ["window", "section", "sheet"])
+@pytest.mark.parametrize("other_tenant", [False, True])
+def test_context_expansion_preserves_tenant_identity(mode: str, other_tenant: bool) -> None:
+    from app.application.dataset_rag.chunk_context import (
+        _named_sheet_context,
+        expanded_context,
+        section_context,
+    )
+    from app.infrastructure.rag import RetrievedChunk
+
+    def chunk(text, index, tenant):
+        return RetrievedChunk(
+            text=text,
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 100,
+            char_end=index * 100 + len(text),
+            metadata={
+                "tenant_id": tenant,
+                "document_id": "legacy-shared-id",
+                "document_version": 1,
+                "section": "Terms",
+                "source": f"{tenant}.xlsx",
+            },
+        )
+
+    hit = chunk("# sheet:Budget\nA" if mode == "sheet" else "hit", 0, "a")
+    neighbor = chunk("neighbor", 1, "b" if other_tenant else "a")
+    siblings = [hit, neighbor]
+    expected = hit.text if other_tenant else hit.text + "\n" + neighbor.text
+    if mode == "window":
+        assert expanded_context(hit, siblings) == expected
+    elif mode == "section":
+        assert section_context(hit, siblings) == expected
+    else:
+        contexts = _named_sheet_context("Budget", [hit], siblings)
+        assert contexts == [
+            {"sheet": "Budget", "source": "a.xlsx", "text": expected, "truncated": False}
+        ]
+
+
+def test_shared_document_identity_cannot_anchor_another_tenant() -> None:
+    from app.application.dataset_rag.chunk_context import expanded_context, section_context
+    from app.infrastructure.rag import RetrievedChunk
+
+    def chunk(text, index, tenant):
+        return RetrievedChunk(
+            text=text,
+            score=0.0,
+            chunk_index=index,
+            char_start=index * 100,
+            char_end=index * 100 + len(text),
+            metadata={
+                "tenant_id": tenant,
+                "document_id": "legacy-shared-id",
+                "document_version": 1,
+                "section": "Terms",
+            },
+        )
+
+    hit = chunk("hit", 1, "a")
+    siblings = [chunk("left", 0, "a"), chunk("hit", 1, "b"), chunk("right", 2, "b")]
+    assert expanded_context(hit, siblings) == "hit"
+    assert section_context(hit, siblings) == "hit"
