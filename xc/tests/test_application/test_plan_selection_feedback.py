@@ -17,6 +17,7 @@ from app.application.agent_orchestrator.plan_selection_feedback import (
     selection_learning_candidate,
     selection_learning_metadata,
     selection_outcome,
+    stage_selection_learning,
 )
 from app.application.agent_orchestrator.result_verification import (
     bind_execution_receipt,
@@ -688,6 +689,56 @@ def test_learning_candidate_ignores_forged_approval_and_keeps_original_governanc
         selection_learning_metadata(run)["selection_policy_promotion"]
         == "independent_evaluation_required"
     )
+
+
+@pytest.mark.parametrize("factory", [selected_run, failed_run])
+@pytest.mark.parametrize(
+    "malformed", ["local_failure", "forecasts", "candidate_set", "evaluation_context"]
+)
+def test_malformed_learning_evidence_does_not_block_terminal_commit(
+    monkeypatch, factory, malformed
+):
+    run = factory(monkeypatch)
+    if malformed == "local_failure":
+        run.metadata["plan_revision"]["history"][0]["local_failure"] = ["broken"]
+    else:
+        run.metadata["plan_selection"][malformed] = ["broken"]
+        seal(run)
+    before = copy.deepcopy(run.to_dict())
+    repository = InMemoryAgentRunRepository()
+    monkeypatch.setattr(
+        "app.mod_sdk.neuro_bus_runtime.publish_neuro_event_runtime",
+        lambda *_: pytest.fail("invalid evidence must not be published"),
+    )
+    stage_selection_learning(run)
+    assert run.to_dict() == before
+    repository.save(run)
+    propose_selection_learning(repository, run)
+    assert run.metadata["selection_learning"]["acceptance"] == "BLOCKED"
+    assert repository.get(run.run_id).status == before["status"]
+
+
+@pytest.mark.parametrize("factory", [selected_run, failed_run])
+def test_invalid_plan_is_not_usable_as_learning_evidence(monkeypatch, factory):
+    run = factory(monkeypatch)
+    run.metadata["plan_revision"] = ["broken"]
+    stage_selection_learning(run)
+    assert "selection_learning" not in run.metadata
+    with pytest.raises(SelectionFeedbackBlocked, match="selection_evidence_invalid"):
+        selection_learning_candidate(run)
+
+
+@pytest.mark.parametrize("factory", [selected_run, failed_run])
+def test_oversized_forecast_does_not_abort_first_commit(monkeypatch, factory):
+    run = factory(monkeypatch)
+    forecasts = run.metadata["plan_selection"]["forecasts"]["second"]
+    forecasts["cost_units"]["value"] = 10**400
+    seal(run)
+    stage_selection_learning(run)
+    intent = run.metadata["selection_learning"]
+    assert intent["delivery_status"] == "pending"
+    assert intent["source"]["success"] is (run.status == "completed")
+    assert intent["source"]["predictions"]["cost_units"]["value"] is None
 
 
 def test_auto_proposal_uses_committed_receipts_and_deduplicates_acks(monkeypatch):

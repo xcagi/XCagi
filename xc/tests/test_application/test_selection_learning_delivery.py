@@ -257,6 +257,28 @@ def test_changed_source_or_authority_blocks_retry_and_receiver(delivery, monkeyp
     assert scan(repository) == 0
 
 
+@pytest.mark.parametrize("delivery", ["first_commit"], indirect=True)
+def test_damaged_feedback_after_commit_blocks_only_learning_on_restart(delivery, monkeypatch):
+    actor, _, run, ledger, handler, calls = delivery
+    with actor.factory.begin() as db:
+        row = db.get(AgentRunRecord, run.run_id)
+        data = json.loads(row.payload_json)
+        data["metadata"]["plan_revision"]["history"][0]["local_failure"] = ["broken"]
+        row.payload_json = json.dumps(data)
+    restore_bus(monkeypatch, handler, calls)
+    restarted = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
+    before = restarted.get(run.run_id)
+    assert scan(restarted) == 1
+    after = restarted.get(run.run_id)
+    receipt = after.metadata["selection_learning"]
+    assert receipt["delivery_status"] == "blocked"
+    assert receipt["blocked_reason"] == "selection_evidence_invalid"
+    assert before.status == after.status == "completed"
+    assert before.steps == after.steps and before.tool_calls == after.tool_calls
+    assert scan(restarted) == 0
+    assert not calls and not ledger.exists()
+
+
 def test_historical_tasks_without_explicit_delivery_are_not_backfilled(delivery, monkeypatch):
     _, repository, run, ledger, handler, calls = delivery
     current = repository.get(run.run_id)

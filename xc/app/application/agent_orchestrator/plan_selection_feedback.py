@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import copy
 import logging
-import math
+import sys
 from datetime import datetime
 from typing import Any
 
@@ -61,10 +61,19 @@ def _scope(run: AgentRun) -> tuple[str, str, str]:
 def _finite(value: Any, *, maximum: float | None = None) -> bool:
     return (
         type(value) in {int, float}
-        and math.isfinite(value)
-        and value >= 0
+        # JSON integers can exceed the range accepted by math.isfinite.
+        and 0 <= value <= sys.float_info.max
         and (maximum is None or value <= maximum)
     )
+
+
+def _evidence_mapping(value: Any) -> dict[str, Any]:
+    """Reject malformed evidence before it can interrupt a terminal save."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise SelectionFeedbackBlocked("selection_evidence_invalid")
+    return value
 
 
 def goal_comparison_digest(contract: dict[str, Any]) -> str:
@@ -120,12 +129,13 @@ def _selection(run: AgentRun) -> tuple[dict, dict, dict]:
         or original_goal["scope"].get("run_id") != state.get("parent_run_id")
     ):
         raise SelectionFeedbackBlocked("selection_parent_goal_changed")
-    revision = run.metadata.get("plan_revision") or {}
+    revision = _evidence_mapping(run.metadata.get("plan_revision"))
     version, history = state.get("activated_version"), revision.get("history") or []
     if (
         type(version) is not int
         or version <= 0
         or version != revision.get("version")
+        or not isinstance(history, list)
         or len(history) != version
         or not isinstance(history[-1], dict)
         or history[-1].get("version") != version
@@ -152,14 +162,14 @@ def _selection(run: AgentRun) -> tuple[dict, dict, dict]:
     evaluation = {
         **selected[0],
         "predictions": copy.deepcopy(
-            (state.get("forecasts") or {}).get(state["selected_candidate_id"]) or {}
+            _evidence_mapping(state.get("forecasts")).get(state["selected_candidate_id"])
         ),
     }
     return state, evaluation, history[-1]
 
 
 def _prediction(evaluation: dict, key: str, scope: str) -> dict[str, Any]:
-    row = (evaluation.get("predictions") or {}).get(key)
+    row = _evidence_mapping(evaluation.get("predictions")).get(key)
     if not isinstance(row, dict):
         return {"value": None, "source": "unknown", "scope": scope}
     value = row.get("value")
@@ -194,7 +204,7 @@ def _call_makespan(calls: list[Any]) -> float | None:
 def selection_outcome(run: AgentRun) -> dict[str, Any]:
     """Recompute a local outcome; unknown, waiting and preserved work stay unlabeled."""
     state, evaluation, revision = _selection(run)
-    candidates = (state.get("candidate_set") or {}).get("candidates") or []
+    candidates = _evidence_mapping(state.get("candidate_set")).get("candidates") or []
     selected = [
         row
         for row in candidates
@@ -202,13 +212,15 @@ def selection_outcome(run: AgentRun) -> dict[str, Any]:
     ]
     strategy = selected[0].get("strategy") if len(selected) == 1 else None
     fingerprint = evaluation.get("fingerprint")
-    proposal = revision.get("proposal") or {}
-    node_ids = {item for group in (proposal.get("replacements") or {}).values() for item in group}
+    proposal = _evidence_mapping(revision.get("proposal"))
+    replacements = _evidence_mapping(proposal.get("replacements"))
+    node_ids = {item for group in replacements.values() for item in group}
     preserved = set(state["baseline_call_ids"])
     for row in (run.metadata.get("plan_revision") or {}).get("history") or []:
+        failure = _evidence_mapping(_evidence_mapping(row).get("local_failure"))
         preserved.update(
             item.get("call_id")
-            for item in (row.get("local_failure") or {}).get("preserved_results") or []
+            for item in failure.get("preserved_results") or []
             if isinstance(item, dict)
         )
     calls = [
@@ -324,7 +336,7 @@ def selection_outcome(run: AgentRun) -> dict[str, Any]:
         and all(char in "0123456789abcdef" for char in fingerprint)
         else None,
         "policy_version": state.get("policy_version"),
-        "evaluation_context": copy.deepcopy(state.get("evaluation_context") or {}),
+        "evaluation_context": copy.deepcopy(_evidence_mapping(state.get("evaluation_context"))),
         "success": success,
         "success_scope": _SUCCESS_SCOPE,
         "blocked_reason": reason,
