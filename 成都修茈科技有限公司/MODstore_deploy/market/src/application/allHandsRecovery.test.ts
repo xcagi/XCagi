@@ -113,3 +113,31 @@ it('releases an ongoing report after five minutes without generating another one
   expect(mocks.start).toHaveBeenCalledOnce()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it.each(['start', 'read', 'delay'])('releases the chat immediately when stopped during %s', async (phase) => {
+  const controller = new AbortController()
+  const stalled = phase === 'start' ? mocks.start : mocks.read
+  if (phase === 'delay') mocks.read.mockResolvedValueOnce({ ...done, status: 'running' })
+  else stalled.mockReturnValueOnce(new Promise(() => {}))
+  const settled = vi.fn()
+  void askAllHandsSkill.execute({ ...context, signal: controller.signal }).then(settled)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).not.toHaveBeenCalled()
+  controller.abort()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ success: false }))
+  if (phase !== 'delay') expect(stalled.mock.calls[0][1].aborted).toBe(true)
+  expect(vi.getTimerCount()).toBe(0)
+  await vi.advanceTimersByTimeAsync(31_000)
+  expect(mocks.start).toHaveBeenCalledOnce()
+  expect(mocks.read).toHaveBeenCalledTimes(phase === 'start' ? 0 : 1)
+})
+
+it('keeps the original meeting reference on an empty response', async () => {
+  mocks.read.mockResolvedValueOnce(null)
+  expect(await askAllHandsSkill.execute(context)).toMatchObject({
+    success: false,
+    assistantReply: expect.stringContaining('原会议 m1'),
+  })
+  expect(mocks.start).toHaveBeenCalledOnce()
+})
