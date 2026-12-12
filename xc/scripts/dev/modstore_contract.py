@@ -40,7 +40,8 @@ PINNED_STORE_TREES = {
     # Public checkout packages, employee evidence and admin XiaoC receipts (#1661, #1663).
     # Combined cycle receipt isolation, database pool reuse and rankings scaffold (#2703–#2705).
     # #1663: persisted Butler activation across versions and owner-scoped execution.
-    "modstore_server": "0c941f9eb705c529e65b9cdaedc824df36cbb1d4",
+    # #1663: parse only text policy values, preserving empty historical defaults.
+    "modstore_server": "75a603b0c787fd47b4e56a84a8eaefbf282a72e2",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

@@ -460,6 +460,21 @@ class TestButlerActions:
 
 
 class TestButlerSkills:
+    @pytest.mark.parametrize("raw", [None, "", "{}"])
+    def test_empty_skill_policy_preserves_default(self, raw):
+        from modstore_server.butler_skill_policy import _policy
+        from modstore_server.models import ESkillVersion
+
+        assert _policy(ESkillVersion(trigger_policy_json=raw)) == {}
+
+    @pytest.mark.parametrize("raw", [False, 0, b"{}", "[]", "{", '{"butler_enabled": "false"}'])
+    def test_invalid_skill_policy_cannot_default_to_enabled(self, raw):
+        from modstore_server.butler_skill_policy import _policy
+        from modstore_server.models import ESkillVersion
+
+        with pytest.raises(ValueError):
+            _policy(ESkillVersion(trigger_policy_json=raw))
+
     def test_list_skills_empty(self, app, mock_user, mock_db):
         _auth_overrides(app, mock_user, mock_db)
         client = TestClient(app)
