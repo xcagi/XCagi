@@ -1,6 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { navigateAgentPage } from './agentNavigation'
 import { registerBuiltinSkills } from './skills'
 import { useAgentEngine } from './useAgentEngine'
 import { useAgentStore } from '../../stores/agent'
@@ -32,6 +33,20 @@ describe('小 C 首轮对话和快捷操作', () => {
     await useAgentEngine().handleInput(text)
     expect(push).toHaveBeenCalledExactlyOnceWith({ name })
     expect(chat).not.toHaveBeenCalled()
+  })
+
+  it.each([['请帮我找一个销售员工！', '销售'], ['搜索员工：CRM', 'CRM'], ['员工市场', '']])('向全部员工目录传递关键词 %s', async (text, q) => {
+    await useAgentEngine().handleInput(text)
+    expect(push).toHaveBeenCalledExactlyOnceWith({ name: 'ai-store', query: q ? { nav: 'all', q } : { nav: 'all' } })
+    expect(chat).not.toHaveBeenCalled()
+  })
+
+  it('拒绝跳转后关键词被替换的同名页面', async () => {
+    const router = {
+      push, currentRoute: { value: { name: 'ai-store', query: { nav: 'all', q: '旧条件' } } },
+    } as unknown as Parameters<typeof navigateAgentPage>[0]
+    await expect(navigateAgentPage(router, { name: 'ai-store', query: { nav: 'all', q: '销售' } }))
+      .rejects.toThrow('未确认到达目标页面')
   })
 
   it.each([['这里有什么？', 'builtin:read_page'], ['帮我找一个销售员工', 'builtin:search_employee'], ['购买会员', 'builtin:purchase_plan'], ['我要充值', 'builtin:wallet_recharge'], ['/allhands 核实交付', 'ask_all_hands']])('保留明确快捷操作 %s', (text, id) => {

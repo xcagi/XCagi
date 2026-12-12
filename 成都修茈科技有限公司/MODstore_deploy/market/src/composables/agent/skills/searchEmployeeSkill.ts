@@ -1,5 +1,8 @@
+import { normalizeAgentCommand } from '../../../utils/agent/agentSkillRegistry'
 import { navigateAgentPage } from '../agentNavigation'
 import type { AgentSkill } from '../../../types/agent'
+
+const employeeCommand = /^(?:(?:搜索|查找|查询|推荐|找)(?:一个|一名)?([^，。！？?,!\s]{0,18})员工|员工市场|(?:搜索|查找|查询|推荐)员工[：: ](.+))$/
 
 export function createSearchEmployeeSkill(router: ReturnType<typeof import('vue-router').useRouter>): AgentSkill {
   return {
@@ -8,18 +11,18 @@ export function createSearchEmployeeSkill(router: ReturnType<typeof import('vue-
     description: '在 AI 市场中搜索并推荐合适的员工',
     version: '1.0.0',
     trigger: {
-      matchesCommand: command => /^(?:(?:搜索|查找|查询|推荐|找)(?:一个|一名)?[^，。！？?,!\s]{0,18}员工|员工市场|(?:搜索|查找|查询|推荐)员工[：: ].+)$/.test(command),
+      matchesCommand: command => employeeCommand.test(command),
     },
     permission: 'execute',
     metadata: { author: 'system', created_at: Date.now(), evolution_count: 0, usage_count: 0 },
     async execute(context, args) {
-      const query = (args?.query as string) || context.userMessage
+      const match = employeeCommand.exec(normalizeAgentCommand(context.userMessage))
+      const q = typeof args?.query === 'string' ? args.query.trim() : (match?.[1] ?? match?.[2] ?? '').trim()
       try {
-        await navigateAgentPage(router, { name: 'ai-store', query: { q: query } }, context.signal)
+        await navigateAgentPage(router, { name: 'ai-store', query: q ? { nav: 'all', q } : { nav: 'all' } }, context.signal)
         return {
           success: true,
-          message: `已前往 AI 市场搜索：${query}`,
-          assistantReply: `好的，已为您在 AI 市场中搜索「${query}」，请查看搜索结果。`,
+          message: q ? `已打开全部员工目录，搜索词为「${q}」。` : '已打开全部员工目录。',
         }
       } catch (e: unknown) {
         return {

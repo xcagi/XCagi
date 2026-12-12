@@ -1,5 +1,9 @@
 import type { AgentSkill, AgentContext } from '../../types/agent'
 
+export function normalizeAgentCommand(text: string) {
+  return text.trim().replace(/^(?:请|麻烦)?(?:帮我|给我|我要|我想)?\s*/, '').replace(/[。！!]+$/, '').trim()
+}
+
 class SkillRegistry {
   private skills: Map<string, AgentSkill> = new Map()
 
@@ -22,7 +26,7 @@ class SkillRegistry {
   /** 根据用户消息和页面上下文匹配最合适的技能（关键词 + 意图 + 路由） */
   matchByIntent(context: AgentContext): AgentSkill | null {
     const text = context.userMessage.toLowerCase()
-    const command = text.trim().replace(/^(?:请|麻烦)?(?:帮我|给我|我要|我想)?\s*/, '').replace(/[。！!]+$/, '').trim()
+    const command = normalizeAgentCommand(text)
     const route = context.route
 
     let bestMatch: AgentSkill | null = null
