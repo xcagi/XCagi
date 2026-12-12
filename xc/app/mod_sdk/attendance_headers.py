@@ -1,18 +1,30 @@
 """Shared attendance header matching exposed to independently packaged Mods."""
 
-from app.mod_sdk.attendance import ensure_attendance_engine_on_path
+from typing import TYPE_CHECKING, Any
 
-ensure_attendance_engine_on_path()
+from app.mod_sdk.attendance import _engine_export
 
-from attendance_engine.header_resolver import (
-    ResolvedHeader as ResolvedHeader,
-)
-from attendance_engine.header_resolver import (
-    llm_enabled_by_env as llm_enabled_by_env,
-)
-from attendance_engine.header_resolver import (
-    resolve_daily_stats_header as resolve_daily_stats_header,
-)
-from attendance_engine.header_resolver import (
-    resolve_raw_records_header as resolve_raw_records_header,
-)
+if TYPE_CHECKING:
+    from attendance_engine.header_resolver import (
+        ResolvedHeader,
+        llm_enabled_by_env,
+        resolve_daily_stats_header,
+        resolve_raw_records_header,
+    )
+
+__all__ = [
+    "ResolvedHeader",
+    "llm_enabled_by_env",
+    "resolve_daily_stats_header",
+    "resolve_raw_records_header",
+]
+
+
+def __getattr__(name: str) -> Any:
+    if name not in __all__:
+        raise AttributeError(name)
+    return _engine_export("header_resolver", name)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
