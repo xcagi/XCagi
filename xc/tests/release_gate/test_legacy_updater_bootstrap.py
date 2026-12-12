@@ -40,6 +40,12 @@ def test_controller_inventory_is_included_in_the_release_archive():
         assert f'"$SCRIPT_DIR/{name}"' in pack or f'"$FHD_ROOT/scripts/deploy/{name}"' in pack, name
 
 
+def write_manifest(args, manifest):
+    raw = json.dumps(manifest).encode()
+    args[3] = f"fhd-manifest.{hashlib.sha256(raw).hexdigest()[:12]}.json"
+    (Path(args[0]) / args[3]).write_bytes(raw)
+
+
 @pytest.fixture
 def setup(tmp_path):
     text = SCRIPT.read_text()
@@ -86,6 +92,7 @@ def setup(tmp_path):
         str(immutable),
         str(channel),
         "release.tar.gz",
+        "",  # Immutable manifest name set by pack().
         "0",
         "stable",
         str(root),
@@ -116,14 +123,14 @@ def setup(tmp_path):
                     tar.addfile(info)
                 else:
                     tar.addfile(info, io.BytesIO(data))
-        args[7] = hashlib.sha256((immutable / args[2]).read_bytes()).hexdigest()
+        args[8] = hashlib.sha256((immutable / args[2]).read_bytes()).hexdigest()
         manifest = {
             "artifact": args[2],
             "git_sha": SHA,
-            "sha256": args[7],
+            "sha256": args[8],
             "archive_verifier_sha256": hashlib.sha256(verifier_source).hexdigest(),
         }
-        (immutable / "fhd-manifest.json").write_text(json.dumps(manifest))
+        write_manifest(args, manifest)
 
     pack()
     return m, args, root, deploy, channel, old, new, pack
@@ -174,7 +181,7 @@ def test_upgrades_controllers_under_same_lock_before_manifest_and_never_runs_the
 def test_rejects_unreviewed_or_mismatched_source_before_install_or_pointer(setup, bad):
     m, args, _, _, _, _, _, pack = setup
     if bad == "hash":
-        args[7] = "f" * 64
+        args[8] = "f" * 64
     elif bad == "identity":
         pack(identity="b" * 40)
     elif bad == "controller":
@@ -182,11 +189,20 @@ def test_rejects_unreviewed_or_mismatched_source_before_install_or_pointer(setup
     elif bad == "link":
         pack(link="fhd-auto-update.sh")
     else:
-        p = Path(args[0]) / "fhd-manifest.json"
+        p = Path(args[0]) / args[3]
         d = json.loads(p.read_text())
         d["git_sha"] = "b" * 40
-        p.write_text(json.dumps(d))
+        write_manifest(args, d)
     with pytest.raises(RuntimeError):
+        m.bootstrap_promote(args)
+    unchanged(setup)
+
+
+def test_mutated_manifest_with_unchanged_identity_cannot_be_promoted(setup):
+    m, args, *_ = setup
+    path = Path(args[0]) / args[3]
+    path.write_bytes(path.read_bytes() + b"\n")
+    with pytest.raises(RuntimeError, match="manifest digest"):
         m.bootstrap_promote(args)
     unchanged(setup)
 
@@ -308,8 +324,8 @@ def test_inventory_comes_from_main_commit_not_dirty_worktree_and_rejects_branch(
 
 def test_existing_staging_channel_does_not_install_production_controllers(setup):
     m, args, _, deploy, channel, old, _, _ = setup
-    args[4] = "staging"
-    args[8] = "e30="
+    args[5] = "staging"
+    args[9] = "e30="
     m.bootstrap_promote(args)
     assert all((deploy / name).read_bytes() == data for name, data in old.items())
     assert json.loads((channel / "fhd-manifest.json").read_text())["git_sha"] == SHA
@@ -319,7 +335,7 @@ def test_existing_staging_channel_does_not_install_production_controllers(setup)
 @pytest.mark.parametrize("inventory", [{}, {"../.env": "a" * 64}])
 def test_stable_inventory_cannot_omit_controllers_or_write_other_paths(setup, inventory):
     m, args, *_ = setup
-    args[8] = base64.b64encode(json.dumps(inventory).encode()).decode()
+    args[9] = base64.b64encode(json.dumps(inventory).encode()).decode()
     with pytest.raises(RuntimeError, match="inventory"):
         m.bootstrap_promote(args)
     unchanged(setup)
@@ -327,7 +343,7 @@ def test_stable_inventory_cannot_omit_controllers_or_write_other_paths(setup, in
 
 def test_stable_cannot_upgrade_a_different_root_then_promote_for_old_cron(setup):
     m, args, *_ = setup
-    args[5] = str(Path(args[5]).parent / "different-runtime")
+    args[6] = str(Path(args[6]).parent / "different-runtime")
     with pytest.raises(RuntimeError, match="legacy cron target"):
         m.bootstrap_promote(args)
     unchanged(setup)
