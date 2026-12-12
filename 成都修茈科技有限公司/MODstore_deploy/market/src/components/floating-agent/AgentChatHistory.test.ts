@@ -36,7 +36,7 @@ describe('AgentChatHistory scroll continuity', () => {
 
     element.scrollTop = 100
     await host.trigger('scroll')
-    expect(wrapper.get('button[aria-label="查看最新消息"]').exists()).toBe(true)
+    expect(wrapper.find('button[aria-label="查看最新消息"]').exists()).toBe(true)
 
     store.addMessage(message('assistant-reply'))
     await flushPromises()
