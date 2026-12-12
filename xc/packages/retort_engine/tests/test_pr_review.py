@@ -47,7 +47,7 @@ index 1111111..3333333 100644
 """
 
 
-def test_review_diff_returns_line_comments_and_groups() -> None:
+def test_review_diff_returns_line_comments_and_groups(calibrated_review) -> None:
     result = review_diff(SAMPLE_DIFF)
     severities = {comment["severity"] for comment in result["comments"]}
 

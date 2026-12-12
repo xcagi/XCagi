@@ -25,7 +25,7 @@ def _shared_setup_run_publish_sandbox_0(tmp_path):
     return dry_run_file
 
 
-def test_build_publish_dry_run_converts_review_comments(tmp_path: Path) -> None:
+def test_build_publish_dry_run_converts_review_comments(calibrated_review, tmp_path: Path) -> None:
     review_file = tmp_path / "review.json"
     review_file.write_text(
         json.dumps(
