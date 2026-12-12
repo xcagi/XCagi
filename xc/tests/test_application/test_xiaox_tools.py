@@ -325,7 +325,7 @@ def test_published_contract_snapshot_fails_closed(bridge_setup, invalidated, err
         if invalidated == "generation":
             snapshot["generation"] -= 1
         else:
-            snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+            snapshot["entries"] = dict.fromkeys(snapshot["entries"], "0" * 64)
 
     setup.store.update(setup.run.run_id, invalidate)
     reopened = XiaoxToolBridge(
@@ -946,6 +946,13 @@ def test_draft_instructions_require_direct_delivery_without_internal_ids():
     assert "任务或目标内部 ID" in request_input.description
     assert "直接交付" in _INSTRUCTIONS
     assert "不得为对话内修订索要任务或目标内部 ID" in _INSTRUCTIONS
-    assert "已核验且结清的原探查回执直接用 probe_call_ids 引用" in _INSTRUCTIONS
-    assert "仅尚未结清或缺失证据时调用 task_evidence" in _INSTRUCTIONS
-    assert "宿主仍重新检查原回执的身份、结清状态及证明" in _INSTRUCTIONS
+
+
+def test_goal_instructions_reuse_verified_probe_receipts():
+    from app.application.agent_runtime.chat import _INSTRUCTIONS
+    from app.application.agent_runtime.instructions import goal_instructions
+
+    instructions = goal_instructions(_INSTRUCTIONS)
+    assert "已核验且结清的原探查回执直接用 probe_call_ids 引用" in instructions
+    assert "仅尚未结清或缺失证据时调用 task_evidence" in instructions
+    assert "宿主仍重新检查原回执的身份、结清状态及证明" in instructions
