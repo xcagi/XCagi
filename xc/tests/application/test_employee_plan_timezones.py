@@ -197,8 +197,11 @@ def test_legacy_inferred_owner_requires_current_plan_digest(canonical_cron, old_
         else:
             payload["metadata"]["cron_schedule_rule"] = old_digest
         row.payload_json = json.dumps(payload)
-    listed = next(item for item in scheduler.get_employee_cron_jobs(runtime_context=context)
-                  if item["job_id"] == job.job_id)
+    listed = next(
+        item
+        for item in scheduler.get_employee_cron_jobs(runtime_context=context)
+        if item["job_id"] == job.job_id
+    )
     assert listed["registration_enabled"] is False
     assert listed["registration_required"] is True
     assert listed["registration_status"] == "confirmation_required"
@@ -207,3 +210,39 @@ def test_legacy_inferred_owner_requires_current_plan_digest(canonical_cron, old_
     assert scheduler.set_employee_cron_registration(
         job.job_id, enabled=True, runtime_context=context, schedule_rule=job.schedule_rule
     )["success"]
+
+
+@pytest.mark.parametrize(
+    "monthdays,expected",
+    [
+        ((), datetime(2025, 3, 9, 13, tzinfo=UTC)),
+        ((1, 15), datetime(2025, 3, 1, 14, tzinfo=UTC)),
+    ],
+)
+def test_tokyo_morning_requires_latest_elapsed_new_york_slot(monkeypatch, monthdays, expected):
+    from app.application.employee_runtime.scheduler_execution import _dependencies_ready
+
+    upstream = scheduler.EmployeeCronJob(
+        "up",
+        "up",
+        "work",
+        "monthly" if monthdays else "daily",
+        9,
+        0,
+        "America/New_York",
+        True,
+        weekdays=() if monthdays else scheduler.DAILY_WEEKDAYS,
+        monthdays=monthdays,
+    )
+    tokyo = datetime(2025, 3, 10, 9, tzinfo=ZoneInfo("Asia/Tokyo"))
+    receipts = set()
+
+    def succeeded(job, actor, repo, scheduled_for):
+        assert job is upstream
+        assert scheduled_for.astimezone(UTC) == expected
+        return scheduled_for in receipts
+
+    monkeypatch.setattr(cron, "dependency_succeeded", succeeded)
+    assert not _dependencies_ready([upstream], {}, None, tokyo)
+    receipts.add(expected)
+    assert _dependencies_ready([upstream], {}, None, tokyo)

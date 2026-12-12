@@ -32,6 +32,22 @@ from tests.fixtures.task_admission import admission_sessions as admission_sessio
 def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
     canonical_cron, monkeypatch, tmp_path, record_testsuite_property
 ):
+    _exercise_calendar(
+        canonical_cron, monkeypatch, tmp_path, record_testsuite_property, monthly=True
+    )
+
+
+def test_daily_local_times_execute_real_csv_and_notify(
+    canonical_cron, monkeypatch, tmp_path, record_testsuite_property
+):
+    _exercise_calendar(
+        canonical_cron, monkeypatch, tmp_path, record_testsuite_property, monthly=False
+    )
+
+
+def _exercise_calendar(
+    canonical_cron, monkeypatch, tmp_path, record_testsuite_property, *, monthly
+):
     case = canonical_cron
     actor = case.actor
     workspace = tmp_path / "workspace"
@@ -48,13 +64,15 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
     for index, (zone, days) in enumerate(
         [("Asia/Tokyo", (1, 15)), ("America/New_York", (29, 30, 31))]
     ):
+        if not monthly:
+            days = ()
         job = replace(
             base,
             job_id=f"native-csv-{index}",
             employee_id="csv-generate-employee",
             task="将本轮给定的合成订单表写为CSV并独立读回",
-            schedule="monthly",
-            weekdays=(),
+            schedule="monthly" if monthly else "daily",
+            weekdays=() if monthly else scheduler.DAILY_WEEKDAYS,
             monthdays=days,
             timezone=zone,
             timezone_explicit=True,
@@ -64,7 +82,7 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
             depends_on=[],
         )
         job.next_run_at = scheduler._initial_scheduled_run(
-            datetime.now(ZoneInfo(zone)) + timedelta(days=1), 9, 0, (), days
+            datetime.now(ZoneInfo(zone)) + timedelta(days=1), 9, 0, job.weekdays, days
         )
         scheduler._jobs[job.job_id] = job
         assert scheduler.set_employee_cron_registration(
@@ -137,6 +155,10 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
         assert datetime.fromisoformat(
             completed.metadata["cron_occurrence"]["scheduled_for"]
         ) == job.next_run_at.astimezone(UTC)
+        local_slot = datetime.fromisoformat(
+            completed.metadata["cron_occurrence"]["scheduled_for"]
+        ).astimezone(ZoneInfo(zone))
+        assert (local_slot.hour, local_slot.minute) == (9, 0)
         plans.append((job, payload, generation, original, artifact))
         receipts.append(
             {
@@ -151,6 +173,13 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
             }
         )
     assert len({r["run_id"] for r in receipts}) == 2
+    assert len({r["scheduled_for"] for r in receipts}) == 2
+    with actor.factory() as db:
+        engine = db.get_bind()
+    engine.dispose()
+    for record, (_, _, _, original, _) in zip(receipts, plans, strict=True):
+        assert case.repository.get(record["run_id"]).to_dict() == original
+        assert case.queue.get(record["run_id"]).execution_count == 1
     observed = reconcile_cron_failure_notices(
         repository=case.repository, stopped=lambda: False, cursor={}
     )
@@ -198,7 +227,9 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
         for record, (job, payload, generation, original, artifact) in zip(
             receipts, plans, strict=True
         ):
-            next_slot = scheduler._next_daily_run(job.next_run_at, 9, 0, (), job.monthdays)
+            next_slot = scheduler._next_daily_run(
+                job.next_run_at, 9, 0, job.weekdays, job.monthdays
+            )
             job.next_run_at = next_slot
             following = cron.submit_occurrence(
                 job,
@@ -251,6 +282,8 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
         assert case.repository.get(record["run_id"]).to_dict() == original
         assert case.queue.get(record["run_id"]).execution_count == 1
     evidence = {
+        "backend": engine.dialect.name,
+        "schedule": "monthly" if monthly else "daily",
         "source_head": subprocess.check_output(
             ["git", "-C", str(Path(__file__).resolve().parents[3]), "rev-parse", "HEAD"], text=True
         ).strip(),
@@ -264,6 +297,9 @@ def test_two_original_calendar_occurrences_execute_real_csv_and_notify(
         "notification_ack_replays": 4,
         "acks_do_not_mark_read": True,
     }
-    record_testsuite_property("native_cron_delivery", json.dumps(evidence, ensure_ascii=False))
-    if target := os.environ.get("CRON_NATIVE_CSV_OUTPUT"):
+    record_testsuite_property(
+        "native_cron_delivery" if monthly else "native_daily_delivery",
+        json.dumps(evidence, ensure_ascii=False),
+    )
+    if monthly and (target := os.environ.get("CRON_NATIVE_CSV_OUTPUT")):
         Path(target).write_text(json.dumps(evidence, indent=2, ensure_ascii=False) + "\n")
