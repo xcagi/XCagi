@@ -22,7 +22,12 @@ def _initial(db: Session):
 
 
 def _policy(version: ESkillVersion) -> dict:
-    data = json.loads(version.trigger_policy_json or "{}")
+    raw: object = version.trigger_policy_json
+    if raw is None or raw == "":
+        return {}
+    if not isinstance(raw, str):
+        raise ValueError("技能策略必须是 JSON 文本")
+    data = json.loads(raw)
     if not isinstance(data, dict) or not isinstance(data.get("butler_enabled", True), bool):
         raise ValueError("技能策略无效")
     return data
