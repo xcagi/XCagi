@@ -921,6 +921,40 @@ jobs:
           name: persy-recall-${{ github.sha }}
           path: ${{ runner.temp }}/persy-recall.xml
           if-no-files-found: error
+      - name: Verify local embedding resource fallback
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_infrastructure/test_embedding_service.py
+          tests/test_infrastructure/test_embedding_service_cov.py
+          tests/test_infrastructure/test_semantic_memory_projection.py
+          tests/test_infrastructure/test_embedding_oom_recovery.py
+          --junitxml="${{ runner.temp }}/embedding-resource-fallback.xml"
+      - name: Check local embedding resource fallback evidence
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(
+              Path(os.environ["RUNNER_TEMP"]) / "embedding-resource-fallback.xml"
+          ).iter("testcase"))
+          assert cases and all(
+              all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+              for case in cases
+          )
+          native = [case for case in cases if case.get("classname", "").endswith(
+              "test_embedding_oom_recovery"
+          )]
+          assert len(native) == 24, f"Missing resource fallback evidence: {len(native)}"
+          PY
+      - name: Preserve local embedding resource fallback receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: embedding-resource-fallback-${{ github.sha }}
+          path: ${{ runner.temp }}/embedding-resource-fallback.xml
+          if-no-files-found: error
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
