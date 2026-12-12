@@ -261,6 +261,20 @@ assert count == int(os.environ["EXPECTED_NOTICE_COUNT"]), count
                 text=True,
             )
         restarted = 1
+    if scenario == "tampered_grant" and actor.factory.kw["bind"].dialect.name == "postgresql":
+        # Hold the real queue row in another transaction. A revoked notice must
+        # defer its cleanup on NOWAIT contention, without losing its pending bit.
+        with actor.factory.begin() as locked:
+            row = locked.get(AgentTaskExecutionRecord, run_id, with_for_update=True)
+            assert row.result_notice_pending
+            assert scan() == 0
+            assert row.result_notice_pending
+        with actor.factory() as db:
+            assert db.get(AgentTaskExecutionRecord, run_id).result_notice_pending
+            assert (
+                db.query(MobileNotificationOutbox).filter_by(title="定时任务结果已就绪").count()
+                == 0
+            )
     with ThreadPoolExecutor(max_workers=2) as workers:
         counts = list(workers.map(lambda _: scan(), range(2)))
     ready = scenario in {

@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator.run_models import AgentRun
@@ -22,6 +23,7 @@ from app.domain.employee.cron_failure_notice import failure_receipt_key, result_
 from app.domain.shared_services.user_preference_service import _lock_preference_write
 from app.domain.task_lifecycle.control import SessionBook
 from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
+from app.utils.operational_errors import is_database_transaction_conflict
 from app.utils.time import utc_now_naive
 
 _MARKER = "cron_failure_notice_grant"
@@ -245,7 +247,14 @@ def _reconcile_result_notices(*, repository, stopped, cursor):
         if run is None:
             continue
         try:
-            queued += _project(repository, run, result_ready=True)
-        except (_NoticeRevoked, AgentModAuthorizationError, cron.UnifiedTaskConflictError):
-            _forget_result_notice(repository, run)
+            try:
+                queued += _project(repository, run, result_ready=True)
+            except (_NoticeRevoked, AgentModAuthorizationError, cron.UnifiedTaskConflictError):
+                _forget_result_notice(repository, run)
+        except OperationalError as error:
+            if not is_database_transaction_conflict(error):
+                raise
+            # The failed transaction has rolled back. Keep the original pending
+            # marker for the next bounded observer pass; never replay execution.
+            continue
     return queued
