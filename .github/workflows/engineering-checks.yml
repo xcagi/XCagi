@@ -678,6 +678,7 @@ jobs:
           PY
           uv run --no-sync pytest -q --junitxml="$RUNNER_TEMP/cron-result-notice.xml" \
             tests/application/test_employee_cron_result_notice.py \
+            tests/application/test_employee_cron_native_result_delivery.py \
             tests/application/test_employee_cron_failure_notice.py \
             tests/application/test_employee_cron_trusted_context.py \
             tests/application/test_employee_runtime_scheduler.py
@@ -695,6 +696,7 @@ jobs:
           ), "Original cron notification scenarios must execute without skips"
           names = {case.attrib["name"] for case in cases}
           for backend in ("sqlite", "postgres"):
+              assert f"test_two_original_calendar_occurrences_execute_real_csv_and_notify[{backend}]" in names
               for scenario in ("ready", "default_off", "late_opt_in", "withdraw_reopen",
                                "disabled", "expired_session", "unknown_effect", "unverified",
                                "active_lease", "rollback", "restart", "tenant_changed",

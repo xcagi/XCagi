@@ -4,6 +4,8 @@
 
 Playwright 1.65.1 公共 CDPSession 不能寻址平面子会话，而弹窗首个请求在 Page 发布前就会发生。`target_session.py` 通过同一任务浏览器的额外回环 CDP 连接寻址官方平面会话；保留原 Playwright pipe 对浏览器的所有权。仅使用此浏览器报告的临时 profile/DevToolsActivePort，端口由浏览器随机分配并绑定 127.0.0.1，不使用任务输入的端点，不连接其他浏览器。连接不访问业务 HTTP、不导航、不重连或重放。关闭原隔离上下文后关闭连接。
 
+Chrome 的控制 pipe 可能先于 `DevToolsActivePort` 文件发布就绪。初始化仅在原任务总截止时间内、有界等待最多 3 秒读取同一自有 profile 的文件；仅 `FileNotFoundError` 等待发布，权限错误和非法文件立即拒绝。验证后的原回环连接仍只建立一次，页面请求仍在原准入完成后发送。取消和原总截止时间会中止等待。
+
 目标启动时先按协议顺序提交 Fetch 响应拦截与解除启动暂停命令，再允许原请求发送。配置的渲染器回执可能依赖首屏响应提交，因此不能让原请求门禁等待该回执；回执错误由同一失败通道接收。弹窗仍须满足原声明别名、唯一目标、原 context、已知 opener 和实际原请求绑定；未经声明或有歧义则拒绝。 对保留 opener、早于 Playwright 路由安装的首请求，CDP 在原生请求阶段暂停，并调用同一个原准入函数；不另建权限规则。原生目标 ID 与请求绑定，后续 Playwright Request 只能替换同目标、URL、方法一致的首请求描述。不同已声明别名可以访问相同 URL，单一别名不能复用其他目标。
 
 使用仓内已锁定的 `websockets==16.1`（BSD-3-Clause）并明确列入 browser extra，避免自写 WebSocket 帧协议；其他包版本不变。CDP 收包上限 2 MiB、队列 16，不记录端点、响应正文、Cookie 或签名 URL。相关接口：[Target](https://chromedevtools.github.io/devtools-protocol/tot/Target/)、[Fetch](https://chromedevtools.github.io/devtools-protocol/tot/Fetch/)、[IO](https://chromedevtools.github.io/devtools-protocol/tot/IO/)。

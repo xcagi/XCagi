@@ -23,6 +23,27 @@ CDP_LAUNCH_ARGS = [
 ]
 
 
+async def _owned_endpoint(path: Path) -> tuple[int, str]:
+    # Chrome's control pipe can be ready before its HTTP listener publishes this
+    # file. Wait only for publication inside the caller's existing total timeout.
+    async with asyncio.timeout(3):
+        while True:
+            try:
+                with path.open() as source:
+                    lines = source.read(2048).splitlines()
+                break
+            except FileNotFoundError:
+                await asyncio.sleep(0.01)
+    if (
+        len(lines) != 2
+        or not lines[0].isdecimal()
+        or not 0 < int(lines[0]) < 65536
+        or re.fullmatch(r"/devtools/browser/[A-Za-z0-9-]{1,100}", lines[1]) is None
+    ):
+        raise ValueError("browser_owned_endpoint_invalid")
+    return int(lines[0]), lines[1]
+
+
 class TargetSession:
     def __init__(self, router: TargetSessions, session_id: str | None) -> None:
         self.router = router
@@ -94,17 +115,9 @@ class TargetSessions:
         if len(profiles) != 1:
             raise ValueError("browser_owned_profile_unavailable")
         # The path comes from the browser launched for this call, never task input.
-        with (Path(profiles[0]) / "DevToolsActivePort").open() as source:
-            lines = source.read(2048).splitlines()
-        if (
-            len(lines) != 2
-            or not lines[0].isdecimal()
-            or not 0 < int(lines[0]) < 65536
-            or re.fullmatch(r"/devtools/browser/[A-Za-z0-9-]{1,100}", lines[1]) is None
-        ):
-            raise ValueError("browser_owned_endpoint_invalid")
+        port, endpoint = await _owned_endpoint(Path(profiles[0]) / "DevToolsActivePort")
         self._socket = await connect(
-            f"ws://127.0.0.1:{int(lines[0])}{lines[1]}",
+            f"ws://127.0.0.1:{port}{endpoint}",
             proxy=None,
             max_size=2 * 1024 * 1024,
             max_queue=16,
