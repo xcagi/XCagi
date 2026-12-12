@@ -927,7 +927,9 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
               try {
                 const convo = await readDroppedTurnHistory(String(requestScope.sessionId || ''), requestScope.turnId)
                 if (!current()) return
-                const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''))
+                const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''), {
+                  sessionId: String(requestScope.sessionId || ''), runId: streamRunId,
+                })
                 if (late.activeTurn) return deps.observeActiveTurn?.(late.activeTurn)
                 if (late.pendingTextTurn && remaining > 0) {
                   window.setTimeout(() => void recheck(remaining - 1), 3000)
