@@ -117,3 +117,68 @@ def test_heartbeat_restores_pooled_writer_timeout(admission_sessions):
         finally:
             event.remove(engine, "checkin", checkin)
         assert restored == [budget]
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+@pytest.mark.parametrize("busy", ["run", "queue", "history"])
+def test_locked_expiry_does_not_block_claim_or_expire_twice(admission_sessions, busy):
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.db.models.agent import AgentRunRecord
+    from app.db.models.task_lifecycle import TaskLifecycleRecord
+
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = sql_queue.SQLAlchemyTaskExecutionRepository(
+        session_factory=admission_sessions, approval_timeout_seconds=1
+    )
+
+    def pending(label):
+        step = AgentStep("write", "customers", "create", status="waiting_user", risk="high")
+        run = AgentRun("owner", label, status="waiting_user", steps=[step])
+        run.add_event("task.approval_required", data={"step_id": step.step_id})
+        return queue.enqueue_waiting_approval(runs.save(run), approver="owner")
+
+    locked = pending("busy")
+    other = pending("other")
+    ready = queue.enqueue(runs.save(AgentRun("owner", "ready", status="queued")))
+    at = _deadline(utc_now_iso(), 60)
+    before = queue.lifecycle(locked.run_id)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            if busy == "history":
+                row = db.query(TaskLifecycleRecord).filter_by(module="agent", task_id=locked.run_id)
+            else:
+                row = db.query(AgentRunRecord if busy == "run" else Record).filter_by(
+                    run_id=locked.run_id
+                )
+            row.with_for_update().one()
+            future = pool.submit(queue.claim, "worker", lease_seconds=30, now=at)
+            assert future.result(timeout=2).run_id == ready.run_id
+            assert queue.get(locked.run_id).state == "waiting_approval"
+            assert queue.lifecycle(locked.run_id) == before
+            assert "approval_timeout" not in runs.get(locked.run_id).metadata
+            assert queue.get(other.run_id).last_error_code == "approval_timeout"
+    for _ in range(2):
+        assert queue.claim("retry", lease_seconds=30, now=at) is None
+    assert queue.get(locked.run_id).last_error_code == "approval_timeout"
+    assert runs.get(locked.run_id).metadata["approval_timeout"]["auto_approved"] is False
+    history = queue.lifecycle(locked.run_id)["history"]
+    assert sum(entry.get("code") == "approval_timeout" for entry in history) == 1
+    assert queue.get(ready.run_id).execution_count == 1
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_direct_late_decision_never_uses_background_deferral(admission_sessions, monkeypatch):
+    runs = SQLAlchemyAgentRunRepository(session_factory=admission_sessions)
+    queue = sql_queue.SQLAlchemyTaskExecutionRepository(
+        session_factory=admission_sessions, approval_timeout_seconds=0
+    )
+    pending = runs.save(AgentRun("owner", "approve", status="waiting_user"))
+    queue.enqueue_waiting_approval(pending, approver="owner")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a direct decision must never skip the original row")
+
+    monkeypatch.setattr(sql_queue, "_try_lock_expiry_rows", unexpected)
+    assert queue.resolve_approval(pending.run_id, "approve", "owner") is None
+    assert queue.get(pending.run_id).last_error_code == "approval_timeout"
+    assert queue.get(pending.run_id).execution_count == 0
