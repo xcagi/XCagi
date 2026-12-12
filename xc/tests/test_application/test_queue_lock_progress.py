@@ -1,0 +1,119 @@
+"""A locked queue row must not stall unrelated workers or revive expired leases."""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from sqlalchemy import event
+from sqlalchemy.exc import OperationalError
+
+from app.application.agent_orchestrator import task_execution_sql_repository as sql_queue
+from app.application.agent_orchestrator.run_models import AgentRun, utc_now_iso
+from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
+from app.application.agent_orchestrator.task_execution_models import _deadline
+from app.db.models.agent import AgentTaskExecutionRecord as Record
+from tests.fixtures.task_admission import admission_sessions as admission_sessions
+
+
+def queued(sessions, count=1):
+    runs = SQLAlchemyAgentRunRepository(session_factory=sessions)
+    queue = sql_queue.SQLAlchemyTaskExecutionRepository(session_factory=sessions)
+    tasks = [runs.save(AgentRun("owner", f"task-{i}", status="queued")) for i in range(count)]
+    for i, task in enumerate(tasks):
+        queue.enqueue(task, priority=i)
+    return queue, tasks
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_claim_skips_busy_queue_window(admission_sessions):
+    queue, tasks = queued(admission_sessions, 9)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            locked = (
+                db.query(Record).filter(Record.run_id != tasks[-1].run_id).with_for_update().all()
+            )
+            assert len(locked) == 8
+            future = pool.submit(queue.claim, "free", lease_seconds=30)
+            assert future.result(timeout=2).run_id == tasks[-1].run_id
+            assert all(row.execution_count == 0 for row in locked)
+    assert queue.claim("next", lease_seconds=30).run_id == tasks[0].run_id
+
+
+def test_heartbeat_does_not_revive_a_lease_after_slow_checkout(admission_sessions, monkeypatch):
+    queue, _ = queued(admission_sessions)
+    clock = utc_now_iso()
+    first = queue.claim("first", lease_seconds=5, now=clock)
+    engine = admission_sessions.kw["bind"]
+
+    def delay(*_):
+        nonlocal clock
+        clock = _deadline(clock, 6)
+
+    monkeypatch.setattr(sql_queue, "utc_now_iso", lambda: clock)
+    event.listen(engine, "checkout", delay)
+    try:
+        assert not queue.heartbeat(first.run_id, "first", execution_count=1, lease_seconds=30)
+    finally:
+        event.remove(engine, "checkout", delay)
+    assert queue.get(first.run_id).lease_expires_at == first.lease_expires_at
+    assert queue.claim("replacement", lease_seconds=30).execution_count == 2
+
+
+def test_heartbeat_yields_to_busy_writer_and_retries_same_claim(admission_sessions):
+    queue, _ = queued(admission_sessions)
+    first = queue.claim("first", lease_seconds=30)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with admission_sessions.begin() as db:
+            db.query(Record).filter_by(run_id=first.run_id).update(
+                {Record.updated_at: Record.updated_at}
+            )
+            attempt = pool.submit(
+                queue.heartbeat, first.run_id, "first", execution_count=1, lease_seconds=30
+            )
+            with pytest.raises(OperationalError):
+                attempt.result(timeout=2)
+    assert queue.get(first.run_id).heartbeat_at == first.heartbeat_at
+    assert queue.heartbeat(first.run_id, "first", execution_count=1, lease_seconds=30)
+    assert queue.get(first.run_id).execution_count == 1
+
+
+@pytest.mark.parametrize("admission_sessions", ["postgres"], indirect=True)
+def test_claim_does_not_reserve_neighbours(admission_sessions, monkeypatch):
+    from app.application.agent_orchestrator import subtask_contract_migration as migration
+
+    queue, tasks = queued(admission_sessions, 2)
+    check = migration.block_unmigrated_candidate
+    peers = []
+
+    def observe(db, repository, candidate, *args, **kwargs):
+        if candidate.run_id == tasks[0].run_id:
+            peers.append(queue.claim("peer", lease_seconds=30, run_id=tasks[1].run_id))
+        return check(db, repository, candidate, *args, **kwargs)
+
+    monkeypatch.setattr(migration, "block_unmigrated_candidate", observe)
+    assert queue.claim("first", lease_seconds=30).run_id == tasks[0].run_id
+    assert [other.run_id for other in peers] == [tasks[1].run_id]
+
+
+@pytest.mark.parametrize("admission_sessions", ["sqlite"], indirect=True)
+def test_heartbeat_restores_pooled_writer_timeout(admission_sessions):
+    queue, _ = queued(admission_sessions)
+    first = queue.claim("first", lease_seconds=30)
+    engine = admission_sessions.kw["bind"]
+    restored = []
+
+    def checkin(connection, _):
+        restored.append(connection.execute("PRAGMA busy_timeout").fetchone()[0])
+
+    with admission_sessions.begin() as db:
+        db.query(Record).filter_by(run_id=first.run_id).update(
+            {Record.updated_at: Record.updated_at}
+        )
+        with engine.connect() as other:
+            budget = other.exec_driver_sql("PRAGMA busy_timeout").scalar_one()
+        event.listen(engine, "checkin", checkin)
+        try:
+            with pytest.raises(OperationalError):
+                queue.heartbeat(first.run_id, "first", execution_count=1, lease_seconds=30)
+        finally:
+            event.remove(engine, "checkin", checkin)
+        assert restored == [budget]

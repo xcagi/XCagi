@@ -559,7 +559,7 @@ class SQLAlchemyTaskExecutionRepository:
             if tenant_id is not None:
                 candidate_filter.append(AgentTaskExecutionRecord.tenant_id == str(tenant_id))
 
-            candidates = (
+            query = (
                 db.query(AgentTaskExecutionRecord, Lifecycle.body_json)
                 .outerjoin(
                     Lifecycle,
@@ -577,12 +577,20 @@ class SQLAlchemyTaskExecutionRepository:
                     AgentTaskExecutionRecord.run_id.asc(),
                 )
                 .limit(8)
-                .all()
             )
             book = SessionBook(db)
-            self._expire_approvals(db, book, current)
-            if candidates:
-                _begin_queue_write(db)
+            if db.get_bind().dialect.name == "postgresql":
+                # Preserve approval lock order. Fetch one available queue row at
+                # a time so another coordinator can still claim its neighbours.
+                self._expire_approvals(db, book, current)
+                candidates = query.with_for_update(
+                    of=AgentTaskExecutionRecord, skip_locked=True
+                ).yield_per(1)
+            else:
+                candidates = query.all()
+                self._expire_approvals(db, book, current)
+                if candidates:
+                    _begin_queue_write(db)
             for candidate, payload in candidates:
                 # Invalid history must not abort an entire poll or erase a
                 # possible side effect. Re-read the authoritative receipt after
@@ -765,19 +773,35 @@ class SQLAlchemyTaskExecutionRepository:
         if not owner_id or type(execution_count) is not int or execution_count < 1:
             return False
         self._ensure_schema()
-        current = str(now or utc_now_iso())
         with self._session_scope() as db:
             from app.db.models.agent import AgentTaskExecutionRecord
 
+            owned = db.query(AgentTaskExecutionRecord).filter(
+                AgentTaskExecutionRecord.run_id == str(run_id or ""),
+                AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
+                AgentTaskExecutionRecord.lease_owner == str(owner_id or ""),
+                AgentTaskExecutionRecord.execution_count == execution_count,
+            )
+            connection = db.connection()
+            if connection.dialect.name == "sqlite":
+                # A busy writer is retried by the dispatcher. Do not spend
+                # every peer's lease waiting on a single database-wide lock.
+                budget = int(connection.exec_driver_sql("PRAGMA busy_timeout").scalar_one())
+                try:
+                    if budget > 50:
+                        connection.exec_driver_sql("PRAGMA busy_timeout=50")
+                    _begin_queue_write(db)
+                finally:
+                    if budget > 50:
+                        connection.exec_driver_sql(f"PRAGMA busy_timeout={budget}")
+            elif connection.dialect.name == "postgresql":
+                if owned.with_for_update(nowait=True).one_or_none() is None:
+                    return False
+
+            # Connection checkout and writer contention count against the lease.
+            current = str(now or utc_now_iso())
             updated = (
-                db.query(AgentTaskExecutionRecord)
-                .filter(
-                    AgentTaskExecutionRecord.run_id == str(run_id or ""),
-                    AgentTaskExecutionRecord.state.in_(tuple(LEASED_STATES)),
-                    AgentTaskExecutionRecord.lease_owner == str(owner_id or ""),
-                    AgentTaskExecutionRecord.execution_count == execution_count,
-                    AgentTaskExecutionRecord.lease_expires_at > current,
-                )
+                owned.filter(AgentTaskExecutionRecord.lease_expires_at > current)
                 .update(
                     {
                         AgentTaskExecutionRecord.heartbeat_at: current,
