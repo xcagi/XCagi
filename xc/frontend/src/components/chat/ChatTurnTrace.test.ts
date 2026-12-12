@@ -35,6 +35,13 @@ describe('ChatTurnTrace', () => {
     expect(wrapper.find('.chat-turn-trace__args').text()).toContain('…')
     expect(wrapper.find('.chat-turn-trace__args').text()).not.toContain('x'.repeat(121))
     expect(trigger.attributes('aria-expanded')).toBe('true')
+
+    await trigger.trigger('click')
+    expect(wrapper.find('.chat-turn-trace__args').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('read_slice')
+    await trigger.trigger('click')
+    expect(wrapper.text()).toContain('读取表格内容')
+    expect(wrapper.find('.chat-turn-trace__args').exists()).toBe(false)
   })
 
   it('无 trace 时不渲染任何内容', () => {
