@@ -107,7 +107,7 @@ const runAllowHighRisk = computed({
                       </optgroup>
                     </select>
                   </label>
-                  <label class="dg-run-label">
+                  <label v-if="!assignedIds.has(runTargetId)" class="dg-run-label">
                     <span>并发上限</span>
                     <select v-model.number="runMaxConcurrency" class="dg-run-select">
                       <option :value="1">1</option>
@@ -136,11 +136,12 @@ const runAllowHighRisk = computed({
                   </label>
                 </div>
                 <div class="dg-run-options">
-                  <label class="dg-run-check">
+                  <span v-if="assignedIds.has(runTargetId)">管理岗位由小 X 派工。仅带入任务和输入资料，需在员工详情中确认。</span>
+                  <label v-if="!assignedIds.has(runTargetId)" class="dg-run-check">
                     <input v-model="runIncludeDependencies" type="checkbox" />
                     <span>包含依赖上游</span>
                   </label>
-                  <label class="dg-run-check">
+                  <label v-if="!assignedIds.has(runTargetId)" class="dg-run-check">
                     <input v-model="runAllowHighRisk" type="checkbox" />
                     <span>允许高风险动作真实执行（管理员确认）</span>
                   </label>
@@ -150,7 +151,7 @@ const runAllowHighRisk = computed({
                     :disabled="runBusy || !runTaskBrief.trim() || !selectedTargetAvailable"
                     @click="startGraphRun"
                   >
-                    {{ runBusy ? '运行中…' : '开始运行' }}
+                    {{ runBusy ? '运行中…' : assignedIds.has(runTargetId) ? '前往小 X 派工确认' : '开始运行' }}
                   </button>
                 </div>
                 <p v-if="runError" class="dg-run-error">{{ runError }}</p>

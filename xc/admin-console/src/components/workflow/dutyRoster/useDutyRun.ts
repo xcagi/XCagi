@@ -138,6 +138,33 @@ async function startGraphRun() {
     runError.value = err instanceof Error ? err.message : String(err)
     return
   }
+  if (isManagementEmployee(targetId)) {
+    const employee = employees.value.find(row => row.id === targetId)
+    if (!employee || employee.source === 'v1_catalog') {
+      runError.value = '请先核对管理岗位部署状态。'
+      return
+    }
+    if (taskRunning.value || managementRequestKey.value) {
+      runError.value = '请先在员工详情中核对原任务。'
+      return
+    }
+    if (showDispatch.value && taskBrief.value.trim() &&
+      (selectedEmp.value?.id !== targetId || taskBrief.value !== runTaskBrief.value || taskInputJson.value !== runInputJson.value)) {
+      runError.value = '员工详情中已有其他草稿，请先处理或收起原草稿。'
+      return
+    }
+    // Never translate graph-wide settings into authorization for a host command.
+    selectedEmp.value = employee
+    taskBrief.value = runTaskBrief.value
+    taskInputJson.value = runInputJson.value
+    dispatchConfirmHighRisk.value = false
+    taskResult.value = taskError.value = null
+    if (viewMode.value === 'client') viewMode.value = 'hub'
+    showDispatch.value = true
+    showRunPanel.value = false
+    runError.value = ''
+    return
+  }
   stopRunPolling()
   const version = graphVersion
   latestRun.value = null

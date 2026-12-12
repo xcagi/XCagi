@@ -40,6 +40,26 @@ describe('management roster submits to the original host Xiaox dispatcher', () =
     vi.unstubAllGlobals()
     localStorage.clear()
   })
+  it('prepares a graph draft without copying execution approval or sending a command', async () => {
+    const { s, run } = scope.run(setup)!
+    s.employees.value = [{ id: 'test-qa-runner' }] as never
+    s.runTargetId.value = 'test-qa-runner'
+    s.runTaskBrief.value = '检查交付'
+    s.runInputJson.value = '{"order": 72}'
+    s.dispatchConfirmHighRisk.value = s.runAllowHighRisk.value = true
+    s.viewMode.value = 'client'
+    await run.startGraphRun()
+    expect(post).not.toHaveBeenCalled()
+    expect(s.selectedEmp.value?.id).toBe('test-qa-runner')
+    expect(s.taskBrief.value).toBe('检查交付')
+    expect(s.taskInputJson.value).toBe(s.runInputJson.value)
+    expect(s.dispatchConfirmHighRisk.value).toBe(false)
+    expect(s.viewMode.value).toBe('hub')
+    expect(s.showDispatch.value).toBe(true)
+    await run.dispatchTask()
+    expect(post).toHaveBeenCalledOnce()
+    expect(post.mock.calls[0][1].input_data).toEqual({ order: 72 })
+  })
   it.each(Object.values(management_professions).flat())('routes %s once with a stable key', async id => {
     const { s, run } = scope.run(() => setup(id))!
     await Promise.all([run.dispatchTask(), run.dispatchTask()])
