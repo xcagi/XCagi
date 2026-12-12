@@ -27,13 +27,13 @@ from tests.fixtures.browser_runtime import (
     browser_executable as browser_executable,
 )
 from tests.fixtures.browser_runtime import (
-    playwright_runtime as playwright_runtime,
-)
-from tests.fixtures.browser_runtime import (
     computer_observation,
     resource_worker,
     run,
     text_check,
+)
+from tests.fixtures.browser_runtime import (
+    playwright_runtime as playwright_runtime,
 )
 from tests.fixtures.browser_runtime import (
     website as website,
@@ -256,7 +256,12 @@ def test_explicit_empty_requires_actual_browser_observation(
         }
     ).model_dump(exclude_none=True)
     reply = run(plan, tmp_path, origin, browser_executable, seconds=5)
-    assert reply["success"] is clear
+    assert reply["success"] is clear, (
+        reply.get("error_code"),
+        reply.get("outcome"),
+        len(reply.get("steps") or []),
+        reply.get("response_body_limits"),
+    )
     if clear:
         check = reply["verification"][0]
         assert check["status"] == "passed" and check["observed_sha256"] == check["expected_sha256"]
