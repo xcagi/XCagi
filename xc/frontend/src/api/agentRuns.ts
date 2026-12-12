@@ -445,8 +445,8 @@ export const agentRunsApi = {
     return result
   },
 
-  observeTool(payload: ObserveAgentToolPayload): Promise<ApiResponse<AgentRunReference>> {
-    return api.post<ApiResponse<AgentRunReference>>('/api/agent/runs/observed-tool', payload)
+  observeTool(payload: ObserveAgentToolPayload, signal?: AbortSignal): Promise<ApiResponse<AgentRunReference>> {
+    return api.post<ApiResponse<AgentRunReference>>('/api/agent/runs/observed-tool', payload, { signal, retry: false, timeoutMs: 15_000 })
   },
 
   continueRun(runId: string, payload: ContinueAgentRunPayload, activeModId?: string): Promise<AgentRunResponse> {

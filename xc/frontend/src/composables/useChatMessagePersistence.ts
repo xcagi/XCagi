@@ -146,7 +146,6 @@ export function useChatMessagePersistence(deps: {
         state.status = 'failed'
         state.error = '消息保存未确认。可仅重试保存，不会重新执行任务。'
       } finally {
-        inFlight.delete(key)
         if (deps.scope() === scope) {
           const current = deps.read(sessionId)
           const currentMessage = current.find(item => item.persistence?.id === state.id)
@@ -160,7 +159,11 @@ export function useChatMessagePersistence(deps: {
       }
     })()
     inFlight.set(key, save)
-    await save
+    try {
+      await save
+    } finally {
+      inFlight.delete(key)
+    }
   }
 
   async function saveMessage(
