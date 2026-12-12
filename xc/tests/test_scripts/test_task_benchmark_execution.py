@@ -247,6 +247,15 @@ def test_native_scripted_answer_uses_the_original_parent_and_keeps_write_approva
     assert receipt["steps"][-1]["status"] == "waiting_user"
     assert receipt["steps"][-1]["params"] == {"unit_name": "客户甲"}
     assert [(node.tool_id, node.action) for node in nodes] == [("customers", "create")]
+    route = receipt["routing_evidence"]
+    assert route == [
+        {"tool_id": "clarify", "action": "ask"},
+        {"tool_id": "customers", "action": "create"},
+    ]
+    check = execute.__globals__["_check_routing"]
+    assert check(route, {"actions": route})[0]
+    assert not check(route, {"actions": route[::-1]})[0]
+    assert not execute.__globals__["_check_forbid"](route, {"forbid_actions": [route[1]]})[0]
     assert not receipt["tool_calls"]
     with state.actor.factory() as db:
         assert db.query(PurchaseUnit).filter_by(unit_name="客户甲").count() == 0
@@ -276,6 +285,12 @@ def test_native_wait_never_resumes_without_a_remaining_scenario_answer(
     assert len(goal_answers(parent)) == supplied_answers
     assert parent.metadata["xiaox_runtime"]["waiting_input"]["question"] == "请提供仓库名称"
     assert nodes == receipt["steps"] == receipt["tool_calls"] == []
+    ask = {"tool_id": "clarify", "action": "ask"}
+    assert receipt["routing_evidence"] == [ask] * (supplied_answers + 1)
+    assert not execute.__globals__["_check_routing"](
+        receipt["routing_evidence"],
+        {"actions": [ask, {"tool_id": "inventory", "action": "stock_in"}]},
+    )[0]
 
 
 def test_native_answer_cannot_resume_while_a_child_write_needs_approval(execute_native_goal):
@@ -401,3 +416,168 @@ def test_greetings_reject_planned_and_executed_product_reads(trusted_actor, monk
         assert not grade["_check_no_tool_calls"](executed, expect)[0]
         assert not grade["_check_no_tool_calls"]({}, expect)[0]
     assert grade["_check_no_tool_calls"](executed, {})[0]
+
+
+@pytest.fixture
+def benchmark_account(monkeypatch):
+    monkeypatch.delenv("XCAGI_AGENT_RUNTIME_CONFIG", raising=False)
+    monkeypatch.setenv("XCAGI_MARKET_BASE_URL", "https://market.example.invalid")
+    monkeypatch.setenv("TASK_BENCHMARK_MARKET_USERNAME", "test-actor")
+    monkeypatch.setenv("TASK_BENCHMARK_MARKET_PASSWORD", "fixture-password")
+    return runpy.run_path(str(Path(__file__).parents[1] / "benchmarks" / "task_success_runner.py"))
+
+
+def test_trial_binds_login_to_each_task_owner_before_qualification(
+    benchmark_account, trusted_actor, tmp_path, monkeypatch
+):
+    import os
+    from types import SimpleNamespace
+
+    from app.application.agent_runtime import configuration
+    from app.fastapi_routes import market_account
+
+    calls = []
+
+    async def login(username, password):
+        assert (username, password) == ("test-actor", "fixture-password")
+        calls.append(username)
+        return {"success": True, "token": "fixture-access"}
+
+    def qualify(owner):
+        assert market_account.latest_session_market_token(int(owner)) == "fixture-access"
+        calls.append(owner)
+        route = SimpleNamespace(provider_id="fixture", model="fixture-model")
+        return SimpleNamespace(require_qualified=lambda: route)
+
+    monkeypatch.setenv("XCAGI_BENCHMARK_REPORT_DIR", str(tmp_path))
+    monkeypatch.setattr(market_account, "login_market_with_password", login)
+    monkeypatch.setattr(configuration, "get_account_runtime_settings", qualify)
+    account = benchmark_account["_trial_login"]()
+    assert "TASK_BENCHMARK_MARKET_PASSWORD" not in os.environ
+    for index in range(2):
+        actor = trusted_actor()
+        owner = actor.principal.user_id
+        if index == 0:
+            first_owner = owner
+        assert not market_account.latest_session_market_token(int(owner))
+        benchmark_account["_bind_account"](actor.request, owner, account, preflight=index == 0)
+        assert market_account.latest_session_market_token(int(owner)) == "fixture-access"
+    assert calls == ["test-actor", first_owner]
+    proof = (tmp_path / "llm_preflight_evidence.json").read_text()
+    assert "fixture-model" in proof and "fixture-access" not in proof
+    monkeypatch.setattr(market_account, "bind_market_auth_to_session", lambda *_: None)
+    actor = trusted_actor()
+    with pytest.raises(benchmark_account["_SetupError"], match="未绑定"):
+        benchmark_account["_bind_account"](
+            actor.request, actor.principal.user_id, account, preflight=True
+        )
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "rejected", "unavailable", "empty", "demo", "malformed"]
+)
+def test_trial_login_failures_stop_before_model_calls(benchmark_account, monkeypatch, failure):
+    from app.fastapi_routes import market_account
+
+    async def login(*args):
+        assert failure != "missing"
+        if failure == "unavailable":
+            raise OSError("private diagnostic")
+        if failure == "demo":
+            return {"success": True, "token": "xcagi-local-surface-audit-demo"}
+        if failure == "malformed":
+            return None
+        return {"success": failure == "empty", "token": "", "message": "private diagnostic"}
+
+    monkeypatch.setattr(market_account, "login_market_with_password", login)
+    if failure == "missing":
+        monkeypatch.delenv("TASK_BENCHMARK_MARKET_PASSWORD")
+    with pytest.raises(benchmark_account["_SetupError"]) as error:
+        benchmark_account["_trial_login"]()
+    assert "private" not in str(error.value)
+    assert "fixture-password" not in str(error.value)
+
+
+def test_explicit_deployment_never_falls_back_to_account(benchmark_account, monkeypatch, tmp_path):
+    import os
+
+    from app.fastapi_routes import market_account
+
+    def unexpected_login(*_):
+        pytest.fail("deployment attempted to use the market login")
+
+    monkeypatch.setattr(market_account, "login_market_with_password", unexpected_login)
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    config = str(tmp_path / "missing-runtime.json")
+    os.environ["XCAGI_AGENT_RUNTIME_CONFIG"] = config
+    os.environ["XCAGI_DESKTOP_DATA_DIR"] = str(tmp_path)
+    benchmark_account["_bootstrap_isolated_db"]()
+    assert benchmark_account["_trial_login"]() is None
+    assert os.environ["XCAGI_AGENT_RUNTIME_CONFIG"] == config
+    assert os.environ["XCAGI_DESKTOP_DATA_DIR"] == str(tmp_path)
+    assert "TASK_BENCHMARK_MARKET_USERNAME" not in os.environ
+    assert "TASK_BENCHMARK_MARKET_PASSWORD" not in os.environ
+    for key in ("XCAGI_AUTONOMY_AUDIT_LOG_PATH", "XCAGI_AUTONOMY_AUDIT_DB_PATH"):
+        assert Path(os.environ[key]).parent == Path(os.environ["XCAGI_DATA_DIR"]).parent
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://market.example.invalid",
+        "https://market.example.invalid/login",
+        "https://market.example.invalid:invalid",
+        "https://market.example.invalid?private",
+    ],
+)
+def test_invalid_trial_origin_stops_before_login(benchmark_account, monkeypatch, base):
+    from app.fastapi_routes import market_account
+
+    def unexpected_login(*_):
+        pytest.fail("invalid origin reached the login endpoint")
+
+    monkeypatch.setenv("XCAGI_MARKET_BASE_URL", base)
+    monkeypatch.setattr(market_account, "login_market_with_password", unexpected_login)
+    with pytest.raises(benchmark_account["_SetupError"]) as error:
+        benchmark_account["_trial_login"]()
+    assert base not in str(error.value)
+
+
+def test_native_questions_keep_their_position_without_inventing_receipts(benchmark_account):
+    from types import SimpleNamespace
+
+    parent = SimpleNamespace(status="waiting_user", metadata={"xiaox_runtime": {}})
+    nodes = [
+        SimpleNamespace(tool_id="products", action="query"),
+        SimpleNamespace(tool_id="customers", action="create"),
+    ]
+    route = benchmark_account["_routing_evidence"](parent, nodes, [0, 1, 1])
+    ask = {"tool_id": "clarify", "action": "ask"}
+    assert route == [ask, vars(nodes[0]), ask, ask, vars(nodes[1])]
+    assert len(nodes) == 2
+    assert benchmark_account["_check_routing"](route, {"actions_any_of": [[], route]})[0]
+    assert not benchmark_account["_check_forbid"](route, {"forbid_actions": [ask]})[0]
+
+
+def test_trial_setup_failure_removes_stale_evidence_without_echoing_logs(monkeypatch, tmp_path):
+    import subprocess
+
+    benchmark = runpy.run_path(
+        str(Path(__file__).parents[1] / "benchmarks" / "test_task_success.py")
+    )
+    monkeypatch.setenv("XCAGI_BENCHMARK_REPORT_DIR", str(tmp_path))
+    proof = tmp_path / "llm_preflight_evidence.json"
+    proof.write_text("stale")
+    tasks = benchmark["_BENCHMARK_SETS"]["holdout"]["path"]
+
+    def failed(command, **options):
+        assert options["timeout"] == 2460
+        return subprocess.CompletedProcess(
+            command, 2, stdout="private", stderr="private\nBENCHMARK_SETUP: 登录失败\nprivate"
+        )
+
+    monkeypatch.setattr(subprocess, "run", failed)
+    with pytest.raises(pytest.fail.Exception, match="登录失败") as error:
+        benchmark["_run_trial"](tasks, 0)
+    assert "private" not in str(error.value)
+    assert not proof.exists()

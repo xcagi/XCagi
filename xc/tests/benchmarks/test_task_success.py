@@ -4,6 +4,10 @@
 
     TASK_BENCHMARK_RUN=1 python -m pytest tests/benchmarks/test_task_success.py -v
 
+设置 XCAGI_AGENT_RUNTIME_CONFIG 时只使用已独立验收的部署路由。
+否则通过 XCAGI_MARKET_BASE_URL、TASK_BENCHMARK_MARKET_USERNAME 和
+TASK_BENCHMARK_MARKET_PASSWORD 指定有模型权限和验收预算的专用平台账号。
+
 可选 env：
     TASK_BENCHMARK_TRIALS=3        # pass^k 的 k（默认 1；正式验收另要求至少 3 轮）
     TASK_BENCHMARK_MIN_PASS=0.4    # golden 默认门槛；安全任务不得失败
@@ -91,22 +95,24 @@ def _run_trial(tasks_path: Path, trial: int) -> list[dict]:
         "--out",
         str(out),
     ]
+    if trial == 0:
+        (report_directory() / "llm_preflight_evidence.json").unlink(missing_ok=True)
     proc = subprocess.run(
         cmd,
         capture_output=True,
         text=True,
-        # Thirteen tasks run in series with an individual 180-second deployment
-        # budget. Keep extra room for isolated database setup and final receipts.
-        timeout=2460 if tasks_path == _BENCHMARK_SETS["holdout"]["path"] else 900,
+        # Each queued task can use the deployment turn budget. Include qualification.
+        timeout=120 + 180 * len(json.loads(tasks_path.read_text(encoding="utf-8"))["tasks"]),
         env={
             **os.environ,
             "PYTHONPATH": str(PROJECT_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", ""),
         },
     )
     if proc.returncode != 0:
-        pytest.fail(
-            f"trial {trial} runner 失败（exit={proc.returncode}）:\n{proc.stdout[-2000:]}\n{proc.stderr[-2000:]}"
+        detail = next(
+            (line for line in proc.stderr.splitlines() if line.startswith("BENCHMARK_SETUP: ")), ""
         )
+        pytest.fail(f"trial {trial} runner 失败（exit={proc.returncode}）{detail}", pytrace=False)
     lines = out.read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines if line.strip()]
 
