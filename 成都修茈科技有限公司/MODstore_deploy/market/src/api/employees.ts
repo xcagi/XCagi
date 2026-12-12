@@ -22,7 +22,9 @@ export interface EmployeeStatusResponse extends Record<string, unknown> {
 }
 
 export const employees = {
-  listEmployees: () => req<EmployeeRow[]>('/api/employees/'),
+  listEmployees: (options?: Pick<RequestInit, 'signal'>) => options
+    ? req<EmployeeRow[]>('/api/employees/', options)
+    : req<EmployeeRow[]>('/api/employees/'),
   getEmployeeStatus: (employeeId: string, options?: Pick<RequestInit, 'signal'>) => {
     const path = `/api/employees/${encodeURIComponent(employeeId)}/status`
     return options ? req<EmployeeStatusResponse>(path, options) : req<EmployeeStatusResponse>(path)

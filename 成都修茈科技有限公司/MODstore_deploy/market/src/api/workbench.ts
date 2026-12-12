@@ -75,7 +75,10 @@ export const workbench = {
       body: fd,
     })
   },
-  workbenchGetSession: (sessionId: string) => req<WorkbenchSessionResponse>(`/api/workbench/sessions/${encodeURIComponent(sessionId)}`),
+  workbenchGetSession: (sessionId: string, signal?: AbortSignal) => {
+    const path = `/api/workbench/sessions/${encodeURIComponent(sessionId)}`
+    return signal ? req<WorkbenchSessionResponse>(path, { signal }) : req<WorkbenchSessionResponse>(path)
+  },
   streamEmployeeAiDraft: (brief: string, opts?: { provider?: string; model?: string; suggestedId?: string }) =>
     requestStreamResponse('/api/workbench/employee-ai/draft', {
       method: 'POST',
@@ -475,7 +478,7 @@ export const butler = {
     with_snapshot?: boolean
     provider?: string
     model?: string
-  }) => req('/api/agent/butler/orchestrate', { method: 'POST', body: JSON.stringify(payload) }),
+  }, signal?: AbortSignal) => req('/api/agent/butler/orchestrate', { method: 'POST', body: JSON.stringify(payload), signal }),
   butlerAllHandsReportStartSession: (payload: {
     employee_ids?: string[]
     with_research?: boolean

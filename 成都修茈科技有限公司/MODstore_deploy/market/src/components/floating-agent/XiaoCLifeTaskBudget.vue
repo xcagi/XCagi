@@ -8,6 +8,7 @@ import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
 import './xiaocLife.css'
 import { employees, type EmployeeRow } from '../../api/employees'
 import { llm, type LlmCatalogModelRow } from '../../api/llm'
+import { withLifeDeadline } from '../../application/xiaocLifeDeadline'
 import { xiaocLifeApi, type XiaoCLifePolicy, type XiaoCPortfolioLimits, type XiaoCPortfolioTemplate } from '../../application/xiaocLifeApi'
 
 const props = defineProps<{ policy: XiaoCLifePolicy; busy: boolean; error?: string }>()
@@ -63,7 +64,12 @@ function localDate(value?: string) {
 async function loadOptions() {
   loading.value = true
   loadError.value = ''
-  const results = await Promise.allSettled([employees.listEmployees(), llm.llmCatalog(), llm.llmStatus(), xiaocLifeApi.templates()])
+  const results = await Promise.allSettled([
+    withLifeDeadline((signal) => employees.listEmployees({ signal })),
+    withLifeDeadline((signal) => llm.llmCatalog(false, { signal })),
+    withLifeDeadline((signal) => llm.llmStatus({ signal })),
+    xiaocLifeApi.templates(),
+  ])
   const [staff, catalog, status, existing] = results
   employeeRows.value = staff.status === 'fulfilled' ? staff.value : []
   templates.value = existing.status === 'fulfilled' ? existing.value.items : []
