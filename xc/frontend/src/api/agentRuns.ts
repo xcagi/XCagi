@@ -500,8 +500,10 @@ export const agentRunsApi = {
     })
   },
 
-  listEvents(runId: string, params: { after_event_id?: string } = {}): Promise<AgentRunEventsResponse> {
-    return api.get<AgentRunEventsResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/events`, params, { timeoutMs: 30_000, quiet: true })
+  listEvents(runId: string, params: { after_event_id?: string } = {}, signal?: AbortSignal): Promise<AgentRunEventsResponse> {
+    return api.get<AgentRunEventsResponse>(`/api/agent/runs/${encodeURIComponent(runId)}/events`, params, {
+      timeoutMs: 30_000, quiet: true, ...(signal ? { signal, retry: false } : {}),
+    })
   },
 
   eventStreamPath(runId: string, afterEventId?: string): string {

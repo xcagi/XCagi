@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import type { AgentRun, AgentRunEvent } from '@/api/agentRuns'
 import agentRunsApi from '@/api/agentRuns'
 import type { TaskItem } from './useChatPersistence'
@@ -67,6 +68,15 @@ function isTrivialReadOnlyQueryRun(events: AgentRunEvent[]): boolean {
   return !blocked
 }
 
+const OBSERVATION_MS = 8_000
+
+function readBefore<T>(deadline: number, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const remaining = deadline - Date.now()
+  const message = '读取任务进度超时'
+  if (remaining <= 0) return Promise.reject(new Error(message))
+  return readWithDeadline(operation, Math.min(OBSERVATION_MS, remaining), message)
+}
+
 /**
  * Observe the durable run status independently of its diagnostic event feed.
  * Reads only; a dropped observer never creates or resumes the run.
@@ -78,16 +88,19 @@ export async function waitForAgentRunTerminal(
 ): Promise<AgentRun | null> {
   const normalized = String(runId || '').trim()
   if (!normalized) return null
-  const started = Date.now()
-  while (isCurrent() && Date.now() - started < timeoutMs) {
+  const deadline = Date.now() + timeoutMs
+  while (isCurrent() && Date.now() < deadline) {
     try {
-      const run = (await agentRunsApi.getRun(normalized))?.data
+      const response = await readBefore(deadline, signal => agentRunsApi.getRun(normalized, signal))
+      const run = response?.success === false ? undefined : response?.data
       if (!isCurrent()) return null
       if (run?.run_id === normalized && FOLLOW_TERMINAL.has(String(run.status))) return run
     } catch {
       // Retry a transient status read while the original view still owns it.
     }
-    await new Promise((resolve) => setTimeout(resolve, FOLLOW_INTERVAL_MS))
+    const remaining = deadline - Date.now()
+    if (!isCurrent() || remaining <= 0) return null
+    await new Promise((resolve) => setTimeout(resolve, Math.min(remaining, FOLLOW_INTERVAL_MS)))
   }
   return null
 }
@@ -259,6 +272,10 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
       && observations.get(normalizedRunId) === observation
     const afterEventId = lastEventByRunId.get(normalizedRunId)
     let run: TaskWorkspaceRun | undefined
+    const deadline = Date.now() + OBSERVATION_MS
+    const readRun = () => readBefore(deadline, signal => agentRunsApi.getRun(normalizedRunId, signal))
+    const readEvents = (cursor?: string) => readBefore(deadline, signal =>
+      agentRunsApi.listEvents(normalizedRunId, cursor ? { after_event_id: cursor } : {}, signal))
     let snapshotRevision = 0
     const publish = () => {
       if (!isCurrent()) return
@@ -276,21 +293,21 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
     await Promise.all([
       (async () => {
         const revision = snapshotRevision
-        const response = await agentRunsApi.getRun(normalizedRunId).catch(() => undefined)
-        if (!isCurrent() || revision !== snapshotRevision || response?.data?.run_id !== normalizedRunId) return
+        const response = await readRun().catch(() => undefined)
+        if (!isCurrent() || revision !== snapshotRevision || response?.success === false || response?.data?.run_id !== normalizedRunId) return
         run = { ...response.data, capabilities: response.capabilities }
         completeFirstAiTaskFromRun(run)
         publish()
       })(),
       (async () => {
-        const response = await agentRunsApi.listEvents(normalizedRunId, afterEventId ? { after_event_id: afterEventId } : {}).catch(async (error: unknown) => {
+        const response = await readEvents(afterEventId).catch(async (error: unknown) => {
           const failure = asRecord(error)
           if (!isCurrent() || failure.status !== 409 || asRecord(failure.data).error_code !== 'observation_cursor_expired') return
           const revision = ++snapshotRevision
-          const detail = await agentRunsApi.getRun(normalizedRunId).catch(() => undefined)
-          const snapshot = detail?.data
+          const detail = await readRun().catch(() => undefined)
+          const snapshot = detail?.success === false ? undefined : detail?.data
           if (!isCurrent() || revision !== snapshotRevision || snapshot?.run_id !== normalizedRunId || !Array.isArray(snapshot.events)) return
-          if (snapshot.events.some(event => event.run_id !== normalizedRunId || !event.event_id)) return
+          if (snapshot.events.some(event => event?.run_id !== normalizedRunId || !event.event_id)) return
           run = { ...snapshot, capabilities: detail?.capabilities }
           // Rebuild the view from the original ledger. Historical events are a
           // baseline, not fresh tool notifications or permission to resubmit.
@@ -301,11 +318,12 @@ export function useAgentRunEventSync(options: UseAgentRunEventSyncOptions) {
           if (cursor) lastEventByRunId.set(normalizedRunId, cursor)
           else lastEventByRunId.delete(normalizedRunId)
           publish()
-          return agentRunsApi.listEvents(normalizedRunId, cursor ? { after_event_id: cursor } : {}).catch(() => undefined)
+          return readEvents(cursor).catch(() => undefined)
         })
         if (!isCurrent()) return
         const incoming = Array.isArray(response?.data) ? response.data : []
-        if (!incoming.length) return
+        if (response?.success === false || !incoming.length) return
+        if (incoming.some(event => event?.run_id !== normalizedRunId || !event.event_id)) return
         mergeEvents(normalizedRunId, incoming)
         notifyTemplateMutation(incoming)
         const last = incoming[incoming.length - 1]

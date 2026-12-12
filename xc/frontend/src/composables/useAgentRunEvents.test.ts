@@ -97,6 +97,57 @@ describe('useAgentRunEvents', () => {
     expect(upsertTask).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'cancelled' }))
   })
 
+  it('bounds a stalled terminal read by the caller budget', async () => {
+    vi.useFakeTimers()
+    try {
+      agentRunsApiMock.getRun.mockReturnValueOnce(new Promise(() => {}))
+      const done = vi.fn()
+      const pending = waitForAgentRunTerminal('original', () => true, 100).then(done)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(done).toHaveBeenCalledWith(null)
+      expect(agentRunsApiMock.getRun.mock.calls[0][1].aborted).toBe(true)
+      await pending
+    } finally { vi.useRealTimers() }
+  })
+
+  it('shares the observation deadline with cursor recovery and ignores late snapshots', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (value: unknown) => void
+      agentRunsApiMock.getRun.mockReturnValueOnce(new Promise(() => {}))
+        .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      agentRunsApiMock.listEvents.mockImplementationOnce(() => new Promise((_, reject) => {
+        setTimeout(() => reject({ status: 409, data: { error_code: 'observation_cursor_expired' } }), 7000)
+      }))
+      const upsertTask = vi.fn()
+      const done = vi.fn()
+      const pending = useAgentRunEventSync({ upsertTask }).syncAgentRunEvents('original').then(done)
+      await vi.advanceTimersByTimeAsync(8000)
+      expect(done).toHaveBeenCalledOnce()
+      expect(agentRunsApiMock.getRun.mock.calls.map(call => call[1].aborted)).toEqual([true, true])
+      finish({ data: { run_id: 'original', status: 'cancelled', events: [] } })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(agentRunsApiMock.listEvents).toHaveBeenCalledOnce()
+      expect(upsertTask).not.toHaveBeenCalled()
+      await pending
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not advance a cursor or notify on mixed run events', async () => {
+    const sync = useAgentRunEventSync({ upsertTask: vi.fn() })
+    const notified = vi.fn()
+    window.addEventListener('xcagi:templates-updated', notified)
+    try {
+      agentRunsApiMock.listEvents.mockResolvedValueOnce({ data: ['original', 'other'].map(run_id => ({
+        run_id, event_id: run_id, event_type: 'tool.completed', data: { tool_id: 'document_template', action: 'update' },
+      })) }).mockResolvedValueOnce({ data: [] })
+      await sync.syncAgentRunEvents('original')
+      await sync.syncAgentRunEvents('original')
+      expect(agentRunsApiMock.listEvents.mock.calls[1][1]).toEqual({})
+      expect(notified).not.toHaveBeenCalled()
+    } finally { window.removeEventListener('xcagi:templates-updated', notified) }
+  })
+
   it('retries the durable status across a transient read failure without polling diagnostics', async () => {
     vi.useFakeTimers()
     const terminal = { run_id: 'original', status: 'paused' }
@@ -272,7 +323,7 @@ describe('useAgentRunEvents', () => {
     messageRef = 'next-message'
     await pending
 
-    expect(agentRunsApiMock.listEvents).toHaveBeenCalledWith('run_1', {})
+    expect(agentRunsApiMock.listEvents).toHaveBeenCalledWith('run_1', {}, expect.any(AbortSignal))
     expect(upsertTask).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'agent_run_1',
@@ -300,7 +351,7 @@ describe('useAgentRunEvents', () => {
 
     expect(agentRunsApiMock.listEvents).toHaveBeenLastCalledWith('run_1', {
       after_event_id: 'evt_tool',
-    })
+    }, expect.any(AbortSignal))
     expect(upsertTask).toHaveBeenLastCalledWith(
       expect.objectContaining({
         status: 'success',
@@ -337,8 +388,8 @@ describe('useAgentRunEvents', () => {
     window.addEventListener('xcagi:templates-updated', notified)
     try {
       await sync.syncAgentRunEvents('original')
-      expect(agentRunsApiMock.listEvents).toHaveBeenNthCalledWith(2, 'original', { after_event_id: 'lost' })
-      expect(agentRunsApiMock.listEvents).toHaveBeenNthCalledWith(3, 'original', { after_event_id: 'baseline' })
+      expect(agentRunsApiMock.listEvents).toHaveBeenNthCalledWith(2, 'original', { after_event_id: 'lost' }, expect.any(AbortSignal))
+      expect(agentRunsApiMock.listEvents).toHaveBeenNthCalledWith(3, 'original', { after_event_id: 'baseline' }, expect.any(AbortSignal))
       expect(notified).toHaveBeenCalledOnce()
     } finally { window.removeEventListener('xcagi:templates-updated', notified) }
   })
