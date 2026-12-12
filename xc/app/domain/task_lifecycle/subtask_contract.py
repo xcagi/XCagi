@@ -305,7 +305,6 @@ class SubtaskContract(_StrictModel):
             raise ValueError("a task cannot depend on itself")
         if set(self.allowed_actions) & set(self.forbidden_actions):
             raise ValueError("an action cannot be both allowed and forbidden")
-        _schema(self.input_schema)
         _schema(self.output_schema)
         _schema(self.delivery_schema)
         _validate_data(self.input_schema, self.input_data, "input")
@@ -376,9 +375,10 @@ def validate_contract(value: Any) -> SubtaskContract:
 
 def validate_contract_input(value: Any, data: Any = _MISSING) -> None:
     contract = validate_contract(value)
-    _validate_data(
-        contract.input_schema, contract.input_data if data is _MISSING else data, "input"
-    )
+    # Parsing already validates the frozen input. Only a caller-supplied
+    # replacement needs a second check, even if it compares equal in Python.
+    if data is not _MISSING:
+        _validate_data(contract.input_schema, data, "input")
 
 
 def validate_contract_output(
