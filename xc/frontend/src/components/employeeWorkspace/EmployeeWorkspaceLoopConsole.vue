@@ -19,6 +19,7 @@ import {
 } from 'element-plus'
 import agentRunsApi, { type AgentRun, type AgentTaskSummary } from '@/api/agentRuns'
 import AgentArtifactDownloadList from '@/components/chat/AgentArtifactDownloadList.vue'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { readAgentArtifactDownloads } from '@/utils/agentArtifactDownloads'
 import { useAgentTaskCenterStore } from '@/stores/agentTaskCenter'
 import { employeeDirectoryScope, fetchEmployeeDirectory, type DirectoryEmployee } from '@/api/employeeDirectory'
@@ -71,8 +72,11 @@ const historyPage = ref<AgentTaskSummary | null>(null)
 const historyError = ref('')
 const loadingHistory = ref(false)
 let historyGeneration = 0
+let historyController: AbortController | null = null
 function resetHistory() {
   historyGeneration++
+  historyController?.abort()
+  historyController = null
   historyId.value = ''
   historyPage.value = null
   historyError.value = ''
@@ -107,10 +111,15 @@ async function earlierSlots() {
   const current = selected.value
   if (!current || !before || loadingHistory.value || stale.value || error.value) return
   const version = ++historyGeneration
+  const controller = new AbortController()
+  historyController = controller
   loadingHistory.value = true
   historyError.value = ''
   try {
-    const response = await agentRunsApi.getTask(current.task_id, before)
+    const response = await readWithDeadline(
+      signal => agentRunsApi.getTask(current.task_id, before, signal),
+      12_000, '历史轮次读取超时，请重试', controller,
+    )
     if (version !== historyGeneration) return
     const next = response.data
     if (!response.success || !next || next.task_id !== current.task_id || next.user_id !== current.user_id
@@ -121,11 +130,16 @@ async function earlierSlots() {
     historyId.value = slots.value[0].run_id
   } catch {
     if (version === historyGeneration) {
+      if (controller.signal.aborted) {
+        historyError.value = '历史轮次读取超时，请重试'
+        return
+      }
       resetHistory()
       historyError.value = '无法核对历史轮次，请刷新原任务。'
       await store.refreshDetail()
     }
   } finally {
+    if (historyController === controller) historyController = null
     if (version === historyGeneration) loadingHistory.value = false
   }
 }
@@ -326,6 +340,7 @@ onMounted(async () => {
 })
 function leaveWorkspace() {
   workspaceActive = false
+  resetHistory()
   selectionVersion++
 }
 onBeforeUnmount(leaveWorkspace)

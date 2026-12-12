@@ -504,7 +504,7 @@ it('keeps history read-only and binds events, status and verified file links to 
   api.getTask.mockResolvedValueOnce({ success: true, data: { ...detail, runs: [success], history_next: '' } })
   await wrapper.get('.workspace-history button').trigger('click')
   await flushPromises()
-  expect(api.getTask).toHaveBeenLastCalledWith(detail.task_id, 'failure')
+  expect(api.getTask).toHaveBeenLastCalledWith(detail.task_id, 'failure', expect.any(AbortSignal))
   expect(wrapper.text()).toContain('事件-success')
   expect(wrapper.text()).toContain('回执-success')
   expect(wrapper.text()).toContain('下载 success.xlsx')
@@ -514,4 +514,35 @@ it('keeps history read-only and binds events, status and verified file links to 
   expect(wrapper.findComponent(RuntimePanel).exists()).toBe(true)
   expect(control).not.toHaveBeenCalled()
   expect(api.createTask).not.toHaveBeenCalled()
+})
+
+it.each(['timeout', 'deselect'])('releases stalled history reads on %s and ignores late pages', async mode => {
+  const run = { ...task.active_run, scheduled_for: '2026-12-10T10:00:00Z' }
+  const detail = { ...task, task_id: 'employee_cron_daily', runs: [run], history_next: 'cursor' }
+  api.listTasks.mockResolvedValue({ success: true, data: [detail] })
+  api.getTask.mockResolvedValue({ success: true, data: detail })
+  const store = await setup({ task: detail.task_id })
+  let finish!: () => void
+  api.getTask.mockReturnValueOnce(new Promise(resolve => {
+    finish = () => resolve({ success: true, data: { ...detail, runs: [{ ...run, run_id: 'late-page' }], history_next: '' } })
+  }))
+  vi.useFakeTimers()
+  try {
+    await wrapper.get('.workspace-history button').trigger('click')
+    const signal = api.getTask.mock.calls.at(-1)?.[2]
+    if (mode === 'timeout') {
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(wrapper.text()).toContain('历史轮次读取超时')
+      expect(wrapper.get('.workspace-history button').attributes('disabled')).toBeUndefined()
+    } else {
+      store.showTaskList()
+    }
+    expect(signal?.aborted).toBe(true)
+    finish()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('late-page')
+    expect(api.createTask).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })
