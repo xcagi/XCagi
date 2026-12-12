@@ -2,11 +2,16 @@
 
 import json
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from modstore_server import xiaoc_life_api as api
 from modstore_server import xiaoc_life_store as store
+from modstore_server.api.deps import get_current_user
 from modstore_server.db.xiaoc_life import XiaoCLifeState
 from modstore_server.xiaoc_life_policy import (
     IDENTITY_ID,
@@ -145,3 +150,48 @@ def test_indefinite_remote_wait_keeps_original_remote_expiry(database, monkeypat
     expiry = store.utcnow() + timedelta(minutes=2)
     monkeypatch.setattr(remote, "_registered", lambda data: {"expires_at": expiry.isoformat()})
     assert remote.waiting_deadline(state) == expiry
+
+
+def test_legacy_policy_repair_is_explicit_and_revision_bound(database):
+    configure(daily_cycle_limit=7, exploration_percent=15, wake_interval_seconds=1230)
+
+    def seed(data):
+        data.update(revision=9, level=3, paused=False)
+        policy = data["policy"]
+        policy.pop("daily_token_unlimited", None)
+        policy.pop("authorization_indefinite", None)
+        policy.update(daily_token_limit="invalid", authorization_expires_at="permanent")
+
+    mutate(database, seed)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/agent/butler")
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=7, is_admin=True)
+    path = "/api/agent/butler/life"
+    with TestClient(app) as client:
+        old = client.get(path).json()
+        assert old["revision"] == 9 and old["level"] == 3
+        assert any("策略状态无效" in b for b in old["blockers"])
+        changes = dict(
+            daily_token_limit=0,
+            daily_token_unlimited=True,
+            authorization_expires_at=None,
+            authorization_indefinite=True,
+        )
+        assert client.put(path, json=dict(expected_revision=6, policy=changes)).status_code == 409
+        assert (
+            client.put(
+                path, json=dict(expected_revision=9, policy={"daily_token_limit": 0})
+            ).status_code
+            == 422
+        )
+        assert client.get(path).json()["policy"] == old["policy"]
+        body = dict(expected_revision=old["revision"], policy=changes)
+        response = client.put(path, json=body)
+        assert response.status_code == 200
+        new = client.get(path).json()
+        assert new["revision"] == 10
+        assert new["policy"] == {**old["policy"], **changes}
+        for field in ("level", "paused", "owner_user_id", "budget"):
+            assert new[field] == old[field]
+        assert client.put(path, json=body).status_code == 409
+        assert client.get(path).json()["revision"] == 10

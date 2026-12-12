@@ -410,7 +410,9 @@ describe('企业唯一小 C 管理界面', () => {
 
   it('模型预算必须显式填写期限，授权提交保留编辑开始的版本', async () => {
     vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
-    const update = vi.spyOn(xiaocLifeApi, 'update').mockResolvedValue(snapshot({ revision: 5 }))
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockImplementation(async (_, change) =>
+      snapshot({ revision: 5, owner_user_id: 11, policy: change.policy }),
+    )
     const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
     await flushPromises()
     await click(wrapper, '设置预算')
@@ -500,6 +502,59 @@ describe('企业唯一小 C 管理界面', () => {
 })
 
 describe('明确无限预算授权', () => {
+  it('requires an explicit choice to repair a malformed daily budget and preserves the current level', async () => {
+    const policy = { ...snapshot().policy, daily_token_limit: 'invalid', authorization_expires_at: 'permanent' }
+    const initial = snapshot({ level: 3, revision: 9, policy: policy as unknown as XiaoCLifeState['policy'] })
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(initial)
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockImplementation(async (_, change) =>
+      snapshot({ level: 3, revision: 10, owner_user_id: 11, policy: change.policy }),
+    )
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    expect(wrapper.text()).toContain('额度待核对')
+    expect(wrapper.text()).toContain('期限待核对')
+    await click(wrapper, '设置预算')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).not.toHaveBeenCalled()
+    await wrapper.get('input[aria-label="每日 token 不限额"]').setValue(true)
+    await wrapper.get('input[aria-label="授权长期有效"]').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledExactlyOnceWith(9, { policy: {
+      ...snapshot().policy, daily_token_unlimited: true, authorization_indefinite: true,
+    } })
+    expect(wrapper.text()).toContain('设置已保存')
+  })
+
+  it.each(['stale', 'wrong-owner', 'wrong-policy', 'wrong-identity'])('does not claim a mismatched budget receipt was saved: %s', async (kind) => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockResolvedValue(snapshot({
+      revision: kind === 'stale' ? 4 : 5,
+      owner_user_id: kind === 'wrong-owner' ? 22 : 11,
+      identity_id: kind === 'wrong-identity' ? 'other' : 'enterprise-xiaoc',
+      policy: { ...snapshot().policy, daily_token_limit: kind === 'wrong-policy' ? 123 : 0 },
+    }))
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(update).toHaveBeenCalledOnce()
+    expect(wrapper.text()).not.toContain('设置已保存')
+    expect(wrapper.text()).toContain('暂时无法确认')
+  })
+
+  it('discards the open budget draft on account change', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
+    const wrapper = track(mount(XiaoCLifeActivity, { props: { owner: 11 }, global: { stubs: { teleport: true } } }))
+    await flushPromises()
+    await click(wrapper, '设置预算')
+    await wrapper.setProps({ owner: 22 })
+    await flushPromises()
+    expect(wrapper.getComponent(ElDialog).props('modelValue')).toBe(false)
+  })
+
   it('按服务器回执显示不限额和长期有效', async () => {
     vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot({
       policy: { ...snapshot().policy, daily_token_unlimited: true, authorization_indefinite: true },

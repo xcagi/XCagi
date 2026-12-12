@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus/es/components/dialog/index'
 import { ElForm, ElFormItem } from 'element-plus/es/components/form/index'
 import { ElInputNumber } from 'element-plus/es/components/input-number/index'
@@ -21,6 +21,32 @@ const notice = ref('')
 const taskBudgetPolicy = ref<XiaoCLifePolicy | null>(null)
 const taskBudgetRevision = ref(0)
 const reviewing = ref('')
+const needsDailyLimit = ref(false)
+
+watch(() => props.owner, () => {
+  editing.value = false
+  draft.value = null
+  taskBudgetPolicy.value = null
+  notice.value = ''
+  formError.value = ''
+  expiresAt.value = ''
+}, { flush: 'sync' })
+
+function validLimit(value: number) {
+  return Number.isInteger(value) && value >= 0 && value <= 1_000_000
+}
+
+function tokenLabel(policy: XiaoCLifePolicy) {
+  if (!validLimit(policy.daily_token_limit)) return '额度待核对'
+  return policy.daily_token_unlimited === true ? '不限额' : `${policy.daily_token_limit} 上限`
+}
+
+function expiryLabel(policy: XiaoCLifePolicy) {
+  if (policy.authorization_indefinite === true && !policy.authorization_expires_at) return '长期有效（可随时撤销）'
+  if (!policy.authorization_expires_at) return '未授权后台模型消费'
+  return Number.isFinite(Date.parse(policy.authorization_expires_at)) ? formatTime(policy.authorization_expires_at) : '期限待核对'
+}
+
 const canPromote = computed(
   () =>
     !!life.state?.policy.portfolio_limits &&
@@ -50,6 +76,8 @@ function toLocalInput(value: string | null) {
 function editPolicy() {
   if (!life.state) return
   draft.value = { ...life.state.policy }
+  needsDailyLimit.value = !validLimit(draft.value.daily_token_limit)
+  if (needsDailyLimit.value) draft.value.daily_token_limit = 0
   expiresAt.value = toLocalInput(life.state.policy.authorization_expires_at)
   expectedRevision.value = life.state.revision
   formError.value = ''
@@ -63,12 +91,17 @@ function setPolicyNumber(
 ) {
   if (!draft.value) return
   const minimum = { daily_token_limit: 0, daily_cycle_limit: 1, exploration_percent: 0, wake_interval_seconds: 60 }
+  if (key === 'daily_token_limit') needsDailyLimit.value = value === undefined || !validLimit(value)
   draft.value[key] = value ?? minimum[key]
 }
 
 async function savePolicy() {
   if (!draft.value) return
   formError.value = ''
+  if (needsDailyLimit.value && draft.value.daily_token_unlimited !== true) {
+    formError.value = '原每日额度无效，请重新填写上限或明确选择不限额。'
+    return
+  }
   const indefinite = draft.value.authorization_indefinite === true
   const expiry = !indefinite && expiresAt.value ? new Date(expiresAt.value).getTime() : NaN
   if (!indefinite && expiresAt.value && (!Number.isFinite(expiry) || expiry <= Date.now() || expiry > Date.now() + 31 * 86_400_000)) {
@@ -83,7 +116,7 @@ async function savePolicy() {
     {
       policy: {
         ...draft.value,
-        daily_token_limit: draft.value.daily_token_unlimited ? 0 : draft.value.daily_token_limit,
+        daily_token_limit: draft.value.daily_token_unlimited === true ? 0 : draft.value.daily_token_limit,
         authorization_expires_at: Number.isFinite(expiry) ? new Date(expiry).toISOString() : null,
       },
     },
@@ -186,7 +219,7 @@ async function promote(goalId: string) {
         <dt>今日 tokens</dt>
         <dd>
           {{ life.state.budget.used_tokens }} 已用 · {{ life.state.budget.reserved_tokens }} 预留 /
-          {{ life.state.policy.daily_token_unlimited ? '不限额' : `${life.state.policy.daily_token_limit} 上限` }}（北京时间）
+          {{ tokenLabel(life.state.policy) }}（北京时间）
         </dd>
         <dt>今日自主轮次</dt>
         <dd>{{ life.state.budget.cycles }} / {{ life.state.policy.daily_cycle_limit }}</dd>
@@ -194,7 +227,7 @@ async function promote(goalId: string) {
         <dd>{{ life.state.budget.exploration_tokens }} tokens · 预算占比 {{ life.state.policy.exploration_percent }}%</dd>
         <dt>授权到期</dt>
         <dd>
-          {{ life.state.policy.authorization_indefinite ? '长期有效（可随时撤销）' : life.state.policy.authorization_expires_at ? formatTime(life.state.policy.authorization_expires_at) : '未授权后台模型消费' }}
+          {{ expiryLabel(life.state.policy) }}
         </dd>
       </dl>
       <ul v-if="life.state.blockers.length" class="life-blockers" aria-label="运行等待原因">
@@ -222,7 +255,7 @@ async function promote(goalId: string) {
             </label>
             <ElFormItem label="每日模型 token 上限">
               <ElInputNumber
-                :model-value="draft.daily_token_limit"
+                :model-value="needsDailyLimit ? undefined : draft.daily_token_limit"
                 @update:model-value="setPolicyNumber('daily_token_limit', $event)"
                 :min="0"
                 :max="1000000"
