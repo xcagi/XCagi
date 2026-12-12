@@ -165,13 +165,9 @@ export function useButlerOrchestrator() {
   }
 
   /** 回滚到快照（仅 mod 场景）。*/
-  async function rollbackToSnapshot(modId: string, snapId: string): Promise<void> {
-    try {
-      await api.restoreModSnapshot(modId, snapId)
-      router.go(0)
-    } catch (e: unknown) {
-      console.error('rollback failed', e)
-    }
+  async function rollbackToSnapshot(modId: string, snapId: string): Promise<boolean> {
+    const receipt = await waitForReceipt(30_000, (signal) => api.restoreModSnapshot(modId, snapId, signal))
+    return receipt?.ok === true && receipt.manifest?.id === modId
   }
 
   return { detectTarget, start, recheck, refreshAfterDone, rollbackToSnapshot }

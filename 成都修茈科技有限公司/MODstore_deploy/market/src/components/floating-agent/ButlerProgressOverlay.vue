@@ -46,6 +46,9 @@
         <p class="butler-overlay__error-text">{{ errorMessage }}</p>
       </div>
 
+      <p v-if="rollbackUnknown" class="butler-overlay__error-text" role="alert">
+        回滚结果未确认。请核对原任务 {{ orchestrationSession?.sessionId }}、模块 {{ targetId }} 和快照 {{ snapshotId }}，勿重复提交。
+      </p>
       <div v-if="isFailed || unconfirmed" class="butler-overlay__actions">
         <button v-if="unconfirmed" type="button" class="butler-overlay__btn butler-overlay__btn--rollback" @click="orchestrator.recheck">
           核对原任务
@@ -54,7 +57,7 @@
           v-if="isFailed && snapshotId && targetId"
           type="button"
           class="butler-overlay__btn butler-overlay__btn--rollback"
-          :disabled="rolling"
+          :disabled="rolling || rollbackUnknown"
           @click="onRollback"
         >
           {{ rolling ? '回滚中…' : '回滚到快照' }}
@@ -82,7 +85,13 @@ const agentStore = useAgentStore()
 const { orchestrationSession } = storeToRefs(agentStore)
 const orchestrator = useButlerOrchestrator()
 
+let disposed = false
 const rolling = ref(false)
+const rollbackUnknown = ref(false)
+watch(orchestrationSession, () => {
+  rolling.value = false
+  rollbackUnknown.value = false
+}, { flush: 'sync' })
 
 const steps = computed<OrchestrationStep[]>(() => orchestrationSession.value?.steps ?? [])
 const status = computed(() => orchestrationSession.value?.status ?? 'running')
@@ -98,13 +107,14 @@ const snapshotId = computed<string | null>(() => {
   if (!art || typeof art !== 'object') return null
   const snap = (art as Record<string, unknown>).snapshot
   if (!snap || typeof snap !== 'object') return null
-  return String((snap as Record<string, unknown>).snap_id ?? '') || null
+  const id = (snap as Record<string, unknown>).snap_id
+  return typeof id === 'string' && /^[a-f0-9]{12}$/.test(id) ? id : null
 })
 
 const targetId = computed<string | null>(() => {
   const art = orchestrationSession.value?.artifact
   if (!art || typeof art !== 'object') return null
-  return String((art as Record<string, unknown>).target_id ?? '') || null
+  return art.target_type === 'mod' && typeof art.target_id === 'string' ? art.target_id.trim() || null : null
 })
 
 let _overlayMaxPercent = 0
@@ -144,14 +154,25 @@ watch(
 async function onRollback() {
   const sid = snapshotId.value
   const tid = targetId.value
-  if (!sid || !tid) return
+  const original = orchestrationSession.value
+  if (!isFailed.value || !original || !sid || !tid || rolling.value || rollbackUnknown.value) return
+  const current = () => !disposed && original === orchestrationSession.value && isFailed.value && sid === snapshotId.value && tid === targetId.value
   rolling.value = true
+  let verified = false
   try {
-    await orchestrator.rollbackToSnapshot(tid, sid)
-    emit('rollback')
+    verified = await orchestrator.rollbackToSnapshot(tid, sid)
+  } catch {
+    // A lost response does not establish whether the server restored the manifest.
   } finally {
-    rolling.value = false
+    if (current()) rolling.value = false
   }
+  if (!current()) return
+  if (!verified) {
+    rollbackUnknown.value = true
+    return
+  }
+  emit('rollback')
+  orchestrator.refreshAfterDone()
 }
 
 function onClose() {
@@ -175,7 +196,10 @@ function onKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => document.addEventListener('keydown', onKeydown, true))
-onBeforeUnmount(() => document.removeEventListener('keydown', onKeydown, true))
+onBeforeUnmount(() => {
+  disposed = true
+  document.removeEventListener('keydown', onKeydown, true)
+})
 </script>
 
 <style scoped>
