@@ -2,6 +2,50 @@ import { describe, expect, it } from 'vitest'
 import { droppedRoundFromHistory, droppedRoundPresentation } from './droppedRoundPresentation'
 
 describe('droppedRoundPresentation', () => {
+  const turn_receipt = { turn_id: 't', run_id: 'r', message_id: 8, status: 'completed', message: '完成' }
+  const assistant = { id: 8, role: 'assistant', content: '历史内容' }
+
+  it('does not accept a failed history envelope as a confirmed or active turn', () => {
+    for (const active_turn of [undefined, { turn_id: 't', run_id: 'r', status: 'running' }]) {
+      const result = droppedRoundFromHistory({ success: false, durable: true, turn_receipt, active_turn, messages: [assistant] }, 't')
+      expect(result.status).toBe('unknown')
+      expect(result.savedMessage).toBeUndefined()
+      expect(result.activeTurn).toBeUndefined()
+    }
+  })
+
+  it.each([
+    { ...assistant, role: 'user' },
+    { ...assistant, metadata: JSON.stringify({ summary: { turn_id: 'other' } }) },
+    { ...assistant, ui_payload: { turnId: 't' }, metadata: { business_harness: { turn_id: 'other' } } },
+    { ...assistant, turn_id: 'other' },
+    { ...assistant, metadata: '{broken' },
+  ])('keeps a blocked turn when the referenced row is not its reply %j', row => {
+    const result = droppedRoundFromHistory({ durable: true, turn_receipt, messages: [row],
+      active_turn: { turn_id: 't', run_id: 'r', status: 'blocked' } }, 't')
+    expect(result.activeTurn?.status).toBe('blocked')
+    expect(result.savedMessage).toBeUndefined()
+  })
+
+  it('does not project a mixed identity from fallback history or a referenced message', () => {
+    const row = { ...assistant, ui_payload: { turnId: 't' }, metadata: { summary: { turn_id: 'other', success: true } } }
+    const history = { durable: true, messages: [row] }
+    expect(droppedRoundFromHistory(history, 't').status).toBe('unknown')
+    expect(droppedRoundFromHistory({ ...history, turn_receipt }, 't').savedMessage).toBeUndefined()
+  })
+
+  it('does not use an ambiguous message reference to unblock a turn', () => {
+    const history = { durable: true, messages: [assistant, { ...assistant, content: '另一条' }], turn_receipt,
+      active_turn: { turn_id: 't', run_id: 'r', status: 'blocked' } }
+    expect(droppedRoundFromHistory(history, 't').activeTurn?.status).toBe('blocked')
+    expect(droppedRoundFromHistory({ ...history, active_turn: undefined }, 't').savedMessage).toBeUndefined()
+  })
+
+  it('keeps exact legacy assistant references without embedded turn metadata', () => {
+    const history = { durable: true, messages: [assistant], turn_receipt }
+    expect(droppedRoundFromHistory(history, 't')).toMatchObject({ status: 'completed', savedMessage: assistant })
+  })
+
   it('accepts an exact durable text turn and rejects an unproven missing run', () => {
     const turn_receipt = { turn_id: 'turn-text', status: 'completed', message: '持久文本回复' }
     expect(droppedRoundFromHistory({ turn_receipt }, 'turn-text').status).toBe('unknown')

@@ -57,6 +57,28 @@ export function activeChatTurnMessage(turn: ActiveChatTurn): string {
   return turn.status === 'queued' ? '原任务仍在排队。' : '原任务仍在执行，正在读取进度。'
 }
 
+// A durable receipt may point to an older row with no embedded turn ID.
+// Explicit identities must agree, even when a different field matches first.
+function historyReply(value: unknown, turnId: string) {
+  const row = asRecord(value)
+  if (row.role !== 'assistant' && row.role !== 'ai') return
+  let metadata = asRecord(row.metadata)
+  if (typeof row.metadata === 'string' && row.metadata.trim()) {
+    try { metadata = asRecord(JSON.parse(row.metadata)) } catch { return }
+  }
+  const summary = asRecord(metadata.summary)
+  const ids = [row.turn_id, asRecord(row.ui_payload).turnId, asRecord(metadata.ui).turnId,
+    asRecord(metadata.business_harness).turn_id, summary.turn_id].filter(id => id != null && id !== '')
+  if (ids.some(id => typeof id !== 'string' || id.trim() !== turnId)) return
+  return { row, summary, identified: ids.length > 0 }
+}
+
+function referencedReply(rows: unknown[], messageId: number, turnId: string) {
+  if (!Number.isSafeInteger(messageId) || messageId <= 0) return
+  const matches = rows.filter(value => asRecord(value).id === messageId)
+  return matches.length === 1 ? historyReply(matches[0], turnId)?.row : undefined
+}
+
 export function droppedRoundPresentation(input: {
   reachable: boolean
   serverStatus?: string | null
@@ -109,12 +131,13 @@ function matchingTurnReceipt(body: Record<string, unknown>, turnId: string) {
 /** History stores turn identity and the outcome in metadata, sometimes as JSON. */
 export function droppedRoundFromHistory(conversation: unknown, turnId: string): DroppedRoundPresentation {
   const body = asRecord(conversation)
+  if (body.success === false || asRecord(body.data).success === false) return droppedRoundPresentation({ reachable: false })
   const activeTurn = readActiveChatTurn(body)
   const receipt = matchingTurnReceipt(body, turnId)
   const rows = asArray(body.messages ?? asRecord(body.data).messages)
   const savedBlockedReceipt = activeTurn?.status === 'blocked' && receipt
     && typeof receipt.message_id === 'number' && body.durable === true
-    && rows.some(row => asRecord(row).id === receipt.message_id && asString(asRecord(row).content).trim())
+    && asString(referencedReply(rows, receipt.message_id, turnId)?.content).trim()
   if (activeTurn?.turnId === turnId && !savedBlockedReceipt) {
     const status = activeTurn.status === 'blocked' ? 'unknown' : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
     return { status, workflowAction: activeTurn.status, text: activeChatTurnMessage(activeTurn), activeTurn }
@@ -125,7 +148,7 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string): 
       reachable: true, serverStatus: uncertain ? 'unknown' : asString(receipt.execution_state || receipt.status), serverText: asString(receipt.message),
     })
     const savedMessage = typeof receipt.message_id === 'number' && body.durable === true
-      ? rows.map(asRecord).find(row => row.id === receipt.message_id && ['assistant', 'ai'].includes(asString(row.role))) : undefined
+      ? referencedReply(rows, receipt.message_id, turnId) : undefined
     return { ...presentation, ...(savedMessage && !uncertain ? { savedMessage: { ...savedMessage, durable: true } } : {}) }
   }
   // A durable text turn can be processing before there is an agent run to watch.
@@ -137,16 +160,9 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string): 
   }
   if (turnId && body.success !== false) {
     for (const raw of [...rows].reverse()) {
-      const row = asRecord(raw)
-      if (row.role !== 'assistant' && row.role !== 'ai') continue
-      let metadata = asRecord(row.metadata)
-      if (typeof row.metadata === 'string') {
-        try { metadata = asRecord(JSON.parse(row.metadata)) } catch { continue }
-      }
-      const summary = asRecord(metadata.summary)
-      const ui = asRecord(row.ui_payload || metadata.ui)
-      const savedTurn = asString(ui.turnId || asRecord(metadata.business_harness).turn_id || summary.turn_id).trim()
-      if (savedTurn !== turnId) continue
+      const reply = historyReply(raw, turnId)
+      if (!reply?.identified) continue
+      const { row, summary } = reply
       const state = asString(summary.status || row.status).trim().toLowerCase()
       const serverStatus = state === 'outcome_unknown' ? 'unknown'
         : summary.success === false && ['completed', 'succeeded'].includes(state) ? 'failed'
