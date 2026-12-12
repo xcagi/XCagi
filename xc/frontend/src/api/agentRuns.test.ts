@@ -103,7 +103,7 @@ describe('agentRunsApi', () => {
       include_archived: false,
     }, { timeoutMs: 30000, quiet: true })
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/tasks/task-1', {}, { timeoutMs: 30_000, quiet: true, retry: false })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' }, controlOptions)
     expect(apiMock.get).toHaveBeenCalledWith('/api/agent/task-runtime', {}, { timeoutMs: 30_000, quiet: true, retry: false })
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task-1/archive', {}, controlOptions)
     expect(agentRunsApi.taskEventStreamPath()).toBe('/api/agent/tasks/events/stream')
@@ -125,7 +125,7 @@ describe('agentRunsApi', () => {
     const body = { decision: 'reject' as const, request_id: 'acceptance-1', manifest_sha256: 'a'.repeat(64), notes: '缺少库存明细' }
     await agentRunsApi.getTaskDelivery('task/1')
     await agentRunsApi.decideTaskDelivery('task/1', body)
-    const options = { timeoutMs: 30_000, quiet: true, headers: { 'X-XCAGI-Active-Mod-Id': 'customer-mod' } }
+    const options = { signal: expect.any(AbortSignal), retry: false, timeoutMs: 30_000, quiet: true, headers: { 'X-XCAGI-Active-Mod-Id': 'customer-mod' } }
     expect(apiMock.get).toHaveBeenCalledWith(url, {}, options)
     expect(apiMock.post).toHaveBeenCalledExactlyOnceWith(url, body, options)
     expect(apiMock.post.mock.calls.some(([path]) => String(path).endsWith('/read'))).toBe(false)
@@ -247,7 +247,7 @@ describe('agentRunsApi', () => {
     apiMock.post.mockResolvedValueOnce(response)
 
     expect(await agentRunsApi.verifyRun('run/1')).toBe(response)
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/verify', {}, { timeoutMs: 30_000, quiet: true, headers: {} })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/verify', {}, { signal: expect.any(AbortSignal), retry: false, timeoutMs: 30_000, quiet: true, headers: {} })
     expect(apiMock.post).toHaveBeenCalledTimes(1)
   })
 
@@ -255,7 +255,7 @@ describe('agentRunsApi', () => {
     writeActiveExtensionModIdToStorage('business-mod')
     await agentRunsApi.verifyRun('run-1')
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run-1/verify', {}, {
-      timeoutMs: 30_000, quiet: true, headers: { 'X-XCAGI-Active-Mod-Id': 'business-mod' },
+      signal: expect.any(AbortSignal), retry: false, timeoutMs: 30_000, quiet: true, headers: { 'X-XCAGI-Active-Mod-Id': 'business-mod' },
     })
   })
 
@@ -269,9 +269,43 @@ describe('agentRunsApi', () => {
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks', {
       title: 't', tool_id: 'orders', action: 'create', params: {},
     })
-    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' })
+    expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' }, controlOptions)
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/clarification', {
       step_id: 's1', parameters: { ok: true },
     })
+  })
+})
+
+describe('task result receipt deadlines', () => {
+  it.each([
+    ['read', () => agentRunsApi.markTaskRead('task', 'version'), 15_000],
+    ['delivery', () => agentRunsApi.getTaskDelivery('task'), 30_000],
+    ['decision', () => agentRunsApi.decideTaskDelivery('task', {
+      decision: 'accept', request_id: 'once', manifest_sha256: 'a'.repeat(64), notes: '',
+    }), 30_000],
+    ['verification', () => agentRunsApi.verifyRun('run'), 30_000],
+  ] as const)('bounds %s even when the adapter ignores cancellation', async (name, call, limit) => {
+    vi.useFakeTimers()
+    try {
+      apiMock.get.mockReset()
+      apiMock.post.mockReset()
+      const adapter = name === 'delivery' ? apiMock.get : apiMock.post
+      let resolve!: (value: unknown) => void
+      adapter.mockReturnValueOnce(new Promise(done => { resolve = done }))
+      const success = vi.fn()
+      const failure = vi.fn()
+      const pending = call().then(success, failure)
+      await vi.advanceTimersByTimeAsync(limit - 1)
+      expect(failure).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(failure).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: expect.stringContaining('超时') }))
+      expect(adapter.mock.calls[0][2].signal.aborted).toBe(true)
+      resolve({ success: true })
+      await pending
+      expect(success).not.toHaveBeenCalled()
+      expect(apiMock.get.mock.calls.length + apiMock.post.mock.calls.length).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

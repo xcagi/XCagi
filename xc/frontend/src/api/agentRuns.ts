@@ -362,6 +362,14 @@ function postForReceipt<T>(url: string, body: Record<string, unknown>): Promise<
   )
 }
 
+function requestTaskResult<T>(url: string, body?: AgentDeliveryDecision | Record<string, never>): Promise<T> {
+  const timeoutMs = 30_000
+  return readWithDeadline(signal => {
+    const options = { signal, timeoutMs, quiet: true, retry: false, headers: getActiveExtensionModHeaders(url) }
+    return body === undefined ? api.get<T>(url, {}, options) : api.post<T>(url, body, options)
+  }, timeoutMs, '任务成果回执超时，请先核对原任务状态，勿重复提交。')
+}
+
 async function controlRun<T extends AgentRun | AgentRunReference>(
   runId: string, action: 'pause' | 'resume' | 'cancel' | 'retry', body: Record<string, unknown> = {},
 ): Promise<ApiResponse<T>> {
@@ -406,17 +414,17 @@ export const agentRunsApi = {
   },
 
   markTaskRead(taskId: string, observedVersion: string): Promise<AgentTaskResponse> {
-    return api.post<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/read`, { observed_version: observedVersion })
+    return postForReceipt<AgentTaskResponse>(`/api/agent/tasks/${encodeURIComponent(taskId)}/read`, { observed_version: observedVersion })
   },
 
   getTaskDelivery(taskId: string): Promise<ApiResponse<AgentDeliveryReview>> {
     const url = `/api/agent/tasks/${encodeURIComponent(taskId)}/delivery`
-    return api.get<ApiResponse<AgentDeliveryReview>>(url, {}, { timeoutMs: 30_000, quiet: true, headers: getActiveExtensionModHeaders(url) })
+    return requestTaskResult<ApiResponse<AgentDeliveryReview>>(url)
   },
 
   decideTaskDelivery(taskId: string, decision: AgentDeliveryDecision): Promise<ApiResponse<AgentDeliveryReview>> {
     const url = `/api/agent/tasks/${encodeURIComponent(taskId)}/delivery`
-    return api.post<ApiResponse<AgentDeliveryReview>>(url, decision, { timeoutMs: 30_000, quiet: true, headers: getActiveExtensionModHeaders(url) })
+    return requestTaskResult<ApiResponse<AgentDeliveryReview>>(url, decision)
   },
 
   getTaskRuntime(signal?: AbortSignal): Promise<ApiResponse<AgentTaskRuntime>> {
@@ -476,7 +484,7 @@ export const agentRunsApi = {
 
   verifyRun(runId: string): Promise<AgentRunResponse> {
     const url = `/api/agent/runs/${encodeURIComponent(runId)}/verify`
-    return api.post<AgentRunResponse>(url, {}, { timeoutMs: 30_000, quiet: true, headers: getActiveExtensionModHeaders(url) })
+    return requestTaskResult<AgentRunResponse>(url, {})
   },
 
   getRun(runId: string, signal?: AbortSignal): Promise<AgentRunResponse> {
