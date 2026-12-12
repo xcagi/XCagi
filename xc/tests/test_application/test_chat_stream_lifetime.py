@@ -534,3 +534,41 @@ def test_concurrent_owned_reads_cancel_all_without_shared_client_close(lifetime)
         thread.join(1)
         assert not thread.is_alive()
     assert sorted(calls) == [0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_worker_close_unblocks_waiter_without_waiting_for_model(lifetime):
+    entered, release = threading.Event(), threading.Event()
+
+    def produce():
+        entered.set()
+        release.wait(2)
+        yield b"late"
+
+    with bound_lifetime(lifetime):
+        worker = life.StreamWorker(produce)
+        try:
+            await wait(entered)
+            waiter = asyncio.create_task(worker.receive())
+            await asyncio.sleep(0)
+            worker.close()
+            with pytest.raises(life.StreamStopped):
+                await asyncio.wait_for(waiter, 0.5)
+            assert not worker.finished.is_set()
+        finally:
+            release.set()
+            assert worker.finished.wait(1)
+
+
+def test_worker_start_failure_does_not_leave_phantom_pending_run(monkeypatch, lifetime):
+    def fail_start(thread):
+        raise RuntimeError("cannot start thread")
+
+    with bound_lifetime(lifetime), monkeypatch.context() as patch:
+        patch.setattr(threading.Thread, "start", fail_start)
+        with pytest.raises(RuntimeError, match="cannot start thread"):
+            life.StreamWorker(lambda: iter(()))
+    notifications = []
+    lifetime.cancel()
+    lifetime.observe(lambda **event: notifications.append(event))
+    assert notifications and all(not event["pending"] for event in notifications)

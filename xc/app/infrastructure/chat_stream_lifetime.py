@@ -317,7 +317,13 @@ class StreamWorker:
         )
         if self.lifetime:
             self.lifetime.worker_started()
-        self.thread.start()
+        try:
+            self.thread.start()
+        except RuntimeError:
+            # No producer will run its finally block if Thread.start fails.
+            if self.lifetime:
+                self.lifetime.worker_finished()
+            raise
 
     def _put(self, item):
         # Upstream shutdown may still produce a truthful terminal error. Only
@@ -359,6 +365,10 @@ class StreamWorker:
         # No executor job or pending run_coroutine_threadsafe put survives abort.
         while True:
             check_stream_active()
+            # close() suppresses even END in _put, so a concurrent waiter
+            # cannot rely on a queue item to wake up.
+            if self.stopped.is_set():
+                raise StreamStopped()
             try:
                 return self.queue.get_nowait()
             except queue.Empty:
