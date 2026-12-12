@@ -92,6 +92,11 @@ class Controls:
     "fault",
     [
         "ok",
+        "sheet_role_replaced",
+        "panel_role_busy",
+        "role_never_ready",
+        "role_permission",
+        "role_lost_after_input",
         "ordinary",
         "foreground_changed",
         "path_changed",
@@ -107,6 +112,25 @@ def test_native_save_confirms_each_transition_and_refuses_other_destinations(
     folder.mkdir(parents=True)
     path = folder / ("1" * 64 + ".txt")
     api = Controls(fault, path)
+    original_text = api.text
+    failures = []
+
+    def read(node, key):
+        if key == "AXRole" and api.events:
+            if fault == "sheet_role_replaced" and node == "sheet" and not failures:
+                failures.append(node)
+                raise panel.macos_ax.AXReadError(key, -25202)
+            if fault == "panel_role_busy" and "enter" in api.events and not failures:
+                failures.append(node)
+                raise panel.macos_ax.AXReadError(key, -25204)
+            if fault in {"role_never_ready", "role_permission"} or (
+                fault == "role_lost_after_input" and ("set", "field") in api.events
+            ):
+                failures.append(node)
+                raise panel.macos_ax.AXReadError(key, -25211 if fault == "role_permission" else -25204)
+        return original_text(node, key)
+
+    monkeypatch.setattr(api, "text", read)
 
     def press_keys(api, app, keys):
         assert app == "app"
@@ -135,8 +159,14 @@ def test_native_save_confirms_each_transition_and_refuses_other_destinations(
             path, {"process_id": 7, "window_handle": 8}, lambda: False, lambda: None, lambda: None
         )
 
-    if fault == "ok":
+    if fault in {"role_permission", "role_lost_after_input"}:
+        with pytest.raises(panel.macos_ax.AXReadError):
+            execute()
+        assert len(failures) == 1
+        assert "enter" not in api.events and "save" not in api.events
+    elif fault in {"ok", "sheet_role_replaced", "panel_role_busy"}:
         execute()
+        assert len(failures) == (0 if fault == "ok" else 1)
         assert api.events == [
             ("command", "shift", "g"),
             ("set", "field"),
@@ -150,6 +180,9 @@ def test_native_save_confirms_each_transition_and_refuses_other_destinations(
         assert "save" not in api.events
         if fault in {"ordinary", "foreground_changed", "wrong_focus"}:
             assert api.events == []
+        if fault == "role_never_ready":
+            assert 1 < len(failures) <= 30
+            assert api.events == [("command", "shift", "g")]
         if fault == "path_changed":
             assert "enter" not in api.events
 

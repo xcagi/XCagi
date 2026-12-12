@@ -171,7 +171,15 @@ def save_to_slot(
             def wait_for(probe, stage):
                 deadline = time.monotonic() + 3
                 while time.monotonic() < deadline:
-                    value = probe()
+                    try:
+                        value = probe()
+                    except macos_ax.AXReadError as exc:
+                        # AppKit may replace the sheet's AX nodes during a transition.
+                        # Retry only the read-only probe, including guard(), within
+                        # the same deadline. Never repeat input or the Save press.
+                        if exc.stage != "AXRole" or exc.code not in {-25202, -25204}:
+                            raise
+                        value = None
                     if value:
                         return value
                     time.sleep(0.05)

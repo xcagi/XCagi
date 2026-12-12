@@ -41,7 +41,9 @@ def test_approved_nssavepanel_publishes_the_requested_scoped_file(
                 error.args[0].startswith("AX") or error.args[0] == "AXPress outcome is unknown"
             ):
                 diagnostic["stage"] = error.args[0]
-            if len(error.args) > 1 and isinstance(error.args[1], int):
+            if isinstance(error, macos_save_panel.macos_ax.AXReadError) and type(error.code) is int:
+                diagnostic["native_error"] = error.code
+            elif len(error.args) > 1 and isinstance(error.args[1], int):
                 diagnostic["native_error"] = error.args[1]
             print("native_save_fixture_diagnostic=" + json.dumps(diagnostic), flush=True)
             raise
