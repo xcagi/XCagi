@@ -1,3 +1,4 @@
+import { readWithDeadline } from '@/utils/readDeadline'
 import agentRunsApi from './agentRuns'
 import type { AgentRunResponse } from './agentRuns'
 
@@ -25,11 +26,22 @@ function isForbidden(error: unknown): boolean {
  * 仍被拒绝则抛出可直接展示的错误，绝不静默失败。调用方失效时返回 null 且不继续。
  */
 export async function approveRunWithFreshGrant(runId: string, options: ApproveOptions = {}): Promise<AgentRunResponse | null> {
+  // A late read cannot authorize a command, and a late 403 cannot restart
+  // the approval. An already submitted command retains its original outcome.
+  return readWithDeadline(
+    signal => requestApproval(runId, options, signal),
+    30_000,
+    '审批等待超时，结果尚未确认。请核对原任务，勿重复提交。',
+  )
+}
+
+async function requestApproval(runId: string, options: ApproveOptions, signal: AbortSignal): Promise<AgentRunResponse | null> {
   let boundStepId = options.expectedStepId
   let boundEventId = options.expectedEventId
   const attempt = async (): Promise<AgentRunResponse | null> => {
+    if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
     const snapshot = await agentRunsApi.getRun(runId)
-    if (options.isCurrent && !options.isCurrent()) return null
+    if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
     if (snapshot.success === false) throw new Error(snapshot.message || '未能读取原任务')
     const approval = snapshot.approval
     if ((snapshot.data?.run_id && snapshot.data.run_id !== runId)
@@ -49,6 +61,7 @@ export async function approveRunWithFreshGrant(runId: string, options: ApproveOp
     boundStepId = approval.step_id
     boundEventId ||= waiting?.event_id
     options.onGrant?.(approval.step_id, waiting?.event_id)
+    if (signal.aborted || (options.isCurrent && !options.isCurrent())) return null
     return agentRunsApi.continueRun(runId, {
       approval_grant: grant,
       ...(options.runtimeContext ? { runtime_context: options.runtimeContext } : {}),
@@ -65,4 +78,14 @@ export async function approveRunWithFreshGrant(runId: string, options: ApproveOp
     if (isForbidden(error)) throw new Error(APPROVAL_GRANT_REJECTED_MESSAGE)
     throw error
   }
+}
+
+/** Task center actions require an acknowledgement for the selected run. */
+export async function approveTaskRun(runId: string, isCurrent: () => boolean): Promise<AgentRunResponse> {
+  const result = await approveRunWithFreshGrant(runId, { isCurrent })
+  if (!result) throw new Error('原审批步骤已变化，请重新核对任务状态。')
+  if (result.success !== true || result.data?.run_id !== runId) {
+    throw new Error('未收到原任务的审批回执，请核对任务状态，勿重复提交。')
+  }
+  return result
 }

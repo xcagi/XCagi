@@ -3,7 +3,7 @@ import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import agentRunsApi from '@/api/agentRuns'
-import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
+import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
@@ -328,7 +328,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     if (!runId) throw new Error('工作区当前没有可控制的运行')
     const result =
       action === 'approve'
-        ? await approveRunWithFreshGrant(runId, { isCurrent: () => requestedScopeVersion === scopeVersion })
+        ? await approveTaskRun(runId, () => requestedScopeVersion === scopeVersion)
         : await {
             pause: agentRunsApi.pauseRun,
             cancel: agentRunsApi.cancelRun,
