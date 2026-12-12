@@ -558,6 +558,51 @@ describe('agent task center store', () => {
     expect(store.actionPending).toBe('')
   })
 
+  it('does not verify an acknowledged pause against an empty list', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [] })
+    await store.controlTask(task.task_id, 'pause')
+    expect(store.error).toContain('操作已提交')
+    expect(store.stale).toBe(true)
+  })
+
+  it('blocks a duplicate retry on the old run until the receipt run is visible', async () => {
+    const store = useAgentTaskCenterStore()
+    const run = { ...task.active_run, run_id: 'run-2', status: 'running' }
+    const next = { ...task, status: run.status, active_run: run, active_run_id: run.run_id, attempt: 2 }
+    apiMock.retryRun.mockResolvedValueOnce({ success: true, data: run })
+    await store.controlTask(task.task_id, 'retry')
+    await store.controlTask(task.task_id, 'retry')
+    expect(apiMock.retryRun).toHaveBeenCalledOnce()
+    expect(store.error).toContain('勿重复提交')
+    apiMock.getTask.mockResolvedValue({ success: true, data: next })
+    apiMock.listTasks.mockResolvedValue({ success: true, data: [next] })
+    apiMock.pauseRun.mockResolvedValueOnce({ success: true, data: run })
+    await store.refresh()
+    await store.controlTask(task.task_id, 'pause')
+    expect(apiMock.pauseRun).toHaveBeenCalledWith('run-2')
+    expect(store.error).toBe('')
+  })
+
+  it('clears unverified retry identity when the account changes', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.retryRun.mockResolvedValueOnce({ success: true, data: { ...task.active_run, run_id: 'run-2' } })
+    await store.controlTask(task.task_id, 'retry')
+    expect(store.error).toContain('勿重复提交')
+    store.restartForScope()
+    await store.controlTask(task.task_id, 'pause')
+    expect(apiMock.pauseRun).toHaveBeenCalledWith('run-1')
+    expect(store.error).toBe('')
+  })
+
+  it('does not dispatch a retry when the latest detail requires reconciliation', async () => {
+    const store = useAgentTaskCenterStore()
+    apiMock.getTask.mockResolvedValueOnce({ success: true, data: { ...task, status: 'unknown' } })
+    await store.controlTask(task.task_id, 'retry')
+    expect(apiMock.retryRun).not.toHaveBeenCalled()
+    expect(store.error).toContain('核对')
+  })
+
   it('releases a stalled preflight and never dispatches on late detail', async () => {
     vi.useFakeTimers()
     try {

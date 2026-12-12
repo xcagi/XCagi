@@ -6,7 +6,7 @@ import agentRunsApi from '@/api/agentRuns'
 import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
-import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
+import { AGENT_TERMINAL_STATES, taskHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskEmployeeIds } from '@/utils/workflowEmployeeTaskState'
 import { taskNeedsApproval, taskStatusOf } from '@/utils/taskWorkspacePresentation'
 
@@ -105,6 +105,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   let runtimeController: AbortController | null = null
   let listController: AbortController | null = null
   let controlRead: AbortController | null = null
+  const pendingRetries = new Map<string, { runId: string; attempt: number }>()
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
   let reconnectTimer: number | null = null
@@ -326,7 +327,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     selectedTaskId.value = ''
   }
 
-  async function applyControl(task: AgentTaskSummary, action: TaskControlAction, requestedScopeVersion: number): Promise<void> {
+  async function applyControl(task: AgentTaskSummary, action: TaskControlAction, requestedScopeVersion: number): Promise<string | undefined> {
     if (requestedScopeVersion !== scopeVersion) return
     const runId = controlRunId(task)
     if (!runId) throw new Error('工作区当前没有可控制的运行')
@@ -340,6 +341,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
             retry: agentRunsApi.retryRun,
           }[action](runId)
     if (result?.success === false) throw new Error(result.message || '任务操作未被服务端接受')
+    return result.data?.run_id || runId
   }
 
   async function controlTask(taskId: string, action: TaskControlAction): Promise<void> {
@@ -358,11 +360,25 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       if (observed && (controlRunId(observed) !== controlRunId(response.data) || observed.attempt !== response.data.attempt)) {
         throw new Error('任务的当前运行已变更，请重新读取详情')
       }
-      await applyControl(response.data, action, requestedScopeVersion)
+      const detail = response.data
+      const pending = pendingRetries.get(id)
+      if (pending && controlRunId(detail) !== pending.runId && !(detail.attempt > pending.attempt)) {
+        throw new Error('重试已提交，尚未读取到新运行，请刷新核对，勿重复提交')
+      }
+      if (taskHasUncertainReceipt(detail)) throw new Error('当前任务结果待核对，勿重复提交')
+      pendingRetries.delete(id)
+      const expectedRunId = await applyControl(detail, action, requestedScopeVersion)
       if (requestedScopeVersion !== scopeVersion) return
+      if (action === 'retry' && expectedRunId && expectedRunId !== controlRunId(detail)) {
+        pendingRetries.set(id, { runId: expectedRunId, attempt: detail.attempt + 1 })
+      }
       await refresh(true)
       if (requestedScopeVersion !== scopeVersion) return
-      if (stale.value) throw new Error('操作已提交，但当前状态无法核实；请刷新核对，勿重复提交')
+      const current = tasks.value.find(task => task.task_id === id)
+      if (stale.value || !current || controlRunId(current) !== expectedRunId || taskHasUncertainReceipt(current)) {
+        throw new Error('操作已提交，但当前状态无法核实，请刷新核对，勿重复提交')
+      }
+      pendingRetries.delete(id)
       if (selectedTaskId.value) await refreshDetail()
     } catch (reason) {
       if (requestedScopeVersion !== scopeVersion) return
@@ -444,6 +460,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function resetScopedReads(): void {
+    pendingRetries.clear()
     controlRead?.abort()
     controlRead = null
     runtimeController?.abort()
