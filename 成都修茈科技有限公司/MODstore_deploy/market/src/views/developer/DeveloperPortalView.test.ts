@@ -35,7 +35,7 @@ describe('DeveloperPortalView', () => {
   ])('opens the expected panel from %s', async (path, panel) => {
     const { wrapper } = await mountPortal(path)
     try {
-      expect(wrapper.get('[data-test="' + panel + '-panel"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="' + panel + '-panel"]').exists()).toBe(true)
       expect(wrapper.findAll('.dev-portal__tab[aria-pressed="true"]')).toHaveLength(1)
     } finally {
       wrapper.unmount()
@@ -48,10 +48,10 @@ describe('DeveloperPortalView', () => {
       await wrapper.findAll('.dev-portal__tab')[1].trigger('click')
       await flushPromises()
       expect(router.currentRoute.value.query).toEqual({ tab: 'webhooks', source: 'site' })
-      expect(wrapper.get('[data-test="webhooks-panel"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="webhooks-panel"]').exists()).toBe(true)
       await router.push('/dev?tab=docs')
       await flushPromises()
-      expect(wrapper.get('[data-test="docs-panel"]').exists()).toBe(true)
+      expect(wrapper.find('[data-test="docs-panel"]').exists()).toBe(true)
     } finally {
       wrapper.unmount()
     }

@@ -179,17 +179,17 @@ describe('OrderListView', () => {
   })
 
   it('discards an older filter response and keeps the most recently requested order list', async () => {
-    let finishOlder!: (result: { orders: { out_trade_no: string }[] }) => void
+    let finishOlder!: (result: Awaited<ReturnType<typeof api.paymentOrders>>) => void
     vi.mocked(api.paymentOrders)
       .mockImplementationOnce(() => new Promise((resolve) => { finishOlder = resolve }))
-      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'NEW-PAID', status: 'paid' }] })
+      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'NEW-PAID', status: 'paid', total_amount: '99' }] })
     await router.push('/')
     await router.isReady()
     const wrapper = mount(OrderListView, { global: { plugins: [router] } })
     await wrapper.findAll('.filter-btn')[2].trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('NEW-PAID')
-    finishOlder({ orders: [{ out_trade_no: 'OLD-PENDING' }] })
+    finishOlder({ orders: [{ out_trade_no: 'OLD-PENDING', status: 'pending', total_amount: '50' }] })
     await flushPromises()
     expect(wrapper.text()).toContain('NEW-PAID')
     expect(wrapper.text()).not.toContain('OLD-PENDING')
@@ -200,7 +200,7 @@ describe('OrderListView', () => {
   it('exposes retry after a failed order read and does not label errors as empty data', async () => {
     vi.mocked(api.paymentOrders)
       .mockRejectedValueOnce(new Error('请求超时'))
-      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'RETRY-OK' }] })
+      .mockResolvedValueOnce({ orders: [{ out_trade_no: 'RETRY-OK', status: 'paid', total_amount: '99' }] })
     await router.push('/')
     await router.isReady()
     const wrapper = mount(OrderListView, { global: { plugins: [router] } })
