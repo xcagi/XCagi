@@ -1,4 +1,9 @@
 import { requestJson } from '../infrastructure/http/client'
+import { withLifeDeadline } from './xiaocLifeDeadline'
+
+function adminRequest<T>(path: string, options: Pick<RequestInit, 'method' | 'body'> = {}) {
+  return withLifeDeadline(signal => requestJson<T>(path, { ...options, signal }), options.method ? 30_000 : undefined)
+}
 
 const butler = '/api/agent/butler'
 const followups = `${butler}/delivery-followups`
@@ -45,25 +50,25 @@ export interface XiaoCMemory extends XiaoCMemoryInput {
 }
 
 export const xiaocAdminApi = {
-  listFollowups: () => requestJson<{ items: DeliveryFollowup[] }>(followups),
-  followupDetail: (id: number) => requestJson<DeliveryFollowupDetail>(`${followups}/${id}`),
+  listFollowups: () => adminRequest<{ items: DeliveryFollowup[] }>(followups),
+  followupDetail: (id: number) => adminRequest<DeliveryFollowupDetail>(`${followups}/${id}`),
   follow: (id: number, following: boolean) =>
-    requestJson<DeliveryFollowupDetail>(`${followups}/${id}`, {
+    adminRequest<DeliveryFollowupDetail>(`${followups}/${id}`, {
       method: 'PUT',
       body: JSON.stringify({ following }),
     }),
-  resume: (id: number) => requestJson<DeliveryFollowupDetail>(`${followups}/${id}/resume`, { method: 'POST' }),
+  resume: (id: number) => adminRequest<DeliveryFollowupDetail>(`${followups}/${id}/resume`, { method: 'POST' }),
   approve: (id: number, approvalId: string) =>
-    requestJson<DeliveryFollowupDetail>(`${followups}/${id}/approve`, {
+    adminRequest<DeliveryFollowupDetail>(`${followups}/${id}/approve`, {
       method: 'POST',
       body: JSON.stringify({ approval_id: approvalId }),
     }),
-  listMemory: () => requestJson<{ memories: XiaoCMemory[] }>(memory),
+  listMemory: () => adminRequest<{ memories: XiaoCMemory[] }>(memory),
   saveMemory: (input: XiaoCMemoryInput, id?: string) =>
-    requestJson<{ memory: XiaoCMemory }>(id ? `${memory}/${encodeURIComponent(id)}` : memory, {
+    adminRequest<{ memory: XiaoCMemory }>(id ? `${memory}/${encodeURIComponent(id)}` : memory, {
       method: id ? 'PATCH' : 'POST',
       body: JSON.stringify(input),
     }),
   deleteMemory: (id: string) =>
-    requestJson<{ success: true }>(`${memory}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    adminRequest<{ success: true }>(`${memory}/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 }

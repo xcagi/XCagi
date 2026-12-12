@@ -17,8 +17,8 @@ watch(() => props.initialSection, (value) => { if (value) section.value = value 
       <button type="button" :aria-pressed="section === 'memory'" @click="section = 'memory'">我的记忆</button>
     </nav>
     <XiaoCLifeActivity v-if="section === 'life' && owner !== undefined" :owner="owner" />
-    <XiaoCDeliveryFollowups v-else-if="section === 'delivery'" :ticket-id="ticketId" />
-    <XiaoCMemoryList v-else />
+    <XiaoCDeliveryFollowups v-else-if="section === 'delivery'" :key="`${owner}:${ticketId}`" :ticket-id="ticketId" />
+    <XiaoCMemoryList v-else :key="`memory:${owner}`" />
   </section>
 </template>
 

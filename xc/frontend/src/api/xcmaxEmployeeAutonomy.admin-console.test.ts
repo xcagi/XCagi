@@ -67,3 +67,17 @@ describe('admin employee autonomy API', () => {
     expect(mockApi.get).toHaveBeenCalledTimes(3)
   })
 })
+
+it('does not send a second write after cancellation and a late proxy 404', async () => {
+  mockApi.post.mockReset()
+  const ctrl = new AbortController()
+  mockApi.post.mockImplementationOnce(async () => {
+    ctrl.abort()
+    throw Object.assign(new Error('late'), { status: 404 })
+  })
+  await expect(xcmaxEmployeeAutonomyApi.approveSuggestion(4, ctrl.signal)).rejects.toThrow('late')
+  expect(mockApi.post).toHaveBeenCalledExactlyOnceWith(
+    '/api/xcmax/market-proxy/admin/employee-autonomy/suggestions/4/approve', {},
+    { signal: ctrl.signal, quiet: true, retry: false },
+  )
+})

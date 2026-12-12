@@ -1001,7 +1001,7 @@ describe('useChatOrchestration coverage – executeRemoteChatRound 快路径', (
     const handler = vi.fn()
     window.addEventListener('xcagi:open-assistant-float', handler)
     await api.sendMessage('查5003A')
-    expect(mockSearchProducts).toHaveBeenCalledWith('5003A')
+    expect(mockSearchProducts).toHaveBeenCalledWith('5003A', undefined, expect.any(AbortSignal))
     expect(mockRequestChatByModeWithTimeout).not.toHaveBeenCalled()
     expect(handler).toHaveBeenCalled()
     window.removeEventListener('xcagi:open-assistant-float', handler)

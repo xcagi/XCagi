@@ -19,13 +19,16 @@ async function loadAdminData(path: string, params?: Record<string, unknown>, sig
   }
 }
 
-async function empPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>) {
+async function empPost<T = Record<string, unknown>>(path: string, body?: Record<string, unknown>, signal?: AbortSignal) {
+  const post = (url: string) => signal
+    ? api.post<T>(url, body || {}, { signal, retry: false, quiet: true })
+    : api.post<T>(url, body || {})
   try {
-    return await api.post<T>(`${PREFIX}${path}`, body || {})
+    return await post(`${PREFIX}${path}`)
   } catch (e: unknown) {
     const err = e as { status?: number }
-    if (err?.status === 404) {
-      return api.post<T>(`/api/admin/employee-autonomy${path}`, body || {})
+    if (err?.status === 404 && !signal?.aborted) {
+      return post(`/api/admin/employee-autonomy${path}`)
     }
     throw e
   }
@@ -38,19 +41,19 @@ export const xcmaxEmployeeAutonomyApi = {
   listSuggestions(params: Record<string, unknown> = {}, signal?: AbortSignal) {
     return loadAdminData(AUTONOMY + '/suggestions', params, signal)
   },
-  approveSuggestion(id: string | number) {
-    return empPost(`/suggestions/${encodeURIComponent(String(id))}/approve`)
+  approveSuggestion(id: string | number, signal?: AbortSignal) {
+    return empPost(`/suggestions/${encodeURIComponent(String(id))}/approve`, {}, signal)
   },
-  rejectSuggestion(id: string | number, reason?: string) {
-    return empPost(`/suggestions/${encodeURIComponent(String(id))}/reject`, { reason })
+  rejectSuggestion(id: string | number, reason?: string, signal?: AbortSignal) {
+    return empPost(`/suggestions/${encodeURIComponent(String(id))}/reject`, { reason }, signal)
   },
   batchReview(payload: {
     ids: Array<string | number>
     action: 'approve' | 'reject'
     reason?: string
     dispatch_now?: boolean
-  }) {
-    return empPost('/suggestions/batch-review', payload)
+  }, signal?: AbortSignal) {
+    return empPost('/suggestions/batch-review', payload, signal)
   },
   listQuestions(params: Record<string, unknown> = {}, signal?: AbortSignal) {
     return loadAdminData(AUTONOMY + '/questions', params, signal)
@@ -59,11 +62,12 @@ export const xcmaxEmployeeAutonomyApi = {
     id: string | number,
     answer: string,
     answers?: Record<string, string>,
+    signal?: AbortSignal,
   ) {
     const body: Record<string, unknown> = {}
     if (answer) body.answer = answer
     if (answers && Object.keys(answers).length) body.answers = answers
-    return empPost(`/questions/${encodeURIComponent(String(id))}/answer`, body)
+    return empPost(`/questions/${encodeURIComponent(String(id))}/answer`, body, signal)
   },
   scorecard(params: Record<string, unknown> = {}, signal?: AbortSignal) {
     return loadAdminData(AUTONOMY + '/scorecard', params, signal)

@@ -480,7 +480,7 @@ describe('useChatOrchestration – sendMessage', () => {
     } as never)
     const api = createApi()
     await api.sendMessage('查5003A')
-    expect(productsApi.searchProducts).toHaveBeenCalledWith('5003A')
+    expect(productsApi.searchProducts).toHaveBeenCalledWith('5003A', undefined, expect.any(AbortSignal))
     expect(mockRequestChatByModeWithTimeout).not.toHaveBeenCalled()
   })
 

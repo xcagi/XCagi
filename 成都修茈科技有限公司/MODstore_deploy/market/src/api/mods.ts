@@ -134,8 +134,9 @@ export const mods = {
       method: 'POST',
       body: JSON.stringify({ label }),
     }),
-  restoreModSnapshot: (modId: string, snapId: string) =>
-    req(`/api/mods/${encodeURIComponent(modId)}/snapshots/${encodeURIComponent(snapId)}/restore`, {
+  restoreModSnapshot: (modId: string, snapId: string, signal?: AbortSignal) =>
+    req<{ ok: boolean; manifest?: { id?: string } }>(`/api/mods/${encodeURIComponent(modId)}/snapshots/${encodeURIComponent(snapId)}/restore`, {
+      signal,
       method: 'POST',
       body: '{}',
     }),
