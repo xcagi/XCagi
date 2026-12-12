@@ -160,6 +160,7 @@ export interface LLMResponse {
 
 // ─── E-Skill ──────────────────────────────────────────────────────────
 export interface ESkillDef {
+  can_execute?: boolean
   id: number
   skill_id: string
   name: string

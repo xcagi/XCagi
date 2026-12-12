@@ -1,10 +1,13 @@
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, onScopeDispose, watch } from 'vue'
 import { skillRegistry } from '../../utils/agent/agentSkillRegistry'
 import type { ESkillDef, AgentSkill } from '../../types/agent'
 import { api } from '../../api'
 
-/** 把后端 ESkillDef 转换成前端 AgentSkill（简化：直接用 runESkill 执行） */
-function adaptRemoteSkill(def: ESkillDef): AgentSkill {
+import { useAuthStore } from '../../stores/auth'
+import { waitForReceipt } from '../../application/workbenchReceipt'
+import { skillList, skillResult, skillRevision } from '../../application/butlerSkills'
+
+function adaptRemoteSkill(def: ESkillDef, owner: AbortSignal): AgentSkill {
   return {
     id: `remote:${def.skill_id}`,
     name: def.name,
@@ -23,19 +26,27 @@ function adaptRemoteSkill(def: ESkillDef): AgentSkill {
     },
     async execute(context, args) {
       try {
-        const res = (await api.runESkill(def.id, {
-          context: {
-            route: context.route,
-            userMessage: context.userMessage,
-            pageSummary: context.pageSummary,
-          },
-          args: args || {},
-        })) as { result?: string; message?: string; success?: boolean }
-        return {
-          success: res.success !== false,
-          message: res.result || res.message || '技能已执行',
-          assistantReply: res.result || res.message,
-        }
+        const res = await waitForReceipt(
+          210_000,
+          (signal) =>
+            api.runESkill(
+              def.id,
+              {
+                input_data: {
+                  ...args,
+                  context: {
+                    route: context.route,
+                    userMessage: context.userMessage,
+                    pageSummary: context.pageSummary,
+                  },
+                  args: args || {},
+                },
+              },
+              signal,
+            ),
+          context.signal ? AbortSignal.any([owner, context.signal]) : owner,
+        )
+        return skillResult(res, def.id)
       } catch (e: unknown) {
         return { success: false, message: e instanceof Error ? e.message : String(e) }
       }
@@ -48,29 +59,53 @@ export function useESkillRuntime() {
   const loading = ref(false)
   const error = ref('')
 
-  async function fetchAndRegisterRemoteSkills() {
-    loading.value = true
+  const auth = useAuthStore()
+  const registered = new Set<AgentSkill>()
+  let current: AbortController | undefined
+
+  function clear() {
+    current?.abort()
+    current = undefined
+    for (const skill of registered) {
+      if (skillRegistry.getById(skill.id) === skill) skillRegistry.unregister(skill.id)
+    }
+    registered.clear()
+    remoteSkills.value = []
+    loading.value = false
     error.value = ''
+  }
+
+  async function fetchAndRegisterRemoteSkills() {
+    clear()
+    const request = new AbortController()
+    current = request
+    loading.value = true
     try {
-      const data = (await api.listButlerSkills()) as ESkillDef[] | undefined
-      if (Array.isArray(data)) {
-        remoteSkills.value = data
-        for (const def of data) {
-          if (def.is_active) {
-            skillRegistry.register(adaptRemoteSkill(def))
-          }
+      const data = await waitForReceipt(12_000, (signal) => api.listButlerSkills(signal), request.signal)
+      if (current !== request) return
+      const rows = skillList(data).filter((def) => def.can_execute !== false)
+      remoteSkills.value = rows
+      for (const def of rows) {
+        if (def.is_active && def.permission === 'execute') {
+          const skill = adaptRemoteSkill(def, request.signal)
+          skillRegistry.register(skill)
+          registered.add(skill)
         }
       }
     } catch (e: unknown) {
-      error.value = e instanceof Error ? e.message : String(e)
+      if (current === request) error.value = e instanceof Error ? e.message : String(e)
     } finally {
-      loading.value = false
+      if (current === request) loading.value = false
     }
   }
 
-  onMounted(() => {
-    void fetchAndRegisterRemoteSkills()
-  })
+  function reload() {
+    if (auth.user?.id) void fetchAndRegisterRemoteSkills()
+    else clear()
+  }
+  watch([() => auth.user?.id, skillRevision], reload, { flush: 'sync' })
+  onMounted(reload)
+  onScopeDispose(clear)
 
   return { remoteSkills, loading, error, fetchAndRegisterRemoteSkills }
 }
