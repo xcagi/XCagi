@@ -58,18 +58,14 @@ def _has_internal_heading(text: str) -> bool:
     return _HEADING.search(body, first.end() if first else 0) is not None
 
 
-def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -> str:
-    """把命中块扩展到同一章节的完整正文（small-to-big）；不跨文档/版本/章节。"""
+def _document_anchor(chunk: Any, siblings: list[Any]) -> tuple[list[Any], int | None]:
+    """Locate a hit in its explicitly identified document and version."""
     metadata = getattr(chunk, "metadata", None) or {}
-    text = str(getattr(chunk, "text", "") or "")
-    title = _leading_heading(text) or str(metadata.get("section") or "")
-    if not title or _has_internal_heading(text):
-        return text
     document_id = str(metadata.get("document_id") or "")
     if not document_id:
-        return text
+        return [], None
     version = metadata.get("document_version")
-    siblings_scoped = sorted(
+    ordered = sorted(
         (
             item
             for item in siblings
@@ -78,10 +74,11 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
         ),
         key=lambda item: (item.char_start, item.chunk_index),
     )
+    text = str(getattr(chunk, "text", "") or "")
     position = next(
         (
             i
-            for i, item in enumerate(siblings_scoped)
+            for i, item in enumerate(ordered)
             if item.chunk_index == chunk.chunk_index
             and item.char_start == chunk.char_start
             and item.char_end == chunk.char_end
@@ -89,6 +86,17 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
         ),
         None,
     )
+    return ordered, position
+
+
+def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -> str:
+    """把命中块扩展到同一章节的完整正文（small-to-big）；不跨文档/版本/章节。"""
+    metadata = getattr(chunk, "metadata", None) or {}
+    text = str(getattr(chunk, "text", "") or "")
+    title = _leading_heading(text) or str(metadata.get("section") or "")
+    if not title or _has_internal_heading(text):
+        return text
+    siblings_scoped, position = _document_anchor(chunk, siblings)
     if position is None:
         return text
     # Find this occurrence, including its heading. Any later heading starts a
@@ -135,26 +143,9 @@ def section_context(chunk: Any, siblings: list[Any], *, max_chars: int = 4000) -
 
 def expanded_context(chunk: Any, siblings: list[Any], *, side_chars: int = 500) -> str:
     """把命中块与同文档相邻块拼成上下文窗口；不跨文档、不跨版本。"""
-    metadata = getattr(chunk, "metadata", None) or {}
-    document_id = str(metadata.get("document_id") or "")
-    version = metadata.get("document_version")
-    scoped = [
-        item
-        for item in siblings
-        if str((getattr(item, "metadata", None) or {}).get("document_id") or "") == document_id
-        and (getattr(item, "metadata", None) or {}).get("document_version") == version
-    ]
-    if not scoped:
+    ordered, position = _document_anchor(chunk, siblings)
+    if position is None:
         return str(getattr(chunk, "text", "") or "")
-    ordered = sorted(scoped, key=lambda item: (item.char_start, item.chunk_index))
-
-    def _key(item: Any) -> tuple[Any, Any, Any]:
-        return (item.char_start, item.chunk_index, item.text[:32])
-
-    position = next(
-        (index for index, item in enumerate(ordered) if _key(item) == _key(chunk)),
-        0,
-    )
     parts: list[str] = []
     if position > 0:
         parts.append(ordered[position - 1].text[-side_chars:])
@@ -162,7 +153,6 @@ def expanded_context(chunk: Any, siblings: list[Any], *, side_chars: int = 500) 
     if position + 1 < len(ordered):
         parts.append(ordered[position + 1].text[:side_chars])
     return "\n".join(part for part in parts if part)
-
 
 _SHEET_MARKER = re.compile(r"(?m)^# sheet:([^\n\r]+)")
 _TABLE_MARKER = re.compile(r"(?m)^\[(table|page) \d+\]")
