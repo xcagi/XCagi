@@ -290,7 +290,7 @@ export function useActionExecutor() {
       return {
         success: false,
         message: result.error || '启动失败',
-        assistantReply: `改写启动失败：${result.error || '未知错误'}`,
+        assistantReply: result.unconfirmed ? result.error : `改写启动失败：${result.error || '未知错误'}`,
       }
     }
 

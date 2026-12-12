@@ -118,6 +118,11 @@ const useLifeStore = defineStore('xiaoc-enterprise-life', () => {
       const conflict = failure instanceof ApiError && failure.status === 409
       await refresh()
       if (epoch !== generation) return false
+      if (error.value) return false
+      if (conflict && (!state.value || state.value.revision <= expectedRevision)) {
+        error.value = '操作未通过，请刷新并核对预算授权和任务前置条件。'
+        return false
+      }
       error.value = conflict
         ? '企业设置已在其他窗口更新。已读取最新状态，请核对后再修改。'
         : failure instanceof ApiError && failure.status === 422

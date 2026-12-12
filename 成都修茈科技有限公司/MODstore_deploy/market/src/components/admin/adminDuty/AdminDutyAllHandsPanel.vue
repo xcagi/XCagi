@@ -137,7 +137,11 @@ const allHandsQuestion = computed({
                     </span>
                   </p>
                 </div>
-                <p v-if="allHandsError" class="dg-allhands-error">{{ allHandsError }}</p>
+                <p v-if="allHandsError" class="dg-allhands-error">
+                  {{ allHandsError }}
+                  <button v-if="allHandsSessionId && !allHandsBusy" type="button" class="dg-btn dg-btn--ghost"
+                    @click="runAllHands({ recheck: true })">核对原会议 #{{ allHandsSessionId.slice(0, 8) }}</button>
+                </p>
                 <div v-if="allHandsReport" class="dg-allhands-summary">
                   <span class="dg-run-pill">共 {{ allHandsReport.summary.total ?? 0 }} 人</span>
                   <span class="dg-run-pill dg-run-pill--ok">完成 {{ allHandsReport.summary.ok ?? 0 }}</span>

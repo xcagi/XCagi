@@ -325,6 +325,35 @@ describe('企业唯一小 C 管理界面', () => {
     expect(wrapper.getComponent(ElSlider).props('modelValue')).toBe(2)
   })
 
+  it('版本冲突后回读失败时不会声称已读取最新状态', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValueOnce(snapshot()).mockRejectedValue(new ApiError('unavailable', 503))
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockRejectedValue(new ApiError('version conflict', 409))
+    const wrapper = track(mount(XiaoCLifeControl, { props: { owner: 11 } }))
+    await flushPromises()
+    wrapper.getComponent(ElSlider).vm.$emit('change', 6)
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toContain('无法读取')
+    expect(wrapper.text()).not.toContain('已读取最新状态')
+    expect(wrapper.getComponent(ElSlider).props('disabled')).toBe(true)
+    expect(update).toHaveBeenCalledOnce()
+  })
+
+  it('业务冲突回读同一版本时不误报其他窗口更新，刷新后能修改', async () => {
+    vi.spyOn(xiaocLifeApi, 'read').mockResolvedValue(snapshot())
+    const update = vi.spyOn(xiaocLifeApi, 'update').mockRejectedValue(new ApiError('预算授权到期时间须在未来 31 天内', 409))
+    const wrapper = track(mount(XiaoCLifeControl, { props: { owner: 11 } }))
+    await flushPromises()
+    wrapper.getComponent(ElSlider).vm.$emit('change', 6)
+    await flushPromises()
+    expect(wrapper.text()).toContain('未通过')
+    expect(wrapper.text()).not.toContain('其他窗口更新')
+    expect(wrapper.getComponent(ElSlider).props('disabled')).toBe(true)
+    await click(wrapper, '刷新')
+    await flushPromises()
+    expect(wrapper.getComponent(ElSlider).props('disabled')).toBe(false)
+    expect(update).toHaveBeenCalledOnce()
+  })
+
   it('旧读取响应不会覆盖已保存的新模式', async () => {
     const delayed = deferred<XiaoCLifeState>()
     vi.spyOn(xiaocLifeApi, 'read').mockResolvedValueOnce(snapshot()).mockReturnValueOnce(delayed.promise)

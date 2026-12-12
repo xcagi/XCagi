@@ -10,9 +10,9 @@
           </svg>
         </span>
         <div class="butler-overlay__titles">
-          <h2 class="butler-overlay__title">AI 正在为你改造</h2>
+          <h2 class="butler-overlay__title">{{ unconfirmed ? '改造结果待核对' : 'AI 正在为你改造' }}</h2>
           <p class="butler-overlay__sub">
-            {{ isDone ? '改造完成，即将刷新页面…' : isFailed ? '改造遇到问题' : '请不要关闭页面' }}
+            {{ unconfirmed ? '原任务编号 ' + orchestrationSession?.sessionId : isDone ? '改造完成，即将刷新页面…' : isFailed ? '改造遇到问题' : '请不要关闭页面' }}
           </p>
         </div>
         <span v-if="isDone" class="butler-overlay__done-badge" aria-label="完成">✓</span>
@@ -42,14 +42,16 @@
       </ol>
 
       <!-- 错误展示 -->
-      <div v-if="isFailed && errorMessage" class="butler-overlay__error">
+      <div v-if="(isFailed || unconfirmed) && errorMessage" class="butler-overlay__error">
         <p class="butler-overlay__error-text">{{ errorMessage }}</p>
       </div>
 
-      <!-- 操作按钮（失败后才显示）-->
-      <div v-if="isFailed" class="butler-overlay__actions">
+      <div v-if="isFailed || unconfirmed" class="butler-overlay__actions">
+        <button v-if="unconfirmed" type="button" class="butler-overlay__btn butler-overlay__btn--rollback" @click="orchestrator.recheck">
+          核对原任务
+        </button>
         <button
-          v-if="snapshotId && targetId"
+          v-if="isFailed && snapshotId && targetId"
           type="button"
           class="butler-overlay__btn butler-overlay__btn--rollback"
           :disabled="rolling"
@@ -86,6 +88,7 @@ const steps = computed<OrchestrationStep[]>(() => orchestrationSession.value?.st
 const status = computed(() => orchestrationSession.value?.status ?? 'running')
 const errorMessage = computed(() => orchestrationSession.value?.error ?? null)
 
+const unconfirmed = computed(() => status.value === 'unconfirmed')
 const isDone = computed(() => status.value === 'done')
 const isFailed = computed(() => status.value === 'error')
 
@@ -126,11 +129,17 @@ function stepIcon(status: OrchestrationStep['status']): string {
 }
 
 // Auto-emit done 1.2s after status=done
-watch(isDone, (v) => {
-  if (v) {
-    setTimeout(() => emit('done'), 1200)
-  }
-})
+watch(
+  () => isDone.value ? orchestrationSession.value?.sessionId : undefined,
+  (sid, _, onCleanup) => {
+    if (!sid) return
+    const timer = setTimeout(() => {
+      if (isDone.value && orchestrationSession.value?.sessionId === sid) emit('done')
+    }, 1200)
+    onCleanup(() => clearTimeout(timer))
+  },
+  { immediate: true },
+)
 
 async function onRollback() {
   const sid = snapshotId.value
@@ -152,14 +161,14 @@ function onClose() {
 
 // Prevent accidental close while running
 function onBackdropClick() {
-  if (isFailed.value || isDone.value) {
+  if (isFailed.value || isDone.value || unconfirmed.value) {
     onClose()
   }
 }
 
 // Block ESC key globally while overlay is open
 function onKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && !isFailed.value && !isDone.value) {
+  if (e.key === 'Escape' && status.value === 'running') {
     e.preventDefault()
     e.stopPropagation()
   }

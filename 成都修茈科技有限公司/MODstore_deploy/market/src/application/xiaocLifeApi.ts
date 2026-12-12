@@ -1,4 +1,9 @@
 import { requestJson } from '../infrastructure/http/client'
+import { withLifeDeadline } from './xiaocLifeDeadline'
+
+function lifeRequest<T>(path: string, options: Pick<RequestInit, 'method' | 'body'> = {}) {
+  return withLifeDeadline((signal) => requestJson<T>(path, { ...options, signal }), options.method ? 30_000 : undefined)
+}
 
 const endpoint = '/api/agent/butler/life'
 const portfolios = '/api/xcmax/strategic/portfolios'
@@ -117,16 +122,16 @@ export interface XiaoCLifeChange {
 }
 
 export const xiaocLifeApi = {
-  read: () => requestJson<XiaoCLifeState>(endpoint),
+  read: () => lifeRequest<XiaoCLifeState>(endpoint),
   update: (expectedRevision: number, change: XiaoCLifeChange) =>
-    requestJson<XiaoCLifeState>(endpoint, {
+    lifeRequest<XiaoCLifeState>(endpoint, {
       method: 'PUT',
       body: JSON.stringify({ expected_revision: expectedRevision, ...change }),
     }),
-  templates: () => requestJson<{ items: XiaoCPortfolioTemplate[] }>(portfolios),
-  portfolio: (id: string) => requestJson<XiaoCPortfolioTemplate>(`${portfolios}/${encodeURIComponent(id)}`),
+  templates: () => lifeRequest<{ items: XiaoCPortfolioTemplate[] }>(portfolios),
+  portfolio: (id: string) => lifeRequest<XiaoCPortfolioTemplate>(`${portfolios}/${encodeURIComponent(id)}`),
   approvePortfolio: (id: string, proposalSha256: string) =>
-    requestJson<{ decision_id: string; status: string }>(`${portfolios}/${encodeURIComponent(id)}/approve`, {
+    lifeRequest<{ decision_id: string; status: string }>(`${portfolios}/${encodeURIComponent(id)}/approve`, {
       method: 'POST',
       body: JSON.stringify({ expected_proposal_sha256: proposalSha256, review_notes: '管理端小 C 目标页人工审核' }),
     }),
@@ -137,7 +142,7 @@ export const xiaocLifeApi = {
     limits: XiaoCPortfolioLimits,
     inputData: Record<string, unknown>,
   ) =>
-    requestJson<{ decision_id: string; life: XiaoCLifeState }>(`${endpoint}/goals/${encodeURIComponent(goalId)}/portfolio`, {
+    lifeRequest<{ decision_id: string; life: XiaoCLifeState }>(`${endpoint}/goals/${encodeURIComponent(goalId)}/portfolio`, {
       method: 'POST',
       body: JSON.stringify({ expected_revision: expectedRevision, employee_id: employeeId, limits, input_data: inputData }),
     }),
