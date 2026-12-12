@@ -40,6 +40,7 @@ function controlRunId(task: AgentTaskSummary) {
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
   const task = response?.data
   return response?.success === true && task?.task_id === id &&
+    !('snapshot_only' in task && task.snapshot_only) && Number.isSafeInteger(task.attempt) && task.attempt > 0 &&
     typeof task.status === 'string' && task.status.trim().length > 0 &&
     (!task.active_run_id || !task.active_run || task.active_run_id === task.active_run.run_id)
 }

@@ -164,6 +164,22 @@ describe('employee task workspace', () => {
     expect(api.getTask).toHaveBeenCalledOnce()
   })
 
+  it('keeps a failed detail readable during same-run progress until an explicit GET', async () => {
+    vi.stubEnv('VITE_XCMAX_ADMIN_CONSOLE', '1')
+    api.getTask.mockRejectedValueOnce(new Error('任务详情读取超时'))
+    const store = await setup({ task: task.task_id })
+    expect(wrapper.text()).toContain('重新读取详情')
+    store.tasks = [{ ...task, updated_at: '2026-12-08T01:00:02Z' }]
+    await flushPromises()
+    expect(api.getTask).toHaveBeenCalledOnce()
+    expect(wrapper.text()).toContain('任务详情读取超时')
+    await clickButton('重新读取详情')
+    await flushPromises()
+    expect(wrapper.text()).toContain('真实执行图')
+    expect(api.getTask).toHaveBeenCalledTimes(2)
+    expect(api.createTask).not.toHaveBeenCalled()
+  })
+
   it('keeps the verified run visible but read-only while progress updates arrive', async () => {
     const store = await setup()
     let release!: () => void

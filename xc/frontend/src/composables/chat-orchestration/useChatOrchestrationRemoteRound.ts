@@ -915,29 +915,39 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             delete streamMessage.waitingHint
           }
           if (presentation.activeTurn && round.isActive()) deps.observeActiveTurn?.(presentation.activeTurn)
-          // 本地流被重置时后端往往仍在完成并落库：稍后回读一次会话，
-          // 若能拿到本轮回执就把失败气泡替换成真实回复。
-          if (presentation.status === 'unknown' && !presentation.activeTurn) {
-            window.setTimeout(() => {
-              void (async () => {
-                try {
-                  if (!round.isActive()) return
-                  const convo = await readDroppedTurnHistory(String(requestScope.sessionId || ''), requestScope.turnId)
-                  const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''))
-                  if (late.activeTurn && round.isActive()) deps.observeActiveTurn?.(late.activeTurn)
-                  if (late.status !== 'completed' || !late.text || !round.isActive()) return
-                  const row = messages.value.find(message => message === streamMessage || (
-                    message.role === 'ai' && message.turnId && message.turnId === requestScope.turnId))
-                  if (!row || row.role !== 'ai' || row.workflowAction === 'completed') return
+          // Recheck an unknown result once. Only an exact, still-processing text
+          // turn warrants further GETs. Never submit a second chat or tool call.
+          if ((presentation.status === 'unknown' || presentation.pendingTextTurn) && !presentation.activeTurn) {
+            const recheck = async (remaining: number) => {
+              if (!round.isActive()) return
+              const row = messages.value.find(message => message === streamMessage || (
+                message.role === 'ai' && message.turnId && message.turnId === requestScope.turnId))
+              if (!row || row.role !== 'ai' || row.workflowAction !== 'unknown') return
+              const current = () => round.isActive() && messages.value.includes(row) && row.workflowAction === 'unknown'
+              try {
+                const convo = await readDroppedTurnHistory(String(requestScope.sessionId || ''), requestScope.turnId)
+                if (!current()) return
+                const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''))
+                if (late.activeTurn) return deps.observeActiveTurn?.(late.activeTurn)
+                if (late.pendingTextTurn && remaining > 0) {
+                  window.setTimeout(() => void recheck(remaining - 1), 3000)
+                  return
+                }
+                if (late.status === 'completed' || late.status === 'failed') {
                   applyPlainTextToMessageIndex(messages.value.indexOf(row), late.text,
                     late.savedMessage ? chatMessageExtrasFromServerRow(late.savedMessage) : undefined)
-                  row.workflowAction = 'completed'
-                  round.setStatus('ready')
-                } catch {
-                  /* 保留已展示的失败回执 */
+                  row.workflowAction = late.workflowAction
+                  round.setStatus(late.status === 'completed' ? 'ready' : 'error')
+                  return
                 }
-              })()
-            }, 1500)
+              } catch {
+                // A read failure gives no evidence of execution.
+              }
+              if (presentation.pendingTextTurn && current()) {
+                applyPlainTextToMessageIndex(messages.value.indexOf(row), '本轮结果仍待核对，请稍后查看原对话，勿重复提交。')
+              }
+            }
+            window.setTimeout(() => void recheck(4), 1500)
           }
         } else if (canUpdateStream()) {
           round.setStatus(sseOutcomeUnknown ? 'review' : 'error')

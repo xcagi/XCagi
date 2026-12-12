@@ -1,5 +1,6 @@
 import agentRunsApi from '@/api/agentRuns'
 import chatApi from '@/api/chat'
+import { runHasUncertainReceipt } from './agentRunExecution'
 import { readWithDeadline } from './readDeadline'
 import { asArray, asRecord, asString } from './typeGuards'
 
@@ -25,6 +26,7 @@ interface DroppedRoundPresentation {
   status: DroppedRoundStatus
   text: string
   workflowAction: string
+  pendingTextTurn?: boolean
   activeTurn?: ActiveChatTurn
   savedMessage?: Record<string, unknown>
 }
@@ -98,21 +100,26 @@ export function droppedRoundPresentation(input: {
     text: '连接中断，服务端状态未确认。未标记为成功，请核对原任务，勿重复提交。',
   }
 }
+function matchingTurnReceipt(body: Record<string, unknown>, turnId: string) {
+  const receipt = asRecord(body.turn_receipt)
+  if (turnId && asString(receipt.turn_id) === turnId && (asString(receipt.run_id).trim()
+    || (receipt.receipt_kind === 'turn' && receipt.durable === true))) return receipt
+}
+
 /** History stores turn identity and the outcome in metadata, sometimes as JSON. */
 export function droppedRoundFromHistory(conversation: unknown, turnId: string): DroppedRoundPresentation {
   const body = asRecord(conversation)
   const activeTurn = readActiveChatTurn(body)
-  const receipt = asRecord(body.turn_receipt)
+  const receipt = matchingTurnReceipt(body, turnId)
   const rows = asArray(body.messages ?? asRecord(body.data).messages)
-  const savedBlockedReceipt = activeTurn?.status === 'blocked' && receipt.turn_id === turnId
+  const savedBlockedReceipt = activeTurn?.status === 'blocked' && receipt
     && typeof receipt.message_id === 'number' && body.durable === true
     && rows.some(row => asRecord(row).id === receipt.message_id && asString(asRecord(row).content).trim())
   if (activeTurn?.turnId === turnId && !savedBlockedReceipt) {
     const status = activeTurn.status === 'blocked' ? 'unknown' : activeTurn.status === 'paused' ? 'waiting_approval' : activeTurn.status
     return { status, workflowAction: activeTurn.status, text: activeChatTurnMessage(activeTurn), activeTurn }
   }
-  if (turnId && asString(receipt.turn_id) === turnId && (asString(receipt.run_id)
-    || (receipt.receipt_kind === 'turn' && receipt.durable === true))) {
+  if (receipt) {
     const uncertain = receipt.requires_reconciliation === true || receipt.reconciliation_required === true || receipt.outcome_unknown === true
     const presentation = droppedRoundPresentation({
       reachable: true, serverStatus: uncertain ? 'unknown' : asString(receipt.execution_state || receipt.status), serverText: asString(receipt.message),
@@ -120,6 +127,13 @@ export function droppedRoundFromHistory(conversation: unknown, turnId: string): 
     const savedMessage = typeof receipt.message_id === 'number' && body.durable === true
       ? rows.map(asRecord).find(row => row.id === receipt.message_id && ['assistant', 'ai'].includes(asString(row.role))) : undefined
     return { ...presentation, ...(savedMessage && !uncertain ? { savedMessage: { ...savedMessage, durable: true } } : {}) }
+  }
+  // A durable text turn can be processing before there is an agent run to watch.
+  const pending = asRecord(body.active_turn)
+  if (turnId && body.success !== false && pending.turn_id === turnId && pending.receipt_kind === 'turn'
+    && pending.durable === true && !pending.run_id && pending.status === 'running') {
+    return { status: 'running', workflowAction: 'unknown', pendingTextTurn: true,
+      text: '原任务仍在执行，正在核对本轮回复，请勿重复提交。' }
   }
   if (turnId && body.success !== false) {
     for (const raw of [...rows].reverse()) {
@@ -164,6 +178,8 @@ export async function readDroppedRoundOutcome(
   try {
     const convo = await readDroppedTurnHistory(sessionId, turnId)
     presentation = droppedRoundFromHistory(convo, turnId || '')
+    // An explicit unknown turn is a receipt, even if one of its runs failed.
+    if (turnId && matchingTurnReceipt(asRecord(convo), turnId)) return presentation
   } catch {
     // The original conversation may not be available after disconnecting.
   }
@@ -174,7 +190,7 @@ export async function readDroppedRoundOutcome(
       8_000, '原任务状态读取超时',
     )
     const run = receipt.data
-    if (receipt.success && run?.run_id === runId && run.status === 'failed') {
+    if (receipt.success && run?.run_id === runId && run.status === 'failed' && !runHasUncertainReceipt(run)) {
       return droppedRoundPresentation({ reachable: true, serverStatus: run.status, serverText: run.error })
     }
   } catch {

@@ -712,6 +712,22 @@ describe('useChatOrchestration stream', () => {
     expect(getRun).not.toHaveBeenCalled()
   })
 
+  it.each(['turn', 'run', 'output'])('keeps an uncertain %s receipt after a disconnect', async source => {
+    if (source === 'turn') getConversation.mockResolvedValueOnce({ turn_receipt: {
+      turn_id: 'turn', run_id: 'run', status: 'unknown', requires_reconciliation: true,
+    } })
+    getRun.mockResolvedValueOnce({ success: true, data: {
+      run_id: 'run', status: 'failed', error: '连接关闭',
+      ...(source === 'run' ? { metadata: { recovery: { state: 'manual_reconciliation_required' } } } : {}),
+      ...(source === 'output' ? { final_output: { outcome_unknown: true } } : {}),
+    } })
+    const result = await readDroppedRoundOutcome('original', 'turn', 'run', () => true)
+    expect(result.status).toBe('unknown')
+    expect(getRun).toHaveBeenCalledTimes(source === 'turn' ? 0 : 1)
+    expect(sendChatStream).not.toHaveBeenCalled()
+    expect(continueRun).not.toHaveBeenCalled()
+  })
+
   it('reads the original run failure when the stream and history lack a receipt', async () => {
     const error = '系统指令和工具定义超过模型的上下文预算。'
     resumeChatStream.mockResolvedValueOnce({ ok: true, body: {} })
@@ -726,6 +742,46 @@ describe('useChatOrchestration stream', () => {
     expect(getRun).toHaveBeenCalledWith('run-budget', expect.any(AbortSignal))
     expect(applyPlainTextToMessageIndex).toHaveBeenLastCalledWith(0, error)
     expect(api.messages.value[0].workflowAction).toBe('failed')
+  })
+
+  it.each(['completed', 'failed', 'switched', 'pending'])('recovers a durable text turn after disconnect: %s', async outcome => {
+    vi.useFakeTimers()
+    try {
+      const sessionId = ref('original')
+      const api = useChatOrchestration({ sessionId })
+      api.messages.value = [{ role: 'ai', content: '', time: '', streamingShell: true }]
+      sendChatStream.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      const processing = async (_id: string, params: { turn_id: string }) => ({ success: true, active_turn: {
+        receipt_kind: 'turn', durable: true, turn_id: params.turn_id, run_id: '', status: 'running',
+        requires_reconciliation: true, message: '原任务仍在执行，请继续查看回执。',
+      } })
+      if (outcome === 'pending') getConversation.mockImplementation(processing)
+      else getConversation.mockImplementationOnce(processing).mockImplementationOnce(processing)
+        .mockImplementationOnce(async (_id, params) => ({ success: true, turn_receipt: {
+          receipt_kind: 'turn', durable: true, turn_id: params.turn_id, status: outcome === 'failed' ? 'failed' : 'completed',
+          message: outcome === 'failed' ? '原任务执行失败' : '市场查询结果',
+        } }))
+      await api.sendMessage('查市场商品数量和客户交付中心统计')
+      expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('原任务仍在执行')
+      await vi.advanceTimersByTimeAsync(1500)
+      if (outcome === 'switched') sessionId.value = 'another'
+      await vi.advanceTimersByTimeAsync(3000)
+      if (outcome === 'pending') {
+        await vi.advanceTimersByTimeAsync(60_000)
+        expect(getConversation).toHaveBeenCalledTimes(6)
+        expect(api.messages.value[0].workflowAction).toBe('unknown')
+        expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toContain('仍待核对')
+      } else if (outcome === 'switched') {
+        expect(getConversation).toHaveBeenCalledTimes(2)
+      } else {
+        expect(getConversation).toHaveBeenCalledTimes(3)
+        expect(api.messages.value[0].workflowAction).toBe(outcome)
+        expect(applyPlainTextToMessageIndex.mock.calls.at(-1)?.[1]).toBe(outcome === 'failed' ? '原任务执行失败' : '市场查询结果')
+      }
+      expect(sendChatStream).toHaveBeenCalledOnce()
+      expect(getRun).not.toHaveBeenCalled()
+      expect(continueRun).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
 
   it('reads the original durable result when legacy replay lacks an authorization scope', async () => {
