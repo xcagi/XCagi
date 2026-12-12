@@ -363,7 +363,7 @@ describe('useChatOrchestration task/print', () => {
       data: { requires_token: true }, api_url: '/api/retired-write', payload: {},
     })
     await api.confirmTask()
-    expect(agentRunsApiMock.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(agentRunsApiMock.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(agentRunsApiMock.continueRun).not.toHaveBeenCalled()
     expect(agentRunsApiMock.createTask).not.toHaveBeenCalled()
     expect(legacyFetch).not.toHaveBeenCalled()
@@ -392,7 +392,7 @@ describe('useChatOrchestration task/print', () => {
       payload: { tool_id: 'business_db', action: 'write', params: {} },
     })
     await api.confirmTask()
-    expect(agentRunsApiMock.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(agentRunsApiMock.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(agentRunsApiMock.continueRun).toHaveBeenCalledExactlyOnceWith('original-run', {
       approval_grant: 'original-grant', runtime_context: { source: 'chat_task_card_approval' },
     })

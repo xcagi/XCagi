@@ -504,7 +504,7 @@ it('keeps history read-only and binds events, status and verified file links to 
   api.getTask.mockResolvedValueOnce({ success: true, data: { ...detail, runs: [success], history_next: '' } })
   await wrapper.get('.workspace-history button').trigger('click')
   await flushPromises()
-  expect(api.getTask).toHaveBeenLastCalledWith(detail.task_id, 'failure')
+  expect(api.getTask).toHaveBeenLastCalledWith(detail.task_id, 'failure', expect.any(AbortSignal))
   expect(wrapper.text()).toContain('事件-success')
   expect(wrapper.text()).toContain('回执-success')
   expect(wrapper.text()).toContain('下载 success.xlsx')
@@ -514,4 +514,32 @@ it('keeps history read-only and binds events, status and verified file links to 
   expect(wrapper.findComponent(RuntimePanel).exists()).toBe(true)
   expect(control).not.toHaveBeenCalled()
   expect(api.createTask).not.toHaveBeenCalled()
+})
+
+it.each(['deadline', 'navigate'])('ends a stalled history read on %s and discards its late page', async reason => {
+  const latest = { ...task.active_run, scheduled_for: '2027-01-03T00:00:00Z' }
+  const detail = { ...task, task_id: 'employee_cron_early', runs: [latest], history_next: 'cursor' }
+  api.listTasks.mockResolvedValue({ success: true, data: [detail] })
+  api.getTask.mockResolvedValue({ success: true, data: detail })
+  const store = await setup({ task: detail.task_id })
+  let finish!: (value: unknown) => void
+  api.getTask.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  vi.useFakeTimers()
+  try {
+    await wrapper.get('.workspace-history button').trigger('click')
+    const signal = api.getTask.mock.calls.at(-1)?.[2]
+    if (reason === 'navigate') store.showTaskList()
+    else {
+      await vi.advanceTimersByTimeAsync(12_000)
+      expect(wrapper.get('.workspace-history button').element).toHaveProperty('disabled', false)
+      expect(wrapper.text()).toContain('无法核对历史轮次')
+    }
+    expect(signal?.aborted).toBe(true)
+    finish({ success: true, data: { ...detail, runs: [{ ...latest, run_id: 'late-page' }], history_next: '' } })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(wrapper.text()).not.toContain('late-page')
+    expect(api.createTask).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
 })
