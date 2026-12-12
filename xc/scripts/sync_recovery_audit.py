@@ -89,7 +89,7 @@ def classify(row, peer, namespace, receipt_table, inbox_table):
         ):
             return "source_original_mismatch"
         origin = row["origin"]
-        if origin != origin.strip():
+        if not isinstance(origin, str) or origin != origin.strip():
             return "source_origin_ambiguous"
         if namespace is None:
             return "legacy_identity_unknown"
@@ -106,14 +106,18 @@ def classify(row, peer, namespace, receipt_table, inbox_table):
         if receipt_table is None:
             return "peer_ledger_unavailable"
         receipts = peer.execute(
-            f"SELECT origin_node,fingerprint,inbox_id FROM {receipt_table}"
-            " WHERE origin_node COLLATE BINARY=? AND delivery_id COLLATE BINARY=? LIMIT 2",
+            f"SELECT origin_node,delivery_id,fingerprint,inbox_id FROM {receipt_table}"
+            " WHERE origin_node=? AND delivery_id=? LIMIT 2",
             (origin, delivery),
         ).fetchall()
         if not receipts:
             # Missing receipt never proves an older delivery did not execute.
             return "receipt_absent_unknown"
-        if len(receipts) != 1 or receipts[0]["fingerprint"] != fingerprint:
+        # Keep the indexed lookup and duplicate check, but never let the
+        # snapshot's SQL collation substitute a different delivery identity.
+        if (len(receipts) != 1 or receipts[0]["origin_node"] != origin
+                or receipts[0]["delivery_id"] != delivery
+                or receipts[0]["fingerprint"] != fingerprint):
             return "receipt_identity_conflict"
         receipt = receipts[0]
         inbox = peer.execute(
