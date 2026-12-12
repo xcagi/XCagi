@@ -524,12 +524,35 @@ describe('agent task center store', () => {
     expect(store.actionPending).toBe('')
   })
 
+  it.each(['timeout', 'scope'])('releases a stalled control preflight on %s without dispatching late', async reason => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let reply!: (value: unknown) => void
+      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      const pending = store.controlTask(task.task_id, 'retry')
+      expect(store.actionPending).toBe('retry')
+      if (reason === 'scope') store.restartForScope()
+      else await vi.advanceTimersByTimeAsync(12_000)
+      expect(store.actionPending).toBe('')
+      expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
+      await pending
+      expect(store.error).toBe(reason === 'scope' ? '' : '任务详情读取超时，请重试')
+      reply({ success: true, data: task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+      expect(apiMock.listTasks).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('controls a routed workspace from a freshly loaded canonical task detail', async () => {
     const store = useAgentTaskCenterStore()
 
     await store.controlTask('task-1', 'pause')
 
-    expect(apiMock.getTask).toHaveBeenCalledWith('task-1')
+    expect(apiMock.getTask).toHaveBeenCalledWith('task-1', undefined, expect.any(AbortSignal))
     expect(apiMock.pauseRun).toHaveBeenCalledWith('run-1')
     expect(apiMock.listTasks).toHaveBeenCalledOnce()
     expect(store.actionPending).toBe('')
