@@ -731,7 +731,9 @@ def test_startup_failure_has_durable_blocked_parent_and_no_replay(
     assert "secret" not in caplog.text
     from app.application.agent_runtime.chat import runtime_chat_payload
 
-    assert runtime_chat_payload(result)["execution_started"] is False
+    payload = runtime_chat_payload(result)
+    assert payload["execution_started"] is False
+    assert "启动" in payload["response"] and "本轮未开始执行" in payload["response"]
     assert state.repository.get(result["run_id"]).status == "blocked"
     duplicate = asyncio.run(state.invoke())
     assert duplicate["deduplicated"] is True and state.calls == []

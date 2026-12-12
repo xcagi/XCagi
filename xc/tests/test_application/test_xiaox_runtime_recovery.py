@@ -829,6 +829,13 @@ def test_gateway_database_pool_timeout_has_safe_diagnostic(setup_gateway, monkey
     assert result["failure_stage"] == "runtime_storage"
     assert result["failure_kind"] == "database_pool_timeout"
     assert "execution_started" not in result
+    from app.application.agent_runtime.chat import runtime_chat_payload
+
+    reply = runtime_chat_payload(result)
+    assert "数据库连接池等待超时" in reply["response"]
+    assert "已保留" not in reply["response"]
+    assert "execution_started" not in reply
+    assert "private pool details" not in str(reply)
     assert "database_pool_timeout" in caplog.text
     assert "private pool details" not in caplog.text + json.dumps(result)
     assert setup_gateway.calls == []
@@ -848,6 +855,8 @@ def test_gateway_executor_exception_does_not_claim_no_execution(setup_gateway, m
     assert "execution_started" not in result
     payload = runtime_chat_payload({**result, "execution_started": False})
     assert payload["requires_reconciliation"] is True
+    assert "执行阶段" in payload["response"] and "请勿重复提交" in payload["response"]
+    assert "private transport details" not in str(payload)
     assert "execution_started" not in payload
     saved = setup_gateway.repository.get(result["run_id"])
     assert saved.status == "blocked"

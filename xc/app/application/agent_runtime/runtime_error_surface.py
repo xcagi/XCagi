@@ -117,6 +117,46 @@ def chat_database_exception_message(error: Exception) -> str:
     return "CHAT_INTERNAL_ERROR：对话执行失败，请联系管理员核对。"
 
 
+def gateway_failure_message(
+    result: dict[str, Any], *, reconciling: bool, not_started: bool, fallback: str
+) -> str:
+    """Describe the host stage without exposing exceptions or inferring task effects."""
+    if result.get("ok") is not False or result.get("error_code") != "runtime_unavailable":
+        return fallback
+    stage = result.get("failure_stage")
+    labels = {
+        "runtime_storage": "读取任务存储时",
+        "runtime_setup": "检查运行配置时",
+        "runtime_admission": "受理任务时",
+        "runtime_startup": "启动运行服务时",
+        "runtime_execution": "任务执行阶段",
+        "runtime_persistence": "保存任务回执时",
+    }
+    if not isinstance(stage, str) or stage not in labels:
+        return fallback
+    if not reconciling and (
+        result.get("output")
+        or result.get("business_receipts")
+        or result.get("verified_operations")
+        or result.get("business_completed")
+        or fallback not in ("运行未能完成，原任务状态与回执已保留", "本轮执行未完成")
+    ):
+        return fallback
+    kind = result.get("failure_kind")
+    reason = "服务暂时不可用" if kind == "transient" else "服务异常"
+    if kind == "database_pool_timeout":
+        reason = "数据库连接池等待超时"
+    elif kind == "permission":
+        reason = "访问被拒绝"
+    if reconciling:
+        guidance = "本次执行结果尚需核对，请勿重复提交业务操作。"
+    elif not_started:
+        guidance = "本轮未开始执行，请检查运行服务后核对原任务。"
+    else:
+        guidance = "请先核对任务状态和回执，勿重复提交。"
+    return f"{labels[stage]}，{reason}。{guidance}"
+
+
 def public_runtime_failure(error: Exception) -> dict[str, Any]:
     """Publish a stable error code, not a private model/token/host exception."""
     from app.application.agent_runtime import configuration
