@@ -985,6 +985,41 @@ jobs:
           name: embedding-resource-fallback-${{ github.sha }}
           path: ${{ runner.temp }}/embedding-resource-fallback.xml
           if-no-files-found: error
+      - name: Verify native context metadata recovery
+        run: >-
+          uv run --no-sync pytest -q
+          tests/test_application/test_native_context_metadata.py
+          --junitxml="${{ runner.temp }}/native-context-metadata.xml"
+      - name: Check native context metadata evidence
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          cases = list(ElementTree.parse(
+              Path(os.environ["RUNNER_TEMP"]) / "native-context-metadata.xml"
+          ).iter("testcase"))
+          assert len(cases) >= 30, f"Missing native context evidence: {len(cases)}"
+          assert all(
+              all(case.find(tag) is None for tag in ("failure", "error", "skipped"))
+              for case in cases
+          )
+          for name in (
+              "test_non_mapping_native_context_config_is_unknown",
+              "test_native_context_binding_requires_integer_facts",
+              "test_context_projection_rejects_unknown_gateway_shape",
+              "test_context_input_part_type_is_classified_without_raising",
+          ):
+              assert any(case.get("name", "").startswith(name + "[") for case in cases), name
+          PY
+      - name: Preserve native context metadata receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-context-metadata-${{ github.sha }}
+          path: ${{ runner.temp }}/native-context-metadata.xml
+          if-no-files-found: error
       - name: Verify execution, diagnostics and task persistence
         run: >-
           uv run --no-sync pytest -q
