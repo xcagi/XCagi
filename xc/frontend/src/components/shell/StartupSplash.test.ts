@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { mount } from '@vue/test-utils'
+import packageJson from '../../../package.json'
 import StartupSplash from './StartupSplash.vue'
 
 describe('StartupSplash', () => {
@@ -16,7 +17,7 @@ describe('StartupSplash', () => {
       },
     })
     expect(wrapper.text()).toContain('Demo Mod')
-    expect(wrapper.text()).toContain('v1.0.0')
+    expect(wrapper.text()).toContain(`v${packageJson.version}`)
     expect(wrapper.find('.startup-progress-fill').attributes('style')).toContain('42%')
   })
 

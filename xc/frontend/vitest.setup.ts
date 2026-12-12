@@ -95,6 +95,7 @@ function installAnimationFrameMock() {
 
 beforeEach(() => {
   setActivePinia(createPinia())
+  if (typeof window === 'undefined') return
   installMatchMediaMock()
   installEventSourceMock()
   installAnimationFrameMock()

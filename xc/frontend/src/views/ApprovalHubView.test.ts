@@ -146,6 +146,11 @@ describe('ApprovalHubView', () => {
     const wrapper = mount(ApprovalHubView)
     await flushPromises()
 
+    const orderPanel = wrapper.get('details.work-order')
+    const opened = new Promise(resolve => orderPanel.element.addEventListener('toggle', resolve, { once: true }))
+    await orderPanel.get('summary').trigger('click')
+    await opened
+    expect((orderPanel.element as HTMLDetailsElement).open).toBe(true)
     await wrapper.get('.ticket-trail .btn-secondary').trigger('click')
     await flushPromises()
     expect(fetchCustomerTicket).toHaveBeenCalledWith(41)

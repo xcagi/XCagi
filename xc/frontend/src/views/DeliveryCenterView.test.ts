@@ -16,7 +16,7 @@ vi.mock('@/api/xcmaxAdmin', () => ({
     listTrialDeliveries: (...args: unknown[]) => listTrialDeliveries(...args),
   },
 }))
-vi.mock('vue-router', () => ({ useRouter: () => ({ push }) }))
+vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }), useRouter: () => ({ push }) }))
 vi.mock('@/utils/appDialog', () => ({ appAlert: vi.fn(), appConfirm: vi.fn() }))
 
 const delivery = {
