@@ -154,6 +154,7 @@ def expanded_context(chunk: Any, siblings: list[Any], *, side_chars: int = 500) 
         parts.append(ordered[position + 1].text[:side_chars])
     return "\n".join(part for part in parts if part)
 
+
 _SHEET_MARKER = re.compile(r"(?m)^# sheet:([^\n\r]+)")
 _TABLE_MARKER = re.compile(r"(?m)^\[(table|page) \d+\]")
 
