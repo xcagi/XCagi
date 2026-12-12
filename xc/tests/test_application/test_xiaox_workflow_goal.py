@@ -141,7 +141,7 @@ def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, m
             for spec in all_visible
             if query in f"{spec.tool_id}.{spec.action} {spec.description}".casefold()
         ]
-        actual = [identity(spec) for spec in state.bridge.visible_actions(binding, [query])]
+        actual = [identity(spec) for spec in state.bridge.visible_actions(binding, [query], exact_lookup=True)]
         assert actual == expected
         assert any(row[:2] == ("products", "query") for row in actual)
         assert 0 < len(checks) < full_checks
@@ -151,11 +151,11 @@ def test_keyword_discovery_authorizes_only_matching_contracts(dynamic_runtime, m
         )
 
         # Filtering static text is not permission: denied contracts remain hidden.
-        denied = list(state.bridge.visible_actions(binding, ["materials.query"]))
+        denied = list(state.bridge.visible_actions(binding, ["materials.query"], exact_lookup=True))
         assert not any((spec.tool_id, spec.action) == ("materials", "query") for spec in denied)
 
         checks.clear()
-        assert list(state.bridge.visible_actions(binding, ["no-such-capability-49"])) == []
+        assert list(state.bridge.visible_actions(binding, ["qzxvjmkwbfpd84937"])) == []
         assert checks == []
 
 
@@ -300,13 +300,32 @@ def test_renderer_navigation_is_searchable_only_on_its_own_run_and_never_executa
     found = state.bridge.invoke(state.grant.mcp_token, "capability_search", search)
     assert found["desktop_navigation"] == [entry] and found["capabilities"] == []
     assert not state.bridge.invoke(other_token, "capability_search", search)["desktop_navigation"]
-    with pytest.raises(XiaoxBindingError, match="未获授权"):
+    with pytest.raises(XiaoxBindingError) as error:
         state.describe("sample-entry", "execute")
+    assert error.value.code == "capability_not_found"
     assert state.store.get(state.parent.run_id).metadata["calls"] == {}
 
 
-@pytest.mark.parametrize("digest", [None, "", "0" * 64])
-def test_missing_or_stale_schema_never_publishes_an_action(dynamic_runtime, digest):
+def test_missing_digest_without_published_contract_returns_not_started(dynamic_runtime):
+    state = dynamic_runtime
+    result = state.bridge.invoke(
+        state.grant.mcp_token,
+        "execute_action",
+        {
+            "tool_id": "products",
+            "action": "query",
+            "call_id": "unpublished",
+            "params": {},
+            "schema_digest": None,
+        },
+    )
+    assert result["error_code"] == "contract_not_published"
+    assert result["status"] == "not_started" and result["verified"] is False
+    assert state.store.get(state.parent.run_id).metadata["calls"] == {}
+
+
+@pytest.mark.parametrize("digest", ["", "0" * 64])
+def test_stale_schema_never_publishes_an_action(dynamic_runtime, digest):
     state = dynamic_runtime
     with pytest.raises(XiaoxBindingError) as error:
         state.bridge.invoke(
