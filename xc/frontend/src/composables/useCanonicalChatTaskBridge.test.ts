@@ -34,7 +34,7 @@ describe('canonical task receipts', () => {
     expect(api.hasCanonicalTarget(card)).toBe(true)
     const result = await api.executeCanonicalTask(card)
     expect(await result!.json()).toMatchObject({ run_id: 'original-run', success: false, execution_state: 'waiting_user' })
-    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
     expect(agentRunsApi.createTask).not.toHaveBeenCalled()
     expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
     expect(card).not.toHaveProperty('agentTaskId')
@@ -66,7 +66,7 @@ describe('canonical task receipts', () => {
     expect(completed?.ok).toBe(true)
     expect(await completed!.json()).toMatchObject({ execution_state: 'completed', order_id: 41 })
     expect(agentRunsApi.createTask).toHaveBeenCalledTimes(1)
-    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('original-run')
+    expect(agentRunsApi.getRun).toHaveBeenCalledExactlyOnceWith('original-run', expect.any(AbortSignal))
   })
 
   it.each(['queued', 'running', 'waiting_user', 'paused', 'blocked', 'unknown'])('preserves %s without claiming failure or completion', async status => {
@@ -269,4 +269,51 @@ describe('canonical task receipts', () => {
     expect(agentRunsApi.createTask).toHaveBeenCalledTimes(1)
     expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
   })
+})
+
+it('bounds a stalled original read and ignores late authority to restage', async () => {
+  vi.useFakeTimers()
+  try {
+    const card = { ...task(), agentRunId: 'original-run', agentTaskId: 'original-task', agentRestageRequested: true }
+    let finish!: (value: AgentRunResponse) => void
+    vi.mocked(agentRunsApi.getRun).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const result = bridge().stageCanonicalTask(card).catch(error => error)
+    await vi.advanceTimersByTimeAsync(12_000)
+    expect(vi.mocked(agentRunsApi.getRun).mock.calls[0][1]?.aborted).toBe(true)
+    expect(await result).toBeInstanceOf(Error)
+    finish({ success: true, data: { ...receipt('cancelled').data!, tool_calls: [], steps: [{ status: 'pending' }] } } as AgentRunResponse)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(card.agentRunId).toBe('original-run')
+    expect(agentRunsApi.createTask).not.toHaveBeenCalled()
+    expect(agentRunsApi.continueRun).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('rejects a different run returned by a post-cancellation read', async () => {
+  const card = task()
+  const api = bridge()
+  vi.mocked(agentRunsApi.createTask).mockResolvedValue(receipt('queued'))
+  vi.mocked(agentRunsApi.cancelRun).mockResolvedValue(receipt('cancelled'))
+  vi.mocked(agentRunsApi.getRun).mockResolvedValue({ success: true, data: { ...receipt('completed').data!, run_id: 'other' } })
+  const staged = api.stageCanonicalTask(card)
+  api.cancelCanonicalTask(card)
+  await expect(staged).rejects.toThrow('原任务回执不匹配')
+  expect(card.agentRunId).toBe('original-run')
+  expect(agentRunsApi.createTask).toHaveBeenCalledTimes(1)
+})
+
+it('never replaces the newer run on a card after an older cancelled read settles', async () => {
+  const card = { ...task(), agentRunId: 'original-run', agentTaskId: 'original-task', agentRestageRequested: true }
+  let finish!: (value: AgentRunResponse) => void
+  vi.mocked(agentRunsApi.getRun).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const pending = bridge().stageCanonicalTask(card)
+  card.agentRunId = 'replacement'
+  card.agentTaskId = 'new-task'
+  finish({ success: true, data: { ...receipt('cancelled').data!, tool_calls: [], steps: [{ status: 'pending' }] } } as AgentRunResponse)
+  await expect(pending).rejects.toThrow('原任务已变更')
+  expect(card.agentRunId).toBe('replacement')
+  expect(card.agentTaskId).toBe('new-task')
+  expect(agentRunsApi.createTask).not.toHaveBeenCalled()
 })

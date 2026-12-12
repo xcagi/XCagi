@@ -579,6 +579,13 @@ async def _partition_with_capabilities(
             briefs.append(_facade().json.dumps(result, ensure_ascii=False))
             if receipts is not None:
                 receipts.append({"tool_call_id": tc.get("id", ""), "name": name, "result": result})
+            if name == "execute_capability" and result.get("success") is not True:
+                # The remaining calls may depend on a write awaiting approval
+                # or reconciliation. Do not send deferred page actions either.
+                if page_calls or index + 1 < len(tool_calls):
+                    briefs.append("本轮剩余操作未执行，请先核对原任务状态。")
+                page_calls.clear()
+                break
         else:
             page, brief = _facade()._partition_butler_tool_calls([tc], user=user, db=db)
             page_calls.extend(page)
@@ -1779,6 +1786,12 @@ async def butler_chat(
             receipts=capability_receipts,
         )
         tool_calls = page_tool_calls
+        if any(
+            receipt["name"] == "execute_capability" and receipt["result"].get("success") is not True
+            for receipt in capability_receipts
+        ):
+            # The model drafted its text before any tool results existed.
+            text = ""
         if readonly_brief:
             text = ((text or "").strip() + "\n\n" + readonly_brief).strip()
     except RECOVERABLE_ERRORS as exc:

@@ -570,9 +570,17 @@ def test_legacy_approved_unversioned_elt_task_is_blocked_without_rewriting_param
 
 
 @pytest.fixture
-def memory_runtime(trusted_actor, monkeypatch, tmp_path):
+def memory_runtime(trusted_actor, monkeypatch, tmp_path, request):
     import app.domain.shared_services.user_memory_service as memory_mod
 
+    # Simulate an owner qualified for multiple explicit operations. The default
+    # personal workspace is L1 and cannot enter this approval flow.
+    level = getattr(request, "param", 3)
+    if level is not None:
+        monkeypatch.setattr(
+            "app.application.tenant_workspace_prefs._personal_runtime_level",
+            lambda context, actor_id, tenant, limit: min(level, limit or level),
+        )
     actor = trusted_actor(tier="personal", permissions=["memory_v2.write"])
     state = _runtime(actor, monkeypatch, tmp_path)
     memory_dir = tmp_path / "memory"
@@ -585,6 +593,46 @@ def memory_runtime(trusted_actor, monkeypatch, tmp_path):
         yield state
     finally:
         memory_mod.reset_user_memory_service()
+
+
+def test_personal_memory_level_does_not_allow_enterprise_writes(memory_runtime):
+    state = memory_runtime
+    with pytest.raises(XiaoxBindingError) as denied:
+        state.store.claim_call(
+            state.parent.run_id,
+            "enterprise",
+            tool_id="elt_import",
+            action="execute",
+            params={},
+            read_only=False,
+            generation=state.store.get(state.parent.run_id).metadata["generation"],
+        )
+    assert denied.value.code == "autonomy_level_denied"
+
+
+@pytest.mark.parametrize("memory_runtime", [None], indirect=True)
+def test_personal_memory_default_level_stays_read_only(memory_runtime):
+    state = memory_runtime
+    with pytest.raises(XiaoxBindingError) as readonly:
+        state.execute("memory", "memory_v2", "delete", {"memory_id": "not-writable"})
+    assert readonly.value.code == "autonomy_level_denied"
+    assert state.store.get(state.parent.run_id).metadata["calls"] == {}
+
+
+@pytest.mark.parametrize("memory_runtime", [2], indirect=True)
+def test_personal_memory_l2_keeps_single_operation_limit(memory_runtime):
+    state = memory_runtime
+    params = {
+        "memory_type": "preference",
+        "key": "report-format",
+        "value": "table",
+        "source": "user_explicit",
+    }
+    pending = state.execute("first", "memory_v2", "propose_candidate", params)
+    assert state.approve("first", pending)["verified"] is True
+    with pytest.raises(XiaoxBindingError) as denied:
+        state.execute("second", "memory_v2", "propose_candidate", {**params, "key": "other"})
+    assert denied.value.code == "autonomy_level_denied"
 
 
 def test_memory_actions_bind_the_current_owner_without_model_identity(memory_runtime):

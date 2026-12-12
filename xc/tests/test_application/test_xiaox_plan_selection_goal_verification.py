@@ -22,7 +22,7 @@ from app.domain.task_lifecycle.agent_runtime_contract import (
 )
 from app.infrastructure.xiaox.binding import XiaoxBindingError
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
-from tests.fixtures.xiaox_goal_review import goal, response, review
+from tests.fixtures.xiaox_goal_review import cite_review_sources, goal, response, review
 from tests.fixtures.xiaox_goal_review import verifier as verifier
 from tests.fixtures.xiaox_http_runtime import dynamic_chat_runtime as dynamic_chat_runtime
 from tests.fixtures.xiaox_http_runtime import runtime_entry as runtime_entry
@@ -293,10 +293,12 @@ def test_sql_finish_rejects_rehashed_accepted_omission_before_publication(dynami
 
     def complete(prompt):
         identities = {row["params"]["keyword"]: row["evidence_id"] for row in prompt["evidence"]}
-        return review(
+        report = review(
             goal("查询first", evidence_ids=[identities["first"]]),
             goal("再查询second", goal_id="second", evidence_ids=[identities["second"]]),
         )
+
+        return cite_review_sources(report, prompt["source_batch"])
 
     state.script, state.review = script, complete
     result = asyncio.run(

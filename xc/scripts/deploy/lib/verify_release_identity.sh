@@ -23,10 +23,24 @@ import json
 import os
 import sys
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("ambiguous health identity")
+        result[key] = value
+    return result
+
+
+def reject_constant(_value):
+    raise ValueError("invalid JSON constant")
+
+
 try:
-    payload = json.loads(os.environ["HEALTH_PAYLOAD"])
-except (KeyError, json.JSONDecodeError) as exc:
-    print(f"[identity] invalid health JSON: {exc}", file=sys.stderr)
+    payload = json.loads(os.environ["HEALTH_PAYLOAD"], object_pairs_hook=unique_object,
+                         parse_constant=reject_constant)
+except (KeyError, ValueError, RecursionError):
+    print("[identity] invalid health JSON", file=sys.stderr)
     raise SystemExit(1)
 
 if not isinstance(payload, dict):
@@ -47,7 +61,10 @@ elif mode != "identity":
     print("[identity] unknown verification mode", file=sys.stderr)
     raise SystemExit(1)
 
-build = payload.get("build") if isinstance(payload.get("build"), dict) else payload
+build = payload.get("build", payload)
+if not isinstance(build, dict):
+    print("[identity] malformed build identity", file=sys.stderr)
+    raise SystemExit(1)
 actual_sha = str(build.get("git_sha") or "")
 actual_digest = str(build.get("image_digest") or "")
 actual_artifact = str(build.get("artifact_sha256") or "")
@@ -56,6 +73,11 @@ expected_sha = os.environ["EXPECTED_GIT_SHA"]
 expected_digest = os.environ.get("EXPECTED_IMAGE_DIGEST", "")
 expected_artifact = os.environ.get("EXPECTED_ARTIFACT_SHA256", "")
 expected_admin = os.environ.get("EXPECTED_ADMIN_CONSOLE_SHA256", "")
+# Legacy probes omitted this field. Once advertised, the installed UI
+# source must agree even if the configured asset checksum still matches.
+if expected_admin and "admin_console_git_sha" in build and build["admin_console_git_sha"] != expected_sha:
+    print("[identity] admin console git SHA mismatch", file=sys.stderr)
+    raise SystemExit(1)
 if actual_sha != expected_sha:
     print(
         f"[identity] git SHA mismatch expected={expected_sha} actual={actual_sha or '<missing>'}",

@@ -6,6 +6,7 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from fastapi import Response
 
 from app.application.agent_orchestrator import AgentOrchestrator
 from app.application.employee_runtime import scheduler
@@ -55,6 +56,12 @@ def test_cron_history_reopens_frozen_slots_without_dispatch(canonical_cron):
         page = task_routes.get_agent_task(task_id, principal, detail["runs"][0]["run_id"])
         assert page["data"]["active_run_id"] == detail["active_run_id"]
         assert page["data"]["runs"] == detail["runs"][1:]
+        snapshot = task_routes.get_agent_task_snapshot(
+            task_id, Response(), principal, detail["runs"][0]["run_id"]
+        )
+        assert snapshot["data"]["runs"] == page["data"]["runs"]
+        assert snapshot["data"]["snapshot_only"] is True
+        assert snapshot["data"]["capabilities"] == {}
         assert task_routes.get_agent_task(task_id, principal, "missing").status_code == 404
         assert (
             task_routes.get_agent_task(task_id, replace(principal, user_id="other")).status_code

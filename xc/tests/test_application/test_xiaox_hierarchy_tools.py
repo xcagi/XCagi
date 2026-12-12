@@ -40,7 +40,7 @@ def test_live_scope_before_plan_commit(bridge_setup):
     valid = _proposal(setup)
     for field, value, code in [
         ("schema_digest", "0" * 64, "schema_changed"),
-        ("tool_id", "unregistered", "permission_denied"),
+        ("tool_id", "unregistered", "capability_not_found"),
     ]:
         invalid = copy.deepcopy(valid)
         invalid["nodes"][0]["capability"][field] = value

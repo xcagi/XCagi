@@ -6,8 +6,10 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from modstore_server import xiaoc_admin_context as bridge
-from tests.test_xiaoc_life_chat import life_database as life_database
-from tests.test_xiaoc_life_chat import state as state
+from tests import test_xiaoc_life_chat as chat_fixtures
+
+life_database = chat_fixtures.life_database
+state = chat_fixtures.state
 
 pytestmark = pytest.mark.usefixtures("life_database")
 
@@ -350,3 +352,198 @@ async def test_capability_timeout_is_unknown_and_keeps_original_identity(monkeyp
         assert result["requires_reconciliation"] is True and result["retryable"] is False
     finally:
         await client.aclose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["recall", "capabilities", "execute_capability"])
+async def test_silent_host_has_one_total_deadline(monkeypatch, operation):
+    import asyncio
+
+    reached = []
+    closed = asyncio.Event()
+
+    class StalledBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"success":'
+            await asyncio.Event().wait()
+
+        async def aclose(self):
+            closed.set()
+
+    def host(request):
+        reached.append(request)
+        return httpx.Response(200, stream=StalledBody())
+
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
+    monkeypatch.setattr(bridge, "_RECALL_TIMEOUT", 0.05)
+    monkeypatch.setattr(bridge, "_CONTEXT_TIMEOUT", 0.1)
+    user = SimpleNamespace(id=17, is_admin=True)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(host)) as client:
+        monkeypatch.setattr(bridge, "get_internal_client", lambda: client)
+        async with asyncio.timeout(1):
+            if operation == "recall":
+                assert await bridge.admin_context_for_chat(user, "今天的工作") == ""
+            elif operation == "capabilities":
+                assert await bridge.capability_tools_for_user(user) == []
+            else:
+                result = await bridge._request(user, operation, request_id="original")
+                assert result["request_id"] == "original"
+                assert result["execution_state"] == "unknown"
+                assert result["requires_reconciliation"] and not result["retryable"]
+        assert len(reached) == 1
+        assert closed.is_set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_uncertain_execution_stops_batch_and_replaces_premature_claim(
+    monkeypatch, state, stream
+):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import Request
+
+    from modstore_server import agent_butler_api as butler
+    from modstore_server.infrastructure import http_clients
+
+    user = SimpleNamespace(id=17, is_admin=True)
+    monkeypatch.setattr(bridge, "admin_context_for_chat", AsyncMock(return_value=""))
+    monkeypatch.setattr(
+        bridge, "capability_tools_for_user", AsyncMock(return_value=[{}])
+    )
+    monkeypatch.setattr(
+        butler,
+        "_resolve_butler_credentials",
+        lambda *_: ("openai", "test", "key", "user_override", ""),
+    )
+    monkeypatch.setattr(
+        butler,
+        "_build_messages",
+        lambda *a, **kw: [{"role": "user", "content": "执行任务"}],
+    )
+    monkeypatch.setattr(butler, "enforce_risk_limits", lambda *_: None)
+    monkeypatch.setattr(
+        butler, "_get_or_create_conversation", lambda *a: SimpleNamespace(id=5)
+    )
+    log = MagicMock()
+    monkeypatch.setattr(butler, "save_success_log", log)
+    calls = [
+        {"id": str(i), "function": {"name": name, "arguments": "{}"}}
+        for i, name in enumerate(
+            ("execute_capability", "execute_capability", "navigate")
+        )
+    ]
+    message = {"content": "全部执行成功", "tool_calls": calls}
+    response = httpx.Response(
+        200, json={"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+    )
+    model = AsyncMock(return_value=response)
+    monkeypatch.setattr(
+        http_clients, "get_external_client", lambda: SimpleNamespace(post=model)
+    )
+    host = AsyncMock(side_effect=httpx.ReadTimeout("timeout"))
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
+    monkeypatch.setattr(
+        bridge, "get_internal_client", lambda: SimpleNamespace(post=host)
+    )
+    chat = butler.butler_chat_stream if stream else butler.butler_chat
+    result = await chat(
+        Request({"type": "http", "headers": []}),
+        butler.ButlerChatDTO(
+            messages=[{"role": "user", "content": "执行任务"}], request_id="turn"
+        ),
+        db=MagicMock(),
+        user=user,
+    )
+    if stream:
+        events = [
+            bridge.json.loads(chunk.removeprefix("data: "))
+            async for chunk in result.body_iterator
+        ]
+        assert events[-1]["done"]
+        result = {**events[-1], "text": "".join(event["text"] for event in events)}
+    host.assert_awaited_once()
+    assert result["tool_calls"] == []
+    assert len(result["capability_receipts"]) == 1
+    assert (
+        result["capability_receipts"][0]["result"]["request_id"]
+        == "admin-butler:turn:0"
+    )
+    assert "全部执行成功" not in result["text"]
+    assert "admin-butler:turn:0" in result["text"] and "未执行" in result["text"]
+    assert log.call_args.kwargs["content"] == result["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload", [{}, {"success": True, "request_id": "another", "task_id": "other"}]
+)
+async def test_invalid_execution_receipt_keeps_only_original_identity(
+    monkeypatch, payload
+):
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=payload))
+    async with httpx.AsyncClient(transport=transport) as client:
+        monkeypatch.setattr(bridge, "get_internal_client", lambda: client)
+        result = await bridge._request(
+            SimpleNamespace(id=17, is_admin=True),
+            "execute_capability",
+            request_id="original",
+        )
+    assert result["execution_state"] == "unknown" and result["request_id"] == "original"
+    assert not result["retryable"] and "task_id" not in result
+
+
+@pytest.mark.asyncio
+async def test_batch_continues_after_confirmed_result_but_stops_at_approval(
+    monkeypatch, state
+):
+    from modstore_server.agent_butler_api_merged import _partition_with_capabilities
+
+    forwarded = []
+
+    def backend(request):
+        fields = bridge.json.loads(request.read())
+        forwarded.append(fields["request_id"])
+        if len(forwarded) == 1:
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "execution_state": "completed",
+                    "request_id": fields["request_id"],
+                    "task_id": "completed-task",
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "success": False,
+                "execution_state": "waiting_approval",
+                "task_id": "approval-task",
+            },
+        )
+
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_FHD_URL", "http://fhd.internal")
+    monkeypatch.setenv("XIAOC_ADMIN_CONTEXT_TOKEN", "bridge-key")
+    receipts = []
+    calls = [{"id": str(i), "name": "execute_capability", "args": {}} for i in range(3)]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(backend)) as client:
+        monkeypatch.setattr(bridge, "get_internal_client", lambda: client)
+        page, brief = await _partition_with_capabilities(
+            calls,
+            user=SimpleNamespace(id=17, is_admin=True),
+            db=None,
+            request_id="turn",
+            receipts=receipts,
+        )
+    assert forwarded == ["admin-butler:turn:0", "admin-butler:turn:1"]
+    assert not page and "未执行" in brief
+    assert [row["result"]["task_id"] for row in receipts] == [
+        "completed-task",
+        "approval-task",
+    ]
+    assert receipts[-1]["result"]["request_id"] == forwarded[-1]

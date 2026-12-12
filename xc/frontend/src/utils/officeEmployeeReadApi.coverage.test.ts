@@ -1232,7 +1232,7 @@ describe('local employee result envelopes and route fallback', () => {
     mocks.apiFetch.mockResolvedValueOnce(jsonRes({ error: 'Method Not Allowed' }, { ok: false, status }))
     mocks.apiFetch.mockResolvedValueOnce(jsonRes({ data: { summary: 'legacy' } }))
     await expect(mod.runOfficeEmployeeRead('word-full-read-employee', 'input.docx', '/work')).rejects.toThrow('待核对')
-    expect(mocks.apiFetch).toHaveBeenLastCalledWith(expect.stringContaining('/local/employees/word-full-read-employee/runs?idempotency_key='), { method: 'GET' })
+    expect(mocks.apiFetch).toHaveBeenLastCalledWith(expect.stringContaining('/local/employees/word-full-read-employee/runs?idempotency_key='), { method: 'GET', signal: expect.any(AbortSignal) })
     expect(mocks.apiFetch.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1)
   })
   it('retains unknown when both POST and original receipt GET return non-JSON errors', async () => {

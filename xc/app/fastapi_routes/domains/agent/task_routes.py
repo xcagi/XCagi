@@ -12,7 +12,7 @@ from concurrent.futures import Future, wait
 from dataclasses import asdict, replace
 from typing import Any, Callable, Generic, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -450,6 +450,7 @@ def _read_task_envelope(
     *,
     include_runs: bool = True,
     history_before: str = "",
+    snapshot_only: bool = False,
 ) -> dict[str, Any] | JSONResponse:
     with task_state_snapshot(repository, get_task_execution_repository()) as (runs, queue):
         orchestrator = AgentOrchestrator(repository=runs)
@@ -501,6 +502,9 @@ def _read_task_envelope(
             viewer=principal,
             cron_page=page,
         )
+        if snapshot_only:
+            data["snapshot_only"] = True
+            data["capabilities"] = {}
         if page is not None:
             data["history_next"] = next_cursor
             for item, run in zip(data["runs"], page, strict=True):
@@ -910,6 +914,29 @@ async def stream_agent_tasks(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.get("/api/agent/tasks/{task_id}/snapshot", response_model=None)
+def get_agent_task_snapshot(
+    task_id: str,
+    response: Response,
+    principal: AgentPrincipal = Depends(require_agent_principal),
+    history_before: str = "",
+) -> dict[str, Any] | JSONResponse:
+    """Read the committed task and queue without repairing approval receipts."""
+    try:
+        result = _read_task_envelope(
+            get_agent_run_repository(),
+            task_id,
+            principal,
+            history_before=history_before,
+            snapshot_only=True,
+        )
+    except RECOVERABLE_ERRORS:
+        result = internal_error_response("get agent task snapshot")
+    target = result if isinstance(result, JSONResponse) else response
+    target.headers["Cache-Control"] = "private, no-store"
+    return result
 
 
 @router.get("/api/agent/tasks/{task_id}", response_model=None)

@@ -11,7 +11,6 @@ import { stepsFromAiParts, isDocumentTemplateChange } from '@/utils/agentStepCha
 import type { ChatConversationStatus, useChatSessionActivity } from '../useChatSessionActivity'
 import type { ShipmentTask } from '../useShipmentTask'
 import type { ChatPlannerPayload } from '@/types/chat'
-import chatApi from '@/api/chat'
 import { useAiSdkChatRound } from './useAiSdkChatRound'
 import type { XcagiUIMessage } from './xcagiChatTransport'
 import productsApi from '@/api/products'
@@ -27,7 +26,7 @@ import { extractLikelyProductQueryKeyword } from '../useChatPersistence'
 import { persistDetachedPlannerResult, recordProductFastPathTask } from '../useChatSessionActivity'
 import { asPlannerPayload, errorMessage, requiresTurnReconciliation, plannerExecutionState, isUnfinishedPlannerResponse } from './chatOrchestrationShared'
 import { classifyRawError } from '@/utils/networkStability'
-import { activeChatTurnMessage, droppedRoundFromHistory, readActiveChatTurn, readDroppedRoundOutcome, type ActiveChatTurn } from '@/utils/droppedRoundPresentation'
+import { activeChatTurnMessage, droppedRoundFromHistory, readActiveChatTurn, readDroppedRoundOutcome, readDroppedTurnHistory, type ActiveChatTurn } from '@/utils/droppedRoundPresentation'
 import { aiModBriefFromChat, generateAndInstallAiMod } from '@/utils/aiModDeliveryApi'
 import type { UiChatMessageExtras } from '@/types/chat-ui'
 import { readChatModelRoute, recordChatModelRoute } from '@/utils/chatModelRoute'
@@ -902,7 +901,8 @@ export function useChatOrchestrationRemoteRound(deps: ChatOrchestrationRemoteRou
             window.setTimeout(() => {
               void (async () => {
                 try {
-                  const convo = await chatApi.getConversation(String(requestScope.sessionId || ''), { turn_id: requestScope.turnId })
+                  if (!round.isActive()) return
+                  const convo = await readDroppedTurnHistory(String(requestScope.sessionId || ''), requestScope.turnId)
                   const late = droppedRoundFromHistory(convo, String(requestScope.turnId || ''))
                   if (late.activeTurn && round.isActive()) deps.observeActiveTurn?.(late.activeTurn)
                   if (late.status !== 'completed' || !late.text || !round.isActive()) return

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.desktop_runtime import sync_outbox_scheduler as scheduler
 
 
@@ -74,3 +76,42 @@ def test_shutdown_timeout_keeps_thread_ownership(monkeypatch):
     scheduler.stop_sync_outbox_scheduler(timeout=0)
     assert scheduler._thread is worker and scheduler._stop_event is stop
     stop.set.assert_called_once()
+
+
+@pytest.mark.parametrize("cancel_restart", [False, True])
+def test_restart_during_slow_shutdown_keeps_one_sender(monkeypatch, cancel_restart):
+    import threading
+
+    entered, release, resumed = threading.Event(), threading.Event(), threading.Event()
+    senders = []
+
+    def push():
+        senders.append(threading.current_thread())
+        if len(senders) == 1:
+            entered.set()
+            release.wait(10)
+        else:
+            resumed.set()
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    monkeypatch.setenv("XCMAX_SYNC_AUTO_PUSH", "1")
+    monkeypatch.setattr(scheduler, "_INITIAL_DELAY_SECONDS", 0)
+    monkeypatch.setattr(scheduler, "push_pending_outbox_once", push)
+    try:
+        scheduler.start_sync_outbox_scheduler()
+        assert entered.wait(3)
+        scheduler.stop_sync_outbox_scheduler(timeout=0)
+        scheduler.start_sync_outbox_scheduler()
+        scheduler.start_sync_outbox_scheduler()
+        assert len(senders) == 1
+        if cancel_restart:
+            scheduler.stop_sync_outbox_scheduler(timeout=0)
+        release.set()
+        if not cancel_restart:
+            assert resumed.wait(3)
+            assert senders == [scheduler._thread, scheduler._thread]
+    finally:
+        release.set()
+        scheduler.stop_sync_outbox_scheduler()
+    assert len(senders) == (1 if cancel_restart else 2)
+    assert scheduler._thread is None

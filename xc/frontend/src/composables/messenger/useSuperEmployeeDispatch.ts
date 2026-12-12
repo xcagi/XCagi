@@ -116,8 +116,8 @@ export function useSuperEmployeeDispatch(params: UseSuperEmployeeDispatchParams)
   let dutyReceiptTimer: ReturnType<typeof setTimeout> | null = null
   let dutyReceiptGeneration = 0
   const employeeTransport = {
-    post: (path: string, body: Record<string, unknown>) => api.post(path, body, { retry: false }),
-    get: (path: string) => api.get(path, {}, { retry: false, quiet: true }),
+    post: (path: string, body: Record<string, unknown>, signal: AbortSignal) => api.post(path, body, { retry: false, signal }),
+    get: (path: string, signal: AbortSignal) => api.get(path, {}, { retry: false, quiet: true, signal }),
   }
   const codexScrollEl = ref<HTMLElement | null>(null)
   const dutyEmployeeScrollEl = ref<HTMLElement | null>(null)

@@ -57,16 +57,45 @@ def validate_burn_in_execution_result(execution: Dict[str, Any]) -> Dict[str, An
             continue
         if output.get("ok") is False or str(output.get("error") or "").strip():
             reasons.append(f"handler_failed:{output.get('handler') or '?'}")
+    tool_kinds: set[str] = set()
+    successes = failures = 0
     for output in agent_outputs:
-        kinds = {str(item) for item in output.get("tool_call_kinds") or [] if str(item)}
-        if not kinds.intersection(_READ_ONLY_OBSERVATION_TOOLS):
-            reasons.append("no_successful_read_only_observation")
-        if not kinds.issubset(_READ_ONLY_AGENT_TOOLS):
-            reasons.append("non_read_only_tool_attempted")
-        if int(output.get("tool_call_success_count") or 0) < 1:
-            reasons.append("no_successful_tool_call")
+        kinds = output.get("tool_call_kinds")
+        outcomes = output.get("tool_call_succeeded")
+        total = output.get("tool_calls_count")
+        passed = output.get("tool_call_success_count")
+        failed = output.get("tool_call_failure_count")
         if output.get("change_request_ids"):
             reasons.append("change_request_created")
+        # A successful model call cannot prove that a separate read succeeded.
+        # Never infer per-call outcomes from legacy totals or a truncated list.
+        if not (
+            output.get("ok") is True
+            and isinstance(kinds, list)
+            and isinstance(outcomes, list)
+            and type(total) is int
+            and total == len(kinds) == len(outcomes)
+            and all(isinstance(kind, str) and kind for kind in kinds)
+            and all(type(ok) is bool for ok in outcomes)
+            and type(passed) is int
+            and passed == sum(outcomes)
+            and type(failed) is int
+            and failed == total - passed
+        ):
+            reasons.append("invalid_handler_output")
+            continue
+        tool_kinds.update(kinds)
+        successes += passed
+        failures += failed
+        if not any(
+            ok and kind in _READ_ONLY_OBSERVATION_TOOLS
+            for kind, ok in zip(kinds, outcomes, strict=True)
+        ):
+            reasons.append("no_successful_read_only_observation")
+        if not set(kinds).issubset(_READ_ONLY_AGENT_TOOLS):
+            reasons.append("non_read_only_tool_attempted")
+        if passed < 1:
+            reasons.append("no_successful_tool_call")
     for output in direct_outputs:
         body = output.get("output") if isinstance(output.get("output"), dict) else {}
         status = str(body.get("status") or "").strip().lower()
@@ -94,14 +123,6 @@ def validate_burn_in_execution_result(execution: Dict[str, Any]) -> Dict[str, An
     if execution.get("change_request_ids") or result.get("change_request_ids"):
         reasons.append("change_request_created")
     unique = list(dict.fromkeys(reasons))
-    tool_kinds = sorted(
-        {
-            str(kind)
-            for output in agent_outputs
-            for kind in output.get("tool_call_kinds") or []
-            if str(kind)
-        }
-    )
     return {
         "passed": not unique,
         "reasons": unique,
@@ -111,13 +132,9 @@ def validate_burn_in_execution_result(execution: Dict[str, Any]) -> Dict[str, An
         },
         "agent_observation_count": len(agent_outputs),
         "direct_python_receipt_count": len(direct_outputs),
-        "tool_call_kinds": tool_kinds,
-        "tool_call_success_count": sum(
-            (int(output.get("tool_call_success_count") or 0) for output in agent_outputs)
-        ),
-        "tool_call_failure_count": sum(
-            (int(output.get("tool_call_failure_count") or 0) for output in agent_outputs)
-        ),
+        "tool_call_kinds": sorted(tool_kinds),
+        "tool_call_success_count": successes,
+        "tool_call_failure_count": failures,
     }
 
 

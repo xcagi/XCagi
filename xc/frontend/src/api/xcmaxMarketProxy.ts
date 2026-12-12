@@ -157,8 +157,8 @@ const xcmaxMarketProxy = {
     const body = { task, input_data: inputData ?? {} }
     if (!(await isLocalDutyApiAvailable())) throw dutyRuntimeUnavailable(`员工 ${employeeId} 的任务回执`)
     return executeAdminEmployee(employeeId, body, {
-      post: (path, payload) => api.post(path, payload, { retry: false }),
-      get: (path) => api.get(path, {}, { retry: false }),
+      post: (path, payload, signal) => api.post(path, payload, { retry: false, signal }),
+      get: (path, signal) => api.get(path, {}, { retry: false, signal }),
     })
   },
   localEmployeeCronJobs: () => api.get(`${LOCAL_PREFIX}/employee-cron/jobs`) as Promise<unknown>,

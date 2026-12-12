@@ -10,9 +10,10 @@ from typing import Any
 from filelock import FileLock, Timeout
 
 from app.application.agent_runtime.configuration import RuntimePolicyError
-from app.application.agent_runtime.runtime_error_surface import _RECEIPT_PROBLEMS
 from app.application.agent_runtime.runtime_error_surface import (
+    _RECEIPT_PROBLEMS,
     actionable_execution_failure,
+    gateway_failure_message,
     public_runtime_failure,
 )
 from app.application.agent_task_context import authenticated_task_owner
@@ -221,6 +222,10 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
         text = "本次执行结果尚需核对，原任务和回执已保留，请勿重复提交业务操作。"
+    if not (waiting or queued or result.get("pending_approval") or result.get("needs_user_input")):
+        text = gateway_failure_message(
+            result, reconciling=reconciling, not_started=explicitly_not_started, fallback=text
+        )
     # The parent cannot approve a child action. Reuse only the original frozen
     # child's card; never manufacture an approval from the model's narrative.
     cards = [
@@ -459,7 +464,9 @@ def _run_runtime_chat(
         }:
             # An unavailable deployment must not erase a prior task's pointer
             # and let the following chat turn create a duplicate business task.
-            result.update(run_id=run_id, resume_required=True, execution_state="blocked")
+            result["run_id"] = run_id
+            if not execution_result_outcome_unknown(result, include_execution=True):
+                result.update(resume_required=True, execution_state="blocked")
         return runtime_chat_payload(result, conversation_id=session)
     except RuntimePolicyError as exc:
         failure = public_runtime_failure(exc)

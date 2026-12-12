@@ -48,7 +48,10 @@ def reconcile_unavailable_terminal_memory(
         elif dialect == "postgresql":
             valid = func.pg_input_is_valid(payload, "jsonb")
             safe = cast(case((valid, payload), else_="{}"), JSONB)
-            fields = [safe["metadata"]["memory_feedback"][key].astext for key in phases]
+            fields = [
+                func.jsonb_extract_path_text(safe, "metadata", "memory_feedback", key)
+                for key in phases
+            ]
         else:
             return 0
         rows = (

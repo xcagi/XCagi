@@ -109,9 +109,12 @@ def bridge(sessions, monkeypatch, tmp_path):
             assert keys.resolve_principal(key) == owner
             assert keys.authorize(key, body["tool"])["ok"]
             assert not keys.authorize(key, "operation_call")["ok"]
-            assert 0 < keys._entries()[key]["expires_at"] - clock[0] <= 40
+            # The isolated fixture issues one action at a time. Use the public
+            # metadata view so this check is independent of storage indexing.
+            (active,) = keys.list_keys()
+            assert 0 < active["expires_at"] - clock[0] <= 40
             if mode["value"] == "expired-key":
-                clock[0] = keys._entries()[key]["expires_at"] + 1
+                clock[0] = active["expires_at"] + 1
             response = server.post(request.url.path, json=body, headers={"X-AIOPEN-Key": key})
             host_responses.append((response.status_code, response.json()))
             if mode["value"] == "timeout":

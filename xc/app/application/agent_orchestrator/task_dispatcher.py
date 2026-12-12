@@ -149,6 +149,7 @@ class AgentTaskDispatcher:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._coordinator: threading.Thread | None = None
+        self._restart_requested = False
         self._outcome_workers: dict[str, _RecoveryObserver] = {}
         self._deferred_handoffs: dict[str, str] = {}
         self._startup_handoff_cutoff: str | None = None
@@ -181,7 +182,11 @@ class AgentTaskDispatcher:
     def start(self) -> None:
         with self._active_lock:
             if self._coordinator is not None and self._coordinator.is_alive():
+                if self._stop.is_set():
+                    self._restart_requested = True
+                    self._wake.set()
                 return
+            self._restart_requested = False
             # Older observers retain their stopped event after a timed-out stop.
             self._stop = threading.Event()
             coordinator = threading.Thread(
@@ -195,6 +200,7 @@ class AgentTaskDispatcher:
     def stop(self, *, timeout: float = 5.0) -> None:
         deadline = time.monotonic() + max(0.0, float(timeout))
         with self._active_lock:
+            self._restart_requested = False
             self._stop.set()
             self._wake.set()
             coordinator = self._coordinator
@@ -266,7 +272,17 @@ class AgentTaskDispatcher:
         }
 
     def _run_loop(self) -> None:
-        while not self._stop.is_set() or self._active_count():
+        while True:
+            # Serialize retirement with start/stop. A restart requested during
+            # drain belongs to this coordinator, never to a second claim loop.
+            with self._active_lock:
+                if self._stop.is_set() and not self._active_count():
+                    if not self._restart_requested:
+                        self._coordinator = None
+                        return
+                    self._restart_requested = False
+                    # Old observers must retain their cancelled event.
+                    self._stop = threading.Event()
             try:
                 if self._stop.is_set():
                     # Keep admitted workers alive until their execution completes.
@@ -1039,25 +1055,45 @@ class AgentTaskDispatcher:
                     logger.exception("agent task failure receipt could not be persisted")
         finally:
             _open_effect.reset(effect_token)
-            if not abandon:
-                finished = self._execution_repo.finish(
+            try:
+                if not abandon:
+                    finished = self._finish_claim(execution, owner_id, state, error_code)
+                    if finished is not None:
+                        self._observe_settled(finished)
+            finally:
+                with self._active_lock:
+                    self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
+                    current = self._active.get(execution.run_id)
+                    if current is not None and (
+                        current.owner_id,
+                        current.execution.execution_count,
+                    ) == (owner_id, execution.execution_count):
+                        self._active.pop(execution.run_id, None)
+                self._wake.set()
+
+    def _finish_claim(
+        self, execution: AgentTaskExecution, owner_id: str, state: str, error_code: str
+    ) -> AgentTaskExecution | None:
+        # Retry only the fenced queue transition. A lost commit acknowledgement,
+        # cancellation or replaced lease makes finish return None on the retry.
+        for attempt in range(2):
+            try:
+                return self._execution_repo.finish(
                     execution.run_id,
                     owner_id,
                     state,
                     execution_count=execution.execution_count,
                     error_code=error_code,
                 )
-                if finished is not None:
-                    self._observe_settled(finished)
-            with self._active_lock:
-                self._retired.pop((execution.run_id, owner_id, execution.execution_count), None)
-                current = self._active.get(execution.run_id)
-                if current is not None and (
-                    current.owner_id,
-                    current.execution.execution_count,
-                ) == (owner_id, execution.execution_count):
-                    self._active.pop(execution.run_id, None)
-            self._wake.set()
+            except _HEARTBEAT_ERRORS as exc:
+                logger.warning(
+                    "queue settlement unavailable for %s (attempt %d, %s)",
+                    execution.run_id,
+                    attempt + 1,
+                    type(exc).__name__,
+                )
+        # Leave the original lease for recovery against the durable run receipt.
+        return None
 
     def _observe_settled(self, finished: AgentTaskExecution) -> None:
         """Never hold a business worker while evaluating an already committed receipt.

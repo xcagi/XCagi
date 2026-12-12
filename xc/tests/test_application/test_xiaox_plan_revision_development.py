@@ -668,8 +668,11 @@ def test_replaced_host_interpreter_requires_new_approval_on_same_sql_run(
             text=True,
         ).strip()
     )
+    # A user-site installation of the running pytest is absent from
+    # getsitepackages() and the isolated interpreter cannot discover it.
+    roots = dict.fromkeys([str(Path(pytest.__file__).resolve().parents[1]), *site.getsitepackages()])
     (packages / "pytest-dependencies.pth").write_text(
-        "\n".join(site.getsitepackages()) + "\n", encoding="utf-8"
+        "\n".join(roots) + "\n", encoding="utf-8"
     )
     monkeypatch.setattr(employee_specialized_tools, "_PYTHON", str(alias))
     with pytest.raises(ApprovalGrantError):

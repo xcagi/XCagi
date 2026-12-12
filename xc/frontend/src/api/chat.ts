@@ -168,8 +168,10 @@ export const chatApi = {
     return api.get<ApiResponse<{ conversation_id: string }>>('/api/conversations/active', {}, { timeoutMs: 20_000, cache: 'no-store' })
   },
 
-  getConversations(params: Record<string, unknown> = {}): Promise<ApiResponse<ChatSession[]>> {
-    return api.get<ApiResponse<ChatSession[]>>('/api/conversations/sessions', params, { timeoutMs: 20_000 })
+  getConversations(params: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ApiResponse<ChatSession[]>> {
+    return api.get<ApiResponse<ChatSession[]>>('/api/conversations/sessions', params, {
+      timeoutMs: 20_000, ...(signal ? { signal, retry: false, quiet: true } : {}),
+    })
   },
 
   clearConversations(data: Record<string, unknown> = {}): Promise<ApiResponse<{ deleted: number }>> {
@@ -200,9 +202,10 @@ export const chatApi = {
   },
 
   /** 按本轮幂等键核对工具写入状态（失败卡片的「核对写入状态」）。 */
-  reconcileTurn(turnId: string): Promise<ApiResponse<{ success: boolean; execution?: { idempotency_key?: string; intent?: string; effect?: string; committed?: boolean; message?: string } }>> {
+  reconcileTurn(turnId: string, signal?: AbortSignal): Promise<ApiResponse<{ success: boolean; execution?: { idempotency_key?: string; intent?: string; effect?: string; committed?: boolean; message?: string } }>> {
     return api.get<ApiResponse<{ success: boolean; execution?: { idempotency_key?: string; intent?: string; effect?: string; committed?: boolean; message?: string } }>>(
       `/api/conversations/turns/${encodeURIComponent(turnId)}/reconcile`,
+      {}, { signal, cache: 'no-store', retry: false, quiet: true },
     )
   },
 

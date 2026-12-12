@@ -3,7 +3,7 @@ import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import agentRunsApi from '@/api/agentRuns'
-import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
+import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskResponse, AgentTaskRuntime, AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import { AGENT_TERMINAL_STATES } from '@/utils/agentRunExecution'
@@ -31,6 +31,10 @@ function errorMessage(error: unknown): string {
 function isUnauthorized(error: unknown): boolean {
   const status = Number((error as { status?: number } | null)?.status || 0)
   return status === 401 || status === 403
+}
+
+function controlRunId(task: AgentTaskSummary) {
+  return task.active_run_id || task.active_run?.run_id
 }
 
 function hasRequestedDetail(response: AgentTaskResponse, id: string): response is AgentTaskResponse & { data: AgentTaskSummary } {
@@ -100,6 +104,7 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   const runtimeConfirmed = ref(false)
   let runtimeController: AbortController | null = null
   let listController: AbortController | null = null
+  let controlRead: AbortController | null = null
   let detailController: AbortController | null = null
   let stream: AuthenticatedEventStream | null = null
   let reconnectTimer: number | null = null
@@ -323,11 +328,11 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
 
   async function applyControl(task: AgentTaskSummary, action: TaskControlAction, requestedScopeVersion: number): Promise<void> {
     if (requestedScopeVersion !== scopeVersion) return
-    const runId = task.active_run_id || task.active_run?.run_id
+    const runId = controlRunId(task)
     if (!runId) throw new Error('工作区当前没有可控制的运行')
     const result =
       action === 'approve'
-        ? await approveRunWithFreshGrant(runId, { isCurrent: () => requestedScopeVersion === scopeVersion })
+        ? await approveTaskRun(runId, () => requestedScopeVersion === scopeVersion)
         : await {
             pause: agentRunsApi.pauseRun,
             cancel: agentRunsApi.cancelRun,
@@ -345,10 +350,12 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
     actionPending.value = action
     error.value = ''
     try {
-      const response = await agentRunsApi.getTask(id)
+      const controller = new AbortController()
+      controlRead = controller
+      const response = await readTaskState('操作前任务详情', signal => agentRunsApi.getTask(id, undefined, signal), controller)
       if (requestedScopeVersion !== scopeVersion) return
       if (!hasRequestedDetail(response, id)) throw new Error('工作区任务不存在或状态读取失败')
-      if (observed && (observed.active_run_id !== response.data.active_run_id || observed.attempt !== response.data.attempt)) {
+      if (observed && (controlRunId(observed) !== controlRunId(response.data) || observed.attempt !== response.data.attempt)) {
         throw new Error('任务的当前运行已变更，请重新读取详情')
       }
       await applyControl(response.data, action, requestedScopeVersion)
@@ -362,7 +369,10 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
       error.value = errorMessage(reason)
       stale.value = true
     } finally {
-      if (requestedScopeVersion === scopeVersion) actionPending.value = ''
+      if (requestedScopeVersion === scopeVersion) {
+        controlRead = null
+        actionPending.value = ''
+      }
     }
   }
 
@@ -434,6 +444,8 @@ export const useAgentTaskCenterStore = defineStore('agentTaskCenter', () => {
   }
 
   function resetScopedReads(): void {
+    controlRead?.abort()
+    controlRead = null
     runtimeController?.abort()
     runtimeController = null
     runtimeConfirmed.value = false

@@ -335,3 +335,77 @@ def test_cold_import_order_reads_same_workbook(first):
         [sys.executable, "-I", "-c", script, str(REPO_ROOT), first],
         check=True, env=env, timeout=120,
     )
+
+
+def test_sdk_follows_active_installation_without_reusing_previous_parser(tmp_path):
+    import os
+    import shutil
+    import subprocess
+    import textwrap
+
+    roots = []
+    for name, relative in (
+        ("first", "attendance-industry"),
+        ("second", "system/attendance-industry"),
+    ):
+        root = tmp_path / name
+        roots.append(str(root))
+        shutil.copytree(
+            ENGINE_BACKEND.parent, root / relative, ignore=shutil.ignore_patterns("__pycache__")
+        )
+
+    script = textwrap.dedent("""
+        from dataclasses import asdict
+        from importlib import import_module
+        from pathlib import Path
+        import sys
+
+        root = Path(sys.argv[1])
+        sys.path.insert(0, str(root))
+        from app.infrastructure.mods import mod_manager
+        from app.mod_sdk import attendance as sdk, attendance_headers as headers
+
+        workbook = root / "tests/fixtures/synthetic_attendance/synthetic-dingtalk-source.xlsx"
+        reference = None
+        for directory in (sys.argv[2], sys.argv[3], sys.argv[2]):
+            mod_manager._mod_manager = mod_manager.ModManager(directory)
+            backend = Path(sdk.ensure_attendance_engine_on_path())
+            assert backend.is_relative_to(directory)
+            parser = import_module("attendance_engine.parser")
+            assert Path(parser.__file__).resolve().is_relative_to(backend), parser.__file__
+            sys.path.insert(0, str(root))
+            try:
+                assert sdk.parse_attendance_workbook is parser.parse_attendance_workbook
+                assert sys.path[0] == str(root)
+            finally:
+                sys.path.pop(0)
+            assert sdk.convert_attendance_file is import_module("attendance_engine.convert").convert_attendance_file
+            assert sdk.attendance_workspace_root is import_module("attendance_engine.paths").attendance_workspace_root
+            assert headers.ResolvedHeader is parser.ResolvedHeader
+            assert headers.resolve_daily_stats_header is parser.resolve_daily_stats_header
+            parsed = sdk.parse_attendance_workbook(workbook, use_llm=False)
+            assert len(parsed.records) == 2480
+            assert isinstance(parsed.records[0], parser.AttendanceDayRecord)
+            if reference is None:
+                reference = asdict(parsed)
+            assert asdict(parsed) == reference
+
+        # A broken new installation must not silently use the old parser.
+        broken = Path(sys.argv[3]) / "system/attendance-industry/backend/attendance_engine"
+        broken.rename(broken.with_name("missing"))
+        mod_manager._mod_manager = mod_manager.ModManager(sys.argv[3])
+        try:
+            sdk.parse_attendance_workbook(workbook, use_llm=False)
+        except RuntimeError as exc:
+            assert "考勤解析不可用" in str(exc)
+        else:
+            raise AssertionError("reused parser from the previous installation")
+        mod_manager._mod_manager = mod_manager.ModManager(sys.argv[2])
+        assert sdk.parse_attendance_workbook is parser.parse_attendance_workbook
+    """)
+    subprocess.run(
+        [sys.executable, "-I", "-c", script, str(REPO_ROOT), *roots],
+        check=True,
+        env={**os.environ, "XCAGI_MODS_ROOT": roots[0], "FHD_ATTENDANCE_LLM": "off"},
+        timeout=120,
+    )

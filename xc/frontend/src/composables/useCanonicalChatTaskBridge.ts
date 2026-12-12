@@ -1,5 +1,6 @@
 import type { Ref } from 'vue'
 import agentRunsApi, { type AgentRun, type AgentRunResponse } from '../api/agentRuns'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { asRecord } from '@/utils/typeGuards'
 import { runHasUncertainReceipt } from '@/utils/agentRunExecution'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
@@ -59,12 +60,27 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       asRecord(run.metadata?.execution).state !== 'active' && (!receipt.execution || receipt.execution.execution_count === 0))
   }
 
+  async function readOriginalRun(runId: string): Promise<AgentRunResponse> {
+    const receipt = await readWithDeadline(
+      signal => agentRunsApi.getRun(runId, signal),
+      12_000,
+      '原任务回执读取超时，请核对原任务，勿重复提交',
+    )
+    if (receipt.success === false || receipt.data?.run_id !== runId) {
+      throw new Error('原任务回执不匹配，请核对任务状态')
+    }
+    return receipt
+  }
+
   async function stageCanonicalTask(task: ShipmentTask, paramsOverride?: Record<string, unknown>): Promise<AgentRunResponse | null> {
     const mutableTask = task as DynamicShipmentTask
     const runId = String(mutableTask.agentRunId || '')
     if (runId) {
-      const receipt = await agentRunsApi.getRun(runId)
-      if (receipt.data?.run_id !== runId) throw new Error('原任务回执不匹配，请核对任务状态')
+      const originalTaskId = mutableTask.agentTaskId
+      const receipt = await readOriginalRun(runId)
+      if (mutableTask.agentRunId !== runId || mutableTask.agentTaskId !== originalTaskId) {
+        throw new Error('原任务已变更，请核对当前任务')
+      }
       if (mutableTask.agentRestageRequested && cancelledBeforeExecution(receipt)) {
         delete mutableTask.agentRunId
         delete mutableTask.agentTaskId
@@ -84,7 +100,7 @@ export function useCanonicalChatTaskBridge(options: CanonicalChatTaskBridgeOptio
       if (mutableTask.agentTaskId === taskId) mutableTask.agentRunId = created.data.run_id
       if (mutableTask.agentCancelRequested) {
         await agentRunsApi.cancelRun(created.data.run_id)
-        return agentRunsApi.getRun(created.data.run_id)
+        return readOriginalRun(created.data.run_id)
       }
       return created
     }).finally(async () => {

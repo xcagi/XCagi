@@ -151,3 +151,45 @@ def test_ambiguous_probe_is_not_observed(raw):
     assert result["dispatcher"] == result["scheduler"] == "unknown"
     assert result["observed_sha"] is result["sha_match"] is None
     assert result["required_blockers_present"] is result["failure_groups"] is None
+
+
+@pytest.mark.parametrize("build", [{}, None, [], "PRIVATE"])
+def test_invalid_nested_build_never_inherits_root_identity(build):
+    raw = json.dumps({"build": build, "git_sha": SHA}).encode()
+    result = receipt(raw, SHA, "verify_failed", "b" * 64, "c" * 64)
+    for key in ("sha_match", "admin_console_sha_match", "artifact_sha256_match", "admin_console_sha256_match"):
+        assert result[key] is None
+
+
+def test_push_diagnostic_compares_each_identity_without_forwarding_payload():
+    import subprocess
+    from pathlib import Path
+
+    deploy = Path(__file__).resolve().parents[2] / "scripts/deploy"
+    script = (deploy / "fhd-push-release.sh").read_text()
+    function = script.split("emit_production_diagnostic() {", 1)[1].split("\n}", 1)[0]
+    payload = {
+        "build": {
+            "git_sha": SHA,
+            "admin_console_git_sha": "e" * 40,
+            "artifact_sha256": "b" * 64,
+            "admin_console_sha256": "d" * 64,
+            "detail": "PRIVATE",
+        }
+    }
+    command = (
+        'SCRIPT_DIR=$1; GIT_SHA=$2; SHA256=$3; ADMIN_CONSOLE_SHA256=$4\n'
+        + "emit_production_diagnostic() {" + function + "\n}\n"
+        + 'emit_production_diagnostic verify_failed "$5"'
+    )
+    result = subprocess.run(
+        ["bash", "-euc", command, "bash", str(deploy), SHA, "b" * 64, "c" * 64, json.dumps(payload)],
+        check=True, text=True, capture_output=True, timeout=10,
+    )
+    assert "PRIVATE" not in result.stdout + result.stderr
+    assert "d" * 64 not in result.stdout
+    data = json.loads(result.stdout.removeprefix("[production-diagnostic] "))
+    assert data["sha_match"] is True
+    assert data["admin_console_sha_match"] is False
+    assert data["artifact_sha256_match"] is True
+    assert data["admin_console_sha256_match"] is False

@@ -82,6 +82,27 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
                 ),
             ]
         )
+        # Default-success metrics without a task cannot prove work. A padded
+        # burn-in marker must stay out of the production count on both SQL dialects.
+        session.add_all(
+            models.EmployeeExecutionMetric(
+                user_id=admin.id,
+                employee_id="daily-orchestrator",
+                task=label,
+                status="success",
+                created_at=now,
+            )
+            for label in ("", "  ", "\t\n")
+        )
+        session.add(
+            models.EmployeeExecutionMetric(
+                user_id=admin.id,
+                employee_id="test-qa-runner",
+                task=" \t[DUTY-BURN-IN:run-2:test-qa-runner]",
+                status="success",
+                created_at=now,
+            )
+        )
         # A clock-ahead success must neither prove a role nor mask its latest valid receipt.
         future = now + timedelta(days=1)
         session.add_all(
@@ -155,3 +176,48 @@ def test_execution_coverage_counts_only_fresh_successful_roster_receipts(
     }
     models._engine = None
     models._SessionFactory = None
+
+
+def test_postgres_separates_blank_burn_in_and_production_metrics(monkeypatch):
+    import os
+
+    import pytest
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from modstore_server import employee_execution_coverage as coverage
+
+    url = os.environ.get("MODSTORE_TEST_POSTGRES_URL")
+    if not url:
+        pytest.skip("Set MODSTORE_TEST_POSTGRES_URL for isolated PostgreSQL acceptance")
+    engine = create_engine(url)
+    try:
+        with engine.begin() as connection:
+            assert connection.dialect.name == "postgresql"
+            connection.exec_driver_sql(
+                "CREATE TEMP TABLE employee_execution_metrics "
+                "(employee_id text, task text, status text, created_at timestamp) ON COMMIT DROP"
+            )
+            connection.exec_driver_sql(
+                "INSERT INTO employee_execution_metrics VALUES "
+                "(%s, %s, 'success', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')",
+                [
+                    ("blank", None),
+                    ("blank", " \t\n"),
+                    ("burn", " \t[DUTY-BURN-IN:run:burn]"),
+                    ("live", "scheduled duty"),
+                ],
+            )
+            factory = sessionmaker(bind=connection)
+            monkeypatch.setattr(coverage, "get_session_factory", lambda: factory)
+            result = coverage.build_execution_coverage(
+                planned={"blank", "burn", "live"},
+                assignment={},
+                window_hours=24,
+                production_window_hours=720,
+            )
+            assert result["employee_ids"] == ["burn", "live"]
+            assert result["burn_in_employee_ids"] == ["burn"]
+            assert result["production_employee_ids"] == ["live"]
+    finally:
+        engine.dispose()

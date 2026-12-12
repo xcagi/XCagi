@@ -64,6 +64,56 @@ def test_queued_result_keeps_the_run_pointer_for_event_following(entry):
     }
 
 
+def test_resume_after_executor_disconnect_keeps_uncertain_receipt(entry):
+    invoke, execute, _ = entry
+    execute.return_value = {
+        "ok": False,
+        "error_code": "runtime_unavailable",
+        "failure_stage": "runtime_execution",
+        "failure_kind": "transient",
+        "execution_state": "unknown",
+        "reconciliation_required": True,
+        "run_id": "parent",
+    }
+    reply = invoke({"session_id": "original", "agent_runtime_run_id": "parent"})
+    assert reply["execution_state"] == reply["data"]["execution_state"] == "unknown"
+    assert reply["runtime_context_update"]["status"] == "reconciliation_required"
+    assert reply["requires_reconciliation"] and "execution_started" not in reply
+    assert "执行阶段" in reply["response"] and "请勿重复提交" in reply["response"]
+    assert reply["run_id"] == "parent"
+    execute.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"failure_stage": ["unexpected"]}, "本轮执行未完成"),
+        ({"failure_kind": "unrecognized"}, "服务异常"),
+        ({"failure_kind": "permission"}, "访问被拒绝"),
+        ({"pending_approval": True}, "任务已进入审批"),
+        ({"needs_user_input": True}, "本轮执行未完成"),
+        ({"error": "已有明确说明"}, "已有明确说明"),
+        ({"business_completed": True}, "本轮执行未完成"),
+        ({"verified_operations": True}, "本轮执行未完成"),
+        ({"business_receipts": [{"read_only": True}]}, "本轮执行未完成"),
+    ],
+)
+def test_gateway_diagnostic_preserves_specific_receipts_and_controls(changes, expected):
+    result = {
+        "ok": False,
+        "error_code": "runtime_unavailable",
+        "failure_stage": "runtime_storage",
+        "failure_kind": "transient",
+        "failure_reason": "PRIVATE host details",
+        **changes,
+    }
+    reply = chat.runtime_chat_payload(result)
+    assert expected in reply["response"]
+    assert reply["response"] == reply["message"] == reply["data"]["text"]
+    assert "PRIVATE" not in str(reply)
+    assert "execution_started" not in reply
+
+
 def test_retired_pending_plan_cannot_select_another_executor(entry):
     invoke, execute, service = entry
     service._pending_workflows["owner"] = {"runtime_context": {"session_id": "original"}}
@@ -690,3 +740,45 @@ def test_chat_public_exception_message_does_not_expose_unexpected_exception():
     public = chat_database_exception_message(RuntimeError("private runtime credential"))
     assert public.startswith("CHAT_INTERNAL_ERROR")
     assert "credential" not in public
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("goal_verification_format_invalid", "核验结果格式无效"),
+        ("goal_verification_timeout", "目标核验超时"),
+        ("goal_verification_transport_error", "核验服务连接失败"),
+        ("goal_verification_unavailable", "核验服务暂时不可用"),
+        ("goal_verification_budget_exhausted", "核验预算已用尽"),
+        ("goal_verification_context_exhausted", "核验内容超过上下文容量"),
+    ],
+)
+def test_goal_review_failure_shows_safe_reason_on_original_chat(kind, reason):
+    from app.application.agent_runtime.gateway import public_runtime_result
+
+    generic = "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
+    result = {
+        "ok": False,
+        "run_id": "greeting",
+        "execution_state": "blocked",
+        "exit_status": "goal_verification_required",
+        "failure_stage": "goal_verification",
+        "failure_kind": kind,
+        "failure_reason": "PRIVATE verification diagnostics",
+        "verification_feedback": "PRIVATE original answer",
+        "output": generic,
+        "retryable": True,
+    }
+    for row in (result, public_runtime_result(result)):
+        payload = chat.runtime_chat_payload(row)
+        assert reason in payload["response"]
+        assert payload["success"] is False
+        assert payload["runtime_context_update"]["agent_runtime_run_id"] == "greeting"
+        assert "PRIVATE" not in json.dumps(payload, ensure_ascii=False)
+    for override in (
+        {"failure_kind": "not_known"},
+        {"verified_operations": True},
+        {"business_receipts": [{"read_only": False}]},
+        {"failure_stage": "model"},
+    ):
+        assert chat.runtime_chat_payload({**result, **override})["response"] == generic

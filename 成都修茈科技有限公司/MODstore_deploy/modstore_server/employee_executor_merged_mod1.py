@@ -1544,6 +1544,14 @@ def _action_agent_runner(
         "summary": result.get("summary") or "",
         "rounds": result.get("rounds", 0),
         "tool_calls_count": len(result.get("tool_calls") or []),
+        # Preserve call order alongside tool_call_kinds, never inputs or result bodies.
+        "tool_call_succeeded": [
+            isinstance(tc, dict)
+            and isinstance(tc.get("result"), dict)
+            and tc["result"].get("ok") is True
+            and not str(tc["result"].get("error") or "").strip()
+            for tc in tool_calls[:50]
+        ],
         "tool_call_kinds": [
             str(tc.get("tool") or "")
             for tc in tool_calls

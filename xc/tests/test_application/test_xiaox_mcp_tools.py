@@ -240,6 +240,7 @@ def test_mcp_repeated_invalid_schema_stops_without_dispatch(bridge_setup):
     app.state.xiaox_binding_store = setup.store
     app.state.xiaox_tool_bridge = setup.bridge
     app.state.xiaox_run_id = setup.run.run_id
+    setup.bridge.run_id = setup.run.run_id
     headers = {
         "Authorization": f"Bearer {setup.grant.mcp_token}",
         "Accept": "application/json, text/event-stream",

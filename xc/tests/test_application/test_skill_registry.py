@@ -118,6 +118,38 @@ def test_malformed_false_trigger_is_not_treated_as_missing(tmp_path):
     assert load_skills([tmp_path]) == []
 
 
+def test_first_merged_skill_keeps_manual_selection_and_inherited_triggers(tmp_path):
+    write_skill(
+        tmp_path,
+        "report",
+        "base: &base {manual_only: false, triggers: [inventory], description: base}\n"
+        "first: &first {<<: *base, manual_only: true}\n"
+        "later: &later {manual_only: false, triggers: [orders], name: other}\n"
+        "<<: [*first, *later]\n"
+        "name: report",
+        "report guidance",
+    )
+    skills = load_skills([tmp_path])
+    assert match_skills("orders", skills) == []
+    assert match_skills("inventory", skills) == []
+    assert [skill.name for skill in match_skills("/skill report", skills)] == ["report"]
+    assert skills[0].triggers == ("inventory",)
+    assert skills[0].description == "base"
+
+
+def test_merged_automatic_skill_retains_first_trigger_and_explicit_override(tmp_path):
+    write_skill(
+        tmp_path,
+        "report",
+        "name: report\nmanual_only: false\n"
+        "<<: [{manual_only: true, triggers: [inventory]}, {triggers: [orders]}]",
+        "report guidance",
+    )
+    skills = load_skills([tmp_path])
+    assert [skill.name for skill in match_skills("inventory", skills)] == ["report"]
+    assert match_skills("orders", skills) == []
+
+
 def test_named_skill_and_manual_only_mode(tmp_path, monkeypatch):
     monkeypatch.setenv("XCAGI_AGENT_SKILLS_ENABLED", "1")
     write_skill(tmp_path, "named", "name: named", "named guidance")

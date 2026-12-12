@@ -18,6 +18,9 @@ from app.domain.task_lifecycle.results import (
     verification_supports_business_completion,
 )
 
+INCOMPLETE_GOAL_MESSAGE = (
+    "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
+)
 ClassifiedRunStatus = Literal["blocked", "waiting_user", "running", "failed", "completed"]
 WAITING_STATES = frozenset({"waiting_user", "waiting_approval", "pending_approval", "waiting_auth"})
 ACTIVE_STATES = frozenset({"queued", "planning", "running", "retrying", "submitted", "accepted"})
@@ -582,7 +585,7 @@ def classify_runtime_result(
             output=(
                 unavailable_plan
                 if unavailable_plan and report.get("error_code") == "plan_delivery_unavailable"
-                else "本轮未通过完整性核验，原任务与回执已保留，请核对后重试。整体目标尚未核验完成。"
+                else INCOMPLETE_GOAL_MESSAGE
             ),
             goal_response=reviewed_output,
             verification_feedback=feedback,

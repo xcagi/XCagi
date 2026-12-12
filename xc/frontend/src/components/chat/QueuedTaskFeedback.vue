@@ -21,6 +21,7 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { agentRunsApi, type FeedbackArtifactVersion } from '@/api/agentRuns'
 import { captureAuthSession } from '@/utils/authSessionCache'
+import { readWithDeadline } from '@/utils/readDeadline'
 import { createTraceId } from '@/utils/networkStability'
 import { taskStatusLabel } from '@/utils/taskWorkspacePresentation'
 
@@ -42,7 +43,11 @@ const requestId = ref('')
 try { requestId.value = sessionStorage.getItem(storageKey) || '' } catch { /* In-memory retry remains available. */ }
 if (requestId.value) notice.value = '上次补充尚未读到回执，可重填原文重试。'
 let active = true
-onBeforeUnmount(() => { active = false })
+let statusRead: AbortController | undefined
+onBeforeUnmount(() => {
+  active = false
+  statusRead?.abort()
+})
 
 function remember(id: string) {
   requestId.value = id
@@ -65,16 +70,22 @@ async function submit() {
   let retryOnActiveRun = false
   try {
     const version = props.artifactVersion
-    const result = version
-      ? await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
-      : await agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id)
+    // The HTTP timeout may not cover adapter setup or a delayed response body.
+    // Preserve this request ID until the matching durable receipt is confirmed.
+    const result = await readWithDeadline(
+      () => version
+        ? agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id, version)
+        : agentRunsApi.sendQueuedFeedback(props.runId, props.turnId, text, id),
+      15_000,
+      '补充回执等待超时',
+    )
     if (!current()) return
     const receipt = result?.feedback_receipt
-    if (!result?.success || result.data?.run_id !== props.runId || receipt?.request_id !== id
+    if (result?.success !== true || result.data?.run_id !== props.runId || receipt?.request_id !== id
       || (version && (receipt?.artifact_version?.run_id !== version.run_id
         || receipt?.artifact_version?.artifact_id !== version.artifact_id
         || receipt?.artifact_version?.sha256 !== version.sha256))
-      || typeof receipt.event_id !== 'string' || !receipt.event_id) {
+      || typeof receipt.event_id !== 'string' || !receipt.event_id.trim()) {
       throw new Error('missing_feedback_receipt')
     }
     acknowledged = true
@@ -95,7 +106,13 @@ async function submit() {
   } finally {
     if (current()) {
       try {
-        const latest = await agentRunsApi.getRun(props.runId)
+        statusRead = new AbortController()
+        const latest = await readWithDeadline(
+          signal => agentRunsApi.getRun(props.runId, signal),
+          12_000,
+          '原任务状态读取超时',
+          statusRead,
+        )
         if (current() && latest?.success && latest.data?.run_id === props.runId) {
           const status = latest.data.status
           if (acknowledged || !requestId.value || !available.value) {
@@ -106,6 +123,7 @@ async function submit() {
       } catch {
         if (current()) notice.value += ' 暂时无法读取原任务状态。'
       } finally {
+        statusRead = undefined
         if (current()) busy.value = false
       }
     }

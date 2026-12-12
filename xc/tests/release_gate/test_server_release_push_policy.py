@@ -10,7 +10,6 @@ from types import ModuleType
 
 import pytest
 import yaml
-
 from packaging.requirements import Requirement
 
 from tests.public_site_contract import contract_workflow
@@ -130,7 +129,16 @@ def test_codex_executor_is_required_by_standard_installers(name: str) -> None:
     project = tomllib.loads((FHD_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     base = {item.name: item for item in map(Requirement, project["dependencies"])}
     assert str(base[name].specifier) == "==0.171.0"
-    for manifest in ("requirements-server-api.txt", "ops/deploy/requirements-server-api.lock.txt"):
+    server = {
+        item.name: item
+        for item in map(Requirement, project["optional-dependencies"]["server-api"])
+    }
+    assert server[name].specifier == base[name].specifier
+    for manifest in (
+        "requirements.txt",
+        "requirements-server-api.txt",
+        "ops/deploy/requirements-server-api.lock.txt",
+    ):
         pins = {
             item.name: item
             for line in (FHD_ROOT / manifest).read_text(encoding="utf-8").splitlines()

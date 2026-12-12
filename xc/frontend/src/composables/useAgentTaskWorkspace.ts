@@ -2,7 +2,7 @@ import { AuthenticatedEventStream } from '@/utils/authenticatedEventStream'
 import { readWithDeadline } from '@/utils/readDeadline'
 import { getCurrentInstance, onActivated, onBeforeUnmount, onDeactivated, ref, type Ref } from 'vue'
 import agentRunsApi from '@/api/agentRuns'
-import { approveRunWithFreshGrant } from '@/api/agentRunApproval'
+import { approveTaskRun } from '@/api/agentRunApproval'
 import type { AgentTaskSummary } from '@/api/agentRuns'
 import { buildFullApiUrl } from '@/api/core'
 import type { TaskItem } from './useChatPersistence'
@@ -269,7 +269,7 @@ export function useAgentTaskWorkspace(options: UseAgentTaskWorkspaceOptions) {
     let accepted = false
     try {
       const result = action === 'approve'
-        ? await approveRunWithFreshGrant(runId, { isCurrent: () => requestedVersion === lifecycleVersion })
+        ? await approveTaskRun(runId, () => requestedVersion === lifecycleVersion)
         : await ({ pause: agentRunsApi.pauseRun, resume: agentRunsApi.resumeRun, cancel: agentRunsApi.cancelRun, retry: agentRunsApi.retryRun })[action](runId)
       if (requestedVersion !== lifecycleVersion) return
       if (result?.success === false) throw new Error('task control rejected')

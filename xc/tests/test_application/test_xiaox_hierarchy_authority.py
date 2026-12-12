@@ -18,6 +18,7 @@ from app.infrastructure.xiaox.hierarchy_tools import narrow_hierarchy_actions
 from app.infrastructure.xiaox.tools import XiaoxToolBridge
 from tests.application.test_employee_runtime_scheduler import canonical_cron as canonical_cron
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
+from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
 from tests.test_application.test_xiaox_binding import make_binding
 from tests.test_application.test_xiaox_employee_entry import (
     _excel_read_tool,
@@ -28,7 +29,6 @@ from tests.test_application.test_xiaox_employee_entry import (
 from tests.test_application.test_xiaox_employee_entry import (
     runtime_boundary as runtime_boundary,
 )
-from tests.fixtures.xiaox_runtime import setup_gateway as setup_gateway
 
 SCHEMA = "a" * 64
 
@@ -756,7 +756,7 @@ def test_goal_readmission_respects_each_sql_context_category(
     monkeypatch.setattr(conversation_attachments, "conversation_upload_context", lambda *_: None)
     monkeypatch.setattr(
         "app.application.dataset_rag_app_service.get_dataset_rag_app_service",
-        lambda: SimpleNamespace(query=knowledge),
+        lambda: SimpleNamespace(query=knowledge, recall_revision=lambda: 1),
     )
     goal = goal_admission.prepare_runtime_goal(
         XiaoxBinding(run),

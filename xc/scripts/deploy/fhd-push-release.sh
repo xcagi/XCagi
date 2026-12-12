@@ -426,6 +426,8 @@ def bootstrap_promote(args):
         raise RuntimeError("stable controller inventory is incomplete or unexpected")
     manifest_path = immutable / manifest_name
     manifest_bytes = manifest_path.read_bytes()
+    if manifest_name != f"fhd-manifest.{hashlib.sha256(manifest_bytes).hexdigest()[:12]}.json":
+        raise RuntimeError("immutable manifest digest differs from the upload name")
     manifest = json.loads(manifest_bytes)
     if (manifest.get("artifact"), manifest.get("git_sha"), manifest.get("sha256")) != (artifact, sha, digest):
         raise RuntimeError("immutable manifest differs from the frozen upload identity")
@@ -579,7 +581,7 @@ emit_production_diagnostic() {
   local phase="$1" payload="${2:-}"
   # Public repository: only emit fixed, allowlisted fields from the existing probe.
   # No additional server command, raw logs, credentials, or customer data.
-  if ! printf '%s' "$payload" | python3 "$SCRIPT_DIR/lib/production_diagnostic_receipt.py" "$GIT_SHA" "$phase"; then
+  if ! printf '%s' "$payload" | python3 "$SCRIPT_DIR/lib/production_diagnostic_receipt.py" "$GIT_SHA" "$phase" "$SHA256" "$ADMIN_CONSOLE_SHA256"; then
     echo '[production-diagnostic] receipt generation unavailable' >&2
   fi
 }

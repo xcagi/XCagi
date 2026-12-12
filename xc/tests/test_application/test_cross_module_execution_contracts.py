@@ -232,6 +232,9 @@ def test_import_receipt_and_download_keep_original_scope(contract_client, tenant
             )
         )
     env["client"].cookies.set("session_id", sid)
+    snapshot = env["client"].get("/api/agent/tasks/contract-scope/snapshot")
+    assert snapshot.status_code == 404
+    assert run.run_id not in snapshot.text
     for endpoint in (f"/api/agent/runs/{run.run_id}", artifact.uri):
         denied = env["client"].get(endpoint)
         assert denied.status_code == 403 and denied.json()["success"] is False
@@ -563,4 +566,38 @@ def test_registration_reopens_historical_approval_and_artifact(
     assert artifact.read_bytes() == artifact_bytes
     with env["factory"]() as db:
         assert db.query(env["approval_model"]).count() == 1
+    assert _product_models(env) == []
+
+
+def test_snapshot_only_preserves_original_run_and_queue_before_repair(contract_client):
+    env = contract_client
+    created = _post_task(env, "snapshot-reject", _models("SNAP")[:2])
+    run_id = created["data"]["run_id"]
+    with env["factory"].begin() as db:
+        approval = db.get(env["approval_model"], _approval_id(created))
+        approval.status = "rejected"
+        approval.rejection_reason = "保留审批原件"
+    _reopen(env)
+    run = env["runs"].get(run_id).to_dict()
+    queued = env["queue"].get(run_id).to_dict()
+    assert run["status"] == "waiting_user"
+    assert queued["state"] == "waiting_approval"
+    path = "/api/agent/tasks/snapshot-reject"
+    for _ in range(2):
+        response = env["client"].get(path + "/snapshot")
+        assert response.status_code == 200, response.text
+        assert "no-store" in response.headers["cache-control"]
+        assert env["runs"].get(run_id).to_dict() == run
+        assert env["queue"].get(run_id).to_dict() == queued
+        data = response.json()["data"]
+        assert data["snapshot_only"] is True
+        assert data["active_run"]["run_id"] == run_id
+        assert data["execution"]["state"] == "waiting_approval"
+        assert data["capabilities"] == {}
+    assert env["client"].get("/api/agent/tasks/missing/snapshot").status_code == 404
+    assert env["runs"].get(run_id).to_dict() == run
+    repaired = env["client"].get(path)
+    assert repaired.status_code == 200
+    assert repaired.json()["data"]["status"] == "rejected"
+    assert env["queue"].get(run_id).state == "rejected"
     assert _product_models(env) == []

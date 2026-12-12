@@ -12,6 +12,12 @@ on:
         default: release-closure
         type: choice
         options: [release-closure, agent-stability, autonomy]
+      autonomy_target:
+        description: Required level for autonomy only (all levels are still reported)
+        required: false
+        type: choice
+        default: L6
+        options: [L6, L4]
       release_sha:
         description: Exact deployed release SHA already merged into main
         required: true
@@ -294,15 +300,17 @@ jobs:
       - name: Recompute L1–L6 from original evidence
         if: inputs.acceptance_profile == 'autonomy'
         env:
+          AUTONOMY_TARGET: ${{ inputs.autonomy_target || 'L6' }}
           XCAGI_INDEPENDENT_AUDIT_HMAC_KEY: ${{ secrets.XCAGI_INDEPENDENT_AUDIT_HMAC_KEY }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           SOURCE_RUN_ID: ${{ steps.discovery.outputs.run_id }}
           SOURCE_RUN_ATTEMPT: ${{ steps.source.outputs.run_attempt }}
         run: |
+          case "$AUTONOMY_TARGET" in L4|L6) ;; *) exit 2 ;; esac
           python scripts/dev/autonomy_operating_gate.py \
             --evidence-dir "$RUNNER_TEMP/agent-stability-evidence" --source-sha "$RELEASE_SHA" \
             --ci-run-id "$SOURCE_RUN_ID" --ci-run-attempt "$SOURCE_RUN_ATTEMPT" \
-            --report "$RUNNER_TEMP/autonomy-report.json"
+            --target-level "$AUTONOMY_TARGET" --report "$RUNNER_TEMP/autonomy-report.json"
       - name: Preserve L1–L6 verdict
         if: always() && inputs.acceptance_profile == 'autonomy'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
