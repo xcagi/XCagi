@@ -51,7 +51,25 @@ def test_sync_clarification_result_requires_its_own_committed_delivery(
 
     state.script = script
     state.inventory_kind = "reply"
-    state.review = lambda prompt: fixture_goal_review(prompt, kind="reply")
+
+    def review(prompt):
+        from tests.fixtures.xiaox_goal_review import cite_review_sources
+
+        report = fixture_goal_review(prompt, kind="reply")
+        sources = prompt["source_batch"]
+        answer = next(row for row in sources if row["source_id"].startswith("answer:"))
+        assert "请按可售数量口径解释。" in answer["text"]
+        report["goals"].append(
+            {
+                **report["goals"][0],
+                "goal_id": "clarification",
+                "source_id": answer["source_id"],
+                "source": "请按可售数量口径解释。",
+            }
+        )
+        return cite_review_sources(report, sources)
+
+    state.review = review
     context, queued, ack = queue_chat(state, monkeypatch)
     waiting = state.drain(queued["run_id"])
     assert waiting.status == "waiting_user"

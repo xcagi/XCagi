@@ -682,6 +682,14 @@ def test_independent_customer_queries_reach_real_dispatch_concurrently(bridge_se
     from threading import Barrier
 
     setup = bridge_setup
+    # Both reads have a nonzero cost. Only a budgeted parent may overlap them.
+    monkeypatch.setenv("XCAGI_XIAOX_PARALLEL_READ_LIMIT", "2")
+    setup.store.update(
+        setup.run.run_id,
+        lambda parent, _metadata: parent.metadata.update(
+            ai_cost_budget_units=10 + parent.metadata.get("ai_cost_units_total", 0)
+        ),
+    )
     description = setup.bridge.invoke(
         setup.grant.mcp_token,
         "capability_describe",
@@ -744,7 +752,7 @@ def test_read_projection_rejects_stale_publication(trusted_actor, monkeypatch, t
             elif change == "malformed":
                 snapshot["read_entries"] = []
             else:
-                snapshot["entries"] = {key: "0" * 64 for key in snapshot["entries"]}
+                snapshot["entries"] = dict.fromkeys(snapshot["entries"], "0" * 64)
 
         setup.store.update(setup.run.run_id, invalidate)
     rejected = setup.bridge.invoke(setup.grant.mcp_token, "execute_read", args)
