@@ -1196,6 +1196,7 @@ jobs:
           tests/benchmarks/test_ai_title_routing.py
           tests/test_routes/test_ai_chat.py
           tests/test_mod_sdk/test_compat_facades.py
+          tests/test_mod_sdk/test_host_profile_deep2.py
           tests/test_phase54_routes.py
           tests/test_services/test_bert_intent_service.py
           tests/test_engines/test_bert_intent_cov.py
