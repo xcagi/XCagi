@@ -135,3 +135,34 @@ def test_restored_service_checks_previous_release(health_server, tmp_path, mode,
                          env=env, capture_output=True, text=True, timeout=12)
     assert (run.returncode == 0) is (result == "retry"), run.stderr
     assert not replies
+
+
+@pytest.mark.parametrize("admin_sha", ["e" * 40, "", None, "PRIVATE"])
+def test_correct_archive_cannot_hide_conflicting_admin_source(health_server, admin_sha):
+    url, responses = health_server
+    payload = {
+        "status": "healthy",
+        "runtime": {"status": "healthy", "blockers": []},
+        "build": {**BUILD, "admin_console_git_sha": admin_sha},
+    }
+    responses.append((200, payload))
+    result = call("verify_release_health_identity", url, "")
+    assert result.returncode != 0
+    assert "PRIVATE" not in result.stdout + result.stderr
+
+
+def test_matching_admin_and_backend_sources(health_server):
+    url, responses = health_server
+    responses.append((200, {
+        "status": "healthy",
+        "runtime": {"status": "healthy", "blockers": []},
+        "build": {**BUILD, "admin_console_git_sha": BUILD["git_sha"]},
+    }))
+    assert call("verify_release_health_identity", url, "").returncode == 0
+
+
+def test_identity_gate_rejects_ambiguous_build_evidence():
+    payload = '{"build":{"git_sha":"PRIVATE"},"build":' + json.dumps(BUILD) + '}'
+    result = call("verify_release_identity_payload", payload, "")
+    assert result.returncode != 0
+    assert "PRIVATE" not in result.stdout + result.stderr

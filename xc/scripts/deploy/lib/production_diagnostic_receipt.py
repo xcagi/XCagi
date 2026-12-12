@@ -80,7 +80,13 @@ def reject_constant(_value):
     raise ValueError("non-JSON diagnostic constant")
 
 
-def receipt(raw, expected, phase):
+def checksum_match(observed, expected):
+    if not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in (observed, expected)):
+        return None
+    return observed == expected
+
+
+def receipt(raw, expected, phase, expected_artifact=None, expected_admin=None):
     payload = {}
     probe = "unavailable"
     if raw:
@@ -94,7 +100,8 @@ def receipt(raw, expected, phase):
                 pass
     runtime = obj(payload.get("runtime"))
     components = obj(runtime.get("components"))
-    build = obj(payload.get("build")) or payload
+    build = obj(payload.get("build", payload))
+    admin_sha = sha(build.get("admin_console_git_sha"))
     observed = sha(build.get("git_sha"))
     expected = sha(expected)
     blockers = runtime.get("blockers")
@@ -105,6 +112,9 @@ def receipt(raw, expected, phase):
         "expected_sha": expected,
         "observed_sha": observed,
         "sha_match": expected == observed if expected and observed else None,
+        "admin_console_sha_match": expected == admin_sha if expected and admin_sha else None,
+        "artifact_sha256_match": checksum_match(build.get("artifact_sha256"), expected_artifact),
+        "admin_console_sha256_match": checksum_match(build.get("admin_console_sha256"), expected_admin),
         "health": status(payload.get("status")),
         "runtime": status(runtime.get("status")),
         "required_blockers_present": bool(blockers) if isinstance(blockers, list) else None,
@@ -120,9 +130,9 @@ def receipt(raw, expected, phase):
 
 
 def main():
-    expected, phase = sys.argv[1:]
+    expected, phase, *checksums = sys.argv[1:]
     raw = sys.stdin.buffer.read(MAX_PAYLOAD + 1)
-    print("[production-diagnostic] " + json.dumps(receipt(raw, expected, phase), sort_keys=True))
+    print("[production-diagnostic] " + json.dumps(receipt(raw, expected, phase, *checksums), sort_keys=True))
 
 
 if __name__ == "__main__":
