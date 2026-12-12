@@ -112,6 +112,29 @@ describe('agent task center store', () => {
     expect(store.error).toBe('')
   })
 
+  it.each(['timeout', 'scope'])('releases a stalled control preflight on %s without dispatching late', async reason => {
+    vi.useFakeTimers()
+    try {
+      const store = useAgentTaskCenterStore()
+      let reply!: (value: unknown) => void
+      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
+      const pending = store.controlTask(task.task_id, 'retry')
+      expect(store.actionPending).toBe('retry')
+      if (reason === 'scope') store.restartForScope()
+      else await vi.advanceTimersByTimeAsync(12_000)
+      expect(store.actionPending).toBe('')
+      expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
+      await pending
+      expect(store.error).toBe(reason === 'scope' ? '' : '操作前任务详情读取超时，请重试')
+      reply({ success: true, data: task })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(apiMock.retryRun).not.toHaveBeenCalled()
+      expect(apiMock.listTasks).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('counts metadata-only uncertain receipts as attention without changing their stored status', async () => {
     const summary = { ...task, status: 'completed', active_run: undefined, metadata: { reconciliation_required: true } }
     apiMock.listTasks.mockResolvedValueOnce({ success: true, data: [summary] })
@@ -522,29 +545,6 @@ describe('agent task center store', () => {
     await store.control('pause')
     expect(store.error).toBe('暂停失败')
     expect(store.actionPending).toBe('')
-  })
-
-  it.each(['timeout', 'scope'])('releases a stalled control preflight on %s without dispatching late', async reason => {
-    vi.useFakeTimers()
-    try {
-      const store = useAgentTaskCenterStore()
-      let reply!: (value: unknown) => void
-      apiMock.getTask.mockReturnValueOnce(new Promise(resolve => { reply = resolve }))
-      const pending = store.controlTask(task.task_id, 'retry')
-      expect(store.actionPending).toBe('retry')
-      if (reason === 'scope') store.restartForScope()
-      else await vi.advanceTimersByTimeAsync(12_000)
-      expect(store.actionPending).toBe('')
-      expect(apiMock.getTask.mock.calls[0][2].aborted).toBe(true)
-      await pending
-      expect(store.error).toBe(reason === 'scope' ? '' : '任务详情读取超时，请重试')
-      reply({ success: true, data: task })
-      await vi.advanceTimersByTimeAsync(0)
-      expect(apiMock.retryRun).not.toHaveBeenCalled()
-      expect(apiMock.listTasks).not.toHaveBeenCalled()
-    } finally {
-      vi.useRealTimers()
-    }
   })
 
   it('controls a routed workspace from a freshly loaded canonical task detail', async () => {
