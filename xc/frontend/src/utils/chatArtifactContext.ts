@@ -47,12 +47,13 @@ export async function uploadChatArtifactsDetailed(
   files: File[],
   isCurrent: () => boolean = () => true,
   addArtifacts = addChatArtifacts,
+  signal?: AbortSignal,
 ): Promise<UploadedChatArtifact[]> {
   if (!files.length) return []
   try {
     const form = new FormData()
     for (const file of files) form.append('files', file)
-    const response = await apiFetch(ATTACHMENTS_PATH, { method: 'POST', body: form })
+    const response = await apiFetch(ATTACHMENTS_PATH, { method: 'POST', body: form, ...(signal ? { signal } : {}) })
     if (!response.ok) return []
     const body = asRecord(await response.json().catch(() => ({})))
     const rows = asArray<Record<string, unknown>>(body.results ?? body.items)

@@ -73,7 +73,7 @@ describe('agentRunsApi', () => {
     const denied = new Error('clarification rejected')
     apiMock.post.mockRejectedValueOnce(denied)
     await expect(agentRunsApi.answerClarification('run/1', clarification)).rejects.toBe(denied)
-    expect(apiMock.post).toHaveBeenLastCalledWith('/api/agent/runs/run%2F1/clarification', clarification)
+    expect(apiMock.post).toHaveBeenLastCalledWith('/api/agent/runs/run%2F1/clarification', clarification, controlOptions)
     expect(apiMock.post).toHaveBeenCalledTimes(2)
   })
 
@@ -164,7 +164,7 @@ describe('agentRunsApi', () => {
     expect(await agentRunsApi.answerClarification('run/1', answer)).toBe(rejected)
     expect(apiMock.post.mock.calls).toEqual([
       ['/api/agent/tasks', payload],
-      ['/api/agent/runs/run%2F1/clarification', answer],
+      ['/api/agent/runs/run%2F1/clarification', answer, controlOptions],
     ])
   })
 
@@ -272,12 +272,13 @@ describe('agentRunsApi', () => {
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/tasks/task%2F1/read', { observed_version: 'observed-1' }, controlOptions)
     expect(apiMock.post).toHaveBeenCalledWith('/api/agent/runs/run%2F1/clarification', {
       step_id: 's1', parameters: { ok: true },
-    })
+    }, controlOptions)
   })
 })
 
 describe('task result receipt deadlines', () => {
   it.each([
+    ['clarification', () => agentRunsApi.answerClarification('run', { step_id: 's', parameters: {} }), 15_000],
     ['read', () => agentRunsApi.markTaskRead('task', 'version'), 15_000],
     ['delivery', () => agentRunsApi.getTaskDelivery('task'), 30_000],
     ['decision', () => agentRunsApi.decideTaskDelivery('task', {

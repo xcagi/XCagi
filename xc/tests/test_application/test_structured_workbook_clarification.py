@@ -25,6 +25,16 @@ from app.infrastructure.tenant_scope import tenant_scope
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
+def _assert_answer_receipt(response, run_id, step_id):
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["data"]["run_id"] == run_id
+    step = next(item for item in payload["data"]["steps"] if item["step_id"] == step_id)
+    assert step["tool_id"] == "clarify"
+    assert step["status"] == "completed"
+    assert step["output"]["answer_confirmed"] is True
+
+
 def _workbook(header):
     book = Workbook()
     book.active.append([header, "amount"])
@@ -191,6 +201,7 @@ def test_original_workbook_form_reopens_the_same_owned_bytes(
             return
         accepted = client.post(path, json=answer)
         assert accepted.status_code == 202, accepted.text
+        _assert_answer_receipt(accepted, run.run_id, answer["step_id"])
         assert client.post(path, json=answer).status_code == 400
         reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         queued = reopened.get(run.run_id)
@@ -312,6 +323,7 @@ def test_join_answer_binds_both_owned_workbooks_in_left_right_order(
             return
         accepted = client.post(path, json=answer)
         assert accepted.status_code == 202, accepted.text
+        _assert_answer_receipt(accepted, run.run_id, answer["step_id"])
         assert client.post(path, json=answer).status_code == 400
         reopened = SQLAlchemyAgentRunRepository(session_factory=actor.factory)
         queued = reopened.get(run.run_id)
