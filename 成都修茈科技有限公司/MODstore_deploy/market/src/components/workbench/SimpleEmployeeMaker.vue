@@ -238,6 +238,7 @@
         class="simple-maker__review"
         :handoff-webhook="handoffWebhook"
         @retry="retry"
+        @cancel="cancelGeneration"
         @published="onPublished"
       />
       <div v-if="onboardSteps.length" class="maker-onboard" aria-live="polite">
@@ -413,6 +414,15 @@ function buildCurrentBrief(): string {
   )
 }
 
+let activeDraftCtrl: AbortController | null = null
+
+function cancelGeneration() {
+  if (!activeDraftCtrl) return
+  activeDraftCtrl.abort()
+  activeDraftCtrl = null
+  busy.value = false
+}
+
 async function submit() {
   const text = requirement.value.trim()
   if (!text || busy.value) return
@@ -420,19 +430,25 @@ async function submit() {
   busy.value = true
   activeTab.value = 'draft'
   resetOnboarding()
+  activeDraftCtrl?.abort()
+  const ctrl = new AbortController()
+  activeDraftCtrl = ctrl
   try {
     await extractFiles(files.value)
+    if (ctrl.signal.aborted) return
     const brief = buildCurrentBrief()
     if (!brief) {
       errorText.value = '请填写员工需求'
       activeTab.value = 'requirement'
       return
     }
-    await agentLoop.runEmployeeDraft(brief)
+    store.employeeDraftStatus.elapsedS = 0
+    await agentLoop.runEmployeeDraft(brief, { signal: ctrl.signal })
   } catch (e: unknown) {
     errorText.value = e instanceof Error ? e.message : String(e)
     activeTab.value = 'requirement'
   } finally {
+    if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
   }
 }
@@ -445,11 +461,16 @@ async function retry() {
   busy.value = true
   activeTab.value = 'draft'
   resetOnboarding()
+  activeDraftCtrl?.abort()
+  const ctrl = new AbortController()
+  activeDraftCtrl = ctrl
   try {
-    await agentLoop.runEmployeeDraft(brief)
+    store.employeeDraftStatus.elapsedS = 0
+    await agentLoop.runEmployeeDraft(brief, { signal: ctrl.signal })
   } catch (e: unknown) {
     errorText.value = e instanceof Error ? e.message : String(e)
   } finally {
+    if (activeDraftCtrl === ctrl) activeDraftCtrl = null
     busy.value = false
   }
 }
@@ -500,7 +521,7 @@ async function runOnboarding(employeeId: string) {
       detail: hasKnowledge ? '' : '未提供基础记忆或资料',
     },
     { key: 'bench', label: '基准测试', status: 'pending', detail: '' },
-    { key: 'publish', label: '发布到商店目录', status: 'pending', detail: '' },
+    { key: 'publish', label: '保存到草稿库（未上架）', status: 'pending', detail: '' },
     { key: 'install', label: '安装到宿主', status: 'pending', detail: '' },
   ]
   try {
@@ -535,7 +556,7 @@ async function runOnboarding(employeeId: string) {
       }
     }
 
-    patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后自动发布并安装…' })
+    patchOnboardStep('bench', { status: 'running', detail: '评测中，通过后保存到草稿库（不上架市场）…' })
     try {
       const res = (await api.employeeSyncTest(id, '')) as
         | {
@@ -558,7 +579,7 @@ async function runOnboarding(employeeId: string) {
         })
         patchOnboardStep('publish', {
           status: 'done',
-          detail: res?.version ? `${res?.pkg_id || id} v${res.version}` : res?.pkg_id || id,
+          detail: res?.version ? `${res?.pkg_id || id} v${res.version}（草稿）` : `${res?.pkg_id || id}（草稿）`,
         })
         const install = res?.fhd_install
         if (install?.skipped) {
@@ -572,8 +593,8 @@ async function runOnboarding(employeeId: string) {
           })
         }
         onboardSummary.value = install?.ok
-          ? '员工已上岗，可在工作台使用。'
-          : '评测与发布已完成，宿主安装待处理。'
+          ? '草稿已保存并完成测试（未上架市场）。'
+          : '草稿已保存并通过测试（未上架市场，宿主安装待处理）。'
       }
     } catch (e: unknown) {
       const msg = errTextOf(e)

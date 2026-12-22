@@ -279,6 +279,7 @@ describe('applyEmployeeDraftPipelineEvent', () => {
     expect(stages.parse_intent.status).toBe('running')
     expect(status.phase).toBe('running')
     expect(status.current).toBe('parse_intent')
+    expect(status.elapsedS).toBe(15)
     expect(messages.value).toEqual([])
   })
 })
