@@ -116,6 +116,9 @@ export function applyEmployeeDraftPipelineEvent(
 ): void {
   const event = ev.event as string
   const stage = ev.stage as string
+  if (event === 'heartbeat') {
+    return
+  }
   const byStage = stageBucket(stages)
 
   if (event === 'stage_start') {

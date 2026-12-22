@@ -38,7 +38,7 @@ function applyEmployeeDraftEvent(store: ReturnType<typeof useWorkbenchStore>, ru
   const stage = ev.stage as string
   const label = STAGE_LABELS[stage] ?? stage
 
-  if (event === 'review_reply' || event === 'clarification_question') {
+  if (event === 'heartbeat' || event === 'review_reply' || event === 'clarification_question') {
     return
   }
 
