@@ -137,7 +137,12 @@ def test_delivery_plan_preserves_validated_requirements_and_rejects_missing_effo
     [
         (None, True),
         (
-            {"kind": "custom", "status": "ready", "package_id": "custom-ext", "name": "定制对接模块"},
+            {
+                "kind": "custom",
+                "status": "ready",
+                "package_id": "custom-ext",
+                "name": "定制对接模块",
+            },
             False,
         ),
         ({"kind": "custom", "status": "pending_custom", "name": "待确认定制能力"}, False),
