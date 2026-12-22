@@ -300,6 +300,10 @@ def _resolve_fhd_base_url(explicit: str | None) -> str:
     ).strip().rstrip("/")
 
 
+def _as_dict(value: object) -> dict[str, Any]:
+    return cast(dict[str, Any], value) if isinstance(value, dict) else {}
+
+
 def _parse_knowledge_memories(raw: object) -> list[dict[str, str]]:
     entries: list[dict[str, str]] = []
     if not isinstance(raw, list):
@@ -325,8 +329,6 @@ async def employee_bind_knowledge(
     ports: EmployeeCommandPorts,
 ):
     """把基础记忆与资料写入员工专属知识库，并把该知识库绑定进 manifest.cognition.knowledge。"""
-    from starlette.datastructures import UploadFile as StarletteUploadFile
-
     from modstore_server.knowledge_v2_documents import upload_document
     from modstore_server.models import KnowledgeCollection, get_session_factory
 
@@ -393,9 +395,7 @@ async def employee_bind_knowledge(
             re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "-", mem["title"]).strip("-")[:32]
             or f"memory-{idx}"
         )
-        upload = StarletteUploadFile(
-            io.BytesIO(body), filename=f"memory-{idx}-{stem}.txt", size=len(body)
-        )
+        upload = UploadFile(io.BytesIO(body), filename=f"memory-{idx}-{stem}.txt", size=len(body))
         try:
             await upload_document(
                 coll_id=coll_id,
@@ -434,13 +434,9 @@ async def employee_bind_knowledge(
     raw_mf = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(raw_mf, dict):
         raise HTTPException(500, "manifest.json 结构异常")
-    v2 = (
-        raw_mf.get("employee_config_v2")
-        if isinstance(raw_mf.get("employee_config_v2"), dict)
-        else {}
-    )
-    cog = v2.get("cognition") if isinstance(v2.get("cognition"), dict) else {}
-    kb = cog.get("knowledge") if isinstance(cog.get("knowledge"), dict) else {}
+    v2 = _as_dict(raw_mf.get("employee_config_v2"))
+    cog = _as_dict(v2.get("cognition"))
+    kb = _as_dict(cog.get("knowledge"))
     cids: list[int] = []
     for item in kb.get("collection_ids") or []:
         try:
@@ -454,7 +450,7 @@ async def employee_bind_knowledge(
     kb.update({"enabled": True, "top_k": int(kb.get("top_k") or 6), "collection_ids": cids})
     cog["knowledge"] = kb
     v2["cognition"] = cog
-    meta = v2.get("metadata") if isinstance(v2.get("metadata"), dict) else {}
+    meta = _as_dict(v2.get("metadata"))
     meta["base_memory_count"] = len(memories)
     meta["knowledge_collection_id"] = coll_id
     v2["metadata"] = meta
