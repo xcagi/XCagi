@@ -103,7 +103,9 @@ async def test_employee_bind_knowledge_writes_manifest_and_docs(tmp_path, monkey
     kb = saved["employee_config_v2"]["cognition"]["knowledge"]
     assert kb["enabled"] is True
     assert kb["collection_ids"] == [res["collection_id"]]
-    assert saved["employee_config_v2"]["metadata"]["knowledge_collection_id"] == res["collection_id"]
+    assert (
+        saved["employee_config_v2"]["metadata"]["knowledge_collection_id"] == res["collection_id"]
+    )
 
 
 @pytest.mark.asyncio

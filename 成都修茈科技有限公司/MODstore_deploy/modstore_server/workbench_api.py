@@ -682,7 +682,9 @@ async def employee_sync_test(
     return await employee_commands.employee_sync_test(body, user, ports=_command_ports())
 
 
-@router.post("/employee-bind-knowledge", summary="把基础记忆与资料写入员工专属知识库并绑定 manifest")
+@router.post(
+    "/employee-bind-knowledge", summary="把基础记忆与资料写入员工专属知识库并绑定 manifest"
+)
 async def employee_bind_knowledge(
     employee_id: str = Form(...),
     memories: str = Form("[]"),

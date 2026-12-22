@@ -257,7 +257,10 @@ async def employee_sync_test(
     saved = _publish_pack(body, user, ports, raw_mf, pack_dir)
     pkg_id, version = saved["pkg_id"], saved["version"]
     fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
-    fhd_result: Dict[str, Any] = {"skipped": True, "reason": "未提供 fhd_base_url 且未配置 FHD_BASE_URL"}
+    fhd_result: Dict[str, Any] = {
+        "skipped": True,
+        "reason": "未提供 fhd_base_url 且未配置 FHD_BASE_URL",
+    }
     if fhd_base:
         try:
             async with httpx.AsyncClient(timeout=30.0) as client:
@@ -292,7 +295,9 @@ async def employee_sync_test(
 
 def _resolve_fhd_base_url(explicit: str | None) -> str:
     """优先用请求里的宿主地址，缺省回退到环境变量 FHD_BASE_URL。"""
-    return (explicit or "").strip().rstrip("/") or os.environ.get("FHD_BASE_URL", "").strip().rstrip("/")
+    return (explicit or "").strip().rstrip("/") or os.environ.get(
+        "FHD_BASE_URL", ""
+    ).strip().rstrip("/")
 
 
 def _parse_knowledge_memories(raw: object) -> list[dict[str, str]]:
@@ -366,9 +371,7 @@ async def employee_bind_knowledge(
         coll_id = int(coll.id)
 
     def _ensure_collection(session: Any, cid: int) -> Any:
-        row = (
-            session.query(KnowledgeCollection).filter(KnowledgeCollection.id == int(cid)).first()
-        )
+        row = session.query(KnowledgeCollection).filter(KnowledgeCollection.id == int(cid)).first()
         if row is None:
             raise HTTPException(404, "集合不存在")
         return row
@@ -385,9 +388,7 @@ async def employee_bind_knowledge(
     written = {"memories": 0, "files": 0}
     failed: list[dict[str, str]] = []
     for idx, mem in enumerate(memories, start=1):
-        body = (
-            f"# {mem['title']}\n分类：{mem['category']}\n\n{mem['content']}\n".encode("utf-8")
-        )
+        body = f"# {mem['title']}\n分类：{mem['category']}\n\n{mem['content']}\n".encode("utf-8")
         stem = (
             re.sub(r"[^0-9A-Za-z\u4e00-\u9fff._-]+", "-", mem["title"]).strip("-")[:32]
             or f"memory-{idx}"
