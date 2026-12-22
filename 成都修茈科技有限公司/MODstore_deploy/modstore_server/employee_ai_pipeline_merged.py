@@ -66,9 +66,11 @@ class PricingHint:
 
 
 def _parse_json(text: str) -> _facade().Tuple[_facade().Optional[_facade().Any], str]:
-    raw = _facade().re.sub(
-        r"<think>[\s\S]*?</think>", "", str(text or ""), flags=_facade().re.I
-    ).strip()
+    raw = (
+        _facade()
+        .re.sub(r"<think>[\s\S]*?</think>", "", str(text or ""), flags=_facade().re.I)
+        .strip()
+    )
     raw = _facade()._strip_json_fence(raw)
     try:
         return (_facade().json.loads(raw), "")
