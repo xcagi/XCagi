@@ -14,6 +14,9 @@ def test_generate_reply_success(monkeypatch):
     async def fake_chat(request, body):
         assert body.source == "wechat_auto"
         assert body.context["conversation_id"].startswith("wechat-auto-")
+        assert body.context["memory_capture_enabled"] is True
+        assert body.context["memory_recall_query"] == "报价发我"
+        assert "微信好友「张三」发来：报价发我" in body.context["memory_capture_message"]
         return {"success": True, "response": "  好的，明天发你  "}
 
     monkeypatch.setattr("app.application.ai_chat.compat.entry.execute_compat_chat", fake_chat)

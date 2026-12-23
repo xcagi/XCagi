@@ -36,12 +36,17 @@ def clean_wechat_reply(text: Any) -> str:
     return value
 
 
-def _safe_context(context: dict[str, Any], contact: str) -> dict[str, Any]:
+def _safe_context(context: dict[str, Any], contact: str, message: str, is_group: bool) -> dict[str, Any]:
     safe = {k: v for k, v in context.items() if isinstance(v, (str, int, float, bool)) or v is None}
     digest = hashlib.sha256(contact.encode("utf-8")).hexdigest()[:24]
     safe["conversation_id"] = f"wechat-auto-{digest}"
     safe["turn_id"] = uuid.uuid4().hex
-    safe["memory_capture_enabled"] = False
+    # 全渠道共享同一份小X个人记忆：微信来信只作为本轮记忆来源，不再关闭捕获。
+    safe["memory_capture_enabled"] = True
+    safe["memory_recall_query"] = message[:_MAX_MESSAGE]
+    safe["memory_capture_message"] = (
+        f"微信{'群' if is_group else '好友'}「{contact}」发来：{message[:_MAX_MESSAGE]}"
+    )
     return safe
 
 
@@ -59,7 +64,7 @@ async def generate_reply(request: Any, context: dict[str, Any], body: dict[str, 
     chat_body = XcagiCompatChatBody(
         message=prompt,
         source="wechat_auto",
-        context=_safe_context(context, contact),
+        context=_safe_context(context, contact, message, bool(body.get("is_group"))),
     )
     try:
         result = await asyncio.wait_for(execute_compat_chat(request, chat_body), timeout=90)

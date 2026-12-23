@@ -190,7 +190,7 @@ class AgentClient {
   }
 }
 
-function postModel(body: Data, cookie: string, csrf: string): Promise<Data> {
+function postModel(body: Data, cookie: string, csrf: string, activeModId: string): Promise<Data> {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(body))
     const signature = createHmac('sha256', desktopWorkspaceToken)
@@ -203,6 +203,7 @@ function postModel(body: Data, cookie: string, csrf: string): Promise<Data> {
         'X-XCAGI-Local-Admin': signature,
         'X-CSRF-Token': csrf,
         'Cookie': cookie,
+        ...(activeModId ? { 'X-XCAGI-Active-Mod-Id': activeModId } : {}),
       },
     }, res => {
       const chunks: Buffer[] = []
@@ -271,6 +272,22 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     const csrf = decodeURIComponent(cookies.find(c => c.name === 'csrf_token')?.value || '')
     if (!cookies.some(c => c.name === 'session_id') || !csrf) throw new Error('本机登录会话不可用，请重新登录小X')
     return { cookie, csrf }
+  }
+
+  async function activeModId(): Promise<string> {
+    try {
+      const id = await admin.executeJavaScript(
+        `(() => {
+          try {
+            const keys = Object.keys(localStorage)
+            const key = keys.find(k => k === 'xcagi_active_extension_mod_id' || k.startsWith('xcagi_active_extension_mod_id:'))
+            return key ? String(localStorage.getItem(key) || '').trim() : ''
+          } catch { return '' }
+        })()`,
+        true,
+      )
+      return typeof id === 'string' ? id : ''
+    } catch { return '' }
   }
 
   async function readAllowlist(): Promise<string[]> {
@@ -379,7 +396,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
       action: 'reply', event: randomUUID(), contact: title,
       is_group: /[（(]\d{1,3}[）)]\s*$/.test(title.trim()) || /群聊|交流群|工作群|同学群/.test(cleanTitle(title)),
       message: incoming.text, history: incoming.history,
-    }, auth.cookie, auth.csrf)
+    }, auth.cookie, auth.csrf, await activeModId())
     if (decision.error) return `${title}：${String(decision.error).slice(0, 80)}`
     const reply = String(decision.reply || '').trim().slice(0, 480)
     if (!reply) return `${title}：${String(decision.reason || '小X未生成回复')}`
