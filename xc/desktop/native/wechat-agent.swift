@@ -384,10 +384,12 @@ func runCommand(_ cmd: String, _ args: [String]) async -> [String: Any] {
             let (win, frame, _) = try await resolveWindow()
             let strip = CGRect(x: 0, y: 0, width: min(240, frame.width), height: frame.height)
             let cg = try await capture(win, frame: frame, rect: strip)
-            let badges = findBadges(cg: cg, pointW: strip.width, pointH: strip.height, scale: Double(cg.width) / max(1, strip.width))
+            let scale = Double(cg.width) / max(1, strip.width)
+            let badges = findBadges(cg: cg, pointW: strip.width, pointH: strip.height, scale: scale)
             let bdata = try JSONEncoder().encode(badges)
             let bobj = (try JSONSerialization.jsonObject(with: bdata)) as? [[String: Any]] ?? []
-            return ["ok": true, "window": windowDict(frame), "width": frame.width, "height": frame.height, "badges": bobj]
+            let chatTabGreen = greenRatio(cg, x: 10, y: 100, w: 45, h: 50, scale: scale)
+            return ["ok": true, "window": windowDict(frame), "width": frame.width, "height": frame.height, "badges": bobj, "chatTabActive": chatTabGreen > 0.02]
         case "scan":
             let (win, frame, _) = try await resolveWindow()
             let cropX = args.count >= 1 ? max(0, Double(args[0]) ?? 0) : 0
@@ -413,6 +415,18 @@ func runCommand(_ cmd: String, _ args: [String]) async -> [String: Any] {
             let x = Double(args.count >= 1 ? args[0] : "0") ?? 0
             let y = Double(args.count >= 2 ? args[1] : "0") ?? 0
             postClick(CGPoint(x: frame.origin.x + x, y: frame.origin.y + y))
+            return ["ok": true]
+        case "scrollTop":
+            let (_, frame, pid) = try await resolveWindow()
+            activateWeChat(pid: pid, axWin: findAXWindow(pid: pid))
+            let pt = CGPoint(x: frame.origin.x + 150, y: frame.origin.y + min(300, frame.height / 2))
+            let src = CGEventSource(stateID: .hidSystemState)
+            CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(60_000)
+            for _ in 0..<3 {
+                CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 1, wheel1: 800, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
+                usleep(60_000)
+            }
             return ["ok": true]
         case "clickDialog":
             let (_, frame) = try await locateDialog()

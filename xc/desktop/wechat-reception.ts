@@ -12,7 +12,7 @@ type Data = Record<string, unknown>
 type Item = { t: string; x: number; y: number; w: number; h: number; selfMsg?: boolean }
 type Badge = { x: number; y: number; count: number }
 type Scan = { ok: boolean; error?: string; width: number; height: number; items: Item[]; badges?: Badge[] }
-type Watch = { ok: boolean; error?: string; width: number; height: number; badges?: Badge[] }
+type Watch = { ok: boolean; error?: string; width: number; height: number; badges?: Badge[]; chatTabActive?: boolean }
 type ProcessedState = { processed: Record<string, { fp: string; ts: number }> }
 
 const execFileAsync = promisify(execFile)
@@ -226,6 +226,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   let lastEmitted = ''
   let lastScanSig = ''
   let nextScanAt = 0
+  let lastTabClickAt = 0
+  let lastScrollTopAt = 0
   const logs: string[] = []
   const cooldowns = new Map<string, number>()
   const agent = new AgentClient(binary)
@@ -352,11 +354,26 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     if (!live()) throw new Error('本机后端连接已断开')
 
     const quick = await agent.request<Watch>('watch', [], 8000)
+    const nowMs = Date.now()
     if (!quick.ok) throw new Error('无法读取微信窗口：' + (quick.error || '请保持微信主窗口可见'))
-    if (!quick.badges?.length) { lastScanSig = ''; return '微信在线 · 监听中（暂无新未读）' }
+    if (quick.chatTabActive === false) {
+      if (nowMs - lastTabClickAt > 2500) {
+        lastTabClickAt = nowMs
+        await agent.request('click', ['22', '125'], 8000)
+        addLog('切换到微信聊天标签')
+      }
+      return '微信在线 · 监听中（已切回聊天标签）'
+    }
+    if (!quick.badges?.length) {
+      lastScanSig = ''
+      if (nowMs - lastScrollTopAt > 1600) {
+        lastScrollTopAt = nowMs
+        await agent.request('scrollTop', [], 8000)
+      }
+      return '微信在线 · 监听中（暂无新未读）'
+    }
 
     const sig = quick.badges.map(b => Math.round(b.y)).sort((a, b) => a - b).join(',')
-    const nowMs = Date.now()
     if (sig === lastScanSig && nowMs < nextScanAt) return '微信在线 · 监听中（未读处理中）'
     lastScanSig = sig
     nextScanAt = nowMs + 1500
