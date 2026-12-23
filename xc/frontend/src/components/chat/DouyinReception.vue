@@ -29,7 +29,7 @@ function readContacts(saved: Data) {
 }
 async function changeContact(remove?: string) {
   const profile = remove || profileFromUrl(guest.value)
-  if (!profile && !active.value) { contactStatus.value = '按昵称添加需先开启抖音接待'; return }
+  if (!profile && !active.value) { contactStatus.value = '按昵称添加需先开启全渠道接待'; return }
   const id = generation
   loading.value = true
   try {
@@ -66,7 +66,7 @@ function stopDouyin() {
   guestInfo.value = {}
   relation.value = ''
   legacy.value = loading.value = primary.value = active.value = pending.value = false
-  status.value = '已停止抖音接待'
+  status.value = '抖音接待已停止'
   void host.reception({ action: 'stop' })
 }
 function stop() {
@@ -352,11 +352,11 @@ async function start() {
 </script>
 
 <template>
-  <button class="entry" type="button" :aria-pressed="active || wechatActive" :title="wechatActive && !active ? wechatStatus : status" @click="openPanel">{{ active || wechatActive ? '接待中' : '自动接待' }}</button>
-  <dialog ref="panel" aria-label="小X自动接待">
-    <strong>小X · 自动接待</strong>
+  <button class="entry" type="button" :aria-pressed="active || wechatActive" :title="wechatActive && !active ? wechatStatus : status" @click="openPanel">{{ active || wechatActive ? '接待中' : '全渠道接待' }}</button>
+  <dialog ref="panel" aria-label="小X全渠道接待">
+    <strong>小X · 全渠道接待</strong>
     <p v-if="active">{{ primary ? '主管理员' : '管理员' }} · {{ state.enabled && state.mode === 'full' ? '全权限自动' : state.enabled && state.mode === 'auto' ? '自动审批' : '手动审批' }}</p>
-    <p>L5 起可自动接待。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止全部接待。</p>
+    <p>L5 起可开启全渠道接待（抖音 + 微信）。本人私信共用小X和个人记忆，确认发件人后沿用当前审批模式。公开评论不带入私密内容和执行权限。关闭窗口或离开本机对话即停止全部接待。</p>
     <label v-if="legacy && !active">本人抖音主页<input v-model="url" :disabled="active || pending" placeholder="https://www.douyin.com/user/…" /></label>
     <p v-if="primary && active">{{ relation ? relation + '。' : '' }}发送「关注抖音号 账号」或「关注 主页链接」可直接关注。昵称仅查候选，不会发私信。</p>
     <details v-if="primary && !legacy && binding">
@@ -383,8 +383,8 @@ async function start() {
       <button v-else type="button" :disabled="wechatPending" @click="startWechat">仅开启微信</button>
     </section>
     <footer><button type="button" @click="panel?.close()">收起</button>
-    <button v-if="active || pending || wechatActive || wechatPending" type="button" @click="stop">停止全部接待</button>
-    <button v-else type="button" :disabled="loading || wechatPending" @click="startAll">开始自动接待</button></footer>
+    <button v-if="active || pending || wechatActive || wechatPending" type="button" @click="stop">停止全渠道接待</button>
+    <button v-else type="button" :disabled="loading || wechatPending" @click="startAll">开始全渠道接待</button></footer>
   </dialog>
 </template>
 
