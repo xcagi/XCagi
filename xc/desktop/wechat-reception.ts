@@ -26,17 +26,31 @@ function isNoise(t: string): boolean {
     || /^通话时长/.test(t) || /^\[.*\]$/.test(t)
 }
 
-export function findPaneLeft(scan: { width: number; items: Item[] }): number {
-  const heads = scan.items
-    .filter(it => it.y >= 6 && it.y <= 38 && it.x >= 190 && it.h >= 14 && it.w >= 16 && !/^[Q…•·×\s]+$/.test(it.t))
-    .sort((a, b) => a.x - b.x)
-  if (heads.length) return Math.max(170, Math.round(heads[0].x - 13))
+export function findPaneLeft(scan: { width: number; height: number; items: Item[] }): number {
+  // Conversation list right edge is derived from timestamp cells next to name rows, so it follows window resizes.
+  const names = scan.items.filter(it =>
+    it.x >= 105 && it.x <= 130 && it.y >= 60 && it.y < scan.height - 16 && it.t.trim().length >= 1)
+  let maxRight = 0
+  for (const n of names) {
+    const sibs = scan.items.filter(s =>
+      s !== n && Math.abs(s.y - n.y) <= 4 && s.x > 140 && s.x < 480 && s.w >= 12)
+    if (sibs.length) maxRight = Math.max(maxRight, ...sibs.map(s => s.x + s.w))
+  }
+  if (maxRight > 0) return Math.round(maxRight + 6)
   return Math.min(Math.round(scan.width * 0.32), 205)
 }
 
+export function chatPaneRight(scan: Scan, paneLeft: number): number {
+  // WeChat 4.x may keep a third panel (e.g. Tencent News) open on the right; keep replies inside the middle chat pane.
+  const heads = scan.items.filter(it => it.x > paneLeft + 380 && it.y < 42 && it.h >= 13 && it.w >= 30)
+  if (heads.length) return Math.min(...heads.map(it => it.x)) - 32
+  return scan.width
+}
+
 export function headerTitle(scan: Scan, paneLeft: number): string {
+  const right = chatPaneRight(scan, paneLeft)
   const items = scan.items
-    .filter(it => it.x >= paneLeft && it.y < 42 && it.h >= 13 && it.w >= 18 && !/^[Q…•·×\s]+$/.test(it.t))
+    .filter(it => it.x >= paneLeft && it.x < right && it.y < 42 && it.h >= 13 && it.w >= 18 && !/^[Q…•·×\s]+$/.test(it.t))
     .sort((a, b) => a.x - b.x)
   return (items[0]?.t || '').trim()
 }
@@ -68,9 +82,9 @@ export function findUnreadTargets(scan: Scan): { name: string; rowY: number; key
   return out.sort((a, b) => a.rowY - b.rowY)
 }
 
-export function latestIncoming(scan: Scan, paneLeft: number): { text: string; history: string[] } | null {
+export function latestIncoming(scan: Scan, paneLeft: number, paneRight = scan.width): { text: string; history: string[] } | null {
   const items = scan.items
-    .filter(it => it.x > paneLeft + 25 && it.y > 48 && it.y < scan.height - 86 && !isNoise(it.t))
+    .filter(it => it.x > paneLeft + 25 && it.x < paneRight && it.y > 48 && it.y < scan.height - 86 && !isNoise(it.t))
     .sort((a, b) => a.y - b.y || a.x - b.x)
   const lines: { self: boolean; text: string; top: number; bottom: number; x: number }[] = []
   for (const it of items) {
@@ -119,6 +133,8 @@ class AgentClient {
         const timer = setTimeout(() => {
           this.waiters.delete(id)
           reject(new Error('微信助手响应超时，请保持微信窗口可见'))
+          // Kill the stuck native capture so ScreenCaptureKit is not blocked for later requests.
+          this.close()
         }, timeoutMs)
         this.waiters.set(id, { resolve: resolve as (v: Data) => void, reject, timer })
         try { this.proc!.stdin.write(JSON.stringify({ id, cmd, args }) + '\n') }
@@ -267,7 +283,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         const { scan: after, paneLeft, title } = opened
         const decision = groupDecision(title, groups)
         if (decision.looksGroup && !decision.listed) return { status: `已忽略非指定群：${title}` }
-        const incoming = latestIncoming(after, paneLeft)
+        const incoming = latestIncoming(after, paneLeft, chatPaneRight(after, paneLeft))
         if (!incoming) return { status: `${title}：最后一条为己方消息或无文字内容，跳过` }
         const prev = lastIncomingAt.get(title)
         if (prev && prev.text === incoming.text && now - prev.ts < 120_000) return { status: `${title}：相同内容刚处理过，避免重复回复` }
@@ -292,7 +308,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         const paneLeft = findPaneLeft(current)
         const nowTitle = cleanTitle(headerTitle(current, paneLeft))
         if (!titleMatches(targetTitle, nowTitle)) return { error: `当前会话为「${nowTitle || '未识别'}」，与目标「${targetTitle}」不一致，已拦截未发送` }
-        const x = Math.round(paneLeft + (current.width - paneLeft) * 0.4)
+        const paneRight = chatPaneRight(current, paneLeft)
+        const x = Math.round(paneLeft + (paneRight - paneLeft) * 0.45)
         const y = Math.round(current.height - 32)
         const sent = await agent.request<Data>('send', [String(x), String(y), reply], 12_000)
         if (!sent.ok) return { error: '发送模拟操作失败：' + String(sent.error || '') }

@@ -136,15 +136,54 @@ final class WindowCache {
     var lastRefresh: TimeInterval = 0
 }
 
+func clampFrameToScreen(_ axWin: AXUIElement, _ frame: CGRect) -> CGRect {
+    let primaryH = NSScreen.screens.first?.frame.height ?? 1080
+    var target: NSScreen? = nil
+    var bestArea: CGFloat = -1
+    for screen in NSScreen.screens {
+        let vf = screen.visibleFrame
+        let tl = CGRect(x: vf.minX, y: primaryH - vf.maxY, width: vf.width, height: vf.height)
+        let inter = tl.intersection(frame)
+        let area = inter.isNull ? 0 : inter.width * inter.height
+        if area > bestArea { bestArea = area; target = screen }
+    }
+    guard let screen = target else { return frame }
+    let vf = screen.visibleFrame
+    let safe = CGRect(x: vf.minX + 8, y: primaryH - vf.maxY + 8, width: vf.width - 16, height: vf.height - 16)
+    if safe.contains(frame) { return frame }
+    let w = min(frame.width, safe.width), h = min(frame.height, safe.height)
+    let x = min(max(frame.minX, safe.minX), safe.maxX - w)
+    let y = min(max(frame.minY, safe.minY), safe.maxY - h)
+    if w != frame.width || h != frame.height {
+        var size = CGSize(width: w, height: h)
+        if let sv = AXValueCreate(.cgSize, &size) {
+            AXUIElementSetAttributeValue(axWin, kAXSizeAttribute as CFString, sv)
+            usleep(120_000)
+        }
+    }
+    if x != frame.minX || y != frame.minY {
+        var pos = CGPoint(x: x, y: y)
+        if let pv = AXValueCreate(.cgPoint, &pos) {
+            AXUIElementSetAttributeValue(axWin, kAXPositionAttribute as CFString, pv)
+            usleep(120_000)
+        }
+    }
+    let np = axPoint(axWin, "AXPosition") ?? CGPoint(x: x, y: y)
+    let ns = axSize(axWin, "AXSize") ?? CGSize(width: w, height: h)
+    return CGRect(origin: np, size: ns)
+}
+
 func resolveWindow(force: Bool = false) async throws -> (SCWindow, CGRect, pid_t) {
     guard let app = wechatApp() else { throw fail("微信未运行") }
     let pid = app.processIdentifier
-    guard let (axWin, frame) = mainAXWindow() else {
+    guard let (axWin, rawFrame) = mainAXWindow() else {
         throw fail("未找到微信主窗口，请先打开微信主窗口")
     }
     if axBool(axWin, kAXMinimizedAttribute as String) {
         throw fail("微信主窗口已最小化，请恢复窗口后重试")
     }
+    // ScreenCaptureKit hangs on windows extending outside the display; pull it back on-screen first.
+    let frame = clampFrameToScreen(axWin, rawFrame)
     let cache = WindowCache.shared
     let same = cache.scw != nil && cache.pid == pid
         && abs(cache.frame.minX - frame.minX) < 2 && abs(cache.frame.minY - frame.minY) < 2
@@ -354,6 +393,10 @@ func runCommand(_ cmd: String, _ args: [String]) async -> [String: Any] {
             let cropX = args.count >= 1 ? max(0, Double(args[0]) ?? 0) : 0
             let rect: CGRect? = cropX > 1 ? CGRect(x: cropX, y: 0, width: max(20, frame.width - cropX), height: frame.height) : nil
             let cg = try await capture(win, frame: frame, rect: rect)
+            if args.count >= 2 && !args[1].isEmpty {
+                try? NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:])?
+                    .write(to: URL(fileURLWithPath: args[1]))
+            }
             let pointW = rect?.width ?? frame.width
             let items = ocrItems(cg, pointW: pointW, offsetX: cropX, offsetY: 0, withSelf: true)
             let itemsObj = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(items))) as? [[String: Any]] ?? []
