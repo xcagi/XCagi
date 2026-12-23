@@ -230,7 +230,9 @@ async def employee_bench_optimize(
     agent = _as_dict(cog.get("agent"))
     current_prompt = str(agent.get("system_prompt") or "").strip()
     if not current_prompt:
-        current_prompt = f"你是「{raw_mf.get('name') or eid}」，{raw_mf.get('description') or ''}".strip()
+        current_prompt = (
+            f"你是「{raw_mf.get('name') or eid}」，{raw_mf.get('description') or ''}".strip()
+        )
     prov, mdl = resolve_platform_bench_llm()
     if not prov or not mdl:
         raise HTTPException(503, "基准测试优化需要平台 LLM 配置")
@@ -284,7 +286,11 @@ async def employee_bench_optimize(
             break
         _LOG.warning(
             "bench optimize invalid JSON employee=%s attempt=%s finish=%s chars=%d preview=%r",
-            eid, attempt, res.get("finish_reason"), len(raw), raw[:200],
+            eid,
+            attempt,
+            res.get("finish_reason"),
+            len(raw),
+            raw[:200],
         )
     if not improved or not isinstance(data, dict):
         raise HTTPException(502, "AI 没有返回合法 JSON（模型输出不完整或被截断，请重试）")
@@ -336,7 +342,9 @@ def _normalize_fixed_tasks(raw: object) -> list[dict[str, Any]]:
                 continue
             desc = str(item.get("task_desc") or "").strip()[:2000]
             if desc:
-                tasks.append({"id": str(item.get("id") or f"{level}-{len(tasks)+1}")[:80], "task_desc": desc})
+                tasks.append(
+                    {"id": str(item.get("id") or f"{level}-{len(tasks)+1}")[:80], "task_desc": desc}
+                )
         if tasks:
             out.append({"level": level, "tasks": tasks})
     out.sort(key=lambda g: g["level"])
@@ -376,12 +384,22 @@ async def employee_bench_auto_fix(
         raise HTTPException(400, "最近一次基准测试没有六维报告，请先重跑基准测试")
     prev_scores = {k: (dims[k] or {}).get("score") for k in dims if isinstance(dims.get(k), dict)}
     weak_dims = [
-        {"key": k, "label": (v or {}).get("label") or k, "score": (v or {}).get("score"), "reasons": ((v or {}).get("reasons") or [])[:4]}
+        {
+            "key": k,
+            "label": (v or {}).get("label") or k,
+            "score": (v or {}).get("score"),
+            "reasons": ((v or {}).get("reasons") or [])[:4],
+        }
         for k, v in dims.items()
         if isinstance(v, dict) and int(v.get("score") or 0) < 60
     ]
     failed_tasks = [
-        {"level": t.get("level"), "task_desc": str(t.get("task_desc") or "")[:120], "score": t.get("score"), "output_excerpt": str(t.get("output_preview") or "")[:180]}
+        {
+            "level": t.get("level"),
+            "task_desc": str(t.get("task_desc") or "")[:120],
+            "score": t.get("score"),
+            "output_excerpt": str(t.get("output_preview") or "")[:180],
+        }
         for t in (report.get("tasks_result") or [])
         if isinstance(t, dict) and (not t.get("ok") or float(t.get("score") or 0) < 60)
     ][:6]
@@ -431,14 +449,25 @@ async def employee_bench_auto_fix(
     for attempt, budget in enumerate((6000, 8000)):
         msgs = messages
         if attempt:
-            msgs = [*messages, {"role": "user", "content": "上次 JSON 未完整闭合，请压缩说明，直接输出完整闭合 JSON。"}]
+            msgs = [
+                *messages,
+                {
+                    "role": "user",
+                    "content": "上次 JSON 未完整闭合，请压缩说明，直接输出完整闭合 JSON。",
+                },
+            ]
         res = await chat_dispatch_via_platform_only(prov, mdl, msgs, max_tokens=budget)
         if not res.get("ok"):
             raise HTTPException(502, f"AI 优化调用失败：{res.get('error') or '模型调用失败'}")
         data = _extract_json_object(str(res.get("content") or "").strip())
         if isinstance(data, dict) and str(data.get("system_prompt") or "").strip():
             break
-        _LOG.warning("bench auto fix invalid JSON employee=%s attempt=%s finish=%s", eid, attempt, res.get("finish_reason"))
+        _LOG.warning(
+            "bench auto fix invalid JSON employee=%s attempt=%s finish=%s",
+            eid,
+            attempt,
+            res.get("finish_reason"),
+        )
         data = None
     if not isinstance(data, dict):
         raise HTTPException(502, "AI 修复未返回合法 JSON，请重试")
@@ -453,7 +482,12 @@ async def employee_bench_auto_fix(
     need_drop_root = bool(data.get("disable_project_root_requirement")) or any(
         "需要项目根目录" in str(t.get("output_excerpt") or "") for t in failed_tasks
     )
-    if need_drop_root and has_project_root_req and isinstance(actions_v2.get("agent"), dict) and isinstance(actions_v2["agent"].get("workspace"), dict):
+    if (
+        need_drop_root
+        and has_project_root_req
+        and isinstance(actions_v2.get("agent"), dict)
+        and isinstance(actions_v2["agent"].get("workspace"), dict)
+    ):
         actions_v2["agent"]["workspace"]["requires_project_root"] = False
         v2["actions"] = actions_v2
         changes.append("关闭非必要的强制 project_root 要求")
@@ -474,7 +508,9 @@ async def employee_bench_auto_fix(
         "ok": True,
         "employee_id": eid,
         "version": new_version,
-        "change_summary": str(data.get("change_summary") or "").strip()[:200] or "；".join(changes) or "已更新配置",
+        "change_summary": str(data.get("change_summary") or "").strip()[:200]
+        or "；".join(changes)
+        or "已更新配置",
         "changes": changes,
         "prev_scores": prev_scores,
     }
@@ -563,9 +599,10 @@ def _publish_pack(
         from modstore_server.catalog_store import get_package, list_versions, norm_version
 
         existing = get_package(pkg_id, version)
-        if existing is not None and str(existing.get("sha256") or "") != hashlib.sha256(
-            zip_bytes
-        ).hexdigest():
+        if (
+            existing is not None
+            and str(existing.get("sha256") or "") != hashlib.sha256(zip_bytes).hexdigest()
+        ):
             # 同版本已有不同内容的归档时自动提升 patch，避免上架被“版本不可覆盖”阻塞
             used = {norm_version(row.get("version")) for row in list_versions(pkg_id)}
             new_version = version
@@ -733,7 +770,9 @@ async def employee_push_host(
     pkg_id, version = saved["pkg_id"], saved["version"]
     fhd_base = _resolve_fhd_base_url(body.fhd_base_url)
     if not fhd_base:
-        raise HTTPException(400, "请填写桌面宿主地址（如 http://电脑IP:端口），或在服务端配置 FHD_BASE_URL")
+        raise HTTPException(
+            400, "请填写桌面宿主地址（如 http://电脑IP:端口），或在服务端配置 FHD_BASE_URL"
+        )
     fhd_result = await _install_pack_to_host(fhd_base, pkg_id, version)
     return {
         "ok": True,
