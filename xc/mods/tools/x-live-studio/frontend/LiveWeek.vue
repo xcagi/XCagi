@@ -75,6 +75,14 @@ function save() {
   draft.value = undefined
   persist()
 }
+async function test(slot: Slot) {
+  error.value = ''
+  if (!props.ready) return
+  if (auto.value && !held.value) setMode(true, true)
+  const result = await props.direct(slot.shot)
+  if (result !== '镜头已切换') { error.value = result || '镜头切换失败'; return }
+  if (slot.opening) emit('opening')
+}
 function setMode(enabled: boolean, manual=false) {
   now.value = new Date()
   held.value = manual
@@ -146,7 +154,7 @@ const state = computed(() => !auto.value ? '已关闭' : held.value ? '已暂停
         <label><input type="checkbox" v-model="s.opening">开场</label>
         <button :disabled="rows.length===1" @click="draft.splice(i,1)">删除</button>
       </template>
-      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small></template>
+      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small><button class="run" :disabled="!ready || speaking" @click="test(s)">开始</button></template>
     </div>
     <footer v-if="draft"><button @click="draft.push({start:rows[rows.length-1].end,end:'',name:'',shot:'solo'})">＋ 添加时段</button>
       <button @click="draft=defaults()[selected]">恢复默认</button>
@@ -171,6 +179,7 @@ article button { border-color:#ffffff80 }
 [aria-pressed=true], [aria-current=time] { color:#513397; background:#f1ecff; font-weight:600 }
 nav, footer { margin:14px 0 }
 .slot { padding:9px; border-bottom:1px solid #8494aa25; font-size:14px }
+.slot .run { padding:4px 10px; font-size:12px; white-space:nowrap }
 time { font-variant-numeric:tabular-nums; width:119px; opacity:.85 }
 .slot>span { flex:1; overflow-wrap:anywhere }
 .slot>input { flex:1; min-width:100px }
