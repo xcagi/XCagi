@@ -99,4 +99,12 @@ window.narrate=(text,uri,gesture,intro,chain)=>new Promise(resolve=>{
   }
   context.resume().then(()=>audio.play()).catch(()=>finish('error'))
 })
+const clock=document.getElementById('clock')
+function tickClock(){
+  if(!clock)return
+  const now=new Date(),zone={timeZone:'Asia/Shanghai'}
+  clock.firstElementChild.textContent=now.toLocaleDateString('zh-CN',{...zone,month:'long',day:'numeric',weekday:'short'})
+  clock.lastElementChild.textContent=now.toLocaleTimeString('zh-CN',{...zone,hour12:false,hour:'2-digit',minute:'2-digit',second:'2-digit'})
+}
+tickClock();setInterval(tickClock,1000)
 requestAnimationFrame(tick)

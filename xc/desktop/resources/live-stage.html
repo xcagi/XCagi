@@ -6,7 +6,11 @@
 <style>
 body{margin:0;overflow:hidden;background:#090d28;-webkit-app-region:drag}
 canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#clock{position:absolute;left:22px;bottom:20px;display:flex;align-items:baseline;gap:10px;padding:8px 14px;border:1px solid #ffffff2b;border-radius:14px;background:#0b1238b8;color:#f2f6ff;font-family:"PingFang SC",system-ui;pointer-events:none;backdrop-filter:blur(8px)}
+#clock small{font-size:13px;font-weight:500;opacity:.72}
+#clock b{font-size:22px;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:.04em}
 </style>
 <canvas id="sky"></canvas><canvas id="host" aria-label="小C"></canvas><canvas id="line" aria-label="实时字幕"></canvas>
+<div id="clock" aria-label="当前时间"><small></small><b></b></div>
 <script type="module" src="./little-c/stage.js"></script>
 </html>
