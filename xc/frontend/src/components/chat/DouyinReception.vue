@@ -171,14 +171,14 @@ function wxCall(data: Record<string, unknown>): Promise<WxRes> {
 const wechatActive = ref(false)
 const wechatPending = ref(false)
 const wechatReplied = ref(0)
-const wechatStatus = ref('自动回复所有私聊未读与指定群新消息，直接发送。')
+const wechatStatus = ref('只回复下方接待名单里的微信好友或群，直接发送。')
 let savedGroups: string[] = []
-try { savedGroups = JSON.parse(localStorage.getItem('xcagi-wechat-groups') || '[]') } catch { savedGroups = [] }
+try { savedGroups = JSON.parse(localStorage.getItem('xcagi-wechat-allowlist') || localStorage.getItem('xcagi-wechat-groups') || '[]') } catch { savedGroups = [] }
 const wechatGroups = ref<string[]>(Array.isArray(savedGroups) ? savedGroups : [])
 const wechatGroupInput = ref('')
 let wxGeneration = 0
 let wxTimer: ReturnType<typeof setTimeout> | undefined
-function persistGroups() { localStorage.setItem('xcagi-wechat-groups', JSON.stringify(wechatGroups.value)) }
+function persistGroups() { localStorage.setItem('xcagi-wechat-allowlist', JSON.stringify(wechatGroups.value)) }
 function addGroup() {
   const name = wechatGroupInput.value.trim()
   if (!name || wechatGroups.value.includes(name)) return
@@ -200,6 +200,11 @@ function stopWechat() {
 }
 async function startWechat() {
   if (wechatActive.value || wechatPending.value) return true
+  if (!wechatGroups.value.length) {
+    wechatStatus.value = '请先添加微信接待名单（好友昵称或群名）'
+    showAppToast(wechatStatus.value, 'warning')
+    return false
+  }
   const id = ++wxGeneration
   wechatPending.value = true
   const res = await wxCall({ action: 'start', groups: JSON.stringify(wechatGroups.value) })
@@ -374,9 +379,9 @@ async function start() {
     <div class="sep"></div>
     <section>
       <strong>微信自动回复</strong>
-      <p>自动回复所有私聊未读消息与下方指定群的新消息，直接调用小X模型与知识库回复并自动发送。请保持本机微信主窗口可见（勿最小化）；开启期间切换会话时会短暂置前微信窗口。群名建议填写完整群名（不含人数）。</p>
-      <div class="friend"><input v-model="wechatGroupInput" aria-label="指定微信群名称" placeholder="指定群完整名称，回车添加" @keyup.enter="addGroup" />
-        <button type="button" :disabled="!wechatGroupInput.trim()" @click="addGroup">添加群</button></div>
+      <p>只自动回复下方接待名单里的微信好友或群，不在名单里的会话直接忽略。直接调用小X模型与知识库回复并自动发送。请保持本机微信主窗口可见（勿最小化）；开启期间切换会话时会短暂置前微信窗口。群名建议填写完整群名（不含人数）。</p>
+      <div class="friend"><input v-model="wechatGroupInput" aria-label="微信接待名单" placeholder="好友昵称或群名，回车添加" @keyup.enter="addGroup" />
+        <button type="button" :disabled="!wechatGroupInput.trim()" @click="addGroup">添加</button></div>
       <div v-for="g in wechatGroups" :key="g" class="friend"><span>{{ g }}</span><button type="button" @click="removeGroup(g)">移除</button></div>
       <p role="status">微信：{{ wechatStatus }}</p>
       <button v-if="wechatActive" type="button" @click="stopWechat">仅停止微信</button>

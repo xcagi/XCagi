@@ -64,6 +64,22 @@ export function titleMatches(target: string, actual: string): boolean {
   return false
 }
 
+function normalizeName(text: string): string {
+  return stripDots(cleanTitle(text)).replace(/\s+/g, '').toLowerCase()
+}
+export function allowMatch(name: string, allow: string[]): boolean {
+  const a = normalizeName(name)
+  if (!a) return false
+  return allow.some(g => {
+    const b = normalizeName(g)
+    if (!b) return false
+    if (a === b) return true
+    if (b.length >= 2 && a.startsWith(b)) return true
+    if (a.length >= 2 && b.startsWith(a)) return true
+    return false
+  })
+}
+
 export function findUnreadTargets(scan: Scan): { name: string; rowY: number; key: string }[] {
   const paneLeft = findPaneLeft(scan)
   const names = scan.items.filter(it =>
@@ -264,6 +280,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
       }
       if (action === 'observe') {
         if (!running) return { status: '微信自动回复未开启' }
+        const allow = parseGroups(data.groups)
+        if (!allow.length) return { status: '微信在线 · 请先添加接待名单（好友昵称或群名）' }
         if (!live() && recover) await recover()
         // Fast path: only scan the left strip pixels for unread badges; full OCR runs only when a badge exists.
         const quick = await agent.request<Watch>('watch', [], 8000)
@@ -271,18 +289,18 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         if (!quick.badges?.length) return { status: '微信在线 · 监听中（暂无新未读）' }
         const scan = await agent.request<Scan>('scan', [], 15_000)
         if (!scan.ok) return { status: '无法读取微信窗口：' + (scan.error || '请保持微信主窗口可见') }
-        const groups = parseGroups(data.groups)
         const now = Date.now()
-        const targets = findUnreadTargets(scan).filter(t => (cooldowns.get(t.key) || 0) < now)
-        if (!targets.length) return { status: '微信在线 · 监听中（未读处理中）' }
+        const allTargets = findUnreadTargets(scan).filter(t => (cooldowns.get(t.key) || 0) < now)
+        const targets = allTargets.filter(t => allowMatch(t.name, allow))
+        if (!targets.length) return { status: '微信在线 · 监听中（未读不在接待名单）' }
         const target = targets[0]
         cooldowns.set(target.key, now + 60_000)
         await agent.request('click', ['135', String(target.rowY)], 8000)
         const opened = await readCurrentChat(target.name)
         if (!opened) return { status: `点击「${target.name}」后未切换到目标会话，已跳过` }
         const { scan: after, paneLeft, title } = opened
-        const decision = groupDecision(title, groups)
-        if (decision.looksGroup && !decision.listed) return { status: `已忽略非指定群：${title}` }
+        if (!allowMatch(title, allow) && !allowMatch(target.name, allow)) return { status: `已忽略非名单会话：${title}` }
+        const decision = { listed: true, looksGroup: /[（(]\d{1,3}[）)]\s*$/.test(title.trim()) || /群聊|交流群|工作群|同学群/.test(cleanTitle(title)) }
         const incoming = latestIncoming(after, paneLeft, chatPaneRight(after, paneLeft))
         if (!incoming) return { status: `${title}：最后一条为己方消息或无文字内容，跳过` }
         const prev = lastIncomingAt.get(title)
