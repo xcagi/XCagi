@@ -130,7 +130,9 @@ onMounted(() => run('check'))
         <button :disabled="speaking || !ready" @click="output('opening','both')">开场连播平台介绍</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
+    <div class="live-columns">
     <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
+    <div class="live-panels">
     <section v-if="stage">
       <h2>讲解互动</h2>
       <label><input type="checkbox" v-model="live" :disabled="speaking"> 小X实时回答 · 公开产品知识库 + MiMo</label>
@@ -180,6 +182,8 @@ onMounted(() => run('check'))
         <button class="start" :disabled="busy || status.state !== 'ready'" @click="run('start')">开始直播</button>
       </div>
     </section>
+    </div>
+    </div>
     <p>请在直播伴侣中设置场景、检查收音并关闭隐私信息。确认开播后，画面和声音可能立即公开。</p>
   </main>
 </template>
@@ -201,9 +205,12 @@ div { display: flex; flex-wrap: wrap; gap: 10px; }
 button { border: 1px solid #8494aa66; color: inherit; background: transparent; padding: 10px 16px; border-radius: 9px; cursor: pointer; }
 .start { background: #087568; color: white; margin-left: auto; }
 button:disabled { opacity: .45; cursor: default; }
-@media (min-width: 1160px) {
-  main:has([aria-label="小C周计划"]) { display:grid; grid-template-columns: minmax(0,1.05fr) minmax(0,1fr); column-gap:20px; align-items:start }
-  small,h1,.formats { grid-column:1/-1 }
-  [aria-label="小C周计划"] { grid-row:4/8 }
+.live-columns { display:flex; flex-wrap:nowrap; gap:20px; align-items:flex-start; margin:16px 0; }
+.live-columns > * { flex:1 1 0; min-width:0; }
+.live-panels { display:flex; flex-direction:column; flex-wrap:nowrap; gap:16px; }
+.live-panels > section { margin-bottom:0; }
+@media (max-width: 1159px) {
+  .live-columns { flex-direction:column; }
+  .live-columns > * { width:100%; }
 }
 </style>
