@@ -5,10 +5,16 @@ import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRun
 import LiveWeek from '../LiveWeek.vue'
 const manual = ref(0), ready = ref(false)
 const direct = (key: string) => output('director',key,true)
-const runSlot = (program: string) => program === 'idle' ? output('program','idle')
-  : program === 'opening' ? output('opening','')
-  : program === 'demo' ? output('opening','website-demo')
-  : output('opening','website')
+async function runSlot(program: string) {
+  if (speaking.value) {
+    await output('stop')
+    for (let i = 0; i < 40 && speaking.value; i++) await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  return program === 'idle' ? output('program','idle')
+    : program === 'opening' ? output('opening','')
+    : program === 'demo' ? output('opening','website-demo')
+    : output('opening','website')
+}
 
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'

@@ -161,7 +161,7 @@ const state = computed(() => !auto.value ? '已关闭' : held.value ? '已暂停
         <label><input type="checkbox" v-model="s.opening">开场</label>
         <button :disabled="rows.length===1" @click="draft.splice(i,1)">删除</button>
       </template>
-      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small><button class="run" :disabled="!ready || speaking" @click="test(s)">开始</button></template>
+      <template v-else><time>{{ s.start }} – {{ s.end }}</time><span>{{ s.name }}{{ s.opening ? ' · 含五分钟开场' : '' }}</span><small>{{ shots[s.shot] }}</small><button class="run" :disabled="!ready" @click="test(s)">开始</button></template>
     </div>
     <footer v-if="draft"><button @click="draft.push({start:rows[rows.length-1].end,end:'',name:'',shot:'solo'})">＋ 添加时段</button>
       <button @click="draft=defaults()[selected]">恢复默认</button>
