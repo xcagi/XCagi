@@ -232,7 +232,7 @@ async function startWechat() {
           }
         } else wechatStatus.value = String(decision?.reason || decision?.error || '小X未生成回复，已跳过')
       } else wechatStatus.value = String(event.status || '微信在线 · 监听中')
-      wxTimer = setTimeout(tick, event.action === 'reply' ? 800 : 3000)
+      wxTimer = setTimeout(tick, event.action === 'reply' ? 150 : 250)
     } catch (e) {
       if (wxGeneration !== id) return
       wechatStatus.value = (e instanceof Error ? e.message : '微信监听异常') + ' · 5秒后重试'

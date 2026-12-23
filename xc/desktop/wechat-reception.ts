@@ -1,14 +1,15 @@
 import { app, type WebContents } from 'electron'
-import { execFile } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { existsSync, mkdirSync, promises as fs } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
 
 type Data = Record<string, unknown>
 type Item = { t: string; x: number; y: number; w: number; h: number; selfMsg?: boolean }
 type Badge = { x: number; y: number; count: number }
-type Scan = { ok: boolean; error?: string; width: number; height: number; items: Item[]; badges: Badge[] }
+type Scan = { ok: boolean; error?: string; width: number; height: number; items: Item[]; badges?: Badge[] }
+type Watch = { ok: boolean; error?: string; width: number; height: number; badges?: Badge[] }
 
 const execFileAsync = promisify(execFile)
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
@@ -38,6 +39,15 @@ export function headerTitle(scan: Scan, paneLeft: number): string {
     .filter(it => it.x >= paneLeft && it.y < 42 && it.h >= 13 && it.w >= 18 && !/^[Q…•·×\s]+$/.test(it.t))
     .sort((a, b) => a.x - b.x)
   return (items[0]?.t || '').trim()
+}
+
+export function titleMatches(target: string, actual: string): boolean {
+  const a = stripDots(cleanTitle(target)), b = stripDots(cleanTitle(actual))
+  if (!a || !b) return false
+  if (a === b) return true
+  if (a.length >= 2 && b.startsWith(a)) return true
+  if (b.length >= 2 && a.startsWith(b)) return true
+  return false
 }
 
 export function findUnreadTargets(scan: Scan): { name: string; rowY: number; key: string }[] {
@@ -93,22 +103,74 @@ export function groupDecision(title: string, groups: string[]): { listed: boolea
   return { listed, looksGroup }
 }
 
+class AgentClient {
+  private proc: ChildProcessWithoutNullStreams | undefined
+  private buffer = ''
+  private nextId = 1
+  private waiters = new Map<number, { resolve: (v: Data) => void; reject: (e: Error) => void; timer: NodeJS.Timeout }>()
+  private queue: Promise<unknown> = Promise.resolve()
+  constructor(private readonly bin: () => Promise<string>) {}
+  request<T extends Data>(cmd: string, args: string[] = [], timeoutMs = 20_000): Promise<T> {
+    const run = async (): Promise<T> => {
+      const bin = await this.bin()
+      if (!this.proc || this.proc.exitCode !== null || this.proc.killed) this.spawn(bin)
+      const id = this.nextId++
+      return await new Promise<T>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          this.waiters.delete(id)
+          reject(new Error('微信助手响应超时，请保持微信窗口可见'))
+        }, timeoutMs)
+        this.waiters.set(id, { resolve: resolve as (v: Data) => void, reject, timer })
+        try { this.proc!.stdin.write(JSON.stringify({ id, cmd, args }) + '\n') }
+        catch { clearTimeout(timer); this.waiters.delete(id); reject(new Error('微信助手连接已断开')) }
+      })
+    }
+    const p = this.queue.then(run, run)
+    this.queue = p.catch(() => undefined)
+    return p as Promise<T>
+  }
+  private spawn(bin: string) {
+    const proc = spawn(bin, ['daemon'], { stdio: ['pipe', 'pipe', 'pipe'] })
+    proc.stderr.on('data', () => {})
+    this.proc = proc
+    this.buffer = ''
+    proc.stdout.setEncoding('utf8')
+    proc.stdout.on('data', (chunk: string) => {
+      this.buffer += chunk
+      let idx = this.buffer.indexOf('\n')
+      while (idx >= 0) {
+        const line = this.buffer.slice(0, idx).trim()
+        this.buffer = this.buffer.slice(idx + 1)
+        idx = this.buffer.indexOf('\n')
+        if (!line) continue
+        try {
+          const msg = JSON.parse(line) as Data & { id?: number }
+          const waiter = msg.id !== undefined ? this.waiters.get(msg.id) : undefined
+          if (waiter) { clearTimeout(waiter.timer); this.waiters.delete(msg.id!); waiter.resolve(msg) }
+        } catch { /* 忽略无法解析的输出行 */ }
+      }
+    })
+    const failAll = () => {
+      if (this.proc === proc) this.proc = undefined
+      for (const [id, waiter] of this.waiters) { clearTimeout(waiter.timer); waiter.reject(new Error('微信助手已退出')); this.waiters.delete(id) }
+    }
+    proc.on('exit', failAll)
+    proc.on('error', failAll)
+  }
+  close() {
+    if (!this.proc) return
+    try { this.proc.kill() } catch { /* 忽略退出异常 */ }
+    this.proc = undefined
+  }
+}
+
 export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>) {
   let running = false
   let pending: { id: string; title: string } | undefined
   let buildPromise: Promise<string> | undefined
   const cooldowns = new Map<string, number>()
   const lastIncomingAt = new Map<string, { text: string; ts: number }>()
-  const stop = () => {
-    running = false
-    pending = undefined
-    cooldowns.clear()
-    lastIncomingAt.clear()
-  }
-  admin.once('destroyed', stop)
-  admin.on('did-start-navigation', (e: Electron.Event & { isMainFrame?: boolean; isSameDocument?: boolean }) => {
-    if (e.isMainFrame && !e.isSameDocument) stop()
-  })
+  const agent = new AgentClient(binary)
 
   async function binary(): Promise<string> {
     if (buildPromise) return buildPromise
@@ -130,12 +192,17 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     return buildPromise
   }
 
-  async function run<T extends Data>(args: string[], timeoutMs = 40_000): Promise<T> {
-    const bin = await binary()
-    const { stdout } = await execFileAsync(bin, args, { timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 })
-    const line = stdout.trim().split('\n').pop() || '{}'
-    return JSON.parse(line) as T
+  const stop = () => {
+    running = false
+    pending = undefined
+    cooldowns.clear()
+    lastIncomingAt.clear()
+    agent.close()
   }
+  admin.once('destroyed', stop)
+  admin.on('did-start-navigation', (e: Electron.Event & { isMainFrame?: boolean; isSameDocument?: boolean }) => {
+    if (e.isMainFrame && !e.isSameDocument) stop()
+  })
 
   function parseGroups(raw: unknown): string[] {
     let list: unknown[] = []
@@ -146,6 +213,18 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     return list.map(g => String(g).trim()).filter(Boolean).slice(0, 50)
   }
 
+  async function readCurrentChat(expected: string, attempts = 3) {
+    for (let i = 0; i < attempts; i++) {
+      await delay(i === 0 ? 320 : 240)
+      const scan = await agent.request<Scan>('scan', [], 15_000)
+      if (!scan.ok) continue
+      const paneLeft = findPaneLeft(scan)
+      const title = cleanTitle(headerTitle(scan, paneLeft))
+      if (titleMatches(expected, title)) return { scan, paneLeft, title }
+    }
+    return null
+  }
+
   admin.ipc.handle('xcagi:wechat-reception', async (e, raw: unknown): Promise<Data> => {
     if (e.senderFrame !== admin.mainFrame) return { error: '管理窗口已关闭' }
     const data = (raw && typeof raw === 'object' ? raw : {}) as Data
@@ -154,13 +233,12 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     try {
       if (action === 'status') {
         await binary()
-        const st = await run<Data>(['status'])
-        return st
+        return await agent.request<Data>('status', [], 8000)
       }
       if (action === 'start') {
         await binary()
-        let st = await run<Data>(['status'])
-        if (!st.screenPreflight) await run<Data>(['request'])
+        let st = await agent.request<Data>('status', [], 8000)
+        if (!st.screenPreflight) await agent.request<Data>('request', [], 8000)
         if (!st.screenPreflight) return { error: '请在系统设置「隐私与安全性 → 屏幕录制」中允许本机小X后重试' }
         if (!st.axTrusted) return { error: '请在系统设置「隐私与安全性 → 辅助功能」中允许本机小X后重试' }
         if (!st.running || !st.window) return { error: '请先登录微信并保持主窗口可见（勿最小化）' }
@@ -170,22 +248,23 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
       }
       if (action === 'observe') {
         if (!running) return { status: '微信自动回复未开启' }
-        if (!live()) { if (recover) await recover() }
-        const scan = await run<Scan>(['scan'])
+        if (!live() && recover) await recover()
+        // Fast path: only scan the left strip pixels for unread badges; full OCR runs only when a badge exists.
+        const quick = await agent.request<Watch>('watch', [], 8000)
+        if (!quick.ok) return { status: '无法读取微信窗口：' + (quick.error || '请保持微信主窗口可见') }
+        if (!quick.badges?.length) return { status: '微信在线 · 监听中（暂无新未读）' }
+        const scan = await agent.request<Scan>('scan', [], 15_000)
         if (!scan.ok) return { status: '无法读取微信窗口：' + (scan.error || '请保持微信主窗口可见') }
         const groups = parseGroups(data.groups)
         const now = Date.now()
         const targets = findUnreadTargets(scan).filter(t => (cooldowns.get(t.key) || 0) < now)
-        if (!targets.length) return { status: '微信在线 · 监听中（暂无新未读）' }
+        if (!targets.length) return { status: '微信在线 · 监听中（未读处理中）' }
         const target = targets[0]
-        cooldowns.set(target.key, now + 90_000)
-        await run(['click', '135', String(target.rowY)])
-        await delay(950)
-        const after = await run<Scan>(['scan'])
-        if (!after.ok) return { status: '打开会话后无法读取画面，已跳过' }
-        const paneLeft = findPaneLeft(after)
-        const title = cleanTitle(headerTitle(after, paneLeft) || target.name)
-        if (!title) return { status: '未能识别会话名称，已跳过' }
+        cooldowns.set(target.key, now + 60_000)
+        await agent.request('click', ['135', String(target.rowY)], 8000)
+        const opened = await readCurrentChat(target.name)
+        if (!opened) return { status: `点击「${target.name}」后未切换到目标会话，已跳过` }
+        const { scan: after, paneLeft, title } = opened
         const decision = groupDecision(title, groups)
         if (decision.looksGroup && !decision.listed) return { status: `已忽略非指定群：${title}` }
         const incoming = latestIncoming(after, paneLeft)
@@ -208,14 +287,14 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         if (!reply) { pending = undefined; return { error: '回复内容为空，未发送' } }
         // Consume before sending so a failure can never be retried blindly.
         pending = undefined
-        const current = await run<Scan>(['scan'])
+        const current = await agent.request<Scan>('scan', [], 15_000)
         if (!current.ok) return { error: '发送前无法读取微信画面，未发送' }
         const paneLeft = findPaneLeft(current)
         const nowTitle = cleanTitle(headerTitle(current, paneLeft))
-        if (nowTitle !== targetTitle) return { error: `当前会话为「${nowTitle || '未识别'}」，与目标「${targetTitle}」不一致，已拦截未发送` }
+        if (!titleMatches(targetTitle, nowTitle)) return { error: `当前会话为「${nowTitle || '未识别'}」，与目标「${targetTitle}」不一致，已拦截未发送` }
         const x = Math.round(paneLeft + (current.width - paneLeft) * 0.4)
         const y = Math.round(current.height - 32)
-        const sent = await run<Data>(['send', String(x), String(y), reply])
+        const sent = await agent.request<Data>('send', [String(x), String(y), reply], 12_000)
         if (!sent.ok) return { error: '发送模拟操作失败：' + String(sent.error || '') }
         return { action: 'receipt', status: `已自动回复 ${targetTitle}：${reply.slice(0, 18)}` }
       }
