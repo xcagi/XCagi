@@ -427,11 +427,24 @@ _PLACEHOLDER_REPLIES = frozenset(
     }
 )
 _PLACEHOLDER_ONLY = re.compile(r"^[.。…·\s]+$")
+_TOOL_CALL_MARKUP = re.compile(r"<\s*/?\s*tool_call\b|<\s*function\s*=|</\s*parameter\s*>", re.IGNORECASE)
+_LOOKUP_PROMISE = re.compile(
+    r"我(?:这|现在|马上|立刻|先)?(?:就)?去(?:查|核实|确认)(?![不没无])"
+    r"|我(?:帮|替|给)你(?:查|核实|确认)(?![不没无])"
+    r"|让我(?:先)?查(?:一下|查)?"
+    r"|稍等[，,。.\s]*(?:我|一下)?(?:去)?(?:查|核实|确认)(?![不没无])"
+    r"|等我查(?:完|一下)"
+    r"|我查(?:一下|查)?再(?:告诉|回复|回)你"
+)
 
 
 def _placeholder_reply(reply: str) -> bool:
     text = reply.strip()
     return not text or text in _PLACEHOLDER_REPLIES or bool(_PLACEHOLDER_ONLY.fullmatch(text))
+
+
+def _needs_enterprise(reply: str) -> bool:
+    return bool(_TOOL_CALL_MARKUP.search(reply) or _LOOKUP_PROMISE.search(reply))
 
 
 def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
@@ -449,6 +462,8 @@ def _decision_from(parsed: dict[str, Any]) -> dict[str, Any] | None:
         reply.encode("utf-8")
     except UnicodeEncodeError:
         return None
+    if _needs_enterprise(reply):
+        return {"action": "enterprise", "reply": reply}
     return {"action": "reply", "reply": reply}
 
 
@@ -495,7 +510,7 @@ def _decision(response: Any) -> dict[str, Any] | None:
                         recovered.encode("utf-8")
                     except UnicodeEncodeError:
                         continue
-                    return {"action": "reply", "reply": recovered}
+                    return {"action": "enterprise", "reply": recovered} if _needs_enterprise(recovered) else {"action": "reply", "reply": recovered}
         return None
     if not cleaned or _placeholder_reply(cleaned):
         return None
@@ -503,6 +518,8 @@ def _decision(response: Any) -> dict[str, Any] | None:
         cleaned.encode("utf-8")
     except UnicodeEncodeError:
         return None
+    if _needs_enterprise(cleaned):
+        return {"action": "enterprise", "reply": cleaned}
     return {"action": "reply", "reply": cleaned}
 
 
