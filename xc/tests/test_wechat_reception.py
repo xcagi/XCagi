@@ -27,3 +27,35 @@ def test_generate_reply_success(monkeypatch):
 def test_generate_reply_skip_empty():
     out = asyncio.run(generate_reply(object(), {}, {"message": "  "}))
     assert out["action"] == "skip"
+
+
+def test_sync_wechat_memory_uses_shared_owner(monkeypatch):
+    from app.application import wechat_reception as wr
+
+    captured = {}
+
+    class Service:
+        def propose_memory_candidate(self, owner, kind, key, value, **kwargs):
+            captured.update(owner=owner, kind=kind, key=key, value=value, **kwargs)
+            return {"success": True, "created": True}
+
+    monkeypatch.setattr(
+        "app.application.agent_task_context.authorized_personal_memory_id",
+        lambda ctx: "personal-memory:v1:shared",
+    )
+    monkeypatch.setattr(
+        "app.domain.shared_services.user_memory_service.get_user_memory_service",
+        lambda: Service(),
+    )
+    wr.sync_wechat_memory(
+        {"tenant_id": "2", "user_id": "3", "actor_id": "3", "turn_id": "evt1"},
+        "张三",
+        "在吗",
+        "在的",
+        False,
+    )
+    assert captured["owner"] == "personal-memory:v1:shared"
+    assert captured["kind"] == "episodic"
+    assert captured["activate_personal_capture"] is True
+    assert "微信好友「张三」" in captured["value"]["statement"]
+    assert "在吗" in captured["value"]["statement"]

@@ -221,7 +221,7 @@ function postModel(body: Data, cookie: string, csrf: string, activeModId: string
   })
 }
 
-export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>, session?: Session) {
+export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>, session?: Session, owner?: WebContents) {
   let running = false
   let busy = false
   let loopTimer: NodeJS.Timeout | undefined
@@ -275,8 +275,10 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   }
 
   async function activeModId(): Promise<string> {
+    const source = owner && !owner.isDestroyed() ? owner : admin
+    if (!source || source.isDestroyed()) return ''
     try {
-      const id = await admin.executeJavaScript(
+      const id = await source.executeJavaScript(
         `(() => {
           try {
             const keys = Object.keys(localStorage)

@@ -92,7 +92,7 @@ export function createAdminCenter(win: BrowserWindow, confirm: (nonce: unknown, 
         done({ requestHeaders: req.requestHeaders })
       })
       reception(win, page, () => live() && page.getURL().startsWith(portal), recover)
-      wechatReception(page, () => live() && page.getURL().startsWith(portal), recover, win.webContents.session)
+      wechatReception(page, () => live() && page.getURL().startsWith(portal), recover, win.webContents.session, win.webContents)
       page.ipc.handle('xcagi:admin-control', async (event, nonce: unknown) => {
         if (!live() || event.senderFrame !== page.mainFrame || !page.getURL().startsWith(portal)) return ''
         const signature = await confirm(nonce, true)
