@@ -286,14 +286,7 @@ async def employee_bench_optimize(
         improved = str(data.get("improved_prompt") or "").strip() if isinstance(data, dict) else ""
         if improved:
             break
-        _LOG.warning(
-            "bench optimize invalid JSON employee=%s attempt=%s finish=%s chars=%d preview=%r",
-            eid,
-            attempt,
-            res.get("finish_reason"),
-            len(raw),
-            raw[:200],
-        )
+        _LOG.warning("bench optimize invalid JSON attempt=%s", attempt)
     if not improved or not isinstance(data, dict):
         raise HTTPException(502, "AI 没有返回合法 JSON（模型输出不完整或被截断，请重试）")
     explanation = str(data.get("diff_explanation") or "").strip()[:200]
@@ -466,12 +459,7 @@ async def employee_bench_auto_fix(
         data = _extract_json_object(str(res.get("content") or "").strip())
         if isinstance(data, dict) and str(data.get("system_prompt") or "").strip():
             break
-        _LOG.warning(
-            "bench auto fix invalid JSON employee=%s attempt=%s finish=%s",
-            eid,
-            attempt,
-            res.get("finish_reason"),
-        )
+        _LOG.warning("bench auto fix invalid JSON attempt=%s", attempt)
         data = None
     if not isinstance(data, dict):
         raise HTTPException(502, "AI 修复未返回合法 JSON，请重试")
