@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onDeactivated, ref } from 'vue'
+import { onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { api } from '@/api/core'
 import { showAppToast } from '@/composables/useAppToast'
 import { useApprovalMode } from '@/composables/useApprovalMode'
@@ -171,18 +171,30 @@ function wxCall(data: Record<string, unknown>): Promise<WxRes> {
 }
 const wechatActive = ref(false)
 const wechatPending = ref(false)
-const wechatReplied = ref(0)
 const wechatStatus = ref('只回复下方接待名单里的微信好友或群，直接发送。')
-let savedGroups: string[] = []
-try { savedGroups = JSON.parse(localStorage.getItem('xcagi-wechat-allowlist') || '[]') } catch { savedGroups = [] }
-const wechatGroups = ref<string[]>(Array.isArray(savedGroups) ? savedGroups : [])
+const wechatLogs = ref<string[]>([])
+const wechatGroups = ref<string[]>([])
 const wechatGroupInput = ref('')
 let wxGeneration = 0
-let wxTimer: ReturnType<typeof setTimeout> | undefined
+let offWechatEvent: (() => void) | undefined
+function applyWechatUpdate(payload: WxRes) {
+  if (typeof payload.status === 'string') wechatStatus.value = payload.status
+  if (typeof payload.running === 'boolean') {
+    wechatActive.value = payload.running
+    if (!payload.running) wechatPending.value = false
+  }
+  if (Array.isArray(payload.logs)) wechatLogs.value = payload.logs.map(String)
+}
+onMounted(() => {
+  const host = window.xcagiAdminControl as unknown as { wechatEvent?: (cb: (p: WxRes) => void) => () => void }
+  offWechatEvent = host?.wechatEvent?.(applyWechatUpdate)
+})
+onBeforeUnmount(() => { offWechatEvent?.(); offWechatEvent = undefined })
 function persistGroups() { void wxCall({ action: 'set_allowlist', list: wechatGroups.value }) }
 async function loadWechatAllowlist() {
   const res = await wxCall({ action: 'get_allowlist' })
   if (Array.isArray(res.list)) wechatGroups.value = res.list.map(String)
+  applyWechatUpdate(res)
 }
 function addGroup() {
   const name = wechatGroupInput.value.trim()
@@ -197,7 +209,6 @@ function removeGroup(name: string) {
 }
 function stopWechat() {
   wxGeneration++
-  if (wxTimer) clearTimeout(wxTimer)
   wechatActive.value = false
   wechatPending.value = false
   wechatStatus.value = '微信自动回复已停止'
@@ -212,7 +223,7 @@ async function startWechat() {
   }
   const id = ++wxGeneration
   wechatPending.value = true
-  const res = await wxCall({ action: 'start', groups: JSON.stringify(wechatGroups.value) })
+  const res = await wxCall({ action: 'start' })
   if (wxGeneration !== id) return false
   if (res.error) {
     wechatPending.value = false
@@ -220,36 +231,10 @@ async function startWechat() {
     showAppToast(wechatStatus.value, 'warning')
     return false
   }
+  applyWechatUpdate(res)
   wechatActive.value = true
   wechatPending.value = false
   wechatStatus.value = String(res.status || '微信自动回复已开启')
-  const tick = async () => {
-    if (wxGeneration !== id || !wechatActive.value) return
-    try {
-      const event = await wxCall({ action: 'observe', groups: JSON.stringify(wechatGroups.value) })
-      if (wxGeneration !== id) return
-      if (event.error) wechatStatus.value = String(event.error)
-      else if (event.action === 'reply') {
-        wechatStatus.value = String(event.status || '小X正在生成回复…')
-        const decision = await api.post<WxRes>('/api/desktop/automation/wechat-reception', event, { retry: false, timeoutMs: 100000 })
-        if (wxGeneration !== id) return
-        if (decision?.action === 'send' && decision?.reply) {
-          const receipt = await wxCall({ action: 'commit', event: String(decision.event || event.event), reply: String(decision.reply) })
-          if (receipt?.error) wechatStatus.value = String(receipt.error)
-          else {
-            wechatReplied.value++
-            wechatStatus.value = String(receipt.status || '已自动回复') + ` · 累计 ${wechatReplied.value} 条`
-          }
-        } else wechatStatus.value = String(decision?.reason || decision?.error || '小X未生成回复，已跳过')
-      } else wechatStatus.value = String(event.status || '微信在线 · 监听中')
-      wxTimer = setTimeout(tick, event.action === 'reply' ? 150 : 250)
-    } catch (e) {
-      if (wxGeneration !== id) return
-      wechatStatus.value = (e instanceof Error ? e.message : '微信监听异常') + ' · 5秒后重试'
-      wxTimer = setTimeout(tick, 5000)
-    }
-  }
-  void tick()
   return true
 }
 async function startAll() {
@@ -389,6 +374,7 @@ async function start() {
         <button type="button" :disabled="!wechatGroupInput.trim()" @click="addGroup">添加</button></div>
       <div v-for="g in wechatGroups" :key="g" class="friend"><span>{{ g }}</span><button type="button" @click="removeGroup(g)">移除</button></div>
       <p role="status">微信：{{ wechatStatus }}</p>
+      <details v-if="wechatLogs.length" class="wx-log"><summary>运行记录 · {{ wechatLogs.length }}</summary><p v-for="(line, idx) in wechatLogs.slice().reverse()" :key="idx">{{ line }}</p></details>
       <button v-if="wechatActive" type="button" @click="stopWechat">仅停止微信</button>
       <button v-else type="button" :disabled="wechatPending" @click="startWechat">仅开启微信</button>
     </section>
@@ -410,6 +396,7 @@ input { box-sizing:border-box; margin-top:6px; padding:10px; width:100%; border:
 summary { cursor:pointer }
 .sep { border-top:1px solid #8884; margin:14px 0 }
 section strong { display:block; margin-bottom:8px }
+.wx-log p { margin:4px 0; font-size:12px; opacity:.78; line-height:1.45 }
 footer { display:flex; justify-content:flex-end; gap:8px }
 footer button:last-child { background:#225ce1; color:white }
 </style>
