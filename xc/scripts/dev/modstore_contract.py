@@ -24,7 +24,7 @@ STORE_RELATIVE_ROOT = Path("成都修茈科技有限公司/MODstore_deploy")
 PINNED_STORE_TREES = {
     # Reviewed: enterprise XiaoC employee delegation plus black 26.10.1 format
     # repair; modstore_server split out the butler tool partition module.
-    "modstore_server": "89c48546018ec873c4481a6df80d5842fa0ed86e",
+    "modstore_server": "7270e4e769592897552e802bff046c5f74e6fdfc",
     "modman": "3c6c4882b96a233a4c39b5bb381c761a06ed2a46",
 }
 

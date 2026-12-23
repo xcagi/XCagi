@@ -116,7 +116,8 @@ def _history_compact_events(events: list[Dict[str, Any]]) -> list[Dict[str, Any]
 def _history_meta(
     manifest: Dict[str, Any], events: list[Dict[str, Any]], brief: str
 ) -> tuple[str, str]:
-    identity = manifest.get("identity") if isinstance(manifest.get("identity"), dict) else {}
+    identity_raw = manifest.get("identity")
+    identity: dict[str, Any] = identity_raw if isinstance(identity_raw, dict) else {}
     name = str(manifest.get("name") or identity.get("name") or "").strip()
     role = str(identity.get("role") or manifest.get("role") or "").strip()
     if not name or not role:
@@ -260,10 +261,11 @@ def _history_backfill(sf: Callable[[], Session], user_id: int) -> None:
         )
         if not done_ev:
             continue
-        manifest = done_ev.get("manifest") if isinstance(done_ev.get("manifest"), dict) else {}
-        brief = str(
-            manifest.get("description") or (manifest.get("identity") or {}).get("scenario") or ""
-        ).strip()
+        manifest_raw = done_ev.get("manifest")
+        manifest: dict[str, Any] = manifest_raw if isinstance(manifest_raw, dict) else {}
+        identity = manifest.get("identity")
+        scenario = identity.get("scenario") if isinstance(identity, dict) else ""
+        brief = str(manifest.get("description") or scenario or "").strip()
         _history_record_job(
             sf,
             job_id,
@@ -298,7 +300,7 @@ def _history_list(sf: Callable[[], Session], user_id: int, limit: int) -> list[D
             rows.sort(key=lambda r: float(r.get("created_at") or 0), reverse=True)
             return [_history_public(r) for r in rows[:limit]]
         _ensure_history_table(db)
-        rows = (
+        db_rows = (
             db.execute(
                 text(
                     "SELECT history_id, user_id, brief, suggested_id, name, role, manifest, events, created_at "
@@ -310,7 +312,7 @@ def _history_list(sf: Callable[[], Session], user_id: int, limit: int) -> list[D
             .all()
         )
         out: list[Dict[str, Any]] = []
-        for row in rows:
+        for row in db_rows:
             try:
                 manifest = json.loads(row["manifest"] or "{}")
             except Exception:

@@ -11,12 +11,12 @@ def _facade():
 
 
 async def _butler_tools_with_capabilities(
-    user: _facade().User | None,
+    user: Any,
     messages: list[Any] | None = None,
     *,
-    db: _facade().Session | None = None,
-) -> _facade().List[_facade().Dict[str, _facade().Any]]:
-    tools = _facade()._butler_tools_for_user(user, messages)
+    db: Any = None,
+) -> list[dict[str, Any]]:
+    tools: list[dict[str, Any]] = list(_facade()._butler_tools_for_user(user, messages))
     if (
         tools
         and user is not None
@@ -36,13 +36,13 @@ async def _butler_tools_with_capabilities(
 
 
 async def _partition_with_capabilities(
-    tool_calls: _facade().List[_facade().Dict[str, _facade().Any]],
+    tool_calls: list[dict[str, Any]],
     *,
-    user: _facade().User,
-    db: _facade().Session,
+    user: Any,
+    db: Any,
     request_id: str = "",
     receipts: list[dict] | None = None,
-) -> tuple[_facade().List[_facade().Dict[str, _facade().Any]], str]:
+) -> tuple[list[dict[str, Any]], str]:
     """Server capabilities stay on the authenticated chain, never forwarded to the page."""
     from modstore_server.xiaoc_admin_context import (
         CAPABILITY_TOOL_OPERATIONS,
@@ -60,9 +60,12 @@ async def _partition_with_capabilities(
 
         state = read_state()
         if state["level"] < 2 or state["level"] == 2 and len(tool_calls) > 1:
-            return _facade()._partition_butler_tool_calls(tool_calls, user=user, db=db)
-    page_calls: _facade().List[_facade().Dict[str, _facade().Any]] = []
-    briefs: _facade().List[str] = []
+            fallback: tuple[list[dict[str, Any]], str] = _facade()._partition_butler_tool_calls(
+                tool_calls, user=user, db=db
+            )
+            return fallback
+    page_calls: list[dict[str, Any]] = []
+    briefs: list[str] = []
     delegated = 0
     for index, tc in enumerate(tool_calls or []):
         name = str((tc or {}).get("name") or "").strip()

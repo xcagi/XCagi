@@ -213,8 +213,10 @@ async def employee_bench_optimize(
             report = (record.get("bench") or {}) if isinstance(record, dict) else {}
         except (OSError, json.JSONDecodeError):
             report = {}
-    six = report.get("six_dimension") if isinstance(report.get("six_dimension"), dict) else {}
-    dims = six.get("dimensions") if isinstance(six.get("dimensions"), dict) else {}
+    six_raw = report.get("six_dimension")
+    six: dict[str, Any] = six_raw if isinstance(six_raw, dict) else {}
+    dims_raw = six.get("dimensions")
+    dims: dict[str, Any] = dims_raw if isinstance(dims_raw, dict) else {}
     dim_entry = dims.get(dim_key) if isinstance(dims.get(dim_key), dict) else {}
     if not dim_entry:
         raise HTTPException(400, "还没有该维度的基准测试记录，请先运行基准测试")
@@ -336,7 +338,7 @@ def _normalize_fixed_tasks(raw: object) -> list[dict[str, Any]]:
             continue
         if level < 1 or level > 5:
             continue
-        tasks = []
+        tasks: list[dict[str, Any]] = []
         for item in (group.get("tasks") or [])[:6]:
             if not isinstance(item, dict):
                 continue
@@ -378,8 +380,10 @@ async def employee_bench_auto_fix(
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(500, f"基准测试记录读取失败: {exc}") from exc
     report = (record.get("bench") or {}) if isinstance(record, dict) else {}
-    six = report.get("six_dimension") if isinstance(report.get("six_dimension"), dict) else {}
-    dims = six.get("dimensions") if isinstance(six.get("dimensions"), dict) else {}
+    six_raw = report.get("six_dimension")
+    six: dict[str, Any] = six_raw if isinstance(six_raw, dict) else {}
+    dims_raw = six.get("dimensions")
+    dims: dict[str, Any] = dims_raw if isinstance(dims_raw, dict) else {}
     if not dims:
         raise HTTPException(400, "最近一次基准测试没有六维报告，请先重跑基准测试")
     prev_scores = {k: (dims[k] or {}).get("score") for k in dims if isinstance(dims.get(k), dict)}
