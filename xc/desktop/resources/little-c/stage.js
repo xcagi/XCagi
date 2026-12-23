@@ -5,7 +5,7 @@ import { articulation } from '../../dist/live-voice.mjs'
 import {conversation} from './interaction.mjs'
 import {opening} from './opening.mjs'
 import {platform,points} from './platform.mjs'
-import {courseVideos} from './course.mjs'
+import {coursePrograms} from './course.mjs'
 const ready=scene(), voice=articulation(), silence=new Float32Array(1)
 window.stageReady=ready.then(()=>true,()=>false)
 const show=await ready
@@ -46,9 +46,11 @@ window.liveAnswer=payload=>current?.dialog?.live(payload)??'讲解已结束'
 window.question=id=>current?.dialog?.question(id)??'请先播放讲解'
 window.dialogStatus=()=>current?.dialog?.status()??''
 const lesson=new URL('./platform.mp3',import.meta.url).href
-async function playCourse(shot='present'){
+async function playCourse(program='product'){
+  const files=coursePrograms[program]||coursePrograms.product
+  const shot=['demo','workflow'].includes(program)?'demo':'present'
   const c=course={stopped:false,video:null}
-  for(const file of courseVideos){
+  for(const file of files){
     if(c.stopped)return 'stopped'
     let video
     try{video=await show.play(new URL('./course/'+file,import.meta.url).href,shot)}
@@ -67,7 +69,11 @@ async function playCourse(shot='present'){
   if(course===c)course=undefined
   return 'ended'
 }
-window.opening=mode=>mode==='website'?playCourse('present'):mode==='website-demo'?playCourse('demo'):window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
+window.opening=mode=>{
+  const program=mode==='website'?'product':mode==='website-demo'?'demo':mode
+  if(coursePrograms[program])return playCourse(program)
+  return window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
+}
 window.narrate=(text,uri,gesture,intro,chain)=>new Promise(resolve=>{
   current?.finish('stopped')
   const audio=new Audio(uri), context=new AudioContext(), analyser=context.createAnalyser()

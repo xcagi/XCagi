@@ -12,8 +12,7 @@ async function runSlot(program: string) {
   }
   return program === 'idle' ? output('program','idle')
     : program === 'opening' ? output('opening','')
-    : program === 'demo' ? output('opening','website-demo')
-    : output('opening','website')
+    : output('opening', program)
 }
 
 type Status = { state: string; account?: string; message: string }
@@ -86,7 +85,8 @@ async function output(action: string, gesture?: string, scheduled=false) {
     opening.value=action==='opening'
     feedback.value=dialog.value=''
     speaking.value = true
-    notice.value = action === 'opening' ? (gesture==='both'?'开场连播平台介绍':gesture==='platform'?'XCAGI 平台介绍':'修茈科技五分钟开场')+' · MiMo 冰糖' : '正在用 MiMo 合成并播放…'
+    const labels: Record<string,string> = { both: '开场连播平台介绍', platform: 'XCAGI 平台介绍', website: '官网与软件实机', 'website-demo': '产品实机演示', product: '产品介绍与实机演示', demo: '实机演示', workflow: '工作流程展示', promo: '公司宣传与合作咨询', case: '产品案例分享', learning: '工具体验' }
+    notice.value = action === 'opening' ? (labels[gesture || ''] || '修茈科技五分钟开场') + (gesture && labels[gesture] ? ' · 真实录屏' : ' · MiMo 冰糖') : '正在用 MiMo 合成并播放…'
   }
   try {
     notice.value = await stage(action, action === 'speak' ? script.value : action === 'opening' && live.value ? (gesture ? gesture+'-live' : 'live') : gesture)

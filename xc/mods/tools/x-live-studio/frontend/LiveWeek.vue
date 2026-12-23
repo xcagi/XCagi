@@ -79,8 +79,12 @@ function programFor(slot: Slot) {
   const name = slot.name || ''
   if (/午休|下班|自由活动|自由交流|刷抖音/.test(name)) return 'idle'
   if (/上班问候|今日任务/.test(name)) return 'opening'
-  if (/实机演示|工作流程|流程展示/.test(name)) return 'demo'
-  if (/产品|案例|工具|学习|宣传|合作|公司/.test(name)) return 'product'
+  if (/实机演示/.test(name)) return 'demo'
+  if (/工作流程|流程展示/.test(name)) return 'workflow'
+  if (/公司宣传|宣传推广|合作咨询/.test(name)) return 'promo'
+  if (/案例分享/.test(name)) return 'case'
+  if (/自主学习|工具体验/.test(name)) return 'learning'
+  if (/产品介绍|产品演示|推销/.test(name)) return 'product'
   return slot.shot === 'demo' ? 'demo' : slot.shot === 'solo' ? 'idle' : 'product'
 }
 async function test(slot: Slot) {

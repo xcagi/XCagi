@@ -115,7 +115,10 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
   }
   if (action === 'opening') {
     if (speech) return '已有播报进行中'
-    const mode=input==='platform'||input==='platform-live'?'platform':input==='both'||input==='both-live'?'both':input==='website'||input==='website-live'?'website':input==='website-demo'||input==='website-demo-live'?'website-demo':''
+    const allowed=['platform','both','website','website-demo','product','demo','workflow','promo','case','learning']
+    const raw=typeof input==='string'?input:''
+    const base=raw.endsWith('-live')?raw.slice(0,-5):raw
+    const mode=allowed.includes(base)?base:''
     const live=input==='live'||input===mode+'-live' && !!mode
     if(live && !session)return '请先登录小X桌面端'
     const playing = speech = new AbortController()
@@ -124,7 +127,8 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
       const result = await win.webContents.executeJavaScript('window.opening('+(mode?JSON.stringify(mode):'')+')')
       if (playing.signal.aborted || result === 'stopped') return '已停止播报'
       if(result!=='ended')return '讲解音频播放失败'
-      return mode==='both'?'开场和平台介绍已播完':mode==='website'?'官网与软件实机已播完':mode==='website-demo'?'产品实机演示已播完':mode?'平台介绍已播完':'五分钟开场已播完'
+      const labels: Record<string,string>={both:'开场和平台介绍已播完',platform:'平台介绍已播完',website:'官网与软件实机已播完','website-demo':'产品实机演示已播完',product:'产品介绍已播完',demo:'实机演示已播完',workflow:'工作流程已播完',promo:'宣传推广已播完',case:'案例分享已播完',learning:'工具体验已播完'}
+      return labels[mode]||'五分钟开场已播完'
     } finally { playing.abort(); realtime=undefined; speech = undefined }
   }
   let cues = demo
