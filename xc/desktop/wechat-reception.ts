@@ -198,8 +198,10 @@ class AgentClient {
 
 export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>) {
   let running = false
-  let pending: { id: string; title: string } | undefined
+  let pending: { id: string; title: string; key: string } | undefined
   let buildPromise: Promise<string> | undefined
+  let lastScanSig = ''
+  let nextScanAt = 0
   const cooldowns = new Map<string, number>()
   const lastIncomingAt = new Map<string, { text: string; ts: number }>()
   const agent = new AgentClient(binary)
@@ -229,6 +231,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     pending = undefined
     cooldowns.clear()
     lastIncomingAt.clear()
+    lastScanSig = ''
+    nextScanAt = 0
     agent.close()
   }
   admin.once('destroyed', stop)
@@ -302,15 +306,21 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         // Fast path: only scan the left strip pixels for unread badges; full OCR runs only when a badge exists.
         const quick = await agent.request<Watch>('watch', [], 8000)
         if (!quick.ok) return { status: '无法读取微信窗口：' + (quick.error || '请保持微信主窗口可见') }
-        if (!quick.badges?.length) return { status: '微信在线 · 监听中（暂无新未读）' }
+        if (!quick.badges?.length) { lastScanSig = ''; return { status: '微信在线 · 监听中（暂无新未读）' } }
+        const sig = quick.badges.map(b => Math.round(b.y)).sort((a, b) => a - b).join(',')
+        const nowMs = Date.now()
+        // Same unread set and still cooling down / not allowlisted: skip repeated full OCR.
+        if (sig === lastScanSig && nowMs < nextScanAt) return { status: '微信在线 · 监听中（未读处理中）' }
+        lastScanSig = sig
+        nextScanAt = nowMs + 1500
         const scan = await agent.request<Scan>('scan', [], 15_000)
         if (!scan.ok) return { status: '无法读取微信窗口：' + (scan.error || '请保持微信主窗口可见') }
         const now = Date.now()
         const allTargets = findUnreadTargets(scan).filter(t => (cooldowns.get(t.key) || 0) < now)
         const targets = allTargets.filter(t => allowMatch(t.name, allow))
-        if (!targets.length) return { status: '微信在线 · 监听中（未读不在接待名单）' }
+        if (!targets.length) return { status: '微信在线 · 监听中（未读不在接待名单或处理中）' }
         const target = targets[0]
-        cooldowns.set(target.key, now + 60_000)
+        cooldowns.set(target.key, now + 10_000)
         await agent.request('click', ['135', String(target.rowY)], 8000)
         const opened = await readCurrentChat(target.name)
         if (!opened) return { status: `点击「${target.name}」后未切换到目标会话，已跳过` }
@@ -323,7 +333,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         if (prev && prev.text === incoming.text && now - prev.ts < 120_000) return { status: `${title}：相同内容刚处理过，避免重复回复` }
         lastIncomingAt.set(title, { text: incoming.text, ts: now })
         const id = randomUUID()
-        pending = { id, title }
+        pending = { id, title, key: target.key }
         return {
           action: 'reply', event: id, contact: title, is_group: decision.listed,
           message: incoming.text, history: incoming.history, status: `收到「${title}」新消息，小X正在生成回复…`,
@@ -333,6 +343,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         if (!running) return { error: '微信自动回复已停止' }
         if (!pending || pending.id !== String(data.event || '')) return { error: '本次回复已失效，未发送' }
         const targetTitle = pending.title
+        const pendingKey = pending.key
         const reply = String(data.reply || '').trim().slice(0, 480)
         if (!reply) { pending = undefined; return { error: '回复内容为空，未发送' } }
         // Consume before sending so a failure can never be retried blindly.
@@ -347,6 +358,10 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         const y = Math.round(current.height - 32)
         const sent = await agent.request<Data>('send', [String(x), String(y), reply], 12_000)
         if (!sent.ok) return { error: '发送模拟操作失败：' + String(sent.error || '') }
+        // Reply succeeded: clear the short cooldown so the next incoming message is handled immediately.
+        cooldowns.delete(pendingKey)
+        lastScanSig = ''
+        nextScanAt = 0
         return { action: 'receipt', status: `已自动回复 ${targetTitle}：${reply.slice(0, 18)}` }
       }
       return { error: '未知微信接待指令' }
