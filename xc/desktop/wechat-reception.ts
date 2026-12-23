@@ -1,4 +1,4 @@
-import { app, type WebContents } from 'electron'
+import { app, type Session, type WebContents } from 'electron'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHmac, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, promises as fs } from 'node:fs'
@@ -189,7 +189,7 @@ class AgentClient {
   }
 }
 
-function postModel(body: Data): Promise<Data> {
+function postModel(body: Data, cookie: string, csrf: string): Promise<Data> {
   return new Promise((resolve, reject) => {
     const payload = Buffer.from(JSON.stringify(body))
     const signature = createHmac('sha256', desktopWorkspaceToken)
@@ -200,13 +200,15 @@ function postModel(body: Data): Promise<Data> {
         'Content-Type': 'application/json',
         'Content-Length': payload.length,
         'X-XCAGI-Local-Admin': signature,
+        'X-CSRF-Token': csrf,
+        'Cookie': cookie,
       },
     }, res => {
       const chunks: Buffer[] = []
       res.on('data', c => chunks.push(c))
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8')
-        if ((res.statusCode || 500) >= 400) return reject(new Error(`模型接口返回 ${res.statusCode}`))
+        if ((res.statusCode || 500) >= 400) return reject(new Error(`模型接口返回 ${res.statusCode}：${text.slice(0, 80)}`))
         try { resolve(JSON.parse(text) as Data) }
         catch { reject(new Error('模型接口响应格式异常')) }
       })
@@ -217,7 +219,7 @@ function postModel(body: Data): Promise<Data> {
   })
 }
 
-export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>) {
+export function wechatReception(admin: WebContents, live: () => boolean, recover: () => Promise<void>, session?: Session) {
   let running = false
   let busy = false
   let loopTimer: NodeJS.Timeout | undefined
@@ -257,6 +259,15 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     const changed = text !== lastStatus
     lastStatus = text
     if (changed || log) emit()
+  }
+
+  async function sessionAuth(): Promise<{ cookie: string; csrf: string }> {
+    const source = session ?? admin.session
+    const cookies = await source.cookies.get({ url: `http://127.0.0.1:${DEFAULT_PORT}/` })
+    const cookie = cookies.map(c => `${c.name}=${c.value}`).join('; ')
+    const csrf = decodeURIComponent(cookies.find(c => c.name === 'csrf_token')?.value || '')
+    if (!cookies.some(c => c.name === 'session_id') || !csrf) throw new Error('本机登录会话不可用，请重新登录小X')
+    return { cookie, csrf }
   }
 
   async function readAllowlist(): Promise<string[]> {
@@ -400,21 +411,21 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     const fp = `${title}\n${incoming.text}\n${incoming.history.join('|')}`
     const prev = state.processed[title]
     if (prev && prev.fp === fp && now - prev.ts < 600_000) return `${title}：相同内容刚处理过，避免重复回复`
-    state.processed[title] = { fp, ts: now }
-    await writeState(state)
-
     setStatus(`收到「${title}」新消息，小X正在生成回复…`, `收到「${title}」：${incoming.text.slice(0, 24)}`)
+    const auth = await sessionAuth()
     const decision = await postModel({
       action: 'reply', event: randomUUID(), contact: title,
       is_group: /[（(]\d{1,3}[）)]\s*$/.test(title.trim()) || /群聊|交流群|工作群|同学群/.test(cleanTitle(title)),
       message: incoming.text, history: incoming.history,
-    })
+    }, auth.cookie, auth.csrf)
     if (decision.error) return `${title}：${String(decision.error).slice(0, 80)}`
     const reply = String(decision.reply || '').trim().slice(0, 480)
     if (!reply) return `${title}：${String(decision.reason || '小X未生成回复')}`
 
     const sent = await sendReply(title, reply)
     if (sent.error) return `${title}：${String(sent.error)}`
+    state.processed[title] = { fp, ts: now }
+    await writeState(state)
     cooldowns.delete(target.key)
     lastScanSig = ''
     nextScanAt = 0
