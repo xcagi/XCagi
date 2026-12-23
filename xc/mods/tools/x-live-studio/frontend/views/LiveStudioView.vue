@@ -181,15 +181,15 @@ onMounted(() => run('check'))
         <button :disabled="busy" @click="run('check')">重新检查</button>
         <button class="start" :disabled="busy || status.state !== 'ready'" @click="run('start')">开始直播</button>
       </div>
+      <p>请在直播伴侣中设置场景、检查收音并关闭隐私信息。确认开播后，画面和声音可能立即公开。</p>
     </section>
     </div>
     </div>
-    <p>请在直播伴侣中设置场景、检查收音并关闭隐私信息。确认开播后，画面和声音可能立即公开。</p>
   </main>
 </template>
 
 <style scoped>
-main { max-width: 1260px; margin: 0 auto; padding: 24px; }
+main { max-width: 1260px; margin: 0 auto; padding: 24px; height: 100%; overflow-y: auto; box-sizing: border-box; }
 small { color: #088879; font-weight: 600; }
 .formats { margin: 16px 0; }
 .moods { margin-bottom: 12px; }
