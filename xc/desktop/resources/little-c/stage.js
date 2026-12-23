@@ -48,7 +48,7 @@ window.dialogStatus=()=>current?.dialog?.status()??''
 const lesson=new URL('./platform.mp3',import.meta.url).href
 async function playCourse(program='product'){
   const files=coursePrograms[program]||coursePrograms.product
-  const shot=['demo','workflow'].includes(program)?'demo':'present'
+  const shot='full'
   const c=course={stopped:false,video:null}
   for(const file of files){
     if(c.stopped)return 'stopped'
