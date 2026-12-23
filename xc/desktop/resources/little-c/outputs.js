@@ -63,5 +63,20 @@ export function outputs(){
       return '素材未载入，请检查格式和读取权限'
     }finally{loading=false}
   }
-  return {direct,stop:cues.stop,sample:cues.sample,source,project:(...args)=>board.project(...args,source('product'))}
+  async function play(url){
+    board.replace()
+    const video=document.createElement('video')
+    video.src=url;video.playsInline=true;video.loop=false;video.muted=false
+    video.style.cssText='position:fixed;left:-9999px;top:-9999px;width:1px;height:1px'
+    document.body.appendChild(video)
+    try{
+      await video.play()
+      if(!video.videoWidth)throw new Error('missing picture')
+      board.replace(video)
+      cues.select('present')
+      return video
+    }catch(error){video.pause();video.remove();throw error}
+  }
+  function clearVideo(){board.replace()}
+  return {direct,play,clearVideo,stop:cues.stop,sample:cues.sample,source,project:(...args)=>board.project(...args,source('product'))}
 }

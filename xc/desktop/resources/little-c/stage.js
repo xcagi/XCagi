@@ -5,6 +5,7 @@ import { articulation } from '../../dist/live-voice.mjs'
 import {conversation} from './interaction.mjs'
 import {opening} from './opening.mjs'
 import {platform,points} from './platform.mjs'
+import {courseVideos} from './course.mjs'
 const ready=scene(), voice=articulation(), silence=new Float32Array(1)
 window.stageReady=ready.then(()=>true,()=>false)
 const show=await ready
@@ -34,13 +35,39 @@ function tick(ms){
 window.direct=show.direct
 window.emote=name=>{mood=name}
 window.gesture=name=>name==='idle'?show.motion.clear():show.motion.request(name)
-window.silence=()=>{current?.finish('stopped');show.motion.clear();show.stop()}
+let course
+window.silence=()=>{
+  current?.finish('stopped')
+  if(course){course.stopped=true;course.video?.pause();course.resolve?.('stopped');show.clearVideo();course=undefined}
+  show.motion.clear();show.stop()
+}
 window.cancelLive=()=>current?.dialog?.cancelLive()
 window.liveAnswer=payload=>current?.dialog?.live(payload)??'讲解已结束'
 window.question=id=>current?.dialog?.question(id)??'请先播放讲解'
 window.dialogStatus=()=>current?.dialog?.status()??''
 const lesson=new URL('./platform.mp3',import.meta.url).href
-window.opening=mode=>window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
+async function playCourse(){
+  const c=course={stopped:false,video:null}
+  for(const file of courseVideos){
+    if(c.stopped)return 'stopped'
+    let video
+    try{video=await show.play(new URL('./course/'+file,import.meta.url).href)}
+    catch{return 'error'}
+    c.video=video
+    const state=await new Promise(resolve=>{
+      c.resolve=resolve
+      video.onended=()=>resolve('ended')
+      video.onerror=()=>resolve('error')
+    })
+    c.resolve=undefined
+    if(c.stopped)return 'stopped'
+    if(state!=='ended')return 'error'
+  }
+  show.clearVideo()
+  if(course===c)course=undefined
+  return 'ended'
+}
+window.opening=mode=>mode==='website'?playCourse():window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
 window.narrate=(text,uri,gesture,intro,chain)=>new Promise(resolve=>{
   current?.finish('stopped')
   const audio=new Audio(uri), context=new AudioContext(), analyser=context.createAnalyser()

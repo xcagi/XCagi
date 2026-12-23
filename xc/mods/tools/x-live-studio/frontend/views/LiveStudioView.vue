@@ -128,6 +128,7 @@ onMounted(() => run('check'))
         <button :disabled="speaking || !ready" @click="output('opening')">播放五分钟开场</button>
         <button :disabled="speaking || !ready" @click="output('opening','platform')">平台介绍</button>
         <button :disabled="speaking || !ready" @click="output('opening','both')">开场连播平台介绍</button>
+        <button :disabled="speaking || !ready" @click="output('opening','website')">官网与软件实机</button>
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
     <div class="live-columns">
