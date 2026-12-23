@@ -63,7 +63,7 @@ export function outputs(){
       return '素材未载入，请检查格式和读取权限'
     }finally{loading=false}
   }
-  async function play(url){
+  async function play(url, shot='present'){
     board.replace()
     const video=document.createElement('video')
     video.src=url;video.playsInline=true;video.loop=false;video.muted=false
@@ -73,7 +73,7 @@ export function outputs(){
       await video.play()
       if(!video.videoWidth)throw new Error('missing picture')
       board.replace(video)
-      cues.select('present')
+      cues.select(shot)
       return video
     }catch(error){video.pause();video.remove();throw error}
   }

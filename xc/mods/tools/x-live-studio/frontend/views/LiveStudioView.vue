@@ -5,6 +5,10 @@ import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRun
 import LiveWeek from '../LiveWeek.vue'
 const manual = ref(0), ready = ref(false)
 const direct = (key: string) => output('director',key,true)
+const runSlot = (program: string) => program === 'idle' ? output('program','idle')
+  : program === 'opening' ? output('opening','')
+  : program === 'demo' ? output('opening','website-demo')
+  : output('opening','website')
 
 type Status = { state: string; account?: string; message: string }
 type Action = 'check' | 'open' | 'start'
@@ -67,6 +71,11 @@ async function output(action: string, gesture?: string, scheduled=false) {
   const narration = action === 'speak' || action === 'demo' || action === 'opening'
   if (!stage) return ''
   if (!scheduled && action === 'director' && gesture && !['host','product'].includes(gesture)) manual.value++
+  if (action === 'program') {
+    notice.value = '正在进入排程直播画面…'
+    notice.value = await stage(action, gesture)
+    return notice.value
+  }
   if (narration) {
     opening.value=action==='opening'
     feedback.value=dialog.value=''
@@ -132,7 +141,7 @@ onMounted(() => run('check'))
         <button :disabled="speaking" @click="output('demo')">试播全部动作</button>
       </div>
     <div class="live-columns">
-    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" @opening="output('opening')" />
+    <LiveWeek v-if="stage" :ready="ready" :speaking="speaking" :manual="manual" :shots="shots" :direct="direct" :run="runSlot" @opening="output('opening')" />
     <div class="live-panels">
     <section v-if="stage">
       <h2>讲解互动</h2>

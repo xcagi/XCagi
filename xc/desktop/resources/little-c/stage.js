@@ -46,12 +46,12 @@ window.liveAnswer=payload=>current?.dialog?.live(payload)??'讲解已结束'
 window.question=id=>current?.dialog?.question(id)??'请先播放讲解'
 window.dialogStatus=()=>current?.dialog?.status()??''
 const lesson=new URL('./platform.mp3',import.meta.url).href
-async function playCourse(){
+async function playCourse(shot='present'){
   const c=course={stopped:false,video:null}
   for(const file of courseVideos){
     if(c.stopped)return 'stopped'
     let video
-    try{video=await show.play(new URL('./course/'+file,import.meta.url).href)}
+    try{video=await show.play(new URL('./course/'+file,import.meta.url).href,shot)}
     catch{return 'error'}
     c.video=video
     const state=await new Promise(resolve=>{
@@ -67,7 +67,7 @@ async function playCourse(){
   if(course===c)course=undefined
   return 'ended'
 }
-window.opening=mode=>mode==='website'?playCourse():window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
+window.opening=mode=>mode==='website'?playCourse('present'):mode==='website-demo'?playCourse('demo'):window.narrate('',mode==='platform'?lesson:new URL('./opening.mp3',import.meta.url).href,'',mode==='platform'?platform:opening,mode==='both')
 window.narrate=(text,uri,gesture,intro,chain)=>new Promise(resolve=>{
   current?.finish('stopped')
   const audio=new Audio(uri), context=new AudioContext(), analyser=context.createAnalyser()

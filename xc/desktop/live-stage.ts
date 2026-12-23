@@ -106,9 +106,16 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
     await win.webContents.executeJavaScript('window.gesture(' + JSON.stringify(input) + ')')
     return '舞台动作已切换'
   }
+  if (action === 'program') {
+    if (input !== 'idle') return '未知排程内容'
+    if (speech) return '已有播报进行中'
+    await win.webContents.executeJavaScript('window.silence()')
+    await win.webContents.executeJavaScript('window.direct("solo")')
+    return '已进入排程直播画面'
+  }
   if (action === 'opening') {
     if (speech) return '已有播报进行中'
-    const mode=input==='platform'||input==='platform-live'?'platform':input==='both'||input==='both-live'?'both':input==='website'||input==='website-live'?'website':''
+    const mode=input==='platform'||input==='platform-live'?'platform':input==='both'||input==='both-live'?'both':input==='website'||input==='website-live'?'website':input==='website-demo'||input==='website-demo-live'?'website-demo':''
     const live=input==='live'||input===mode+'-live' && !!mode
     if(live && !session)return '请先登录小X桌面端'
     const playing = speech = new AbortController()
@@ -117,7 +124,7 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
       const result = await win.webContents.executeJavaScript('window.opening('+(mode?JSON.stringify(mode):'')+')')
       if (playing.signal.aborted || result === 'stopped') return '已停止播报'
       if(result!=='ended')return '讲解音频播放失败'
-      return mode==='both'?'开场和平台介绍已播完':mode==='website'?'官网与软件实机已播完':mode?'平台介绍已播完':'五分钟开场已播完'
+      return mode==='both'?'开场和平台介绍已播完':mode==='website'?'官网与软件实机已播完':mode==='website-demo'?'产品实机演示已播完':mode?'平台介绍已播完':'五分钟开场已播完'
     } finally { playing.abort(); realtime=undefined; speech = undefined }
   }
   let cues = demo

@@ -6,7 +6,7 @@ import { ElSwitch } from 'element-plus'
 import { getRuntimeTenantStorageScopeInput } from '@/utils/tenantStorageScopeRuntime'
 
 const props = defineProps<{ ready: boolean; speaking: boolean; manual: number; shots: Record<string,string>;
-  direct: (shot: string) => Promise<string> }>()
+  direct: (shot: string) => Promise<string>; run: (program: string) => Promise<string> }>()
 const emit = defineEmits<{ opening: [] }>()
 type Slot = { opening?: boolean; start: string; end: string; name: string; shot: string }
 const defaults = () => [
@@ -75,13 +75,20 @@ function save() {
   draft.value = undefined
   persist()
 }
+function programFor(slot: Slot) {
+  const name = slot.name || ''
+  if (/午休|下班|自由活动|自由交流|刷抖音/.test(name)) return 'idle'
+  if (/上班问候|今日任务/.test(name)) return 'opening'
+  if (/实机演示|工作流程|流程展示/.test(name)) return 'demo'
+  if (/产品|案例|工具|学习|宣传|合作|公司/.test(name)) return 'product'
+  return slot.shot === 'demo' ? 'demo' : slot.shot === 'solo' ? 'idle' : 'product'
+}
 async function test(slot: Slot) {
   error.value = ''
   if (!props.ready) return
   if (auto.value && !held.value) setMode(true, true)
-  const result = await props.direct(slot.shot)
-  if (result !== '镜头已切换') { error.value = result || '镜头切换失败'; return }
-  if (slot.opening) emit('opening')
+  const result = await props.run(programFor(slot))
+  if (result && result.includes('失败')) error.value = result
 }
 function setMode(enabled: boolean, manual=false) {
   now.value = new Date()
