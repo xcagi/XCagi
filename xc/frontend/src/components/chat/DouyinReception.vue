@@ -78,6 +78,7 @@ onBeforeUnmount(stop)
 onDeactivated(stop)
 async function openPanel() {
   panel.value?.showModal()
+  void loadWechatAllowlist()
   if (active.value || pending.value || loading.value) return
   const id = ++generation
   const identity = resolveChatIdentity()
@@ -173,12 +174,16 @@ const wechatPending = ref(false)
 const wechatReplied = ref(0)
 const wechatStatus = ref('只回复下方接待名单里的微信好友或群，直接发送。')
 let savedGroups: string[] = []
-try { savedGroups = JSON.parse(localStorage.getItem('xcagi-wechat-allowlist') || localStorage.getItem('xcagi-wechat-groups') || '[]') } catch { savedGroups = [] }
+try { savedGroups = JSON.parse(localStorage.getItem('xcagi-wechat-allowlist') || '[]') } catch { savedGroups = [] }
 const wechatGroups = ref<string[]>(Array.isArray(savedGroups) ? savedGroups : [])
 const wechatGroupInput = ref('')
 let wxGeneration = 0
 let wxTimer: ReturnType<typeof setTimeout> | undefined
-function persistGroups() { localStorage.setItem('xcagi-wechat-allowlist', JSON.stringify(wechatGroups.value)) }
+function persistGroups() { void wxCall({ action: 'set_allowlist', list: wechatGroups.value }) }
+async function loadWechatAllowlist() {
+  const res = await wxCall({ action: 'get_allowlist' })
+  if (Array.isArray(res.list)) wechatGroups.value = res.list.map(String)
+}
 function addGroup() {
   const name = wechatGroupInput.value.trim()
   if (!name || wechatGroups.value.includes(name)) return

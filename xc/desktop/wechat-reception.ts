@@ -236,6 +236,19 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     if (e.isMainFrame && !e.isSameDocument) stop()
   })
 
+  const allowFile = () => join(app.getPath('userData'), 'wechat-allowlist.json')
+  async function readAllowlist(): Promise<string[]> {
+    try {
+      const parsed = JSON.parse(await fs.readFile(allowFile(), 'utf8'))
+      return Array.isArray(parsed) ? parsed.map(String).map(s => s.trim()).filter(Boolean).slice(0, 50) : []
+    } catch { return [] }
+  }
+  async function writeAllowlist(list: string[]): Promise<string[]> {
+    const clean = [...new Set(list.map(s => String(s).trim()).filter(Boolean))].slice(0, 50)
+    await fs.writeFile(allowFile(), JSON.stringify(clean), 'utf8')
+    return clean
+  }
+
   function parseGroups(raw: unknown): string[] {
     let list: unknown[] = []
     if (Array.isArray(raw)) list = raw
@@ -263,11 +276,14 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     const action = String(data.action || '')
     if (action === 'stop') { stop(); return {} }
     try {
+      if (action === 'get_allowlist') return { list: await readAllowlist() }
+      if (action === 'set_allowlist') return { list: await writeAllowlist(Array.isArray(data.list) ? data.list.map(String) : []) }
       if (action === 'status') {
         await binary()
         return await agent.request<Data>('status', [], 8000)
       }
       if (action === 'start') {
+        if (!(await readAllowlist()).length) return { error: '请先添加微信接待名单（好友昵称或群名）' }
         await binary()
         let st = await agent.request<Data>('status', [], 8000)
         if (!st.screenPreflight) await agent.request<Data>('request', [], 8000)
@@ -280,7 +296,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
       }
       if (action === 'observe') {
         if (!running) return { status: '微信自动回复未开启' }
-        const allow = parseGroups(data.groups)
+        const allow = await readAllowlist()
         if (!allow.length) return { status: '微信在线 · 请先添加接待名单（好友昵称或群名）' }
         if (!live() && recover) await recover()
         // Fast path: only scan the left strip pixels for unread badges; full OCR runs only when a badge exists.
