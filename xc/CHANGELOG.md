@@ -1,4 +1,5 @@
 ## Unreleased
+- 直播平台介绍示例去除「青禾小店」称呼，改为通用「订单示例」文案。
 - 宿主与桌面端支持把本地 `.xcemp` / `.xcmod` 包直接拖入窗口：松开后弹窗询问是否安装，确认后调用本机上传安装接口并刷新员工与扩展列表，取消则不安装。
 - 修复基准测试六维 LLM 评分因 `DIMENSION_LABELS_ZH` 从错误模块导入而失败（改为从 `employee_six_dimension_report` 导入）。
 - 修复「写入基础记忆与知识库」在未配置 Embedding 时整体失败：基础记忆持久化到 manifest `employee_config_v2.memory.base_memories` 并在员工对话时注入系统提示词；向量索引失败仅作为 warning 展示，不再算写入失败。
