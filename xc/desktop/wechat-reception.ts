@@ -29,6 +29,7 @@ function isNoise(t: string): boolean {
   return /^\d{1,2}:\d{2}$/.test(t) || /^\d{1,2}月\d{1,2}日/.test(t) || /^星期[一二三四五六日]/.test(t)
     || t === '发送' || t === 'Q' || /^[•…·×\s]+$/.test(t) || /撤回了一条消息|已撤回/.test(t)
     || /^通话时长/.test(t) || /^\[.*\]$/.test(t)
+    || /按住鼠标|可转文字|转文字|按住说话|松开发送|发送\(S\)/.test(t)
 }
 
 export function findPaneLeft(scan: { width: number; height: number; items: Item[] }): number {
@@ -230,8 +231,10 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   let nextScanAt = 0
   let lastTabClickAt = 0
   let lastScrollTopAt = 0
+  let lastOpenCheckAt = 0
   const logs: string[] = []
   const cooldowns = new Map<string, number>()
+  const lastHandledText = new Map<string, { text: string; ts: number }>()
   const agent = new AgentClient(binary)
 
   const allowFile = () => join(app.getPath('userData'), 'wechat-allowlist.json')
@@ -318,6 +321,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     clearTimeout(loopTimer)
     loopTimer = undefined
     cooldowns.clear()
+    lastHandledText.clear()
     lastScanSig = ''
     nextScanAt = 0
     agent.close()
@@ -358,6 +362,40 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     return { action: 'receipt', status: `已自动回复 ${targetTitle}：${reply.slice(0, 18)}` }
   }
 
+  async function handleIncoming(title: string, scan: Scan, paneLeft: number, targetKey?: string): Promise<string | null> {
+    const incoming = latestIncoming(scan, paneLeft, chatPaneRight(scan, paneLeft))
+    if (!incoming) return null
+    const state = await readState()
+    const fp = `${title}\n${incoming.text}\n${incoming.history.join('|')}`
+    const prev = state.processed[title]
+    const now = Date.now()
+    if (prev && prev.fp === fp && now - prev.ts < 600_000) return null
+    const recent = lastHandledText.get(title)
+    if (recent && recent.text === incoming.text && now - recent.ts < 30_000) return null
+
+    setStatus(`收到「${title}」新消息，小X正在生成回复…`, `收到「${title}」：${incoming.text.slice(0, 24)}`)
+    const auth = await sessionAuth()
+    const decision = await postModel({
+      action: 'reply', event: randomUUID(), contact: title,
+      is_group: /[（(]\d{1,3}[）)]\s*$/.test(title.trim()) || /群聊|交流群|工作群|同学群/.test(cleanTitle(title)),
+      message: incoming.text, history: incoming.history,
+    }, auth.cookie, auth.csrf)
+    if (decision.error) return `${title}：${String(decision.error).slice(0, 80)}`
+    const reply = String(decision.reply || '').trim().slice(0, 480)
+    if (!reply) return `${title}：${String(decision.reason || '小X未生成回复')}`
+
+    const sent = await sendReply(title, reply)
+    if (sent.error) return `${title}：${String(sent.error)}`
+    state.processed[title] = { fp, ts: now }
+    await writeState(state)
+    lastHandledText.set(title, { text: incoming.text, ts: now })
+    if (targetKey) cooldowns.delete(targetKey)
+    lastScanSig = ''
+    nextScanAt = 0
+    setStatus(`已自动回复 ${title}：${reply.slice(0, 18)}`, `已发送给 ${title}：${reply.slice(0, 28)}`)
+    return `已自动回复 ${title}：${reply.slice(0, 18)}`
+  }
+
   async function step(): Promise<string> {
     const allow = await readAllowlist()
     if (!allow.length) return '微信在线 · 请先添加接待名单（好友昵称或群名）'
@@ -374,6 +412,19 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         addLog('切换到微信聊天标签')
       }
       return '微信在线 · 监听中（已切回聊天标签）'
+    }
+    // Watch the currently open chat too: when it is selected WeChat may not show an unread badge.
+    if (nowMs - lastOpenCheckAt > 3500) {
+      lastOpenCheckAt = nowMs
+      const sc = await agent.request<Scan>('scan', [], 15_000)
+      if (sc.ok) {
+        const pl = findPaneLeft(sc)
+        const title = cleanTitle(headerTitle(sc, pl))
+        if (title && allowMatch(title, allow)) {
+          const result = await handleIncoming(title, sc, pl)
+          if (result) return result
+        }
+      }
     }
     if (!quick.badges?.length) {
       lastScanSig = ''
@@ -405,32 +456,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     const { scan: after, paneLeft, title } = opened
     if (!allowMatch(title, allow) && !allowMatch(target.name, allow)) return `已忽略非名单会话：${title}`
 
-    const incoming = latestIncoming(after, paneLeft, chatPaneRight(after, paneLeft))
-    if (!incoming) return `${title}：最后一条为己方消息或无文字内容，跳过`
-    const state = await readState()
-    const fp = `${title}\n${incoming.text}\n${incoming.history.join('|')}`
-    const prev = state.processed[title]
-    if (prev && prev.fp === fp && now - prev.ts < 600_000) return `${title}：相同内容刚处理过，避免重复回复`
-    setStatus(`收到「${title}」新消息，小X正在生成回复…`, `收到「${title}」：${incoming.text.slice(0, 24)}`)
-    const auth = await sessionAuth()
-    const decision = await postModel({
-      action: 'reply', event: randomUUID(), contact: title,
-      is_group: /[（(]\d{1,3}[）)]\s*$/.test(title.trim()) || /群聊|交流群|工作群|同学群/.test(cleanTitle(title)),
-      message: incoming.text, history: incoming.history,
-    }, auth.cookie, auth.csrf)
-    if (decision.error) return `${title}：${String(decision.error).slice(0, 80)}`
-    const reply = String(decision.reply || '').trim().slice(0, 480)
-    if (!reply) return `${title}：${String(decision.reason || '小X未生成回复')}`
-
-    const sent = await sendReply(title, reply)
-    if (sent.error) return `${title}：${String(sent.error)}`
-    state.processed[title] = { fp, ts: now }
-    await writeState(state)
-    cooldowns.delete(target.key)
-    lastScanSig = ''
-    nextScanAt = 0
-    setStatus(`已自动回复 ${title}：${reply.slice(0, 18)}`, `已发送给 ${title}：${reply.slice(0, 28)}`)
-    return `已自动回复 ${title}：${reply.slice(0, 18)}`
+    const handled = await handleIncoming(title, after, paneLeft, target.key)
+    return handled || `${title}：最后一条为己方消息或无文字内容，跳过`
   }
 
   async function loopOnce() {

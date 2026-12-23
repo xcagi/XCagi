@@ -496,6 +496,10 @@ func runCommand(_ cmd: String, _ args: [String]) async -> [String: Any] {
             postKey(36)
             usleep(200_000)
             if let old { pb.clearContents(); pb.setString(old, forType: .string) }
+            // Move the cursor away so input hints/tooltips cannot be mistaken for chat messages.
+            let away = CGPoint(x: frame.origin.x + frame.width * 0.5, y: frame.origin.y + frame.height * 0.35)
+            CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: .mouseMoved, mouseCursorPosition: away, mouseButton: .left)?.post(tap: .cghidEventTap)
+            usleep(60_000)
             return ["ok": true]
         case "key":
             let name = args.first ?? "esc"
