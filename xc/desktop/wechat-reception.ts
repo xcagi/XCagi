@@ -41,9 +41,10 @@ export function headerTitle(scan: Scan, paneLeft: number): string {
 }
 
 export function findUnreadTargets(scan: Scan): { name: string; rowY: number; key: string }[] {
+  const paneLeft = findPaneLeft(scan)
   const names = scan.items.filter(it =>
-    it.x >= 110 && it.x <= 126 && it.t.trim().length >= 1
-    && scan.items.some(sib => sib !== it && sib.x >= 152 && sib.x <= 198 && Math.abs(sib.y - it.y) <= 4 && sib.w >= 14),
+    it.x >= 105 && it.x <= 130 && it.t.trim().length >= 1
+    && scan.items.some(sib => sib !== it && sib.x >= paneLeft - 85 && sib.x <= paneLeft - 2 && Math.abs(sib.y - it.y) <= 4 && sib.w >= 14),
   )
   const out: { name: string; rowY: number; key: string }[] = []
   for (const b of scan.badges || []) {
