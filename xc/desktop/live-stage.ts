@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron'
+import { BrowserWindow, screen } from 'electron'
 import { audience, liveChat, type LiveQuestionSession } from './live-questions'
 import { join } from 'node:path'
 import { DEFAULT_PORT } from './desktop-config'
@@ -77,8 +77,11 @@ export async function liveStage(action: unknown, input?: unknown, session?: Live
       catch (error) { if (!win.isDestroyed()) win.destroy(); throw error }
       finally { opening = undefined }
     }
+    const width = portrait ? 405 : 960, height = portrait ? 720 : 540
     stage.setAspectRatio(portrait ? 9 / 16 : 16 / 9)
-    stage.setContentSize(portrait ? 405 : 960, portrait ? 720 : 540)
+    stage.setContentSize(width, height)
+    const area = screen.getPrimaryDisplay().workArea
+    stage.setPosition(Math.max(area.x, area.x + area.width - width - 16), Math.max(area.y, area.y + area.height - height - 16))
     stage.show()
     return '请在直播伴侣添加窗口「小C直播舞台」'
   }
