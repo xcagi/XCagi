@@ -35,6 +35,12 @@ hostRouter.addRoute({
 })
 hostRouter.addRoute({ path: '/ai-store', name: 'ai-store', redirect: '/mod-store' })
 hostRouter.addRoute({
+  path: '/dev',
+  name: 'developer-portal',
+  component: () => import('./views/developer/DeveloperPortalView.vue'),
+  meta: { title: '开发者中心' },
+})
+hostRouter.addRoute({
   path: '/workbench/employee',
   name: 'workbench-employee',
   component: () => import('./views/EmployeeMakerView.vue'),
