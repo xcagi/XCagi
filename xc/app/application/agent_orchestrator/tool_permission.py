@@ -11,6 +11,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -24,6 +25,8 @@ from app.application.agent_orchestrator.run_audit_scope import mutate_run_audit 
 from app.application.agent_orchestrator.run_audit_scope import read_run_audit as read_run_audit
 from app.application.agent_orchestrator.runtime_context import EMPLOYEE_AUTHORITY_FIELDS
 from app.application.agent_orchestrator.tool_spec import ToolActionSpecV2, get_tool_action_spec
+from app.db.models.permission import DEFAULT_PERMISSIONS, Permission
+from app.db.session import get_host_db
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _IDEMPOTENCY: dict[str, dict[str, Any]] = {}
@@ -33,6 +36,30 @@ _LIVE_OWNERS: set[str] = set()
 # 目录列举只为模型挑选工具，不是一次执行尝试；逐工具写拒绝审计会把
 # tools/list 拖到数百次审计写入，在并发下直接撞上客户端 30 秒超时。
 _CATALOG_LISTING: ContextVar[bool] = ContextVar("tool_catalog_listing", default=False)
+_BUILTIN_RBAC_CODES = frozenset(item["code"] for item in DEFAULT_PERMISSIONS)
+_DB_RBAC_CACHE: tuple[str, float, frozenset[str]] = ("", 0.0, frozenset())
+
+
+def _is_registered_rbac_permission(permission: str) -> bool:
+    """Only enforce permission codes that exist in the RBAC catalog.
+
+    Auto-derived fallbacks such as ``tool.<id>.<action>`` that no role can be granted
+    must not act as an invisible hard ban on non-admin accounts.
+    """
+    if permission in _BUILTIN_RBAC_CODES:
+        return True
+    global _DB_RBAC_CACHE
+    now = time.monotonic()
+    try:
+        with get_host_db() as db:
+            key = str(db.get_bind().url)
+            if _DB_RBAC_CACHE[0] == key and now - _DB_RBAC_CACHE[1] < 5.0:
+                return permission in _DB_RBAC_CACHE[2]
+            codes = frozenset(row[0] for row in db.query(Permission.code).all() if row and row[0])
+    except RECOVERABLE_ERRORS:
+        return False
+    _DB_RBAC_CACHE = (key, now, codes)
+    return permission in codes
 
 
 @contextmanager
@@ -476,6 +503,13 @@ def actor_tool_denial(
             entity = str((params or {}).get("entity") or "")
             permission = _ENTITY_READ_PERMISSIONS.get(entity, permission)
         if not permission:
+            return None
+        if permission == f"tool.{spec.tool_id}.{spec.action}" and not _is_registered_rbac_permission(
+            permission
+        ):
+            # Unregistered auto-derived internal tool placeholders cannot be granted by RBAC;
+            # skip only the dead code check (tenant, allowlist, credential, approval and
+            # explicit aiopen/business_db permission checks stay in force).
             return None
         # Admin was handled above. Only a synchronous catalog projection can
         # reuse the bound actor's role codes. Execution always reads live policy.
