@@ -74,6 +74,31 @@ def test_registered_domain_and_business_synonyms_are_searchable():
     assert capability_search_score("采购单", "purchase.query", "采购订单")
 
 
+def test_plural_entity_ids_expose_write_actions_for_chinese_domain_queries():
+    assert capability_search_score("客户", "customers.create", "购买单位管理") > 0
+    assert capability_search_score("新增客户", "customers.create", "购买单位管理") > 0
+    assert capability_search_score("创建产品", "products.create", "商品管理") > 0
+    assert capability_search_score(
+        "写入物料", "business_db.write", "受控业务数据库读写工具。允许访问 customers、products、materials"
+    ) > 0
+
+
+def test_business_write_and_finance_queries_rank_entity_action_first():
+    assert capability_search_score(
+        "记录一笔收入", "finance.create_transaction", "登记收入、支出等财务交易"
+    ) > capability_search_score("记录一笔收入", "market.overview", "市场总览")
+    assert capability_search_score(
+        "入库", "inventory.stock_in", "库存仓库、库位、入库、出库与调拨管理"
+    ) > capability_search_score("入库", "market.overview", "市场总览")
+    assert capability_search_score(
+        "给晨光电子下订单，产品C300，数量5",
+        "sales.create_order",
+        "销售订单与销售到收款闭环管理",
+    ) > capability_search_score(
+        "给晨光电子下订单，产品C300，数量5", "mrp.create_order", "物料订单"
+    )
+
+
 def test_denied_candidates_do_not_consume_projection_budget(monkeypatch):
     specs = {
         (f"fixture_{i:02d}", "query"): tool_spec.ToolActionSpecV2(
