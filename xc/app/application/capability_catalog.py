@@ -737,6 +737,7 @@ _ACTION_CONCEPTS = (
 
 def _concept_ids(text: str, groups: tuple[tuple[str, ...], ...]) -> set[int]:
     words = set(re.findall(r"[a-z0-9]+", text))
+    words.update(word[:-1] for word in tuple(words) if len(word) > 3 and word.endswith("s"))
     return {
         index
         for index, aliases in enumerate(groups)
