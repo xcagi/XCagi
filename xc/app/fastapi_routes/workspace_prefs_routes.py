@@ -96,14 +96,27 @@ def _intelligence_snapshot(
     actor_id: int, owner: str, editable: bool, prefs: dict[str, Any]
 ) -> dict[str, Any]:
     personal = owner == f"session:{actor_id}"
-    level = workspace_intelligence_level(prefs, personal=personal)
-    identity = workspace_life_identity(actor_id)
-    facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs, identity)
+    level = int(workspace_intelligence_level(prefs, personal=personal) or 1)
+    try:
+        identity = workspace_life_identity(actor_id)
+        facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs, identity)
+    except WorkspaceIdentityHostRequired:
+        raise
+    except ValueError as exc:
+        # Incomplete legacy ownership must not certify autonomy, yet levels remain readable.
+        logger.warning("workspace intelligence identity unavailable: %s", exc)
+        identity = None
+        facts = autonomy_facts(
+            membership=None,
+            enterprise_active=False,
+            execution_level=level,
+            personal=personal,
+        )
     return {
         "owner_id": owner,
         "editable": editable,
         "level": level,
-        "revision": workspace_prefs_revision(prefs),
+        "revision": int(workspace_prefs_revision(prefs) or 0),
         "life_identity": identity,
         **facts,
     }
@@ -133,6 +146,9 @@ def _get_intelligence(request: Request):
 
 
 async def _with_subscription(actor_id: int, snapshot: dict[str, Any]) -> dict[str, Any]:
+    if snapshot.get("life_identity") is None:
+        snapshot["subscription_level"] = None
+        return snapshot
     from app.application.market_account import fetch_market_subscription_level
 
     try:
