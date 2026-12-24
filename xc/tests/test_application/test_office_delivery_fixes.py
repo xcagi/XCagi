@@ -14,27 +14,35 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
-def fake_rbac_db(monkeypatch):
-    codes = {"shipment.create", "product.view", "tool.excel_analysis.read"}
+def seeded_rbac(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import NullPool
 
-    class _Query:
-        def all(self):
-            return [(code,) for code in codes]
+    from app.db.bootstrap.seeding import seed_rbac
+    from app.db.db_base import Base
+    from app.db.models.permission import OFFICE_DOCUMENT_PERMISSIONS, Permission, Role
 
-    class _DB:
-        def get_bind(self):
-            return SimpleNamespace(url="sqlite:///fake-rbac-test")
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'rbac.sqlite'}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False},
+    )
+    for name in ("permissions", "roles", "role_permissions"):
+        Base.metadata.tables[name].create(engine)
+    factory = sessionmaker(bind=engine)
+    # Simulate an existing desktop database whose system user role predates office permissions.
+    with factory.begin() as db:
+        db.add(Role(name="user", is_system=True, permissions=[]))
 
-        def query(self, _col):
-            return _Query()
+    seed_rbac(engine, logger=logging.getLogger("test.rbac"))
 
-    @contextmanager
-    def _get_db():
-        yield _DB()
+    def role_codes(role_name="user"):
+        with factory() as db:
+            role = db.query(Role).filter(Role.name == role_name).first()
+            return {p.code for p in role.permissions} if role else set()
 
-    monkeypatch.setattr(perm, "get_host_db", _get_db)
-    monkeypatch.setattr(perm, "_DB_RBAC_CACHE", ("", 0.0, frozenset()))
-    return codes
+    return engine, factory, role_codes, {c for c, _ in OFFICE_DOCUMENT_PERMISSIONS}
 
 
 def _denial(monkeypatch, tool_id, action, permission, granted):
@@ -62,35 +70,51 @@ def _denial(monkeypatch, tool_id, action, permission, granted):
     )
 
 
-def test_unseeded_office_fallback_permission_not_blocked(monkeypatch, fake_rbac_db):
+def test_seeded_rbac_grants_office_tools_to_user_role(monkeypatch, seeded_rbac):
+    _engine, _factory, role_codes, office_codes = seeded_rbac
+    assert office_codes <= role_codes("user")
     assert (
         _denial(
             monkeypatch,
             "generate_office_document",
             "execute",
             "tool.generate_office_document.execute",
-            set(),
+            role_codes("user"),
         )
         is None
     )
 
 
-def test_seeded_rbac_and_bare_prefix_permissions_still_enforced(monkeypatch, fake_rbac_db):
+def test_ungranted_and_bare_prefix_permissions_still_enforced(monkeypatch, seeded_rbac):
+    _engine, _factory, role_codes, _office_codes = seeded_rbac
+    user_codes = role_codes("user")
+    assert _denial(monkeypatch, "aiopen", "ui_click", "aiopen.ui_click", user_codes) is not None
+    # Narrow role explicitly granted only employee.execute keeps least privilege.
+    narrow = {"employee.execute"}
     assert (
-        _denial(monkeypatch, "excel_analysis", "read", "tool.excel_analysis.read", set()) is not None
-    )
-    assert _denial(monkeypatch, "aiopen", "ui_click", "aiopen.ui_click", set()) is not None
-    assert (
-        _denial(monkeypatch, "shipment", "create", "shipment.create", {"shipment.create"}) is None
-    )
-
-
-def test_db_registered_custom_permission_still_enforced(monkeypatch, fake_rbac_db):
-    fake_rbac_db.add("tool.custom_registered.execute")
-    assert (
-        _denial(monkeypatch, "custom_registered", "execute", "tool.custom_registered.execute", set())
+        _denial(
+            monkeypatch,
+            "generate_office_document",
+            "execute",
+            "tool.generate_office_document.execute",
+            narrow,
+        )
         is not None
     )
+
+
+def test_seed_rbac_does_not_touch_non_system_custom_roles(seeded_rbac):
+    from app.db.models.permission import Role
+
+    engine, factory, _role_codes, office_codes = seeded_rbac
+    with factory.begin() as db:
+        db.add(Role(name="custom-office", is_system=False, permissions=[]))
+    from app.db.bootstrap.seeding import seed_rbac
+
+    seed_rbac(engine, logger=logging.getLogger("test.rbac"))
+    with factory() as db:
+        role = db.query(Role).filter(Role.name == "custom-office").first()
+        assert office_codes.isdisjoint({p.code for p in role.permissions})
 
 
 def _fake_modstore_adapter():
