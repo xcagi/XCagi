@@ -737,15 +737,9 @@ _ACTION_CONCEPTS = (
 
 def _concept_ids(text: str, groups: tuple[tuple[str, ...], ...]) -> set[int]:
     words = set(re.findall(r"[a-z0-9]+", text))
-    words.update(word[:-1] for word in tuple(words) if len(word) > 3 and word.endswith("s"))
-    return {
-        index
-        for index, aliases in enumerate(groups)
-        if any(
-            alias in words if alias.isascii() and alias.isalnum() else alias in text
-            for alias in aliases
-        )
-    }
+    words |= {w[:-1] for w in tuple(words) if len(w) > 3 and w.endswith("s")}
+    return {i for i, aliases in enumerate(groups) if any(
+        alias in words if alias.isascii() and alias.isalnum() else alias in text for alias in aliases)}
 
 
 def historical_success_rate(history: dict) -> float:
