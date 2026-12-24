@@ -163,6 +163,12 @@ async def test_pre_dispatch_preauth_timeout_recovers_immediately(billed, db, mon
     with pytest.raises(HTTPException):
         await billed["call"]()
     billed["wallet"].preauthorize.side_effect = None
+    db.query(LlmClientRequest).filter_by(user_id=7, client_request_id=KEY).update(
+        {LlmClientRequest.updated_at: datetime.now(UTC) - timedelta(seconds=45)},
+        synchronize_session=False,
+    )
+    db.commit()
+    db.expire_all()
     request_id = ledger.attempt_request_id(7, KEY, 1)
     _patch_wallet_journal(
         monkeypatch,
@@ -297,3 +303,29 @@ async def test_concurrent_settlement_draft_is_never_overwritten_by_orphan_cleanu
     assert state["state"] == "settling"
     current = db.query(LlmClientRequest).filter_by(user_id=7, client_request_id=KEY).one()
     assert current.state == "settling" and "pending_settlement" in current.done_json
+
+
+@pytest.mark.asyncio
+async def test_orphan_hold_lookup_pages_beyond_first_page_and_stops(db, billed, monkeypatch):
+    request_id, _ = _seed_unbilled(db, age_hours=3)
+    unrelated = [
+        {"txn_type": "ai_preauth", "reference_no": f"cr-other-{i}", "order_no": f"AIH-other-{i}"}
+        for i in range(200)
+    ]
+    target = [{"txn_type": "ai_preauth", "reference_no": request_id, "order_no": "AIH-on-page-1"}]
+
+    def page(_url, *, params=None, **_kwargs):
+        offset = (params or {}).get("offset", 0)
+        data = unrelated if offset == 0 else (target if offset == 200 else unrelated)
+        return SimpleNamespace(status_code=200, json=lambda: {"total": 20000, "transactions": data})
+
+    client = SimpleNamespace(get=AsyncMock(side_effect=page))
+    monkeypatch.setattr(http_clients, "get_java_client", lambda: client)
+    billed["wallet"].gateway = SimpleNamespace(target_base_url=lambda: "http://wallet.test")
+    billed["wallet"].read_hold.side_effect = [
+        _hold_map("AIH-on-page-1", request_id, "held"),
+        _hold_map("AIH-on-page-1", request_id, "released"),
+    ]
+    state = await _request_state(db)
+    assert state == {"client_request_id": KEY, "state": "failed", "retry_safe": True}
+    assert client.get.await_count == 3

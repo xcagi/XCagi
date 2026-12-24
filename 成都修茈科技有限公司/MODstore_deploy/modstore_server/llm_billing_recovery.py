@@ -135,7 +135,7 @@ async def _attempt_hold_nos(
 
     found: set[str] = set()
     offset = 0
-    for _ in range(10):
+    for _ in range(50):
         try:
             response = await get_java_client().get(
                 f"{wallet.gateway.target_base_url()}/api/wallet/transactions",
@@ -149,6 +149,7 @@ async def _attempt_hold_nos(
         if not isinstance(payload, dict) or not isinstance(payload.get("transactions"), list):
             return False, []
         rows = payload["transactions"]
+        page_hits = 0
         for txn in rows:
             ref = txn.get("reference_no") if isinstance(txn, dict) else None
             if (
@@ -159,10 +160,14 @@ async def _attempt_hold_nos(
                 and isinstance(txn.get("order_no"), str)
                 and txn["order_no"]
             ):
-                found.add(txn["order_no"])
+                if txn["order_no"] not in found:
+                    found.add(txn["order_no"])
+                    page_hits += 1
         total = payload.get("total")
         offset += len(rows)
         if not rows or (isinstance(total, int) and offset >= total):
+            return True, sorted(found)
+        if found and page_hits == 0:
             return True, sorted(found)
     return False, []
 
@@ -209,7 +214,14 @@ async def _recover_unbilled_attempt(
     saved = json.loads(done_json) if done_json else {}
     pending = saved.get("pending_hold") if isinstance(saved, dict) else None
     pending = pending if isinstance(pending, dict) else {}
-    if pending.get("pre_dispatch") is not True and not _overdue_unbilled(updated_at):
+    overdue = _overdue_unbilled(updated_at)
+    if pending.get("pre_dispatch") is True and not overdue:
+        ts = updated_at if isinstance(updated_at, datetime) else None
+        if ts is not None and ts.tzinfo is None:
+            ts = ts.replace(tzinfo=UTC)
+        if ts is None or (datetime.now(UTC) - ts).total_seconds() < 30.0:
+            return
+    elif not overdue:
         return
     db.rollback()  # Release the read snapshot before external wallet HTTP calls.
     pat_user_id = getattr(request.state, "llm_pat_user_id", None) if request is not None else None

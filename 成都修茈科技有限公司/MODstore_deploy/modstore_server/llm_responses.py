@@ -545,23 +545,33 @@ async def run_billed_responses(
                     model,
                     request_id,
                 )
-            except HTTPException as exc:
-                if exc.status_code in {400, 401, 402, 403, 422, 429}:
+            except (Exception, asyncio.CancelledError) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code in {
+                    400,
+                    401,
+                    402,
+                    403,
+                    422,
+                    429,
+                }:
                     ledger.confirmed_no_charge(db, row)
                     ledger.finish(db, row, None)
                     raise
-                ledger.record_pending_hold(
-                    db,
-                    row,
-                    {
-                        "hold_no": "",
-                        "request_id": request_id,
-                        "provider": provider,
-                        "model": model,
-                        "enabled": True,
-                        "pre_dispatch": True,
-                    },
-                )
+                with anyio.CancelScope(shield=True):
+                    ledger.record_pending_hold(
+                        db,
+                        row,
+                        {
+                            "hold_no": "",
+                            "request_id": request_id,
+                            "provider": provider,
+                            "model": model,
+                            "enabled": True,
+                            "pre_dispatch": True,
+                        },
+                    )
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise unresolved() from None
         ledger.record_pending_hold(
             db,
