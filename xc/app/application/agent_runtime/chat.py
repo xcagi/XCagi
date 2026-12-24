@@ -499,3 +499,22 @@ def _run_runtime_chat(
             },
             conversation_id=session,
         )
+
+
+EMPLOYEE_DELEGATION_RULE = (
+    "用户点名要求某个具名 AI 员工、专家或岗位（例如「XC智能会计」、xc-smart-accountant）来回答或干活时，"
+    "必须按顺序两步完成真实委派（不要跳步）："
+    "第一步先只调用 capability_describe(tool_id=\"employee\", action=\"execute\") 发布员工执行契约，"
+    "等它返回成功后下一步再调用 execute_action"
+    "(tool_id=\"employee\", action=\"execute\", params={\"employee_id\": 员工包ID或确切名称, \"task\": 交给该员工的具体任务})；"
+    "不要把 execute_action 与 describe 放在同一轮并行发出。"
+    "employee_id 可填员工包ID（如 xc-smart-accountant）或确切名称（如 XC智能会计）。"
+    "若遇到 error_code=\"contract_not_published\"，只说明该工具契约尚未 describe 发布，不代表员工包未安装，"
+    "应先补调 capability_describe 等返回后再重试 execute_action。"
+    "禁止先输出目标声明、方案或执行预告就结束回复，禁止不调用该员工而凭自身知识冒充该员工代答。"
+    "拿到该员工返回的真实结果后再如实转述；只有明确回执提示员工包未安装时才按提示修正 employee_id 重试或说明。"
+)
+
+
+def with_delegation_rule(text: str, surface: str) -> str:
+    return text if surface == "employee" else text + "\n\n" + EMPLOYEE_DELEGATION_RULE
