@@ -160,3 +160,20 @@ _LOOKUP_PROMISE = re.compile(
 
 def _needs_enterprise(reply: str) -> bool:
     return bool(_TOOL_CALL_MARKUP.search(reply) or _LOOKUP_PROMISE.search(reply))
+
+
+_PLACEHOLDER_REPLIES = frozenset(
+    {
+        "...",
+        "…",
+        "不超过80字的一句话回复",
+        "这里填写真实回复正文",
+        "<填写自然回复正文>",
+    }
+)
+_PLACEHOLDER_ONLY = re.compile(r"^[.。…·\s]+$")
+
+
+def _placeholder_reply(reply: str) -> bool:
+    text = reply.strip()
+    return not text or text in _PLACEHOLDER_REPLIES or bool(_PLACEHOLDER_ONLY.fullmatch(text))
