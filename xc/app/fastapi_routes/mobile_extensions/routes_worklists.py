@@ -30,6 +30,77 @@ def _forbidden() -> JSONResponse:
     return _error("当前账号无权查看此工作清单", 403)
 
 
+def _approval_box_page(
+    read_models: MobileReadModels,
+    scope: tuple[int, int],
+    box: str,
+    status: str | None,
+    offset: int,
+    limit: int,
+) -> tuple[list[dict[str, Any]], int]:
+    from app.application.approval_workspace.access import (
+        can_review_workflow,
+        is_workflow_request,
+        node_has_reviewer,
+    )
+    from app.application.approval_workspace.repository import general_approval_scope
+    from app.db.models.approval import ApprovalRequest, ApprovalStatus
+    from app.infrastructure.tenant_scope import owned_tenant_scope
+
+    uid, tenant = scope
+    active_statuses = (ApprovalStatus.PENDING.value, ApprovalStatus.IN_PROGRESS.value)
+
+    def item(row: ApprovalRequest) -> dict[str, Any]:
+        return {
+            "id": row.id,
+            "title": row.title,
+            "status": row.status,
+            "request_no": row.request_no,
+            "applicant_id": row.applicant_id,
+            "business_type": row.business_type,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "submitted_at": row.submitted_at.isoformat() if row.submitted_at else None,
+        }
+
+    with owned_tenant_scope(tenant), read_models.ports.database() as db:
+        query = db.query(ApprovalRequest).filter(
+            ApprovalRequest.tenant_id == tenant,
+            general_approval_scope(ApprovalRequest),
+        )
+        if box == "mine":
+            query = query.filter(ApprovalRequest.applicant_id == uid)
+            if status:
+                query = query.filter(ApprovalRequest.status == status)
+            total = query.count()
+            rows = (
+                query.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+                .offset(offset)
+                .limit(limit)
+                .all()
+            )
+            return [item(row) for row in rows], total
+
+        if status in active_statuses:
+            query = query.filter(ApprovalRequest.status == status)
+        else:
+            query = query.filter(ApprovalRequest.status.in_(active_statuses))
+        query = query.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+        items: list[dict[str, Any]] = []
+        total = 0
+        for row in query.yield_per(200):
+            current = row.current_node
+            reviewable = node_has_reviewer(current, uid) or (
+                current is None
+                and is_workflow_request(row)
+                and can_review_workflow(db, row, uid)
+            )
+            if reviewable:
+                if offset <= total < offset + limit:
+                    items.append(item(row))
+                total += 1
+        return items, total
+
+
 @dataclass(frozen=True)
 class WorklistRoutesPorts:
     read_models: MobileReadModels
@@ -50,6 +121,7 @@ class WorklistRoutes:
             page: int = Query(1, ge=1),
             page_size: int = Query(50, ge=1, le=200),
             user: MobilePrincipal | None = Depends(get_user),
+            box: str | None = Query(default=None, pattern="^(todo|mine)$"),
         ) -> object:
             def read_page():
                 if user is None:
@@ -61,7 +133,12 @@ class WorklistRoutes:
                 if scope is None:
                     return _forbidden()
                 offset = (page - 1) * page_size
-                items, total = ports.read_models.approval_page(scope, status, offset, page_size)
+                if box in ("todo", "mine"):
+                    items, total = _approval_box_page(
+                        ports.read_models, scope, box, status, offset, page_size
+                    )
+                else:
+                    items, total = ports.read_models.approval_page(scope, status, offset, page_size)
                 return format_mobile_response(data=paginate_list(items, total, page, page_size))
 
             return await run_in_threadpool(read_page)
@@ -163,7 +240,11 @@ class WorklistRoutes:
                     node_has_reviewer,
                 )
                 from app.application.approval_workspace.repository import general_approval_scope
-                from app.db.models.approval import ApprovalRequest, ApprovalStatus
+                from app.db.models.approval import (
+                    ApprovalRecord,
+                    ApprovalRequest,
+                    ApprovalStatus,
+                )
                 from app.infrastructure.tenant_scope import owned_tenant_scope
 
                 uid, tenant = scope
@@ -185,7 +266,16 @@ class WorklistRoutes:
                             ApprovalStatus.PENDING.value,
                             ApprovalStatus.IN_PROGRESS.value,
                         )
-                        if row.applicant_id != uid and not (
+                        acted = (
+                            db.query(ApprovalRecord.id)
+                            .filter(
+                                ApprovalRecord.request_id == row.id,
+                                ApprovalRecord.approver_id == uid,
+                            )
+                            .first()
+                            is not None
+                        )
+                        if row.applicant_id != uid and not acted and not (
                             active
                             and (
                                 node_has_reviewer(row.current_node, uid)

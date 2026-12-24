@@ -169,8 +169,8 @@ def test_intelligence_snapshot_degrades_safely_when_owner_unverified(monkeypatch
     enriched = asyncio.run(prefs_routes._with_subscription(9, snapshot))
     assert enriched["life_identity"] is None
     assert enriched["subscription_level"] is None
-    assert isinstance(enriched["level"], int)
-    assert isinstance(enriched["revision"], int)
+    assert enriched["level"] is None
+    assert enriched["effective_autonomy_level"] is None
     assert isinstance(enriched["entitled_autonomy_level"], int)
     assert enriched["entitled_autonomy_level"] == 1
 
@@ -391,6 +391,11 @@ def test_mobile_approval_detail_and_decision_participant_and_session_scoped(work
         req = db.get(ApprovalRequest, 100)
         assert req.status != "pending"
 
+    # Approver re-reads detail immediately after approving (emulator regression).
+    after_detail = env_client.get(url, headers={"X-Session-ID": "sess-a"})
+    assert after_detail.status_code == 200, after_detail.text
+    assert after_detail.json()["data"]["status"] == "approved"
+
 
 def test_mobile_inventory_endpoint_is_tenant_scoped(worklist_env):
     env = worklist_env
@@ -417,4 +422,78 @@ def test_mobile_inventory_endpoint_is_tenant_scoped(worklist_env):
     assert (
         env.client.get("/api/mobile/v1/inventory", headers={"X-Session-ID": "sess-a"}).status_code
         == 403
+    )
+
+
+def test_mobile_approval_list_boxes_separate_todo_and_mine(worklist_env):
+    env = worklist_env
+    with env.open_db() as db:
+        db.add(
+            ApprovalFlowNode(
+                id=2,
+                flow_id=1,
+                node_order=1,
+                node_name="他人审批",
+                approver_type="user",
+                approver_ids="[3]",
+            )
+        )
+        db.add(
+            ApprovalRequest(
+                id=101,
+                request_no="APR-101",
+                flow_id=1,
+                business_type="purchase",
+                tenant_id=1,
+                applicant_id=1,
+                title="我发起的申请",
+                current_node_id=2,
+                current_node_order=1,
+                status="pending",
+            )
+        )
+
+    env.as_user(1, "sess-a", 1)
+    todo = env.client.get(
+        "/api/mobile/v1/approval/requests?box=todo",
+        headers={"X-Session-ID": "sess-a"},
+    )
+    assert todo.status_code == 200, todo.text
+    todo_items = todo.json()["data"]["items"]
+    assert [i["id"] for i in todo_items] == [100]
+    assert todo_items[0]["business_type"] == "purchase"
+    assert todo.json()["data"]["pagination"]["total"] == 1
+
+    mine = env.client.get(
+        "/api/mobile/v1/approval/requests?box=mine",
+        headers={"X-Session-ID": "sess-a"},
+    )
+    assert [i["id"] for i in mine.json()["data"]["items"]] == [101]
+
+    # Applicant who is not a reviewer must not see the item in todo.
+    env.as_user(2, "sess-b", 1)
+    todo2 = env.client.get(
+        "/api/mobile/v1/approval/requests?box=todo",
+        headers={"X-Session-ID": "sess-b"},
+    ).json()["data"]["items"]
+    assert [i["id"] for i in todo2] == []
+    mine2 = env.client.get(
+        "/api/mobile/v1/approval/requests?box=mine",
+        headers={"X-Session-ID": "sess-b"},
+    ).json()["data"]["items"]
+    assert [i["id"] for i in mine2] == [100]
+
+    # Cross-tenant user sees neither.
+    env.as_user(4, "sess-d", 2)
+    todo4 = env.client.get(
+        "/api/mobile/v1/approval/requests?box=todo",
+        headers={"X-Session-ID": "sess-d"},
+    ).json()["data"]["items"]
+    assert todo4 == []
+    assert (
+        env.client.get(
+            "/api/mobile/v1/approval/requests?box=invalid",
+            headers={"X-Session-ID": "sess-d"},
+        ).status_code
+        == 422
     )

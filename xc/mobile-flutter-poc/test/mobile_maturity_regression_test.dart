@@ -213,4 +213,88 @@ void main() {
     expect(items.single.title, '螺丝');
     expect(items.single.subtitle, contains('一号仓'));
   });
+
+  test('resumeOnly recovers persisted assistant reply over unknown turn_receipt',
+      () async {
+    await start(
+      session: const MobileSessionData(allowCredentialBootstrap: false),
+    );
+    server.listen((request) async {
+      requests.add('${request.method} ${request.uri.path}');
+      final turnId = request.uri.queryParameters['turn_id'] ?? '';
+      final failedTurn = turnId == 't-failed';
+      await respond(request, 200, {
+        'success': true,
+        'messages': [
+          {
+            'id': 11,
+            'role': 'user',
+            'content': 'hello',
+            'metadata': jsonEncode({'summary': {'turn_id': turnId}})
+          },
+          {
+            'id': 12,
+            'role': 'assistant',
+            'content': failedTurn ? '当前账号的模型登录已失效，请重新登录。' : '已完成的真实回答',
+            'metadata': jsonEncode({
+              'summary': {
+                'turn_id': turnId,
+                'success': !failedTurn,
+                'status': failedTurn ? 'blocked' : 'completed',
+              }
+            })
+          },
+        ],
+        'turn_receipt': {
+          'turn_id': turnId,
+          'run_id': 'run-1',
+          'receipt_kind': 'run',
+          'status': 'unknown',
+          'requires_reconciliation': true,
+          'message': '原任务结果尚未核对，请勿重复提交。',
+        }
+      });
+    });
+
+    await expectLater(
+      api.streamChat('hello',
+          sessionId: 'conv-1',
+          idempotencyKey: 't-failed',
+          resumeOnly: true),
+      throwsA(isA<MobileApiException>()
+          .having((e) => e.errorCode, 'errorCode', 'CHAT_RECEIPT_TERMINAL')
+          .having((e) => e.message, 'message', '当前账号的模型登录已失效，请重新登录。')),
+    );
+    final recovered = await api.streamChat('hello',
+        sessionId: 'conv-1', idempotencyKey: 't-ok', resumeOnly: true);
+    expect(recovered, '已完成的真实回答');
+    expect(requests, hasLength(2));
+  });
+
+  test('done receipt success=false blocked is terminal failure not receipt-pending', () {
+    final receipt = {
+      'success': false,
+      'response': '当前账号的模型登录已失效，请重新登录。',
+      'message': '当前账号的模型登录已失效，请重新登录。',
+      'run_id': 'run_x',
+      'execution_state': 'blocked',
+      'execution_started': false,
+      'retryable': false,
+      'requires_reconciliation': false,
+      'requires_confirmation': false,
+      'needs_user_input': false,
+    };
+    expect(
+      () => chatReceiptText(receipt, 'turn-1', ''),
+      throwsA(isA<MobileApiException>()
+          .having((e) => e.errorCode, 'errorCode', 'CHAT_RECEIPT_TERMINAL')
+          .having((e) => e.message, 'message', contains('当前账号的模型登录已失效'))),
+    );
+    expect(
+      () => chatReceiptText(
+          {'success': true, 'execution_state': 'blocked', 'run_id': 'r1'}, 't2', ''),
+      throwsA(isA<MobileApiException>()
+          .having((e) => e.errorCode, 'errorCode', 'CHAT_RECEIPT_PENDING')),
+    );
+  });
 }

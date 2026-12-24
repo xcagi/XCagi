@@ -358,6 +358,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     final scopeBase = connectionBase ?? base;
     await _requireStreamScope(generation, scopeBase);
     Map<String, Object?> receipt = {};
+    Map<String, Object?>? persisted;
     if (conversationId.isNotEmpty) {
       try {
         final history = await _sendJsonRequest(method: 'GET',
@@ -375,12 +376,31 @@ abstract class _ApiChatBase extends _ApiWorkBase {
                 (candidate['receipt_kind'] == 'turn' && candidate['durable'] == true))) {
           receipt = candidate;
         }
+        if (tool == null) persisted = _persistedTurnAssistant(history, turnId);
       } catch (error) {
         await _requireStreamScope(generation, scopeBase);
         if (error is MobileApiException && [401, 403].contains(error.statusCode)) {
           rethrow;
         }
       }
+    }
+    if (persisted != null) {
+      final text = (persisted['text'] ?? '').toString().trim();
+      final summary = persisted['summary'] is Map
+          ? Map<String, Object?>.from(persisted['summary'] as Map)
+          : const <String, Object?>{};
+      if (summary['success'] == false ||
+          const ['failed', 'cancelled', 'rejected', 'interrupted'].contains(
+            (summary['execution_state'] ?? summary['status'] ?? '').toString(),
+          )) {
+        throw MobileApiException(
+          statusCode: 409,
+          errorCode: 'CHAT_RECEIPT_TERMINAL',
+          message: text.ifEmpty('原任务未完成。'),
+          body: {'turn_id': turnId, 'success': false},
+        );
+      }
+      if (text.isNotEmpty) return text;
     }
     final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
@@ -799,4 +819,44 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           statusCode: 409, message: '账号或服务端已切换，请重新发送', body: {});
     }
   }
+}
+
+Map<String, Object?>? _persistedTurnAssistant(
+    Map<String, Object?> history, String turnId) {
+  if (turnId.isEmpty) return null;
+  final data = _asObjectMap(history['data']);
+  final rawList = history['messages'] is List
+      ? history['messages'] as List
+      : (data['messages'] is List ? data['messages'] as List : null);
+  if (rawList == null) return null;
+  for (final item in rawList.reversed) {
+    final row = _asObjectMap(item);
+    if (row['role']?.toString() != 'assistant') continue;
+    var meta = const <String, Object?>{};
+    final metaRaw = row['metadata'];
+    try {
+      if (metaRaw is Map) {
+        meta = Map<String, Object?>.from(metaRaw);
+      } else if (metaRaw is String && metaRaw.trim().isNotEmpty) {
+        meta = Map<String, Object?>.from(jsonDecode(metaRaw) as Map);
+      }
+    } catch (_) {
+      meta = const <String, Object?>{};
+    }
+    final summary = meta['summary'] is Map
+        ? Map<String, Object?>.from(meta['summary'] as Map)
+        : <String, Object?>{};
+    final rowTurn = (row['turn_id'] ??
+            summary['turn_id'] ??
+            _asObjectMap(meta['business_harness'])['turn_id'] ??
+            meta['idempotency_key'] ??
+            '')
+        .toString()
+        .trim();
+    if (rowTurn != turnId) continue;
+    final text = (row['content'] ?? row['text'] ?? row['reply'] ?? '').toString().trim();
+    if (text.isEmpty) continue;
+    return {'text': text, 'summary': summary};
+  }
+  return null;
 }

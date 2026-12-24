@@ -96,7 +96,7 @@ def _intelligence_snapshot(
     actor_id: int, owner: str, editable: bool, prefs: dict[str, Any]
 ) -> dict[str, Any]:
     personal = owner == f"session:{actor_id}"
-    level = int(workspace_intelligence_level(prefs, personal=personal) or 1)
+    level = workspace_intelligence_level(prefs, personal=personal)
     try:
         identity = workspace_life_identity(actor_id)
         facts = {} if personal else enterprise_autonomy_facts(actor_id, prefs, identity)
@@ -109,14 +109,14 @@ def _intelligence_snapshot(
         facts = autonomy_facts(
             membership=None,
             enterprise_active=False,
-            execution_level=level,
+            execution_level=1 if level is None else level,
             personal=personal,
         )
     return {
         "owner_id": owner,
         "editable": editable,
         "level": level,
-        "revision": int(workspace_prefs_revision(prefs) or 0),
+        "revision": workspace_prefs_revision(prefs),
         "life_identity": identity,
         **facts,
     }
