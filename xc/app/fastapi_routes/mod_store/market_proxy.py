@@ -74,10 +74,6 @@ async def _market_authorization(request: Request) -> str:
     return await _authorization_from_request_resolved(request, {})
 
 
-@router.api_route(
-    "/market-proxy/{path:path}",
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"],
-)
 async def market_authoring_proxy(request: Request, path: str) -> StreamingResponse:
     if not _allowed_path(path):
         raise HTTPException(status_code=404, detail="不支持代理该市场接口")
@@ -116,4 +112,13 @@ async def market_authoring_proxy(request: Request, path: str) -> StreamingRespon
         status_code=response.status_code,
         headers=response_headers,
         background=BackgroundTask(cleanup),
+    )
+
+
+for _proxy_method in ("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"):
+    router.add_api_route(
+        "/market-proxy/{path:path}",
+        market_authoring_proxy,
+        methods=[_proxy_method],
+        response_model=None,
     )
