@@ -265,7 +265,7 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
-            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null && (intelligencePicker?.level ?? 0) >= 5" :key="String(account.localUserId)" />
+            <DouyinReception v-if="showDouyinReception" :key="String(account.localUserId || account.marketUserId || '')" />
             <DesktopWorkspaceSwitch v-if="localAdmin && (intelligencePicker?.level ?? 0) >= 4" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
             <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
             <button
@@ -1243,6 +1243,9 @@ const { onAutoRefreshToolbarChange: _legacyWechatToolbarChange } = useChatViewHo
 void _legacyWechatToolbarChange
 
 const intelligencePicker = ref<{ level: number | null } | null>(null)
+const receptionBridge = Boolean(window.xcagiAdminControl?.reception ?? window.xcagiDesktop?.reception)
+const showDouyinReception = computed(() => receptionBridge && (intelligencePicker.value?.level ?? 0) >= 5 &&
+  (localAdmin ? account.isAdminAccount && account.localUserId !== null : Boolean(account.localUserId || account.marketUserId)))
 const {
   proactiveSuggestionsByMessage,
   pickProactiveSuggestion,
