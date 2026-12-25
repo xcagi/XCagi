@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 import time
@@ -120,7 +121,8 @@ class _Probe:
             db.execute("CREATE TABLE receipt (nonce TEXT, step INTEGER PRIMARY KEY)")
             db.execute("CREATE TABLE calls (tool TEXT, phase TEXT, step INTEGER, accepted INTEGER)")
             db.commit()
-        self.database.chmod(0o600)
+        if os.name != "nt":
+            self.database.chmod(0o600)
 
     def invoke(self, name: str, arguments: dict) -> dict:
         # No SQL, file paths, capability names or production identifiers are
@@ -692,7 +694,7 @@ def qualify_runtime(
             if destination.parent.is_symlink() or destination.is_symlink():
                 raise _QualificationError("runtime_qualification_config_invalid")
         destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        directory = destination.parent / ("attempt-" + uuid.uuid4().hex)
+        directory = destination.parent / ("attempt-" + uuid.uuid4().hex[:16])
         directory.mkdir(mode=0o700)
         candidate = _Probe(directory)
         candidate.initialize()

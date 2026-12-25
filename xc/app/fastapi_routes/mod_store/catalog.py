@@ -66,9 +66,15 @@ class CatalogViews:
             return []
 
     async def remote_rows(self) -> list[dict[str, Any]]:
-        from app.mod_sdk.host_foundation import is_infrastructure_mod_hidden_from_store
+        from app.mod_sdk.host_foundation import (
+            HOST_FOUNDATION_EMPLOYEE_PACK_ID,
+            is_host_foundation_pack_installed,
+            is_infrastructure_mod_hidden_from_store,
+        )
 
         installed_ids = set(self._ports.installed())
+        if is_host_foundation_pack_installed():
+            installed_ids.add(HOST_FOUNDATION_EMPLOYEE_PACK_ID)
         rows: list[dict[str, Any]] = []
         try:
             async for row in self._ports.packages():
@@ -92,8 +98,14 @@ class CatalogViews:
             is_public_catalog_row,
             market_item_to_package_row,
         )
+        from app.mod_sdk.host_foundation import (
+            HOST_FOUNDATION_EMPLOYEE_PACK_ID,
+            is_host_foundation_pack_installed,
+        )
 
         installed_ids = set(self._ports.installed())
+        if is_host_foundation_pack_installed():
+            installed_ids.add(HOST_FOUNDATION_EMPLOYEE_PACK_ID)
         items_raw = data.get("items") if isinstance(data.get("items"), list) else []
         try:
             total = int(data.get("total") or len(items_raw or []))

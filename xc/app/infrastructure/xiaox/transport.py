@@ -239,7 +239,13 @@ class XiaoxTransport:
     def __init__(self, config: XiaoxTransportConfig):
         self.config = config
         scope_hash = hashlib.sha256(config.scope_id.encode()).hexdigest()
-        self.runtime_dir = Path(config.runtime_root) / scope_hash
+        runtime_root = Path(config.runtime_root)
+        legacy_dir = runtime_root / scope_hash
+        try:
+            use_legacy = legacy_dir.exists()
+        except OSError:
+            use_legacy = False
+        self.runtime_dir = legacy_dir if use_legacy else runtime_root / scope_hash[:24]
         self.workspace = self.runtime_dir / "workspace"
         self.thread_id = ""
         self.turn_id = ""

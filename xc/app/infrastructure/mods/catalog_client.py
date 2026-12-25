@@ -310,7 +310,9 @@ async def catalog_download_to(
     if headers:
         request_headers.update(headers)
     try:
-        async with httpx.AsyncClient(timeout=None, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=None, trust_env=False, verify=shared_ssl_context()
+        ) as client:
             async with client.stream("GET", url, headers=request_headers) as resp:
                 if resp.status_code >= 400:
                     text = await resp.aread()

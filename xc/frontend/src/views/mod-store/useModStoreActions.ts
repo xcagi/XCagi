@@ -48,6 +48,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
       pkg_id: mod.pkg_id || mod.id,
       version: mod.version,
       package_file: mod.package_file,
+      ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
       activate: true,
     }
     const response = await apiFetch('/api/mod-store/install', {
@@ -82,6 +83,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
           pkg_id: mod.pkg_id || mod.id,
           version: mod.version,
           package_file: mod.package_file,
+          ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
           activate: true,
         }
         const response = await apiFetch('/api/mod-store/install', {
@@ -94,7 +96,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
 
       if (data.success) {
         mod.is_installed = true
-        await catalog.loadMods()
+        await catalog.loadMods(true)
         refreshHostMods()
         let onboardNote = ''
         try {
@@ -140,7 +142,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
       if (data.success) {
         mod.is_installed = false
         await appAlert(`${meta.marketItemKindLabel(mod)} ${mod.name} 卸载成功！`)
-        await catalog.loadMods()
+        await catalog.loadMods(true)
         refreshHostMods()
       } else {
         await appAlert(`卸载失败：${data.error || data.detail}`)
@@ -161,6 +163,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
         pkg_id: mod.pkg_id || mod.id,
         version: mod.new_version || mod.version,
         package_file: mod.package_file,
+        ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
       }
 
       const response = await apiFetch('/api/mod-store/update', {
@@ -174,7 +177,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
       if (data.success) {
         mod.version = data.data.version
         await appAlert(`${meta.marketItemKindLabel(mod)} ${mod.name} 更新成功！`)
-        await catalog.loadMods()
+        await catalog.loadMods(true)
         refreshHostMods()
       } else {
         await appAlert(`更新失败：${data.error || data.detail}`)
