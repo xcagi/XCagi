@@ -212,8 +212,8 @@ def test_first_queued_setup_receipt_unknown_is_not_business_execution(runtime_en
     payload = runtime_chat_payload(result)
     assert payload["execution_started"] is False
     assert payload["requires_reconciliation"] is False
-    assert "本轮未开始" in payload["data"]["thinking_steps"]
-    assert "仍在结算" in payload["data"]["thinking_steps"]
+    assert not payload["data"].get("thinking_steps")
+    assert result["receipt_problem"] == "settling"
 
 
 def test_explicit_retry_reconciles_and_requalifies_in_one_call(account, unresolved_receipt):

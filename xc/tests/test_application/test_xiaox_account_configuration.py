@@ -492,6 +492,7 @@ def test_route_change_during_qualification_blocks_business_without_requalifying(
 def test_first_setup_lock_prevents_concurrent_paid_probes(account, monkeypatch):
     from threading import Event
 
+    monkeypatch.setattr("app.application.market_llm.routing.FailoverDiscovery.candidates", lambda *_: [])
     entered, release = Event(), Event()
 
     def qualify(settings, **kwargs):
