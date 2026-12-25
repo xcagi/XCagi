@@ -1,13 +1,13 @@
 import { req } from './shared'
 
-interface AdminWalletRow extends Record<string, unknown> {
+export interface AdminWalletRow extends Record<string, unknown> {
   id: number | string
   user_id?: number | string
   balance: number
   updated_at?: string
 }
 
-interface AdminCatalogRow extends Record<string, unknown> {
+export interface AdminCatalogRow extends Record<string, unknown> {
   id: number | string
   name?: string
   pkg_id?: string
@@ -21,7 +21,7 @@ interface AdminCatalogRow extends Record<string, unknown> {
   author_name?: string
 }
 
-interface AdminTransactionRow extends Record<string, unknown> {
+export interface AdminTransactionRow extends Record<string, unknown> {
   id: number | string
   user_id?: number | string
   amount: number
@@ -31,7 +31,7 @@ interface AdminTransactionRow extends Record<string, unknown> {
   created_at?: string
 }
 
-interface AdminUserRow extends Record<string, unknown> {
+export interface AdminUserRow extends Record<string, unknown> {
   id: number | string
   username?: string
   email?: string
@@ -41,20 +41,20 @@ interface AdminUserRow extends Record<string, unknown> {
   created_at?: string
 }
 
-interface AdminUsersResponse extends Record<string, unknown> {
+export interface AdminUsersResponse extends Record<string, unknown> {
   users?: AdminUserRow[]
   data?: { users?: AdminUserRow[] }
 }
 
-interface AssignableModsResponse extends Record<string, unknown> {
+export interface AssignableModsResponse extends Record<string, unknown> {
   mods?: Array<{ id: string; name: string }>
 }
 
-interface UserModsResponse extends Record<string, unknown> {
+export interface UserModsResponse extends Record<string, unknown> {
   mod_ids?: string[]
 }
 
-interface AdminStatusResponse extends Record<string, unknown> {
+export interface AdminStatusResponse extends Record<string, unknown> {
   ok?: boolean
   total_catalog_items?: unknown
   total_users?: unknown

@@ -81,7 +81,7 @@ export interface RefundListResponse extends Record<string, unknown> {
 export const WALLET_READ_TIMEOUT_MS = 10_000
 const walletReadOptions = { timeoutMs: WALLET_READ_TIMEOUT_MS }
 
-interface Earning {
+export interface Earning {
   id: number; author_id: number; item_id: number | null; order_id: string; created_at: string | null
   gross: number | string; net: number | string; status: string
 }
