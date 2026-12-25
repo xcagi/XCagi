@@ -119,8 +119,7 @@ export function useChatViewHost(deps: UseChatViewHostDeps) {
         await modsStore.initialize()
       }
     })()
-    const initialPage = preparePage()
-    void initialPage.catch(() => {})
+    if (shellReady?.value !== false) void preparePage().catch(() => {}) // 启动门禁待放行时由门禁在账号/Mod 作用域稳定后触发
     setTimeout(() => {
       if (chatViewActive) batchCalculateHeights()
     }, 100)
