@@ -87,6 +87,8 @@ SOURCE_ONLY_MODS = frozenset(
         "xcagi-scm",
         "xcagi-mes",
         "xcagi-long-recorder",
+        "xcagi-employee-maker",
+        "xcagi-module-maker",
     }
 ) | _store_employee_ids()
 
