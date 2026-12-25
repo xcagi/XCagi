@@ -6,6 +6,11 @@ from typing import Any
 from app.db.models.material import Material
 from app.db.session import get_db
 from app.domain.product.ports import MaterialRepository
+from app.infrastructure.tenant_scope import (
+    TenantScopeError,
+    apply_tenant_filter,
+    tenant_id_for_write,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 _REPOSITORY_ERRORS = RECOVERABLE_ERRORS
@@ -43,7 +48,9 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
     ) -> dict[str, Any]:
         try:
             with get_db() as db:
-                query = db.query(Material).filter(Material.is_active == 1)
+                query = apply_tenant_filter(db.query(Material), Material).filter(
+                    Material.is_active == 1
+                )
 
                 if search:
                     pattern = f"%{search}%"
@@ -79,7 +86,7 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         try:
             with get_db() as db:
                 material = (
-                    db.query(Material)
+                    apply_tenant_filter(db.query(Material), Material)
                     .filter(Material.id == material_id, Material.is_active == 1)
                     .first()
                 )
@@ -96,6 +103,7 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         try:
             with get_db() as db:
                 material = Material(
+                    tenant_id=tenant_id_for_write(),
                     material_code=data.get("material_code"),
                     name=data.get("name"),
                     category=data.get("category"),
@@ -122,6 +130,8 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
                     "data": self._material_to_dict(material),
                 }
 
+        except TenantScopeError:
+            return {"success": False, "message": "原材料写入需要已认证的企业租户上下文"}
         except _REPOSITORY_ERRORS as e:
             return {"success": False, "message": f"创建失败：{str(e)}"}
 
@@ -129,7 +139,7 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         try:
             with get_db() as db:
                 material = (
-                    db.query(Material)
+                    apply_tenant_filter(db.query(Material), Material)
                     .filter(Material.id == material_id, Material.is_active == 1)
                     .first()
                 )
@@ -174,7 +184,7 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         try:
             with get_db() as db:
                 material = (
-                    db.query(Material)
+                    apply_tenant_filter(db.query(Material), Material)
                     .filter(Material.id == material_id, Material.is_active == 1)
                     .first()
                 )
@@ -194,7 +204,9 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
         try:
             with get_db() as db:
                 materials = (
-                    db.query(Material).filter(Material.id.in_(ids), Material.is_active == 1).all()
+                    apply_tenant_filter(db.query(Material), Material)
+                    .filter(Material.id.in_(ids), Material.is_active == 1)
+                    .all()
                 )
 
                 deleted_count = 0
@@ -211,7 +223,9 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
 
     def find_low_stock(self, threshold: float | None = None) -> list[dict[str, Any]]:
         with get_db() as db:
-            query = db.query(Material).filter(Material.is_active == 1)
+            query = apply_tenant_filter(db.query(Material), Material).filter(
+                Material.is_active == 1
+            )
             if threshold is not None:
                 query = query.filter(Material.quantity <= threshold)
             else:
@@ -234,7 +248,9 @@ class SQLAlchemyMaterialRepository(MaterialRepository):
             from app.utils.path_io.path_utils import get_data_dir
 
             with get_db() as db:
-                query = db.query(Material).filter(Material.is_active == 1)
+                query = apply_tenant_filter(db.query(Material), Material).filter(
+                    Material.is_active == 1
+                )
                 if search:
                     pattern = f"%{search}%"
                     query = query.filter(

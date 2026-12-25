@@ -363,3 +363,35 @@ class TestExportToExcel:
 
         assert result["success"] is True
         assert result["count"] == 1
+
+
+def test_material_repository_scopes_create_and_reads_to_current_tenant(monkeypatch, repo):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+
+    from app.db.db_base import Base
+    from app.domain.context.current_request import tenant_scope
+
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        monkeypatch.setattr(
+            "app.infrastructure.repositories.material_repository_impl.get_db",
+            lambda: Session(engine),
+        )
+        with tenant_scope(7):
+            created = repo.create({"material_code": "MAT-T7", "name": "租户七物料"})
+            assert created["success"] is True, created
+            material_id = created["data"]["id"]
+        with tenant_scope(8):
+            assert repo.find_all()["total"] == 0
+            assert repo.find_by_id(material_id) is None
+            assert repo.delete(material_id) is False
+        with tenant_scope(7):
+            assert repo.find_all()["total"] == 1
+            assert repo.find_by_id(material_id)["name"] == "租户七物料"
+        with tenant_scope(None):
+            failed = repo.create({"material_code": "MAT-T0", "name": "无租户物料"})
+            assert failed["success"] is False
+    finally:
+        engine.dispose()

@@ -20,10 +20,7 @@ def test_action_receipt_keeps_the_same_real_business_grant(trusted_actor, tool, 
     spec = get_tool_action_spec(tool, action)
     assert spec.permission == grant
     assert spec.receipt_permission == f"tool.{tool}.{action}"
-    actor = trusted_actor(
-        permissions=[grant],
-        **({"tenant_id": None, "role": "admin", "tier": "admin"} if tool == "materials" else {}),
-    )
+    actor = trusted_actor(permissions=[grant])
     assert actor_tool_denial(tool, action, actor.context) is None
 
 
@@ -39,9 +36,7 @@ def test_read_or_receipt_permission_cannot_authorize_business_mutations(
     result = actor_tool_denial(tool, action, actor.context)
     assert result["success"] is False
     assert result["error_code"] == "tool_permission_denied"
-    assert result["reason"] == (
-        "legacy_store_not_scoped" if tool == "materials" else "permission_denied"
-    )
+    assert result["reason"] == "permission_denied"
 
 
 @pytest.mark.parametrize(
@@ -49,8 +44,6 @@ def test_read_or_receipt_permission_cannot_authorize_business_mutations(
     [
         ("customers", "get_addresses", {"customer_id": 1}),
         ("customers", "set_credit_limit", {"customer_id": 1, "credit_limit": 100}),
-        ("materials", "list", {}),
-        ("materials", "delete", {"id": 1}),
         (
             "unit_products_import",
             "execute_import",
@@ -98,6 +91,14 @@ def test_legacy_store_contract_hides_and_denies_tenant_admin_before_task_admissi
         ("products", "batch_create", "product.edit"),
         ("products", "batch_delete", "product.edit"),
         ("products", "clear", "product.edit"),
+        ("materials", "list", "material.view"),
+        ("materials", "query", "material.view"),
+        ("materials", "export", "material.view"),
+        ("materials", "create", "material.edit"),
+        ("materials", "update", "material.edit"),
+        ("materials", "delete", "material.edit"),
+        ("materials", "batch_delete", "material.edit"),
+        ("materials", "clear", "material.edit"),
         ("customers", "query", "customer.view"),
         ("customers", "create", "customer.edit"),
         ("shipment_orders", "delete", "shipment.edit"),
