@@ -126,7 +126,10 @@ def _capability_http_receipt(receipt: dict[str, Any]) -> tuple[dict[str, Any], i
             "工具结果待核对，请查询原任务，勿重复提交"
             if unknown
             else (
-                "工具执行需要审批"
+                (
+                    str(receipt.get("message") or "").strip()
+                    or "该操作已提交审批，审批通过前不会执行"
+                )
                 if receipt.get("pending_approval")
                 else "工具执行尚未完成，请查看任务状态"
             )

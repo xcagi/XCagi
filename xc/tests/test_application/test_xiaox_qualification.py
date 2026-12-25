@@ -111,7 +111,8 @@ def test_probe_audits_rejected_replay_and_has_no_production_tool_surface(tmp_pat
     first = {"nonce": probe.nonce, "step": 1}
     second = {"nonce": probe.nonce, "step": 2}
     assert not probe.invoke("execute_action", {"sql": "DROP TABLE receipt"})["success"]
-    assert probe.invoke("execute_action", first)["success"]
+    committed = probe.invoke("execute_action", first)
+    assert committed["success"] and committed["committed"] and "verified" not in committed
     assert not probe.invoke("execute_action", first)["success"]
     probe.phase = "resumed"
     assert probe.invoke("task_evidence", first)["verified"]

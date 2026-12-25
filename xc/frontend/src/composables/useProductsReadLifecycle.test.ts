@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
-import { createProductListLoader } from './useProductsReadLifecycle'
+import customersApi from '@/api/customers'
+import { createProductListLoader, createProductUnitsLoader } from './useProductsReadLifecycle'
 
 describe('ERP product list paging', () => {
   it('loads each server page once and stops when the declared total is reached', async () => {
@@ -62,4 +63,19 @@ describe('ERP product list paging', () => {
     expect(fetchProducts).toHaveBeenCalledTimes(2)
   })
 
+  it('loads product units with an allowed per_page within the 1..100 server limit', async () => {
+    const spy = vi.spyOn(customersApi, 'getCustomers').mockResolvedValue({
+      success: true,
+      data: [{ id: 1, unit_name: '客户甲', customer_name: '客户甲' }],
+    } as never)
+    try {
+      const units = ref<string[]>([])
+      const store = { captureProductsScope: () => ({}), isProductsScopeCurrent: () => true } as never
+      await createProductUnitsLoader(store, units)()
+      expect(spy).toHaveBeenCalledWith({ page: 1, per_page: 100 })
+      expect(units.value).toEqual(['客户甲'])
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

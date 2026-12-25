@@ -153,6 +153,24 @@ def test_public_unknown_receipt_preserves_no_replay_semantics():
     assert "private" not in json.dumps(result)
 
 
+def test_public_pending_approval_receipt_keeps_actionable_message_and_request_id():
+    from app.fastapi_routes.tools_execute import _capability_http_receipt
+
+    result, status = _capability_http_receipt(
+        {
+            "success": False,
+            "pending_approval": True,
+            "approval_request_id": 7,
+            "execution_state": "waiting_approval",
+            "message": "该 ERP 操作已创建审批请求，审批前不会执行。",
+        }
+    )
+    assert status == 202
+    assert result["success"] is False and result["pending_approval"] is True
+    assert result["error_code"] == "approval_required" and result["approval_request_id"] == 7
+    assert result["message"] == "该 ERP 操作已创建审批请求，审批前不会执行。"
+
+
 @pytest.mark.parametrize(
     "path", ["/api/tools/execute", "/api/mod/xcagi-planner-bridge/tools/execute"]
 )
