@@ -2609,16 +2609,17 @@ void main() {
     expect(opened.map((uri) => uri.path), ['/privacy.html', '/privacy.html']);
   });
 
-  testWidgets('login logo follows the active theme', (tester) async {
+  testWidgets('login shows a single white wordmark in either host theme', (tester) async {
     for (final dark in [false, true]) {
       await tester.pumpWidget(MaterialApp(
         theme: dark ? AppTheme.dark() : AppTheme.light(),
         home: const AuthScreen(),
       ));
       await tester.pumpAndSettle();
-      final darkLogo = find.image(const AssetImage(appLauncherForegroundDarkAsset));
-      expect(dark ? darkLogo : lightLogo, findsOneWidget);
-      expect(dark ? lightLogo : darkLogo, findsNothing);
+      final wordmark = tester.widget<Text>(find.text('XCAGI'));
+      expect(wordmark.style?.color, Colors.white);
+      expect(find.image(const AssetImage(appLauncherForegroundDarkAsset)), findsNothing);
+      expect(lightLogo, findsNothing);
     }
   });
 
@@ -2641,7 +2642,6 @@ void main() {
     ));
 
     expect(find.text('XCAGI'), findsOneWidget);
-    expect(lightLogo, findsOneWidget);
     // 登录页副标题与「服务器连接/企业工作台」分段已下线。
     expect(find.text('连接服务器后台、企业工作台和电脑执行端'), findsNothing);
     expect(find.text('密码登录'), findsOneWidget);
@@ -2649,7 +2649,7 @@ void main() {
     expect(find.text('企业工作台'), findsNothing);
     expect(find.text('服务器后台'), findsNothing);
     expect(find.text(MobileBuildConfig.displayVersion), findsOneWidget);
-    expect(find.byIcon(Icons.public_rounded), findsOneWidget);
+    expect(find.image(const AssetImage('assets/brand/login-earth.jpg')), findsOneWidget);
     expect(find.text('扫码绑定/登录'), findsOneWidget);
     expect(find.text('账号注册'), findsOneWidget);
     expect(find.byKey(const ValueKey('android-register-link')), findsOneWidget);
@@ -2713,8 +2713,8 @@ void main() {
     await tester.pumpAndSettle();
     final agreement = tester.widgetList<Text>(find.text('已阅读并同意 ')).last;
 
-    expect(scaffold.backgroundColor, colors.surface);
-    expect(title.style?.color, colors.textPrimary);
+    expect(scaffold.backgroundColor, Colors.black);
+    expect(title.style?.color, Colors.white);
     expect(passwordButton.style?.backgroundColor?.resolve({}),
         colors.textPrimary);
     expect(agreement.style?.color, colors.textSecondary);

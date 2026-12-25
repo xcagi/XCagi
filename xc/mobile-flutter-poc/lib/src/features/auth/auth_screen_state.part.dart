@@ -47,113 +47,132 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return PopScope(
-      canPop: !_passwordPage,
-      onPopInvokedWithResult: (popped, _) {
-        if (!popped && !_loggingIn) _showPassword(false);
-      },
-      child: Scaffold(
-        backgroundColor: colors.surface,
-        body: SafeArea(
-          child: LayoutBuilder(builder: (context, constraints) {
-            final compact = constraints.maxHeight < 630;
-            return SingleChildScrollView(
-              key: ValueKey(_passwordPage),
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(
-                      maxWidth: 420,
-                      minHeight: (constraints.maxHeight - 16)
-                          .clamp(0, double.infinity)),
-                  child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Stack(alignment: Alignment.center, children: [
-                          if (_passwordPage)
-                            Align(
-                                alignment: Alignment.centerLeft,
-                                child: BackButton(
-                                    onPressed: _loggingIn
-                                        ? null
-                                        : () => _showPassword(false))),
-                          Center(
-                              child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                appBrandLogo(context, size: 34),
-                                const SizedBox(width: 7),
-                                Text('XCAGI',
-                                    style: TextStyle(
-                                        color: colors.textPrimary,
-                                        fontSize: 21,
-                                        letterSpacing: .6,
-                                        fontWeight: FontWeight.w600)),
-                              ])),
-                        ]),
-                        if (_passwordPage)
-                          _form(colors)
-                        else
-                          _welcome(colors, compact),
-                        Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (!_passwordPage) ..._actions(colors),
-                              const SizedBox(height: 10),
-                              _AgreementRow(
-                                agreed: _agreed,
-                                onToggle: () =>
-                                    setState(() => _agreed = !_agreed),
-                                openExternalUrl: _openExternalUrl,
-                              ),
-                              GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _handleVersionTap,
-                                child: Padding(
-                                  padding:
-                                      const EdgeInsets.symmetric(vertical: 6),
-                                  child: Text(MobileBuildConfig.displayVersion,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                          color: colors.textTertiary,
-                                          fontSize: 11)),
-                                ),
-                              ),
-                            ]),
+    return Theme(
+      data: AppTheme.dark(),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light
+            .copyWith(systemNavigationBarColor: Colors.black),
+        child: PopScope(
+          canPop: !_passwordPage,
+          onPopInvokedWithResult: (popped, _) {
+            if (!popped && !_loggingIn) _showPassword(false);
+          },
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            body: Stack(fit: StackFit.expand, children: [
+              if (!_passwordPage) ...[
+                Image.asset('assets/brand/login-earth.jpg',
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -.42),
+                    excludeFromSemantics: true),
+                const DecoratedBox(
+                    decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      stops: [
+                        0,
+                        .32,
+                        .48,
+                        .68,
+                        .92,
+                        1
+                      ],
+                      colors: [
+                        Colors.black26,
+                        Colors.transparent,
+                        Colors.transparent,
+                        Color(0xA6000000),
+                        Color(0xF5000000),
+                        Colors.black
                       ]),
-                ),
-              ),
-            );
-          }),
+                )),
+              ],
+              SafeArea(child: LayoutBuilder(builder: _page)),
+            ]),
+          ),
         ),
       ),
     );
   }
 
-  Widget _welcome(XcagiThemeColors colors, bool compact) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 20),
-      child: Column(children: [
-        ShaderMask(
-          blendMode: BlendMode.srcIn,
-          shaderCallback: const RadialGradient(
-            center: Alignment(-.38, -.5),
-            radius: .84,
-            colors: [Color(0xFF69D5FF), Color(0xFF3483F5), Color(0xFF2543AD)],
-          ).createShader,
-          child: Icon(Icons.public_rounded, size: compact ? 124 : 176),
+  Widget _page(BuildContext context, BoxConstraints constraints) {
+    final colors = AppTheme.colors(context);
+    final compact = constraints.maxHeight < 630;
+    return SingleChildScrollView(
+      key: ValueKey(_passwordPage),
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+              maxWidth: 420,
+              minHeight:
+                  (constraints.maxHeight - 16).clamp(0, double.infinity)),
+          child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Column(children: [
+                  Stack(alignment: Alignment.center, children: [
+                    if (_passwordPage)
+                      Align(
+                          alignment: Alignment.centerLeft,
+                          child: BackButton(
+                              onPressed: _loggingIn
+                                  ? null
+                                  : () => _showPassword(false))),
+                    const Center(
+                      child: Padding(
+                        padding: EdgeInsets.only(left: 4, top: 5, bottom: 5),
+                        child: Text('XCAGI',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 20,
+                                letterSpacing: 4,
+                                height: 1.2,
+                                fontWeight: FontWeight.w600)),
+                      ),
+                    ),
+                  ]),
+                  if (!_passwordPage)
+                    Padding(
+                      padding: EdgeInsets.only(
+                          top: compact ? 32 : constraints.maxHeight * .12,
+                          bottom: compact ? 90 : 145),
+                      child: Text('让 AI 成为你的工作搭档',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: compact ? 22 : 26,
+                              height: 1.35,
+                              fontWeight: FontWeight.w700,
+                              shadows: const [Shadow(blurRadius: 12)])),
+                    ),
+                ]),
+                if (_passwordPage) _form(colors),
+                Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (!_passwordPage) ..._actions(colors),
+                      const SizedBox(height: 10),
+                      _AgreementRow(
+                          agreed: _agreed,
+                          onToggle: () => setState(() => _agreed = !_agreed),
+                          openExternalUrl: _openExternalUrl),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _handleVersionTap,
+                        child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(MobileBuildConfig.displayVersion,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                    color: colors.textTertiary, fontSize: 11))),
+                      ),
+                    ]),
+              ]),
         ),
-        SizedBox(height: compact ? 16 : 26),
-        Text('让 AI 成为你的工作搭档',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-                color: colors.textPrimary,
-                fontSize: compact ? 22 : 26,
-                height: 1.35,
-                fontWeight: FontWeight.w700)),
-      ]),
+      ),
     );
   }
 
@@ -191,10 +210,10 @@ class _AuthScreenState extends State<AuthScreen> {
         onPressed: _openRegister,
         style: OutlinedButton.styleFrom(
             minimumSize: const Size.fromHeight(50),
-            foregroundColor: colors.textStrongSecondary,
-            backgroundColor: colors.surfaceHigh,
+            foregroundColor: Colors.white,
+            backgroundColor: Colors.white.withValues(alpha: .10),
             shape: const StadiumBorder(),
-            side: BorderSide(color: colors.textPrimary.withValues(alpha: .12))),
+            side: BorderSide(color: colors.textPrimary.withValues(alpha: .24))),
         child: const Text('账号注册', style: TextStyle(fontSize: 15)),
       ),
     ];

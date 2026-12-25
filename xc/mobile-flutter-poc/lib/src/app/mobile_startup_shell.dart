@@ -170,7 +170,7 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
           MobileStartupRoute.legal ||
           MobileStartupRoute.auth ||
           MobileStartupRoute.authAutoLogin =>
-            ThemeMode.light,
+            ThemeMode.dark,
           _ => mobileThemeModeFromSession(_session.themeMode),
         },
         builder: (context, child) {
