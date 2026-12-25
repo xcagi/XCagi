@@ -38,7 +38,7 @@
         :class="{ 'is-active': approvalMode.state.enabled }"
         @click="toggleApproval"
       >
-        <ElIcon aria-hidden="true"><CircleCheck /></ElIcon> {{ $t('chat.approvalMode') }}
+        <ElIcon aria-hidden="true"><CircleCheck width="16" height="16" /></ElIcon> {{ $t('chat.approvalMode') }}
       </button>
       <div
         v-if="approvalMode.state.enabled"
