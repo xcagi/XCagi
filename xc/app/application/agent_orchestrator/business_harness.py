@@ -12,9 +12,9 @@ import re
 import uuid
 from typing import Any
 
-from app.application.agent_orchestrator.public_step_errors import public_run_error
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, SUCCEEDED_STATES
 from app.domain.task_lifecycle.agent_runtime_results import withhold_runtime_output
+from app.domain.task_lifecycle.public_step_errors import public_run_error
 
 BUSINESS_HARNESS_PROTOCOL = "xcagi.business-harness.v1"
 TERMINAL_RUN_STATUSES = AGENT_TERMINAL_STATES

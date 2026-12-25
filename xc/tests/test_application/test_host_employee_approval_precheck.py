@@ -53,7 +53,7 @@ def test_platform_admin_may_precheck_host_employee(trusted_actor):
 
 
 def test_host_employee_denial_reaches_the_user_instead_of_generic_text():
-    from app.application.agent_orchestrator.public_step_errors import public_step_error
+    from app.domain.task_lifecycle.public_step_errors import public_step_error
 
     step = SimpleNamespace(
         tool_id="employee",

@@ -12,7 +12,7 @@ from app.domain.workflow_tool_action import (
 
 
 def _validate_required_params(tool_id: str, action: str, params: dict | None) -> tuple[bool, str]:
-    from app.application.shipment_inputs import missing_shipment_call_fields
+    from app.domain.shipment.shipment_inputs import missing_shipment_call_fields
 
     payload = dict(params or {})
     missing = missing_shipment_call_fields(tool_id, action, payload)

@@ -281,7 +281,7 @@ def test_worker_exit_does_not_discard_buffered_acknowledgement():
 def test_elt_file_deadline_supersedes_startup_and_still_bounds_stalled_stage(
     monkeypatch, stage_stalls, stage, marker
 ):
-    from app.application.agent_orchestrator.tool_timeouts import ELT_FILE_WATCHDOG_SECONDS
+    from app.domain.task_lifecycle.tool_timeouts import ELT_FILE_WATCHDOG_SECONDS
 
     if stage_stalls:
         monkeypatch.setitem(ELT_FILE_WATCHDOG_SECONDS, marker, 0.2)

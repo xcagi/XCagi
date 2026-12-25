@@ -110,10 +110,13 @@ def missing_tool_fields(
 
         return missing_stock_in_fields(params)
     if tool_id == "sales" and action in {"quote", "create_order"}:
-        from app.application.sales_quote_inputs import missing_quote_fields
+        from app.domain.product.sales_quote_inputs import missing_quote_fields
 
         return missing_quote_fields(params)
-    from app.application.shipment_inputs import missing_shipment_call_fields, shipment_call_payload
+    from app.domain.shipment.shipment_inputs import (
+        missing_shipment_call_fields,
+        shipment_call_payload,
+    )
 
     if shipment_call_payload(tool_id, action, params) is not None:
         return missing_shipment_call_fields(tool_id, action, params)
