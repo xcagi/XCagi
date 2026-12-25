@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复移动端深色模式下登录、扫码绑定和关于页品牌图标的白边与锯齿，切换主题时同步更换透明图标。
 - 修复 #3406 死代码清退误删两个再导出符号（`kellai_copilot_llm.now_iso`、`founder_autonomy_support._as_float`）导致 `kellai_customer_copilot` 等 4 个模块导入 `ImportError`、桌面冻结包关键运行时自检失败的问题：恢复两处契约别名（`_as_float is coerce_float`），恢复被连带打红的相关测试与打包门禁。
 - 修复干净宿主实测的四个功能缺陷：智能对话模型验收探针的 `execute_action` 工具不再返回误导模型的 `verified` 字段，并在提示词与工具说明中明确要求必须先调 `task_evidence` 核验回执再结束本轮；工作台保存/上架员工包统一用市场签名私钥签名并自验后入库（缺密钥 fail-closed），避免宿主因缺 `META-INF/signature.json` 拒绝安装；产品管理「产品单位」请求 `per_page` 由 1000 改为服务端允许的 100；客户新增/编辑/删除命中审批拦截时明确提示「已提交审批」并关闭弹窗，后端保留审批请求说明文案。
 - 市场页员工详情抽屉「咨询试点部署」改为「在线咨询」：打开 AI 员工在线体验对话面板，可直接测试对话与上传文件处理（txt / md / json / csv / pdf / docx / xlsx，≤2MB）。后端新增公开限流接口 `/api/market/employees/{pkg_id}/trial-chat`，按员工岗位说明对话并提取上传文件文本后处理，复用平台公开咨询模型预算，不执行真实系统写入。

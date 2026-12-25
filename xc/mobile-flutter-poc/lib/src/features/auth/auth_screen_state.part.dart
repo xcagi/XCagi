@@ -60,7 +60,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         mainAxisAlignment: MainAxisAlignment.center,
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          const Center(child: _AuthLogo()),
+                          Center(child: appBrandLogo(context, size: 104)),
                           const SizedBox(height: 16),
                           Text(
                             'XCAGI',

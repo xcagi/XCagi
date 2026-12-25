@@ -58,6 +58,7 @@ import 'fixtures/ai_group_snapshot.dart';
 import 'fixtures/demo_data.dart';
 
 void main() {
+  final lightLogo = find.image(const AssetImage(appLauncherForegroundAsset));
   TestWidgetsFlutterBinding.ensureInitialized();
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   setUp(MobileProductSkuConfig.resetRemoteSku);
@@ -2448,10 +2449,7 @@ void main() {
     expect(find.text('关于'), findsOneWidget);
     expect(find.byKey(const ValueKey('we_top_bar_divider_关于')), findsOneWidget);
     expect(find.text('XCAGI'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text(MobileBuildConfig.displayVersion), findsWidgets);
     expect(find.text('公司'), findsOneWidget);
     expect(find.text('成都修茈科技有限公司'), findsWidgets);
@@ -2611,6 +2609,19 @@ void main() {
     expect(opened.map((uri) => uri.path), ['/privacy.html', '/privacy.html']);
   });
 
+  testWidgets('login logo follows the active theme', (tester) async {
+    for (final dark in [false, true]) {
+      await tester.pumpWidget(MaterialApp(
+        theme: dark ? AppTheme.dark() : AppTheme.light(),
+        home: const AuthScreen(),
+      ));
+      await tester.pumpAndSettle();
+      final darkLogo = find.image(const AssetImage(appLauncherForegroundDarkAsset));
+      expect(dark ? darkLogo : lightLogo, findsOneWidget);
+      expect(dark ? lightLogo : darkLogo, findsNothing);
+    }
+  });
+
   testWidgets(
       'auth page exposes password and scan login without unsupported SMS', (
     WidgetTester tester,
@@ -2630,10 +2641,7 @@ void main() {
     ));
 
     expect(find.text('XCAGI'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     // 登录页副标题与「服务器连接/企业工作台」分段已下线。
     expect(find.text('连接服务器后台、企业工作台和电脑执行端'), findsNothing);
     expect(find.text('密码登录'), findsOneWidget);
@@ -4451,10 +4459,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Agent 远程控制'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text('XCAGI 修茈企业版'), findsOneWidget);
     expect(find.text('扫描绑定'), findsOneWidget);
     expect(find.text('返回'), findsWidgets);
@@ -4919,10 +4924,7 @@ void main() {
       find.byKey(const ValueKey('we_top_bar_divider_Agent 远程控制')),
       findsOneWidget,
     );
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text('XCAGI 修茈企业版'), findsOneWidget);
     final connectTitle = tester.widget<Text>(
       find.byKey(const ValueKey('connect_title')),

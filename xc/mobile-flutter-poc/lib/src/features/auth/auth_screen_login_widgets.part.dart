@@ -2,22 +2,6 @@
 
 part of 'auth_screen.dart';
 
-
-
-class _AuthLogo extends StatelessWidget {
-  const _AuthLogo();
-
-  @override
-  Widget build(BuildContext context) {
-    return Image.asset(
-      appLauncherForegroundAsset,
-      width: 140,
-      height: 104,
-      fit: BoxFit.contain,
-    );
-  }
-}
-
 class _AuthTextField extends StatefulWidget {
   const _AuthTextField({
     required this.controller,
