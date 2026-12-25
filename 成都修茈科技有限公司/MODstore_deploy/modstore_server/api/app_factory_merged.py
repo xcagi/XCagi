@@ -250,6 +250,14 @@ def _register_core_routes(app: _facade().FastAPI, cfg: _facade().AppConfig) -> N
 
         app.include_router(catalog_public_router)
         app.include_router(mod_sync_catalog_router)
+        try:
+            from modstore_server.market_employee_trial_api import (
+                router as market_employee_trial_router,
+            )
+
+            app.include_router(market_employee_trial_router)
+        except _facade().RECOVERABLE_ERRORS:
+            _facade().logger.exception("market_employee_trial_api 加载失败，跳过")
 
 
 # --- from app_factory_part02.py ---

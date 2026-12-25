@@ -40,20 +40,32 @@
   const USAGE_NOTE = core.USAGE_NOTE;
   const normalizeItem = core.normalizeItem;
 
-  function fetchJson(url, timeoutMs) {
+  function readCookie(name) {
+    const prefix = name + '=';
+    const item = document.cookie.split('; ').find(function (part) { return part.indexOf(prefix) === 0; });
+    return item ? decodeURIComponent(item.slice(prefix.length)) : '';
+  }
+
+  function fetchJson(url, timeoutMs, extraOptions) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = controller ? window.setTimeout(function () { controller.abort(); }, timeoutMs || REQUEST_TIMEOUT_MS) : null;
-    const options = { headers: { Accept: 'application/json' }, cache: 'no-store' };
+    const options = Object.assign({ cache: 'no-store' }, extraOptions || {});
+    options.headers = Object.assign({ Accept: 'application/json' }, (extraOptions && extraOptions.headers) || {});
     if (controller) options.signal = controller.signal;
     return fetch(url, options)
       .then(function (response) {
         if (timer) window.clearTimeout(timer);
-        if (!response.ok) throw new Error('目录请求失败（' + response.status + '）');
+        if (!response.ok) {
+          return response.json().catch(function () { return null; }).then(function (payload) {
+            const detail = payload && typeof payload.detail === 'string' ? payload.detail : '';
+            throw new Error(detail || ('请求失败（' + response.status + '）'));
+          });
+        }
         return response.json();
       })
       .catch(function (error) {
         if (timer) window.clearTimeout(timer);
-        if (error && error.name === 'AbortError') throw new Error('市场目录请求超时。');
+        if (error && error.name === 'AbortError') throw new Error('请求超时，请稍后重试。');
         throw error;
       });
   }
@@ -127,12 +139,6 @@
 
   function listingUrl(item) {
     return `/market/#employees`;
-  }
-
-  function pilotMailto(item) {
-    const subject = `AI 员工试点咨询：${item.title}`;
-    const body = `你好，XCAGI 团队：\n\n我想咨询 ${item.title}（条目 #${item.id}，${item.pkgId}）的试点部署。\n\n公司：\n希望自动化的流程：\n涉及的系统/工具：\n计划时间：\n`;
-    return mailto(subject, body);
   }
 
   function customMailto() {
@@ -492,7 +498,7 @@
         <p class="drawer-outcome">${esc(item.summary)}</p>
         <div class="drawer-actions">
           <a class="btn btn-primary" href="/download">下载 XCAGI 客户端 ${icon('external', 12)}</a>
-          <a class="btn btn-secondary" href="${pilotMailto(item)}">咨询试点部署</a>
+          <button type="button" class="btn btn-secondary" data-trial="${esc(item.id)}">在线咨询</button>
           <button type="button" class="btn btn-secondary${saved ? ' is-saved' : ''}" data-save="${esc(item.id)}" aria-pressed="${saved}">${saved ? '已收藏' : '收藏'}</button>
         </div>
         <p class="drawer-note">本页实时读取 XCAGI 公开市场目录；安装与结算在 XCAGI 工作区内完成。</p>
@@ -607,6 +613,164 @@
     if (restoreFocus !== false && state.lastFocus && typeof state.lastFocus.focus === 'function') {
       state.lastFocus.focus({ preventScroll: true });
     }
+  }
+
+  /* ---------- Online consultation trial chat ---------- */
+  const TRIAL_MAX_FILE_BYTES = 2 * 1024 * 1024;
+  const TRIAL_EXTENSIONS = ['.txt', '.md', '.json', '.csv', '.pdf', '.docx', '.xlsx'];
+  const trialState = { item: null, messages: [], file: null, busy: false, lastFocus: null };
+
+  function trialThread() { return el('trialThread'); }
+
+  function scrollTrialThread() {
+    const thread = trialThread();
+    if (thread) thread.scrollTop = thread.scrollHeight;
+  }
+
+  function renderTrialMessages() {
+    const thread = trialThread();
+    if (!thread) return;
+    const rows = trialState.messages.map((message) => {
+      if (message.role === 'system') {
+        return `<div class="trial-msg trial-msg--system">${esc(message.content)}</div>`;
+      }
+      const fileLine = message.fileName
+        ? `<span class="trial-msg__file">附件：${esc(message.fileName)}</span>`
+        : '';
+      return `<div class="trial-msg trial-msg--${message.role === 'user' ? 'user' : 'assistant'}">${esc(message.content)}${fileLine}</div>`;
+    });
+    if (trialState.busy) {
+      rows.push('<div class="trial-msg trial-msg--assistant">正在思考与处理…</div>');
+    }
+    thread.innerHTML = rows.join('');
+    scrollTrialThread();
+  }
+
+  function openTrial(item) {
+    if (!item) return;
+    trialState.item = item;
+    trialState.file = null;
+    trialState.busy = false;
+    trialState.lastFocus = document.activeElement;
+    trialState.messages = [{
+      role: 'assistant',
+      content: `你好，我是${item.title}。你可以直接和我对话，也可以上传文件测试文件处理效果（支持 txt / md / json / csv / pdf / docx / xlsx，≤2MB）。`
+    }];
+    const modal = el('trialModal');
+    const avatar = el('trialAvatar');
+    const title = el('trialTitle');
+    const subtitle = el('trialSubtitle');
+    if (avatar) avatar.src = item.avatar || '';
+    if (title) title.textContent = `${item.title} · 在线咨询`;
+    if (subtitle) subtitle.textContent = `${item.categoryLabel || 'AI 员工'} · 在线体验对话与文件处理`;
+    const input = el('trialInput');
+    if (input) input.value = '';
+    renderTrialFile();
+    renderTrialMessages();
+    if (modal) modal.hidden = false;
+    if (input) window.setTimeout(() => input.focus({ preventScroll: true }), 30);
+  }
+
+  function closeTrial() {
+    const modal = el('trialModal');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    trialState.item = null;
+    trialState.file = null;
+    trialState.busy = false;
+    const input = el('trialFileInput');
+    if (input) input.value = '';
+    if (trialState.lastFocus && typeof trialState.lastFocus.focus === 'function') {
+      trialState.lastFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function renderTrialFile() {
+    const row = el('trialFileRow');
+    const name = el('trialFileName');
+    if (!row || !name) return;
+    if (trialState.file) {
+      row.hidden = false;
+      name.textContent = `${trialState.file.name}（${Math.max(1, Math.round(trialState.file.size / 1024))}KB）`;
+    } else {
+      row.hidden = true;
+      name.textContent = '';
+    }
+  }
+
+  function selectTrialFile(file) {
+    if (!file) return;
+    const lower = String(file.name || '').toLowerCase();
+    const supported = TRIAL_EXTENSIONS.some((ext) => lower.endsWith(ext));
+    if (!supported) {
+      toast('仅支持 txt / md / json / csv / pdf / docx / xlsx 文件');
+      return;
+    }
+    if (file.size > TRIAL_MAX_FILE_BYTES) {
+      toast('文件过大，请上传 2MB 以内的文件');
+      return;
+    }
+    trialState.file = file;
+    renderTrialFile();
+  }
+
+  function readFileDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('文件读取失败'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function sendTrialMessage() {
+    if (trialState.busy || !trialState.item) return;
+    const input = el('trialInput');
+    const text = input ? input.value.trim() : '';
+    const file = trialState.file;
+    if (!text && !file) {
+      toast('请输入问题或选择文件');
+      return;
+    }
+    const item = trialState.item;
+    const pkgId = item.pkgId || String(item.id || '');
+    if (!pkgId) return;
+    const displayText = text || `请阅读并处理文件：${file.name}`;
+    trialState.messages.push({ role: 'user', content: displayText, fileName: file ? file.name : '' });
+    trialState.file = null;
+    if (input) input.value = '';
+    const fileInput = el('trialFileInput');
+    if (fileInput) fileInput.value = '';
+    renderTrialFile();
+    trialState.busy = true;
+    const sendBtn = el('trialSend');
+    if (sendBtn) sendBtn.disabled = true;
+    renderTrialMessages();
+
+    const history = trialState.messages
+      .filter((message) => message.role === 'user' || message.role === 'assistant')
+      .map((message) => ({ role: message.role, content: message.content }));
+    const prepare = file ? readFileDataUrl(file).then((dataUrl) => ({ name: file.name, content_base64: dataUrl })) : Promise.resolve(null);
+    prepare
+      .then((filePayload) => fetchJson(`${API_BASE}/api/market/employees/${encodeURIComponent(pkgId)}/trial-chat`, 60000, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': readCookie('csrf_token') },
+        body: JSON.stringify({ messages: history, file: filePayload })
+      }))
+      .then((payload) => {
+        const reply = payload && typeof payload.content === 'string' ? payload.content.trim() : '';
+        if (!reply) throw new Error('在线体验未返回内容，请稍后重试。');
+        trialState.messages.push({ role: 'assistant', content: reply });
+      })
+      .catch((error) => {
+        const message = error && error.message ? error.message : '在线体验暂时不可用，请稍后重试。';
+        trialState.messages.push({ role: 'system', content: `提示：${message}` });
+      })
+      .finally(() => {
+        trialState.busy = false;
+        if (sendBtn) sendBtn.disabled = false;
+        if (trialState.item) renderTrialMessages();
+      });
   }
 
   function bindEvents() {
@@ -795,6 +959,15 @@
         closeDrawer();
         return;
       }
+      const trialBtn = event.target.closest('[data-trial]');
+      if (trialBtn) {
+        const item = state.items.find((entry) => entry.id === trialBtn.dataset.trial);
+        if (item) {
+          closeDrawer(false);
+          openTrial(item);
+        }
+        return;
+      }
       const saveBtn = event.target.closest('[data-save]');
       if (saveBtn) {
         const item = state.items.find((entry) => entry.id === saveBtn.dataset.save);
@@ -804,8 +977,54 @@
 
     el('overlay').addEventListener('click', () => closeDrawer());
 
+    const trialModal = el('trialModal');
+    const trialClose = el('trialClose');
+    const trialForm = el('trialForm');
+    const trialInput = el('trialInput');
+    const trialFileInput = el('trialFileInput');
+    const trialFileClear = el('trialFileClear');
+    if (trialClose) trialClose.addEventListener('click', closeTrial);
+    if (trialModal) {
+      trialModal.addEventListener('click', (event) => {
+        if (event.target === trialModal) closeTrial();
+      });
+    }
+    if (trialForm) {
+      trialForm.addEventListener('submit', (event) => {
+        event.preventDefault();
+        sendTrialMessage();
+      });
+    }
+    if (trialInput) {
+      trialInput.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+          event.preventDefault();
+          sendTrialMessage();
+        }
+      });
+    }
+    if (trialFileInput) {
+      trialFileInput.addEventListener('change', (event) => {
+        const file = event.target.files && event.target.files[0];
+        if (file) selectTrialFile(file);
+        event.target.value = '';
+      });
+    }
+    if (trialFileClear) {
+      trialFileClear.addEventListener('click', () => {
+        trialState.file = null;
+        renderTrialFile();
+        if (trialFileInput) trialFileInput.value = '';
+      });
+    }
+
     document.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape') closeDrawer();
+      if (event.key !== 'Escape') return;
+      if (trialModal && !trialModal.hidden) {
+        closeTrial();
+        return;
+      }
+      closeDrawer();
     });
 
     const mobileFilterBtn = el('mobileFilterBtn');
