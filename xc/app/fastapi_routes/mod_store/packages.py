@@ -6,12 +6,13 @@ import dataclasses
 import hashlib
 import logging
 import os
+import re
 import tempfile
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from fastapi import HTTPException, UploadFile
 
@@ -26,6 +27,24 @@ from app.application.mod_store.protocols import (
 from app.application.mod_store.schemas import ModStoreInstallResult
 from app.infrastructure.mods.artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+
+_SAFE_DOWNLOAD_PATH_RE = re.compile(
+    r"/(?:api/market/catalog/\d+|(?:v1/)?packages/[^/]+/[^/]+)/download\Z"
+)
+
+
+def safe_catalog_download_path(raw: object) -> str:
+    """Allow only relative catalog/market download paths (no scheme/host/traversal)."""
+    text = str(raw or "").strip()
+    if not text or not text.startswith("/") or text.startswith("//"):
+        return ""
+    parsed = urlsplit(text)
+    if parsed.scheme or parsed.netloc or parsed.query or parsed.fragment:
+        return ""
+    path = parsed.path
+    if ".." in path.split("/") or not _SAFE_DOWNLOAD_PATH_RE.fullmatch(path):
+        return ""
+    return path
 
 
 @dataclass
@@ -142,6 +161,7 @@ class PackageInstaller:
         if not pkg_id:
             raise HTTPException(status_code=400, detail="缺少 pkg_id")
         headers = {"Authorization": authorization} if authorization else None
+        download_path = safe_catalog_download_path(download_path)
         market_item: dict | None = None
         if not download_path and self._resolve_market_item is not None:
             try:

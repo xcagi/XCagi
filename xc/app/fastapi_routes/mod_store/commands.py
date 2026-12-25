@@ -11,6 +11,8 @@ from app.application.mod_store.protocols import CatalogInstall, InstalledMods, L
 from app.application.mod_store.schemas import ModStoreInstallResult, ModStoreSimpleResponse
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+from .packages import safe_catalog_download_path
+
 
 class LocalCommands:
     def __init__(
@@ -41,6 +43,9 @@ class LocalCommands:
         if not pkg_id:
             pkg_id, parsed_version = self._split(payload.get("package_file") or "")
             version = version or parsed_version
+        download_path = safe_catalog_download_path(
+            payload.get("download_path") or payload.get("download_url")
+        )
         activate = str(payload.get("activate") or "true").lower() not in {"0", "false", "no"}
         # 市场目录下载需要账号令牌；缺失时按匿名下载处理（仅公开包可用）。
         authorization = ""
@@ -72,6 +77,7 @@ class LocalCommands:
             version,
             activate=activate,
             authorization=authorization,
+            **({"download_path": download_path} if download_path else {}),  # type: ignore[arg-type]
         )
 
     async def install_industry_seed(self, request: Request) -> ModStoreInstallResult:
