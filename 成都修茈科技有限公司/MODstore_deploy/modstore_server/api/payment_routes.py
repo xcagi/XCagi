@@ -262,7 +262,9 @@ async def api_payment_notify_stripe(request: Request):
         return {"received": True, "status": session_obj.get("payment_status")}
 
     meta = session_obj.get("metadata") or {}
-    out_trade_no = str(meta.get("out_trade_no") or session_obj.get("client_reference_id") or "").strip()
+    out_trade_no = str(
+        meta.get("out_trade_no") or session_obj.get("client_reference_id") or ""
+    ).strip()
     if not out_trade_no:
         raise HTTPException(400, "Missing out_trade_no in Stripe event")
 
@@ -272,7 +274,11 @@ async def api_payment_notify_stripe(request: Request):
 
     expected_cents = order.get("usd_cents")
     paid_cents = session_obj.get("amount_total")
-    if expected_cents is not None and paid_cents is not None and int(expected_cents) != int(paid_cents):
+    if (
+        expected_cents is not None
+        and paid_cents is not None
+        and int(expected_cents) != int(paid_cents)
+    ):
         logger.warning(
             "Stripe amount mismatch: order=%s expected_cents=%s paid_cents=%s",
             out_trade_no,

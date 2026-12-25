@@ -62,9 +62,7 @@ class StripeGatewayTestCase(unittest.TestCase):
         header = f"t={now},v1={sig}"
 
         self.assertTrue(
-            stripe_gateway.verify_webhook_signature(
-                payload, header, secret=secret, now=now + 30
-            )
+            stripe_gateway.verify_webhook_signature(payload, header, secret=secret, now=now + 30)
         )
         # Tampered payload fails
         self.assertFalse(
@@ -74,9 +72,7 @@ class StripeGatewayTestCase(unittest.TestCase):
         )
         # Expired timestamp fails
         self.assertFalse(
-            stripe_gateway.verify_webhook_signature(
-                payload, header, secret=secret, now=now + 600
-            )
+            stripe_gateway.verify_webhook_signature(payload, header, secret=secret, now=now + 600)
         )
 
     def test_create_checkout_session_requires_secret_key(self):
@@ -121,10 +117,14 @@ class StripeGatewayTestCase(unittest.TestCase):
             self.assertEqual(res["usd_cents"], 1375)
             self.assertEqual(res["usd_amount"], "13.75")
             self.assertEqual(fake_client.last_post[1]["line_items[0][price_data][currency]"], "usd")
-            self.assertEqual(fake_client.last_post[1]["line_items[0][price_data][unit_amount]"], "1375")
+            self.assertEqual(
+                fake_client.last_post[1]["line_items[0][price_data][unit_amount]"], "1375"
+            )
             self.assertEqual(fake_client.last_post[1]["customer_email"], "buyer@example.com")
 
-            retrieved = stripe_gateway.retrieve_checkout_session("cs_test_abc123", client=fake_client)
+            retrieved = stripe_gateway.retrieve_checkout_session(
+                "cs_test_abc123", client=fake_client
+            )
             self.assertTrue(retrieved["ok"])
             self.assertEqual(retrieved["raw"]["payment_status"], "paid")
 
