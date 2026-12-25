@@ -69,6 +69,7 @@ from app.application.mod_store_catalog_app import (
     fetch_market_catalog_page,
     iter_catalog_packages,
     normalize_package_zip_path,
+    resolve_market_catalog_item,
     sync_modstore_library_to_local,
 )
 from app.fastapi_routes.mod_store import foundation, requests, workbench
@@ -140,6 +141,7 @@ def _packages() -> PackageInstaller:
         employees=_employee_registry,
         foundation=_install_host_foundation_internal,
         logger=logger,
+        resolve_market_item=resolve_market_catalog_item,
     )
 
 
