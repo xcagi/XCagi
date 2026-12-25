@@ -270,9 +270,9 @@ watch(
 <style scoped>
 .contract-esign-panel {
   padding: 14px 16px;
-  border: 1px solid #e2e8f0;
+  border: 1px solid var(--admin-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--admin-surface);
 }
 .contract-esign-panel--compact {
   padding: 12px 14px;
@@ -290,15 +290,15 @@ watch(
 }
 .contract-esign-panel__stage {
   font-size: 12px;
-  color: #64748b;
+  color: var(--admin-muted);
   padding: 2px 8px;
   border-radius: 999px;
-  background: #f1f5f9;
+  background: var(--admin-surface-muted);
 }
 .contract-esign-panel__hint {
   margin: 0 0 12px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--admin-muted);
   line-height: 1.45;
 }
 .contract-esign-panel__dl {
@@ -310,7 +310,7 @@ watch(
 }
 .contract-esign-panel__dl dt {
   margin: 0;
-  color: #64748b;
+  color: var(--admin-muted);
 }
 .contract-esign-panel__dl dd {
   margin: 0;
@@ -334,16 +334,16 @@ watch(
   max-width: 200px;
 }
 .contract-esign-panel__error {
-  color: #b45309;
+  color: var(--admin-warning-text);
   font-size: 13px;
 }
 .contract-esign-panel__msg {
   margin: 10px 0 0;
   font-size: 12px;
-  color: #15803d;
+  color: var(--admin-success-text);
 }
 .contract-esign-panel__msg.is-error {
-  color: #b91c1c;
+  color: var(--admin-danger-text);
 }
 .contract-esign-panel__empty {
   margin: 0;

@@ -408,8 +408,8 @@
     height: 100%;
     min-height: 0;
     box-sizing: border-box;
-    background: var(--admin-card-bg, #fff);
-    color: var(--admin-text, #1e293b);
+    background: var(--admin-card-bg, var(--admin-surface));
+    color: var(--admin-text);
   }
   .loop-head,
   .loop-actions,
@@ -425,7 +425,7 @@
   }
   small,
   .loop-metrics span {
-    color: var(--admin-muted, #64748b);
+    color: var(--admin-muted, var(--admin-muted));
     font-size: 12px;
   }
   .loop-actions {
@@ -441,7 +441,7 @@
     gap: 12px;
   }
   .loop-metrics > div {
-    border: 1px solid var(--admin-border, #e2e8f0);
+    border: 1px solid var(--admin-border, var(--admin-border));
     border-radius: 8px;
     padding: 12px 16px;
     display: grid;

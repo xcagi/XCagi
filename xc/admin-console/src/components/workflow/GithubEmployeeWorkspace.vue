@@ -170,7 +170,7 @@
   }
   .github-space-head span {
     font-size: 12px;
-    color: #64748b;
+    color: var(--admin-muted);
   }
   .github-space-tabs {
     flex: 1;
@@ -193,9 +193,9 @@
     grid-template-columns: 290px minmax(0, 1fr);
     flex: 1;
     min-height: 0;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--admin-border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--admin-surface);
     overflow: hidden;
   }
   .github-space-layout aside {
@@ -203,7 +203,7 @@
     flex-direction: column;
     gap: 12px;
     padding: 16px;
-    border-right: 1px solid #e2e8f0;
+    border-right: 1px solid var(--admin-border);
     min-height: 0;
   }
   .github-space-list {
@@ -233,7 +233,7 @@
   .github-space-list span,
   .github-space-layout small {
     font-size: 12px;
-    color: #64748b;
+    color: var(--admin-muted);
   }
   .github-space-layout main {
     padding: 22px;

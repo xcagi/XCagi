@@ -1,6 +1,6 @@
 <template>
   <main class="cs-view page-content" id="view-customer-service-tickets">
-    <header class="csx-head">
+    <header class="csx-head page-header">
       <div class="csx-head__title">
         <h2>客服工单 · 客户反馈</h2>
         <span class="csx-head__meta">共 {{ total }} 单</span>
@@ -274,7 +274,7 @@ onBeforeUnmount(() => { generation++ })
   padding: 8px 10px;
   border: 1px solid var(--cs-card-border);
   border-radius: 10px;
-  background: #fff;
+  background: var(--admin-surface);
 }
 .csx-toolbar__search {
   flex: 1 1 240px;
@@ -301,7 +301,7 @@ onBeforeUnmount(() => { generation++ })
   overflow: hidden;
   border: 1px solid var(--cs-card-border);
   border-radius: 12px;
-  background: #fff;
+  background: var(--admin-surface);
 }
 .csx-table-wrap {
   display: flex;
@@ -321,7 +321,7 @@ onBeforeUnmount(() => { generation++ })
 .csx-table :deep(th.el-table__cell) {
   height: 36px;
   padding: 0;
-  background: #f7fafd;
+  background: var(--admin-surface-soft);
   color: var(--cs-muted);
   font-size: 12px;
   font-weight: 600;
@@ -340,7 +340,7 @@ onBeforeUnmount(() => { generation++ })
   cursor: pointer;
 }
 .csx-table :deep(.el-table__row:hover > td.el-table__cell) {
-  background: #f3f8ff;
+  background: var(--admin-surface-soft);
 }
 .csx-ticket-no {
   padding: 0;
@@ -373,8 +373,8 @@ onBeforeUnmount(() => { generation++ })
   padding: 0 7px;
   border: 1px solid var(--cs-line);
   border-radius: 6px;
-  background: #f8fafc;
-  color: #475569;
+  background: var(--admin-surface-soft);
+  color: var(--admin-text-soft);
   font-size: 11.5px;
   line-height: 19px;
   white-space: nowrap;

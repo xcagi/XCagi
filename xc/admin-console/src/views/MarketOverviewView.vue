@@ -1,5 +1,5 @@
 <template>
-  <div class="xcmax-admin-view" id="view-market-overview">
+  <div class="xcmax-admin-view admin-screen" id="view-market-overview">
     <div class="page-content">
       <MarketOverviewPanel />
     </div>

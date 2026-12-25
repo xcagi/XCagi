@@ -227,9 +227,9 @@ onUnmounted(() => { retire(); polling.stop() })
 </script>
 <style scoped>
 .execution-log { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px; }
-.maintenance { padding: 20px; border: 1px solid var(--admin-border, #dce3ed); border-radius: 12px; }
+.maintenance { padding: 20px; border: 1px solid var(--admin-border, var(--admin-border)); border-radius: 12px; }
 header,.actions,.approval { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-h3 { margin:0; font-size:18px; } p,small { color:var(--admin-muted,#64748b); } small { display:block; }
-.actions { justify-content:flex-start; } button { padding:8px 14px; border:1px solid #cbd5e1; border-radius:7px; background:var(--admin-card-bg,#fff); color:inherit; cursor:pointer; } button:disabled { opacity:.5; cursor:not-allowed; }
-table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:12px 8px; border-bottom:1px solid #e2e8f0; } .error { color:#b42318; overflow-wrap:anywhere; } .approval { padding:12px 0; }
+h3 { margin:0; font-size:18px; } p,small { color:var(--admin-muted,var(--admin-muted)); } small { display:block; }
+.actions { justify-content:flex-start; } button { padding:8px 14px; border:1px solid var(--admin-border-strong); border-radius:7px; background:var(--admin-card-bg,var(--admin-surface)); color:inherit; cursor:pointer; } button:disabled { opacity:.5; cursor:not-allowed; }
+table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:12px 8px; border-bottom:1px solid var(--admin-border); } .error { color:var(--admin-danger-text); overflow-wrap:anywhere; } .approval { padding:12px 0; }
 </style>

@@ -129,20 +129,20 @@ onBeforeUnmount(() => controller?.abort())
 .goals-header .muted, .goal-title + .muted { font-size:12px; }
 .goals-filters { display:flex; flex-wrap:wrap; gap:8px; }
 .goals-filters input[type="search"] { flex:1; min-width:180px; }
-.goals-filters :is(input,select) { border:1px solid var(--admin-border); background:#fff; }
+.goals-filters :is(input,select) { border:1px solid var(--admin-border); background:var(--admin-surface); }
 .goals-content { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
 .goals-content.has-detail { grid-template-columns:minmax(0,1fr) 280px; }
 .goals-list { display:flex; flex-direction:column; min-height:0; overflow:hidden; }
 .goals-table-wrap { flex:1; }
 .goals-table { width:100%; border-collapse:collapse; font-size:13px; }
-.goals-table th { position:sticky; top:0; z-index:1; background:#f8fafc; text-align:left; white-space:nowrap; }
+.goals-table th { position:sticky; top:0; z-index:1; background:var(--admin-surface-soft); text-align:left; white-space:nowrap; }
 .goals-table :is(th,td) { padding:12px; border-bottom:1px solid var(--admin-border); }
-.goals-table tr.selected { background:#eff6ff; }
+.goals-table tr.selected { background:var(--admin-primary-soft); }
 .goal-title { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; line-height:1.5; margin-bottom:4px; }
 .priority { font-size:12px; color:var(--admin-muted); }
-.priority.urgent { color:#b42318; font-weight:600; }
-.goal-status { white-space:nowrap; border-radius:6px; padding:4px 6px; background:#f1f5f9; font-size:12px; }
-.goal-status.running { color:#175cd3; background:#eff6ff; }
+.priority.urgent { color:var(--admin-danger-text); font-weight:600; }
+.goal-status { white-space:nowrap; border-radius:6px; padding:4px 6px; background:var(--admin-surface-muted); font-size:12px; }
+.goal-status.running { color:#175cd3; background:var(--admin-primary-soft); }
 .detail-button { border:0; background:transparent; color:var(--admin-primary); cursor:pointer; white-space:nowrap; }
 .goals-pager, .goals-pager > div { display:flex; align-items:center; justify-content:space-between; gap:10px; }
 .goals-pager { padding:12px; border-top:1px solid var(--admin-border); font-size:12px; }
