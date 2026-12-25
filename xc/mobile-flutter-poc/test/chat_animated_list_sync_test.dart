@@ -7,7 +7,7 @@ import 'package:flutter_chat_ui/flutter_chat_ui.dart';
 void main() {
   for (final reversed in [true, false]) {
     testWidgets(
-        'versioned Flyer item ids with microtask-coalesced sync avoid framework '
+        'stable Flyer item ids and row updates avoid framework '
         'lifecycle assertions (reversed=$reversed)', (tester) async {
       tester.view.physicalSize = const Size(400, 800);
       tester.view.devicePixelRatio = 1;
@@ -52,14 +52,19 @@ void main() {
               ? '正在核对原任务回执…'
               : '当前账号的模型登录已失效，请重新登录。';
           snapshot.add(TextMessage(
-            id: 'a$i#s$step#${body.hashCode}',
+            id: 'a$i',
             authorId: 'ai',
             createdAt: base.add(Duration(seconds: i + 3)),
             text: body,
           ));
         }
-        unawaited(controller.setMessages(List.of(snapshot)));
-        unawaited(controller.setMessages(List.of(snapshot)));
+        if (step == 0) {
+          unawaited(controller.setMessages(List.of(snapshot)));
+        } else {
+          for (var i = 1; i < snapshot.length; i += 2) {
+            unawaited(controller.updateMessage(controller.messages[i], snapshot[i]));
+          }
+        }
         await tester.pump(const Duration(milliseconds: 20));
         expect(tester.takeException(), isNull);
       }

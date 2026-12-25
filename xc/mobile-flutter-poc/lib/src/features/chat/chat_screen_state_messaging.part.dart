@@ -304,21 +304,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         turnId: turnId,
       );
       recentMessages = [..._messages, userMessage];
-      _messages.addAll([
-        userMessage,
-        ChatMessage(
-          id: assistantMessage.id,
-          conversationId: assistantMessage.conversationId,
-          role: assistantMessage.role,
-          body: assistantMessage.body,
-          timeText: '刚刚',
-          senderName: assistantMessage.senderName,
-          senderAvatarUrl: assistantMessage.senderAvatarUrl,
-          hasEmployeeProfile: assistantMessage.hasEmployeeProfile,
-          status: assistantMessage.status,
-          turnId: assistantMessage.turnId,
-        ),
-      ]);
+      _messages.addAll([userMessage, assistantMessage]);
     });
     _syncFlyerChat();
     _controller.clear();

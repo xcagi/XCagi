@@ -486,8 +486,7 @@ class _ChatScreenState extends _ChatStateActions
     required bool isSentByMe,
     MessageGroupStatus? groupStatus,
   }) {
-    final localId = message.id.contains('#') ? message.id.split('#').first : message.id;
-    final originalIndex = _messages.indexWhere((item) => item.id == localId);
+    final originalIndex = _messages.indexWhere((item) => item.id == message.id);
     if (originalIndex < 0) return const SizedBox.shrink();
     final original = _messages[originalIndex];
     final isActiveRelay = _sending &&
