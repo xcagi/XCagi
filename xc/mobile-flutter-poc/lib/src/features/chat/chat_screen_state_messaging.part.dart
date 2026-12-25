@@ -93,22 +93,24 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
 
   final _watchers = <String, StreamSubscription<String>>{};
   final _reading = <String>{};
-  final _unknown = <String>{};
+  bool get _assistantLayout => widget.conversation.type == ConversationType.pinnedAssistant;
+  final _misses = <String, int>{};
 
   void _stopObservers() {
     _receiptTimer?.cancel();
     for (final sub in _watchers.values) { unawaited(sub.cancel()); }
     _watchers.clear();
-    _unknown.clear();
+    _misses.clear();
   }
 
   bool _recoverable(ChatMessage m) => _hasPendingTurn(m) &&
-      m.id != _activeAssistantId && !_unknown.contains(m.turnId);
+      m.id != _activeAssistantId && !_watchers.containsKey(m.turnId);
 
   void _scheduleReceiptRead() {
     _receiptTimer?.cancel();
     if (!mounted || !_chatScopeCurrent || !_chatForeground || !_messages.any(_recoverable)) return;
-    _receiptTimer = Timer(const Duration(seconds: 8), () async {
+    final delay = _assistantLayout && _messages.any((m) => _recoverable(m) && (_misses[m.turnId] ?? 0) < 3) ? 2 : 8;
+    _receiptTimer = Timer(Duration(seconds: delay), () async {
       if (!mounted || !_chatScopeCurrent || !_chatForeground) return;
       if (ModalRoute.of(context)?.isCurrent == true) await _resumePendingChatTurnsIfNeeded();
       _scheduleReceiptRead();
@@ -137,7 +139,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _messages.any((item) => item.id == m.id && _hasPendingTurn(item));
     _watchers[m.turnId] = repo.client.assistantProgress(widget.conversation.id, m.turnId, _chatGeneration)
       .listen((text) {
-        if (current()) _replaceMessage(m.id, body: text);
+        if (current()) setState(() => _replaceMessage(m.id, body: text));
       }, onError: (Object e) {
         if (!current()) return;
         setState(() => _watchers.remove(m.turnId));
@@ -145,7 +147,10 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       }, cancelOnError: true, onDone: () async {
         if (!current()) return;
         await _readOriginalChatTurn(m, observe: false);
-        if (current()) setState(() => _watchers.remove(m.turnId));
+        if (current()) {
+          setState(() => _watchers.remove(m.turnId));
+          _scheduleReceiptRead();
+        }
       });
   }
 
@@ -463,10 +468,14 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
             )
           : 0;
       if (!mounted || !_chatScopeCurrent || _activeAssistantId != assistantId) return;
+      _streamTokenBatcher.flushFor(assistantId);
+      final partial = _messages.where((m) => m.id == assistantId).firstOrNull?.body ?? '';
+      final recovering = _assistantLayout && (offline || (pending &&
+          (error.body.isEmpty || error.body['execution_state'] == 'unknown')));
       setState(() {
         _replaceMessage(
           assistantId,
-          body: queuedId > 0
+          body: recovering ? (partial.isEmpty ? '正在恢复回复…' : partial) : queuedId > 0
               ? '网络不可用，原任务结果尚未确认。恢复连接后仅核对原回执，不会自动重复发送。'
               : mobileProductErrorMessage(
                   mobileErrorText(error),
@@ -474,14 +483,14 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
                 ),
           status: queuedId > 0
               ? ChatDeliveryStatus.queued
-              : (pending || (resumeOnly && offline))
+              : (recovering || pending || (resumeOnly && offline))
                   ? ChatDeliveryStatus.pending : ChatDeliveryStatus.failed,
           terminalFailure: error is MobileApiException &&
               error.errorCode == 'CHAT_RECEIPT_TERMINAL',
         );
         _activeRelayProgress = null;
       });
-      if (pending && error.body['run_id'] != null) {
+      if (pending && !recovering && error.body['run_id'] != null) {
         final index = _messages.indexWhere((m) => m.id == assistantId);
         if (index >= 0) _observe(_messages[index]);
       }
@@ -546,18 +555,8 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       _stopRequested = true;
       _replaceMessage(
         assistantId,
-        body: _messages
-            .firstWhere(
-              (message) => message.id == assistantId,
-              orElse: () => ChatMessage(
-                id: assistantId,
-                conversationId: widget.conversation.id,
-                role: ChatRole.assistant,
-                body: '',
-                timeText: '刚刚',
-              ),
-            )
-            .body,
+        body: _messages.where((m) => m.id == assistantId && m.body.isNotEmpty)
+            .firstOrNull?.body ?? '已停止接收回复。',
         status: ChatDeliveryStatus.pending,
       );
       _sending = false;
@@ -582,6 +581,14 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
   }
 
+  void _retryRead(ChatMessage message) {
+    final count = _misses.update(message.turnId, (n) => n + 1, ifAbsent: () => 1);
+    if (count < 18) return;
+    _misses.remove(message.turnId);
+    setState(() => _replaceMessage(message.id, status: ChatDeliveryStatus.failed,
+        body: '连接中断，未能恢复完整回复。重新打开对话可同步历史。'));
+  }
+
   Future<void> _readOriginalChatTurn(ChatMessage message, {bool observe = true}) async {
     final repo = _repository;
     final turn = message.turnId;
@@ -594,6 +601,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         final reply = await repo.streamMessage(conversation: widget.conversation, body: '',
             idempotencyKey: turn, resumeOnly: true, cacheUserMessage: false);
         if (!current()) return;
+        _misses.remove(turn);
         unawaited(_watchers.remove(turn)?.cancel());
         if (current()) setState(() => _replaceMessage(message.id, body: reply, status: ChatDeliveryStatus.sent));
       } on MobileApiException catch (e) {
@@ -601,23 +609,23 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         if (e.statusCode == 401 || e.statusCode == 403) {
           _revokeChatView(statusCode: e.statusCode);
         } else if (e.errorCode == 'CHAT_RECEIPT_PENDING') {
-          if (e.body['run_id'] == null && e.body['execution_state'] == 'unknown' && !_watchers.containsKey(turn)) {
-            _unknown.add(turn);
-          } else if (observe && e.body['run_id'] != null) {
-            _observe(message);
+          if (e.body['run_id'] != null && e.body['execution_state'] != 'unknown') {
+            if (observe) _observe(message);
+          } else {
+            _retryRead(message);
           }
         } else {
-          _replaceMessage(message.id, body: mobileErrorText(e), status: ChatDeliveryStatus.failed,
-              terminalFailure: e.errorCode == 'CHAT_RECEIPT_TERMINAL');
+          setState(() => _replaceMessage(message.id, body: mobileErrorText(e), status: ChatDeliveryStatus.failed,
+              terminalFailure: e.errorCode == 'CHAT_RECEIPT_TERMINAL'));
         }
       } catch (error) {
-        if (current()) _showMessage(mobileErrorText(error));
+        if (current()) _retryRead(message);
       } finally {
         _reading.remove(turn);
       }
       return;
     }
-    if (_sending || !_chatScopeCurrent) return;
+    if (_assistantLayout || _sending || !_chatScopeCurrent) return;
     if (message.turnId.isEmpty && widget.conversation.type.superTool == null) {
       setState(() => _replaceMessage(message.id,
           body: '这条历史消息缺少原任务标识，请在任务工作区核对结果，勿重复提交。',

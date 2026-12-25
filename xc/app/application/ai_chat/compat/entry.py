@@ -705,6 +705,9 @@ async def _prepared_chat_stream(
                                 await record_result(result, status)
                                 data = result.get("data")
                                 if isinstance(data, dict) and data.get("lane") in ("direct", "direct_read"):
+                                    # The run ID traces delivery, even for a saved text-only answer.
+                                    if explicit is True and reply and data.get("action") == "chat_reply":
+                                        result.setdefault("execution_state", status)
                                     for start in range(0, len(reply), 80):
                                         yield _sse_event({"type": "token", "text": reply[start:start + 80],
                                                           "turn_id": turn_id})

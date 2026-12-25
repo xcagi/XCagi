@@ -38,7 +38,6 @@ import '../devtools/diff_viewer_screen.dart';
 import '../devtools/timeline_screen.dart';
 import '../voice/voice_input_sheet.dart';
 import '../tasks/task_list_screen.dart';
-import '../tasks/native_task_workspace_screen.dart';
 import '../../policy/mobile_runtime_policy.dart';
 
 // 按职责拆分为 part 文件：state 状态类分层（helpers/messaging/actions）与各 UI 组件组。
@@ -222,7 +221,6 @@ class _ChatScreenState extends _ChatStateActions
     );
   }
 
-  bool get _assistantLayout => widget.conversation.type == ConversationType.pinnedAssistant;
 
   Widget _buildEmptyChat(BuildContext context) {
     if (!_assistantLayout || _chatInvalidated) {
@@ -470,51 +468,6 @@ class _ChatScreenState extends _ChatStateActions
     }
   }
 
-  Future<void> _openOriginalTask(ChatMessage message) async {
-    final repo = _repository;
-    if (repo == null || !_chatScopeCurrent || message.turnId.isEmpty) return;
-    final client = repo.client;
-    final generation = client.authGeneration;
-    try {
-      final base = await client.resolveSessionBaseUrl();
-      final scope = await _currentToolScope();
-      final room = widget.conversation.id;
-      Future<Map<String, Object?>> read(String path, {Map<String, String> query = const {}}) async {
-        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) throw StateError('账号已变化');
-        final result = await client.workspaceRequest(path, query: query, expectedGeneration: generation, expectedBase: base);
-        if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope() || result['success'] != true) throw StateError('任务未核实');
-        return result;
-      }
-      final history = await read('api/conversations/${Uri.encodeComponent(room)}', query: {'turn_id': message.turnId});
-      final receipt = history['turn_receipt'] ?? history['active_turn'];
-      if (history['id'] != room || history['durable'] != true || history['mod_id'] != '' ||
-          receipt is! Map || receipt['turn_id'] != message.turnId || receipt['durable'] != true ||
-          receipt['receipt_kind'] != 'run') {
-        throw StateError('未核实原任务');
-      }
-      final runId = receipt['run_id'];
-      if (runId is! String || !RegExp(r'^[\w.:-]{1,256}$').hasMatch(runId)) throw StateError('原任务编号无效');
-      final run = (await read('api/agent/runs/${Uri.encodeComponent(runId)}'))['data'];
-      if (run is! Map || run['run_id'] != runId) throw StateError('原执行记录未核实');
-      final metadata = run['metadata'];
-      final runtime = metadata is Map ? metadata['runtime_context'] : null;
-      if (runtime is! Map || (runtime['parent_run_id'] ?? '') != '' || (metadata is Map && metadata['subtask_contract'] != null)) throw StateError('原任务范围未核实');
-      final taskId = (runtime['task_id'] ?? runId).toString();
-      if (taskId.isEmpty || taskId.length > 160) throw StateError('原任务编号无效');
-      final task = (await read('api/mobile/v1/workspace/agent/tasks/${Uri.encodeComponent(taskId)}'))['data'];
-      // Never route an older reply to controls for a newer attempt.
-      if (task is! Map || task['task_id'] != taskId ||
-          (task['conversation_id'] != null && task['conversation_id'] != '' && task['conversation_id'] != room) ||
-          task['active_run_id'] != runId) {
-        throw StateError('原任务和执行记录不一致');
-      }
-      if (!mounted || !_chatScopeCurrent) return;
-      await Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => NativeTaskWorkspaceScreen(
-          taskId: taskId, repository: repo, activeModId: '')));
-    } catch (_) {
-      if (mounted && _chatScopeCurrent) _showMessage('未核实到本轮关联任务；可在任务工作区查看。');
-    }
-  }
 
   Widget _buildFlyerTextMessage(
     BuildContext context,
@@ -548,7 +501,7 @@ class _ChatScreenState extends _ChatStateActions
         _draftFocus.requestFocus();
       },
       onDelete: () => _deleteMessageAt(originalIndex),
-      onResend: !original.terminalFailure &&
+      onResend: !_assistantLayout && !original.terminalFailure &&
               [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status)
           ? () => _readOriginalChatTurn(original)
           : null,
@@ -571,11 +524,6 @@ class _ChatScreenState extends _ChatStateActions
                   );
               },
             )
-          : null,
-      onOpenOriginalTask: _assistantLayout && original.status != ChatDeliveryStatus.sent &&
-              original.role == ChatRole.assistant && original.turnId.isNotEmpty &&
-              _repository != null && _chatScopeCurrent
-          ? () => _openOriginalTask(original)
           : null,
       toolCalls: toolCalls,
       onShowTimeline:

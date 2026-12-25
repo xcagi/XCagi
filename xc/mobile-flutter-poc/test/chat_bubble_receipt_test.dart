@@ -85,33 +85,14 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('unconfirmed turns expose a minimum 44px receipt action',
-      (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(320, 800);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    var reads = 0;
-    await tester.pumpWidget(_bubble(ChatDeliveryStatus.pending, () => reads++));
-    await tester.pumpAndSettle();
-    expect(find.text('结果待核对'), findsOneWidget);
-    final button = find.widgetWithText(TextButton, '核对结果');
-    expect(tester.getSize(button).height, greaterThanOrEqualTo(44));
-    final semantics = tester.ensureSemantics();
-    expect(
-      find.bySemanticsLabel('原任务回执未核实，请先核对真实状态，不要重复提交'),
-      findsOneWidget,
-    );
-    semantics.dispose();
-    await tester.tap(button);
-    expect(reads, 1);
-    expect(tester.takeException(), isNull);
-
-    await tester.pumpWidget(_bubble(ChatDeliveryStatus.failed, () => reads++));
-    await tester.pumpAndSettle();
-    expect(find.text('结果未确认'), findsOneWidget);
-    await tester.tap(find.widgetWithText(TextButton, '核对结果'));
-    expect(reads, 2);
+  testWidgets('ordinary chat never asks for manual verification', (tester) async {
+    for (final status in [ChatDeliveryStatus.pending, ChatDeliveryStatus.failed]) {
+      await tester.pumpWidget(_bubble(status, () => fail('unexpected retry'), body: '连接中断'));
+      await tester.pumpAndSettle();
+      expect(find.text('连接中断'), findsOneWidget);
+      expect(find.textContaining('核对'), findsNothing);
+      expect(find.text('结果未确认'), findsNothing);
+    }
   });
 
   testWidgets('terminal model failure shows real reason without receipt prompt',

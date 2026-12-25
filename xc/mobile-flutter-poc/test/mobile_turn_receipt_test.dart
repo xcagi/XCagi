@@ -12,6 +12,7 @@ void main() {
   final approvalModes = <Object?>[];
   Map<String, Object?> receipt = {};
   String? doneState;
+  Map<String, Object?>? event;
   String? cachedText;
   bool replay = false;
   String expectedReadPath = '/api/conversations/session-1';
@@ -20,6 +21,7 @@ void main() {
     methods.clear();
     approvalModes.clear();
     doneState = null;
+    event = null;
     cachedText = null;
     replay = false;
     expectedReadPath = '/api/conversations/session-1';
@@ -47,6 +49,7 @@ void main() {
             ContentType('text', 'event-stream', charset: 'utf-8');
         if (replay) request.response.write('id: 7\n');
         request.response.write('data: {"type":"token","text":"partial"}\n\n');
+        if (event != null) request.response.write('data: ${jsonEncode(event)}\n\n');
         if (doneState != null) {
           request.response.write('data: ${jsonEncode({'type': 'done', 'result': {
             'success': doneState != 'queued', 'execution_state': doneState, 'run_id': 'original-run', 'response': '尚未完成'
@@ -76,6 +79,24 @@ void main() {
     api.dispose();
     http.close(force: true);
     await server.close(force: true);
+  });
+
+  test('a traced direct reply finishes on SSE without a receipt lookup', () async {
+    final result = {'success': true, 'run_id': 'trace', 'response': '你好',
+      'data': {'action': 'chat_reply', 'lane': 'direct', 'agent_run_id': 'trace'}};
+    event = {'type': 'done', 'turn_id': 'original-turn', 'result': result};
+    expect(await api.streamChat('hi', sessionId: 'session-1', idempotencyKey: 'original-turn'), '你好');
+    expect(methods, ['POST']);
+    expect(() => chatReceiptText({...result, 'pending_approval': true}, 'original-turn', ''),
+        throwsA(isA<MobileApiException>()));
+  });
+
+  test('interruption reads the same turn without repeating the request', () async {
+    event = {'type': 'error', 'code': 'STREAM_INTERRUPTED'};
+    receipt = {};
+    cachedText = '原回复';
+    expect(await api.streamChat('hi', sessionId: 'session-1', idempotencyKey: 'original-turn'), '原回复');
+    expect(methods, ['POST', 'GET']);
   });
 
   test('partial SSE resumes the exact cursor without another POST', () async {

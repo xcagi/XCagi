@@ -199,7 +199,7 @@ async def _follow_replay(
     cursor = after
     started = time.monotonic()
     deadline = started + idle_timeout
-    idle_ticks = 0
+    next_ping = started + 4
     saw_terminal = False
     revoked = _replay_error_line("STREAM_ACCESS_REVOKED", "会话或授权已变化，已停止接收回复。")
     while True:
@@ -218,6 +218,7 @@ async def _follow_replay(
                 if seq and seq != cursor:
                     cursor = seq
                     deadline = time.monotonic() + idle_timeout
+                    next_ping = time.monotonic() + 4
                 event_type = (row.get("payload") or {}).get("type")
                 if event_type != "stream_scope":
                     saw_terminal |= event_type in {"done", "error", "requires_token"}
@@ -240,7 +241,7 @@ async def _follow_replay(
                 if finish in {"incomplete", "aborted"} and not saw_terminal:
                     yield _replay_error_line(
                         "STREAM_INTERRUPTED",
-                        "本轮回复未取得终态，请核对原任务，勿重复提交。",
+                        "本轮回复中断。",
                         unknown=True,
                     )
                 return
@@ -253,7 +254,7 @@ async def _follow_replay(
             ):
                 yield _replay_error_line(
                     "STREAM_INTERRUPTED",
-                    "对话流已中断，执行结果待核对，请勿重复提交。",
+                    "对话连接已断开。",
                     unknown=True,
                 )
                 return
@@ -264,12 +265,12 @@ async def _follow_replay(
             if not saw_terminal:
                 yield _replay_error_line(
                     "STREAM_INTERRUPTED",
-                    "等待对话进度超时，执行结果待核对，请查看原任务，勿重复提交。",
+                    "等待回复超时。",
                     unknown=True,
                 )
             return
-        idle_ticks += 1
-        if idle_ticks % 150 == 0:
+        if time.monotonic() >= next_ping:
+            next_ping = time.monotonic() + 4
             yield b": ping\n\n"
         await asyncio.sleep(0.1)
 
@@ -331,7 +332,7 @@ async def _follow_scoped_replay(
             raise chat_stream_replay.ReplayBackendUnavailable("原流缺少范围证据")
     except chat_stream_replay.ReplayBackendUnavailable:
         yield _replay_error_line(
-            "REPLAY_SCOPE_UNAVAILABLE", "原流范围证据已失效，请核对原任务回执。"
+            "REPLAY_SCOPE_UNAVAILABLE", "原连接已失效。"
         )
         return
     if (

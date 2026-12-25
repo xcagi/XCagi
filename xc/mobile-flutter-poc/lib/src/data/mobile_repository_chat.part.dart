@@ -153,7 +153,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
           recentMessages: _recentChatContext(recentMessages),
           onToken: onToken);
     } on MobileApiException catch (error) {
-      if (error.errorCode == 'CHAT_RECEIPT_PENDING') {
+      if (!resumeOnly && error.errorCode == 'CHAT_RECEIPT_PENDING') {
         await cache(ChatRole.assistant, error.message, status: ChatDeliveryStatus.pending);
       }
       rethrow;
@@ -459,7 +459,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
               resumeOnly: resumeOnly, recentMessages: _recentChatContext(recentMessages),
               onToken: onToken);
     } on MobileApiException catch (error) {
-      if (error.errorCode == 'CHAT_RECEIPT_PENDING') {
+      if (!resumeOnly && error.errorCode == 'CHAT_RECEIPT_PENDING') {
         await cache(ChatRole.assistant, error.message, status: ChatDeliveryStatus.pending);
       }
       rethrow;

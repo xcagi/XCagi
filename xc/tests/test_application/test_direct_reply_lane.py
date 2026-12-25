@@ -454,6 +454,7 @@ async def test_stream_answers_directly_without_invoking_the_runtime(monkeypatch)
     assert "".join(event["text"] for event in events if event["type"] == "token") == "我在，正常。"
     assert events[-1]["type"] == "done"
     assert events[-1]["result"]["run_id"] == "direct-run"
+    assert events[-1]["result"]["execution_state"] == "completed"
 
 
 async def test_stream_falls_back_to_the_runtime(monkeypatch):
