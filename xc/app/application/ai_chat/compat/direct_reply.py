@@ -21,15 +21,20 @@ from app.application.workflow.multimodal_user_content import (
     is_visual,
     messages_have_image_parts,
 )
+from app.domain.task_lifecycle.agent_runtime_result_base import QUEUE_NOTICE
 from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
+from . import direct_reply_read as reads
 from .direct_reply_analysis import (
     _capability_summary,
     _needs_enterprise,
     _placeholder_reply,
     _simple_math_reply,
 )
+from .direct_reply_read import _failure as _failure
+from .direct_reply_read import _format_requested as _format_requested
+from .direct_reply_read import _payload as _payload
 from .protocols import Context, Payload
 
 logger = logging.getLogger(__name__)
@@ -277,13 +282,11 @@ def _messages(
     # A signed DM already carries the last eight delivered pairs for this exact peer.
     window = HISTORY_WINDOW_MESSAGES if platform or body.source == "douyin_dm" else 4
     for item in list(history)[-window:]:
-        if not isinstance(item, dict):
-            continue
-        content = str(item.get("content") or "").strip()
-        if not content:
+        if not isinstance(item, dict) or not (content := str(item.get("content") or "").strip()):
             continue
         role = "assistant" if str(item.get("role") or "") == "assistant" else "user"
-        messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
+        if role != "assistant" or content != QUEUE_NOTICE:
+            messages.append({"role": role, "content": content[:_HISTORY_CHARS]})
     if _awaiting_follow_target(body, context, history):
         system_note = (
             "上一轮已询问抖音目标。若本条只补充昵称、抖音号或主页，直接用 douyin_follow 查询，"
@@ -377,10 +380,7 @@ def _partial_reply(text: str) -> str | None:
         value = json.loads('"' + body + '"')
     except (ValueError, RecursionError):
         value = body
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value if not _placeholder_reply(value) else None
+    return value.strip() if isinstance(value, str) else None
 
 
 def _decision(response: Any) -> dict[str, Any] | None:
@@ -401,42 +401,10 @@ def _decision(response: Any) -> dict[str, Any] | None:
         if cleaned.count("{") > cleaned.count("}"):
             for text in dict.fromkeys((raw, cleaned)):
                 recovered = _partial_reply(text)
-                if recovered:
-                    try:
-                        recovered.encode("utf-8")
-                    except UnicodeEncodeError:
-                        continue
-                    return {"action": "enterprise", "reply": recovered} if _needs_enterprise(recovered) else {"action": "reply", "reply": recovered}
+                if recovered and (decision := _decision_from({"reply": recovered})):
+                    return decision
         return None
-    if not cleaned or _placeholder_reply(cleaned):
-        return None
-    try:
-        cleaned.encode("utf-8")
-    except UnicodeEncodeError:
-        return None
-    if _needs_enterprise(cleaned):
-        return {"action": "enterprise", "reply": cleaned}
-    return {"action": "reply", "reply": cleaned}
-
-
-from .direct_reply_read import (
-    _facts as _facts_impl,
-)
-from .direct_reply_read import (
-    _failure as _failure,
-)
-from .direct_reply_read import (
-    _format_requested as _format_requested,
-)
-from .direct_reply_read import (
-    _observe as _observe_impl,
-)
-from .direct_reply_read import (
-    _payload as _payload,
-)
-from .direct_reply_read import (
-    _read_reply as _read_reply_impl,
-)
+    return _decision_from({"reply": cleaned})
 
 
 def _valid_read(decision: dict) -> bool:
@@ -450,12 +418,11 @@ def _valid_read(decision: dict) -> bool:
 
 
 async def _observe(key: str, context: Context) -> dict:
-    return await _observe_impl(key, context, _READS)
+    return await reads._observe(key, context, _READS)
 
 
 def _facts(rows: dict) -> str:
-    return _facts_impl(rows, _READS)
-
+    return reads._facts(rows, _READS)
 
 
 async def _read_reply(
@@ -466,7 +433,7 @@ async def _read_reply(
     *,
     history: list[dict[str, str]] | None = None,
 ) -> Payload:
-    return await _read_reply_impl(
+    return await reads._read_reply(
         body, context, decision, on_read, _READS, history=history, observe=_observe
     )
 
@@ -686,8 +653,15 @@ async def direct_reply(
                         raise
                     logger.info("direct model call retrying once after transient failure")
 
+        correcting_notice = False
         try:
             decision = _decision(await complete())
+            if decision and decision["action"] == "reply" and decision["reply"].strip() == QUEUE_NOTICE:
+                correcting_notice = True
+                messages[0]["content"] += "本轮没有派发后台任务。请只回答最后一条用户消息，禁止复述系统通知。"
+                decision = _decision(await complete())
+                if not decision or decision["action"] != "reply" or decision["reply"].strip() == QUEUE_NOTICE:
+                    return _failure("模型未返回有效正文，本轮未派发任务。", "invalid_direct_reply", lane="direct")
             if visual:
                 if not decision or decision["action"] not in ("reply", "enterprise"):
                     return _failure("视觉模型没有返回有效分析。", "vision_empty", lane="vision")
@@ -718,6 +692,8 @@ async def direct_reply(
             )
         except (APIError, RuntimeError, *RECOVERABLE_ERRORS) as exc:
             logger.warning("direct decision unavailable: %s", type(exc).__name__)
+            if correcting_notice:
+                return _failure("模型连接异常，本轮未派发任务。", "model_unavailable", lane="direct")
             if visual:
                 status = getattr(exc, "status_code", None)
                 logger.warning("vision request failed, status=%s", status)

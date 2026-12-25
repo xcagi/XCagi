@@ -25,6 +25,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
 
+from app.domain.task_lifecycle.agent_runtime_result_base import QUEUE_NOTICE
 from app.fastapi_routes._route_helpers import require_execution_host
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -123,7 +124,7 @@ def _public_unified_chat_payload(payload: dict[str, Any]) -> dict[str, Any]:
             {
                 "run_id": run_id,
                 "execution_state": "queued",
-                "output": "任务已受理，正在等待后台执行。",
+                "output": QUEUE_NOTICE,
             },
             conversation_id=conversation if isinstance(conversation, str) else "",
         )

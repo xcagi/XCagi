@@ -1,4 +1,5 @@
 ## Unreleased
+- 小 X 不再把历史排队通知作为聊天示例，模型复述系统通知时只纠正本轮回答，不派发后台任务。
 - 小 X 普通回复直接显示，断线按原消息自动恢复，不再要求手动核对。保留业务审批和原请求防重。
 - 统一移动端和桌面端小 X 普通对话分流，保留同轮防重标识，按账号和会话版本读取服务端历史。简单算式可直接返回，重试、审批、附件和续办仍走原流程。
 - 修复真机市场员工包安装与目录安装态识别及运行状态目录兼容性：市场目录 `remote_rows` 与 `map_market_catalog_page` 结合本机 `is_host_foundation_pack_installed()` 判定宿主基础包安装态，`LocalCommands.install` / `UpdateCoordinator.apply` / `PackageInstaller.from_catalog` 安全透传并校验相对 `download_url`，`catalog_download_to` 启用 `shared_ssl_context()`，前端安装/卸载/更新后强制刷新目录缓存；运行状态目录对新账号使用 24 位短路径并保留旧 64 位目录兼容，Windows 下跳过 POSIX `chmod(0o700)`/`chmod(0o600)` 与 `FileLock` POSIX 权限参数并补充 `errno`/`winerror` 日志。

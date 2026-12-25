@@ -34,6 +34,7 @@ from app.domain.task_lifecycle.adapters import (
     execution_requeue_allowed,
 )
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
+from app.domain.task_lifecycle.agent_runtime_result_base import QUEUE_NOTICE
 from app.domain.task_lifecycle.agent_runtime_results import (
     base_runtime_result,
     interrupted_queue_result,
@@ -177,7 +178,7 @@ def stage_queued_request(
         "execution_state": "queued",
         "exit_status": "queued",
         "resume_required": True,
-        "output": "任务已受理，正在等待后台执行。",
+        "output": QUEUE_NOTICE,
     }
     run.status = "queued"
     run.error = ""

@@ -360,7 +360,8 @@ abstract class _ApiChatBase extends _ApiWorkBase {
 
   Stream<String> _chatFrames(HttpClientResponse response, int generation, String base,
       String turn) async* {
-    final idle = turn.isEmpty ? _config.timeout : const Duration(seconds: 45);
+    // The host emits a heartbeat every four seconds, even before the first token.
+    final idle = turn.isEmpty ? _config.timeout : const Duration(seconds: 10);
     var cursor = '';
     for (var attempt = 0; attempt < 2; attempt++) {
       var nextId = '';

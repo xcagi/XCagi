@@ -7,6 +7,8 @@ from typing import Any
 
 from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
+QUEUE_NOTICE = "任务已受理，正在等待后台执行。"
+
 
 def base_runtime_result(run_id: str) -> dict[str, Any]:
     return {
