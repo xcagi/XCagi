@@ -1,5 +1,9 @@
 ## Unreleased
+<<<<<<< HEAD
+- 修复移动端「检查更新 → 去更新」下载安装包不显示进度：系统下载器轮询上报已下载/总字节并实时推送给 Flutter，更新弹窗显示进度条与百分比/大小，同时开启系统通知栏下载中进度显示。
+=======
 - 恢复共享工程租约根级受控调度入口（#3200，`.github/workflows/fhd-pr-hygiene.yml`）；收敛 `AgentToolExecutor` 重复 schema 校验与 `actor_tool_denial` 契约传参（#3414）；新增 `mod_tool_registry` 实现 Mod → AI Tool 动态加载、禁用/卸载实时移除与授权能力卡片投影（#3412）。
+>>>>>>> origin/main
 - 修复移除运行验收提示后聊天页本地缓存错误提示的模板闭合。
 - 修复主干工程门禁与发布阻塞：更新 `arch_fitness_baseline.txt` 偏移行号（#3488 等）；为 #3465 中修改 `mod_category` 的 17 个公开模块递增补丁版本号以恢复 `mod_publish_plan.py`（#3468）；静态市场页 `markdown.js` 改为构建期由 `lightMarkdown.ts` 单一源打包生成并移除重复手写脚本（#3473）。
 - 移除小 X 和员工对话、排队及恢复时的模型运行验收，取消桌面自动探测和验收入口。移动端新建小 X 会话可选择单轮审批方式。
