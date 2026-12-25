@@ -1,5 +1,5 @@
 {
-  "lines": 3113452,
+  "lines": 3113451,
   "updated": "2026-12-26",
-  "note": "恢复 #3406 误删的 now_iso 与 _as_float 两处契约再导出（修复冻结包自检崩溃）及 CHANGELOG 说明"
+  "note": "棘轮下调"
 }
