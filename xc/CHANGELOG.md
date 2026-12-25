@@ -1,4 +1,5 @@
 ## Unreleased
+- 统一移动端和桌面端小 X 普通对话分流，保留同轮防重标识，按账号和会话版本读取服务端历史。简单算式可直接返回，重试、审批、附件和续办仍走原流程。
 - 修复真机市场员工包安装与目录安装态识别及运行状态目录兼容性：市场目录 `remote_rows` 与 `map_market_catalog_page` 结合本机 `is_host_foundation_pack_installed()` 判定宿主基础包安装态，`LocalCommands.install` / `UpdateCoordinator.apply` / `PackageInstaller.from_catalog` 安全透传并校验相对 `download_url`，`catalog_download_to` 启用 `shared_ssl_context()`，前端安装/卸载/更新后强制刷新目录缓存；运行状态目录对新账号使用 24 位短路径并保留旧 64 位目录兼容，Windows 下跳过 POSIX `chmod(0o700)`/`chmod(0o600)` 与 `FileLock` POSIX 权限参数并补充 `errno`/`winerror` 日志。
 - 修复移动端「检查更新 → 去更新」下载安装包不显示进度：系统下载器轮询上报已下载/总字节并实时推送给 Flutter，更新弹窗显示进度条与百分比/大小，同时开启系统通知栏下载中进度显示。
 - 恢复共享工程租约根级受控调度入口（#3200，`.github/workflows/fhd-pr-hygiene.yml`）；收敛 `AgentToolExecutor` 重复 schema 校验与 `actor_tool_denial` 契约传参（#3414）；新增 `mod_tool_registry` 实现 Mod → AI Tool 动态加载、禁用/卸载实时移除与授权能力卡片投影（#3412）。
