@@ -48,6 +48,7 @@ _SQL_TENANT_SCOPED_TOOL_IDS = frozenset(
         "business_db",
         "customers",
         "products",
+        "materials",
         "sales",
         "reports",
         "inventory",

@@ -88,6 +88,45 @@ def test_recovery_does_not_cross_owner_mod_or_tenant(batch, monkeypatch):
     assert ais._load_ledger(1)["batches"]["batch"]["status"] == "running"
 
 
+def test_worker_restores_batch_mod_scope_and_releases_it(batch, monkeypatch):
+    import threading
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    from app.request_active_mod_ctx import (
+        get_request_active_mod_id,
+        reset_request_active_mod_id,
+        set_request_active_mod_id,
+    )
+
+    monkeypatch.setattr(ais, "get_request_active_mod_id", get_request_active_mod_id)
+    monkeypatch.setattr("app.db.session.get_db", lambda: nullcontext(MagicMock()))
+    seen: list[str] = []
+    done = threading.Event()
+
+    def fake_run(self, db, **kwargs):
+        seen.append(get_request_active_mod_id())
+        done.set()
+        return {}
+
+    monkeypatch.setattr(ais.AutoIngestService, "run", fake_run)
+    token = set_request_active_mod_id("other-mod")
+    try:
+        ais.AutoIngestService()._launch_worker(
+            {
+                **batch,
+                "source_path": "input.xlsx",
+                "prepared_plan": None,
+                "file_name": "input.xlsx",
+            }
+        )
+        assert done.wait(10)
+        assert seen == ["test-mod"]
+        assert get_request_active_mod_id() == "other-mod"
+    finally:
+        reset_request_active_mod_id(token)
+
+
 def test_process_exit_releases_worker_ownership(batch):
     import os
     import subprocess

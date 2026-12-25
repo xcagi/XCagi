@@ -547,6 +547,9 @@ class AutoIngestService:
             "kb_progress": _progress("queued", 0, message="等待写入知识库"),
             "business_progress": _progress("queued", 0, message="等待写入业务域"),
             "withdrawn_at": None,
+            "source_path": str(path),
+            "prepared_plan": prepared_plan,
+            "labels": list(labels or []),
         }
         with _ledger_lock(tenant_id):
             ledger = _load_ledger(tenant_id)
@@ -731,10 +734,17 @@ class AutoIngestService:
         path = batch.get("source_path") or ""
         prepared_plan = batch.get("prepared_plan")
         labels = batch.get("labels") if isinstance(batch.get("labels"), list) else None
+        mod_id = str(batch.get("mod_id") or "")
 
         def _worker() -> None:
             if handoff is not None and not handoff.claim():
                 return
+            from app.request_active_mod_ctx import (
+                reset_request_active_mod_id,
+                set_request_active_mod_id,
+            )
+
+            mod_token = set_request_active_mod_id(mod_id)
             try:
                 from app.db.session import get_db
                 from app.infrastructure.tenant_scope import tenant_scope
@@ -759,6 +769,7 @@ class AutoIngestService:
             except BOUNDARY_ERRORS:
                 logger.exception("background auto-ingest failed batch_id=%s", batch_id)
             finally:
+                reset_request_active_mod_id(mod_token)
                 if handoff is not None:
                     handoff.finish()
 
