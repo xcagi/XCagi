@@ -25,6 +25,7 @@ from app.application.mod_store.protocols import (
 )
 from app.application.mod_store.schemas import ModStoreInstallResult
 from app.infrastructure.mods.artifact_constants import ARTIFACT_BUNDLE, ARTIFACT_EMPLOYEE_PACK
+from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
 @dataclass
@@ -47,9 +48,11 @@ class PackageInstaller:
         foundation: FoundationInstall,
         logger: logging.Logger,
         max_upload_bytes: int = 100 * 1024 * 1024,
+        resolve_market_item: Callable[[str, str], Awaitable[dict | None]] | None = None,
     ) -> None:
         self._get_json = get_json
         self._download = download
+        self._resolve_market_item = resolve_market_item
         self._normalize_catalog = normalize_catalog
         self._normalize_upload = normalize_upload
         self._artifact = artifact
@@ -139,24 +142,53 @@ class PackageInstaller:
         if not pkg_id:
             raise HTTPException(status_code=400, detail="缺少 pkg_id")
         headers = {"Authorization": authorization} if authorization else None
+        market_item: dict | None = None
+        if not download_path and self._resolve_market_item is not None:
+            try:
+                market_item = await self._resolve_market_item(pkg_id, version)
+            except RECOVERABLE_ERRORS:
+                self._logger.warning("market catalog lookup failed for %s", pkg_id, exc_info=True)
+                market_item = None
+        market_version = (
+            safe_text(market_item.get("version")) if isinstance(market_item, dict) else ""
+        )
         if not version and not download_path:
-            versions = await self._get_json(
-                f"/packages/by-id/{quote(pkg_id, safe='')}/versions", headers=headers
-            )
-            rows = versions.get("versions") or []
-            if isinstance(rows, list) and rows:
-                first = rows[0]
-                version = (
-                    safe_text(first.get("version")) if isinstance(first, dict) else safe_text(first)
+            if market_version:
+                version = market_version
+            else:
+                versions = await self._get_json(
+                    f"/packages/by-id/{quote(pkg_id, safe='')}/versions", headers=headers
                 )
+                rows = versions.get("versions") or []
+                if isinstance(rows, list) and rows:
+                    first = rows[0]
+                    version = (
+                        safe_text(first.get("version"))
+                        if isinstance(first, dict)
+                        else safe_text(first)
+                    )
         if not version and not download_path:
             raise HTTPException(status_code=400, detail="缺少 version")
+        legacy_path = f"/packages/{quote(pkg_id, safe='')}/{quote(version, safe='')}/download"
+        market_path = ""
+        if not download_path and isinstance(market_item, dict):
+            catalog_id = market_item.get("id")
+            if isinstance(catalog_id, int) and not isinstance(catalog_id, bool) and catalog_id > 0:
+                market_path = f"/api/market/catalog/{catalog_id}/download"
         with self._temporary_package("xcagi-mod-") as files:
-            path = (
-                download_path
-                or f"/packages/{quote(pkg_id, safe='')}/{quote(version, safe='')}/download"
-            )
-            await self._download(path, Path(files.source), headers=headers)
+            if download_path:
+                await self._download(download_path, Path(files.source), headers=headers)
+            elif market_path:
+                # 市场目录是 AI 市场的真实上架来源；旧包库只作为兼容回退。
+                try:
+                    await self._download(market_path, Path(files.source), headers=headers)
+                except HTTPException as market_error:
+                    try:
+                        await self._download(legacy_path, Path(files.source), headers=headers)
+                    except HTTPException as legacy_error:
+                        raise self._market_download_error(market_error, legacy_error) from legacy_error
+            else:
+                await self._download(legacy_path, Path(files.source), headers=headers)
             expected = str(expected_sha256 or "").strip().lower()
             if expected:
                 actual = hashlib.sha256(Path(files.source).read_bytes()).hexdigest()
@@ -168,6 +200,17 @@ class PackageInstaller:
             files.normalized = self._normalize_catalog(files.source)
             # 市场包（含员工包）一律验签，不再接受安装请求关闭签名校验。
             return self._install(files.normalized, verify_signature=True, activate=activate)
+
+    def _market_download_error(
+        self, market_error: HTTPException, legacy_error: HTTPException
+    ) -> HTTPException:
+        detail = str(market_error.detail or market_error)
+        fallback = str(legacy_error.detail or legacy_error)
+        if market_error.status_code in (401, 403) or " 401:" in detail or " 403:" in detail:
+            detail = f"{detail}（请先登录修茈市场账号后重试）"
+        return HTTPException(
+            status_code=502, detail=f"市场包下载失败：{detail}；旧包库回退也失败：{fallback}"
+        )
 
     async def from_solution(
         self, item: dict, authorization: str, authorize: Callable[[dict], Awaitable[str]]
