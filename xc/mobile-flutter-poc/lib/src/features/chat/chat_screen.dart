@@ -77,6 +77,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends _ChatStateActions
     with WidgetsBindingObserver {
   final _draftFocus = FocusNode();
+  final _composerKey = GlobalKey();
 
   @override
   void initState() {
@@ -92,6 +93,7 @@ class _ChatScreenState extends _ChatStateActions
       if (_repository?.client.authGeneration != _chatGeneration) {
         _revokeChatView();
       } else {
+        _levels = null;
         if (mounted && _nextApproval != null) setState(() => _nextApproval = null);
         unawaited(_checkAttachmentScope());
       }
@@ -101,6 +103,7 @@ class _ChatScreenState extends _ChatStateActions
     _loadRemoteMessages();
     _loadUserAvatar();
     _loadEmployeeProfile();
+    _prepareLevels();
   }
 
   @override
@@ -117,6 +120,8 @@ class _ChatScreenState extends _ChatStateActions
     }
     _chatForeground = foreground;
     _chatEpoch++;
+    _levels = null;
+    if (foreground) _prepareLevels();
     if (!foreground) {
       _receiptTimer?.cancel();
       _persistChatDraftSnapshot();
@@ -305,9 +310,21 @@ class _ChatScreenState extends _ChatStateActions
     }
   }
 
-  Future<void> _openIntelligence() async {
+  ({Object? scope, DateTime at, Future<Map<String, Object?>> read})? _levels;
+  bool _levelOpen = false;
+
+  void _prepareLevels() {
+    if (!_assistantLayout || _repository == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _chatForeground && !_levelOpen) unawaited(_openIntelligence(prepare: true));
+    });
+  }
+
+  Future<void> _openIntelligence({bool prepare = false}) async {
     final repo = _repository;
-    if (repo == null || !_chatScopeCurrent) return;
+    if (repo == null || !_chatScopeCurrent || _levelOpen) return;
+    if (!prepare) _levelOpen = true;
+    final epoch = _chatEpoch;
     final client = repo.client;
     final generation = client.authGeneration;
     try {
@@ -341,7 +358,13 @@ class _ChatScreenState extends _ChatStateActions
         final data = raw['data'];
         return platform && data is Map ? Map<String, Object?>.from(data) : raw;
       }
-      final snapshot = await request();
+      if (epoch != _chatEpoch || !_chatForeground || (prepare && session.userId <= 0)) return;
+      final cached = _levels;
+      final now = DateTime.now();
+      final read = cached != null && cached.scope == scope && now.difference(cached.at).inSeconds < 30
+          ? cached.read : (_levels = (scope: scope, at: now, read: request())).read;
+      final snapshot = await read;
+      if (!mounted || epoch != _chatEpoch || !_chatScopeCurrent || _levels?.read != read) return;
       if (platform && (snapshot['identity_id'] is! String || (snapshot['identity_id'] as String).trim().isEmpty)) {
         throw StateError('智能等级身份缺失');
       }
@@ -355,13 +378,16 @@ class _ChatScreenState extends _ChatStateActions
           (level != null && (level is! int || level < 1 || level > 6))) {
         throw StateError('智能等级回执不完整');
       }
-      if (!mounted) return;
+      if (prepare || !mounted || ModalRoute.isCurrentOf(context) != true) return;
       final enterprise = !platform && owner is String && owner.startsWith('tenant:');
       final effective = snapshot['effective_autonomy_level'];
+      final composerHeight = _composerKey.currentContext?.size?.height ?? 122;
       _draftFocus.unfocus();
-      final chosen = await showModalBottomSheet<int>(
-        context: context, isScrollControlled: true, showDragHandle: true,
-        builder: (_) => IntelligenceSlider(
+      final chosen = await showGeneralDialog<int>(
+        context: context, barrierDismissible: true, barrierLabel: '关闭智能等级',
+        barrierColor: Colors.black26, transitionDuration: const Duration(milliseconds:150),
+        pageBuilder: (_, __, ___) => IntelligenceSlider(
+          bottomInset: composerHeight + 4,
           title: platform ? '小 X 智能等级' : enterprise ? '企业智能等级' : '个人智能等级',
           level: level as int?, maximum: maxLevel, editable: editable,
           facts: enterprise ? (effective is int ? '当前生效 L$effective' : '尚无生效的自治授权') : '',
@@ -377,6 +403,7 @@ class _ChatScreenState extends _ChatStateActions
           TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认切换'))],
       ));
       if (confirmed != true || !mounted) return;
+      _levels = null;
       final saved = await request(method: 'PUT', body: {
         'level': chosen, 'expected_revision': revision,
         if (!platform) 'expected_owner_id': owner,
@@ -391,14 +418,18 @@ class _ChatScreenState extends _ChatStateActions
       }
       _showMessage('已核对等级设置 L$chosen；实际生效等级请重新查看。');
     } on MobileApiException catch (error) {
-      if (!mounted || !_chatScopeCurrent) return;
+      _levels = null;
+      if (prepare || !mounted || !_chatScopeCurrent) return;
       _showMessage(error.body['error'] == 'lan_blocked' ? '当前网络不在服务端允许的网段内（403）' : switch (error.statusCode) {
         401 || 403 => '当前会话未获智能等级访问权限（${error.statusCode}）',
         409 => '账号或等级状态已变化，请重新打开核对',
         _ => '智能等级请求未确认（${error.statusCode}）',
       });
     } catch (_) {
-      if (mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
+      _levels = null;
+      if (!prepare && mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
+    } finally {
+      if (!prepare) _levelOpen = false;
     }
   }
 
@@ -600,6 +631,7 @@ class _ChatScreenState extends _ChatStateActions
                 )
               else
               _Composer(
+              key: _composerKey,
               coreAssistant: coreAssistant,
               onApproval: canConfigure && _isCoreAssistantChat(widget.conversation) ? _chooseApprovalMode : null,
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',

@@ -12,8 +12,10 @@ class IntelligenceSlider extends StatefulWidget {
       required this.maximum,
       required this.editable,
       this.facts = '',
+      this.bottomInset = 126,
       this.needsGrant = false});
   final String title, facts;
+  final double bottomInset;
   final int? level;
   final int maximum;
   final bool editable, needsGrant;
@@ -23,121 +25,199 @@ class IntelligenceSlider extends StatefulWidget {
 }
 
 class _IntelligenceSliderState extends State<IntelligenceSlider> {
-  late int preview = widget.level ?? 1;
+  late double position = (widget.level ?? 1).toDouble();
+  int get preview => position.round();
+  bool dragging = false;
+  String warning = '';
+
+  void _preview(double value) {
+    if (preview != value.round()) HapticFeedback.selectionClick();
+    setState(() {
+      position = value;
+      warning = '';
+    });
+  }
+
+  void _commit(double value) {
+    if (!widget.editable) return;
+    final level = value.round();
+    setState(() {
+      dragging = false;
+      if (level > widget.maximum) {
+        warning = '当前授权最高可选 L${widget.maximum}';
+        position = (widget.level ?? 1).toDouble();
+      } else {
+        warning = '';
+        position = level.toDouble();
+      }
+    });
+    if (level <= widget.maximum && (level != widget.level || widget.needsGrant)) {
+      Navigator.of(context).pop(level);
+    }
+  }
+
+  // Match EnterpriseIntelligencePicker.vue. A thumb occupies one of six
+  // segments; the track between the first and last centres spans five.
+  static const fills = [0xfff3dc85, 0xffbf8e10, 0xffbf8e10, 0xffc0392b, 0xff75bcea, 0xff0d47a1];
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colors = theme.colorScheme;
-    final color = [
-      const Color(0xfff3dc85),
-      const Color(0xffbf8e10),
-      const Color(0xffbf8e10),
-      colors.error,
-      const Color(0xff75bcea),
-      colors.primary
-    ][preview - 1];
-    final allowed = widget.editable && preview <= widget.maximum;
-    return SafeArea(
-        child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
-            child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(children: [
-                    Expanded(child: Text(widget.title, style: theme.textTheme.labelLarge)),
-                    IconButton(
-                        tooltip: '关闭',
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.close_rounded))
-                  ]),
-                  Text('L$preview · ${intelligenceNames[preview - 1]}',
-                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
-                  const SizedBox(height: 6),
-                  Text(_descriptions[preview - 1], style: theme.textTheme.bodyMedium),
-                  const SizedBox(height: 12),
-                  LayoutBuilder(builder: (context, box) {
-                    final step = box.maxWidth / 6;
-                    return Stack(alignment: Alignment.centerLeft, children: [
-                      Container(
-                          height: 34,
-                          decoration: BoxDecoration(
-                              color: colors.surfaceContainerHighest,
-                              borderRadius: BorderRadius.circular(20))),
-                      Container(
-                          width: step * (preview - .5),
-                          height: 34,
-                          decoration: BoxDecoration(
-                              borderRadius: const BorderRadius.horizontal(left: Radius.circular(20)),
-                              gradient:
-                                  LinearGradient(colors: [color, Color.lerp(color, Colors.white, .29)!]))),
-                      Positioned(
-                          left: step * (preview - 1) + 1,
-                          child: Material(
-                              elevation: 2,
-                              shape: const StadiumBorder(),
-                              color: Colors.white,
-                              child: SizedBox(
-                                  width: step - 2,
-                                  height: 32,
-                                  child: const Icon(Icons.drag_indicator_rounded,
-                                      color: Colors.black54, size: 18)))),
-                      SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                              trackHeight: 48,
-                              activeTrackColor: Colors.transparent,
-                              inactiveTrackColor: Colors.transparent,
-                              disabledActiveTrackColor: Colors.transparent,
-                              disabledInactiveTrackColor: Colors.transparent,
-                              thumbShape: SliderComponentShape.noThumb,
-                              overlayShape: SliderComponentShape.noOverlay,
-                              tickMarkShape: SliderTickMarkShape.noTickMark),
-                          child: Slider(
-                              min: 1,
-                              max: 6,
-                              divisions: 5,
-                              value: preview.toDouble(),
-                              padding: EdgeInsets.symmetric(horizontal: step / 2),
-                              semanticFormatterCallback: (v) =>
-                                  'L${v.round()} ${intelligenceNames[v.round() - 1]}',
-                              onChanged: !widget.editable
-                                  ? null
-                                  : (v) {
-                                      if (preview == v.round()) return;
-                                      HapticFeedback.selectionClick();
-                                      setState(() => preview = v.round());
-                                    })),
-                    ]);
-                  }),
-                  Row(children: [
-                    for (int i = 1; i <= 6; i++)
-                      Expanded(
-                          child: Text('L$i',
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.labelLarge?.copyWith(
-                                  color: i > widget.maximum
-                                      ? colors.outline
-                                      : i == preview
-                                          ? colors.primary
-                                          : colors.onSurfaceVariant,
-                                  fontWeight: i == preview ? FontWeight.bold : FontWeight.normal)))
-                  ]),
-                  const SizedBox(height: 18),
-                  if (widget.facts.isNotEmpty) Text(widget.facts),
-                  if (!widget.editable)
-                    const Text('当前账号仅可查看')
-                  else if (!allowed)
-                    Text('当前授权最高可选 L${widget.maximum}')
-                  else
-                    SizedBox(
-                        width: double.infinity,
-                        child: FilledButton(
-                            onPressed: preview == widget.level && !widget.needsGrant
-                                ? null
-                                : () => Navigator.pop(context, preview),
-                            child: Text(preview == widget.level
-                                ? (widget.needsGrant ? '授权 L$preview' : '当前选择 L$preview')
-                                : '切换至 L$preview'))),
-                ])));
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final muted = Color(dark ? 0xffb6bfce : 0xff374151);
+    final accent = Color(dark ? 0xff82b4ff : 0xff0d47a1);
+    final border = Color(dark ? 0x20ffffff : 0xffdde1e9);
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final duration = Duration(milliseconds: reduced ? 0 : 260);
+    final fill = Color(fills[preview - 1]);
+    final status = !widget.editable
+        ? '当前账号仅可查看'
+        : warning.isNotEmpty
+            ? warning
+            : preview > widget.maximum
+                ? '当前授权最高可选 L${widget.maximum}'
+                : '';
+    return Dialog(
+      alignment: Alignment.bottomCenter,
+      insetPadding: EdgeInsets.fromLTRB(
+          16, 16, 16, widget.bottomInset.clamp(16.0, MediaQuery.sizeOf(context).height * .46)),
+      constraints: const BoxConstraints(maxWidth: 322),
+      backgroundColor: Color(dark ? 0xff1b1e23 : 0xffffffff),
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: border)),
+      child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(17, 17, 17, 6),
+          child:
+              Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 3),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(widget.title, style: TextStyle(fontSize: 11, height: 1.5, color: muted)),
+                  AnimatedSwitcher(
+                      duration: Duration(milliseconds: reduced ? 0 : 100),
+                      layoutBuilder: (current, previous) => Stack(
+                          alignment: Alignment.topLeft,
+                          children: [...previous, if (current != null) current]),
+                      child: ConstrainedBox(
+                          key: ValueKey(preview),
+                          constraints: const BoxConstraints(minHeight: 49),
+                          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(intelligenceNames[preview - 1],
+                                style:
+                                    const TextStyle(fontSize: 17, height: 1.5, fontWeight: FontWeight.w600)),
+                            Text(_descriptions[preview - 1],
+                                style: TextStyle(fontSize: 12, height: 1.5, color: muted)),
+                          ]))),
+                ])),
+            LayoutBuilder(builder: (context, box) {
+              final step = box.maxWidth / 6;
+              return Stack(children: [
+                TweenAnimationBuilder<double>(
+                    tween: Tween(end: position),
+                    duration: dragging ? Duration.zero : duration,
+                    curve: const Cubic(.24, .68, .24, 1),
+                    builder: (_, value, child) => SizedBox(
+                        height: 34,
+                        child: Stack(children: [
+                          Container(
+                              decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(17),
+                                  border: Border.all(color: border))),
+                          ClipRRect(
+                              borderRadius: BorderRadius.circular(17),
+                              child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FractionallySizedBox(
+                                      widthFactor: (value - .5) / 6,
+                                      child: AnimatedContainer(
+                                          duration: duration,
+                                          decoration: BoxDecoration(
+                                              gradient: LinearGradient(
+                                                  colors: [fill, Color.lerp(fill, Colors.white, .29)!])))))),
+                          Positioned(
+                              left: step * (value - 1) + 1,
+                              top: 1,
+                              width: step - 2,
+                              height: 32,
+                              child: child!),
+                        ])),
+                    child: AnimatedContainer(
+                        duration: duration,
+                        decoration: BoxDecoration(
+                            color: preview == 1 ? Color.lerp(fill, Colors.white, .46) : Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: border, width: .5),
+                            boxShadow: const [
+                              BoxShadow(color: Color(0x170a1432), offset: Offset(0, 2), blurRadius: 8)
+                            ]))),
+                Padding(
+                    padding: const EdgeInsets.only(top: 34),
+                    child: Row(children: [
+                      for (int i = 1; i <= 6; i++)
+                        Expanded(
+                            child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: widget.editable ? () => _commit(i.toDouble()) : null,
+                                child: SizedBox(
+                                    height: 20,
+                                    child: Center(
+                                        child: Text('L$i',
+                                            style: TextStyle(
+                                                fontSize: 11,
+                                                color: i == preview ? accent : muted,
+                                                fontWeight:
+                                                    i == preview ? FontWeight.w700 : FontWeight.w500)))))),
+                    ])),
+                Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    height: 34,
+                    child: SliderTheme(
+                        data: SliderTheme.of(context).copyWith(
+                            trackHeight: 34,
+                            trackShape: const _LevelTrack(),
+                            activeTrackColor: Colors.transparent,
+                            inactiveTrackColor: Colors.transparent,
+                            disabledActiveTrackColor: Colors.transparent,
+                            disabledInactiveTrackColor: Colors.transparent,
+                            thumbShape: SliderComponentShape.noThumb,
+                            overlayShape: SliderComponentShape.noOverlay,
+                            tickMarkShape: SliderTickMarkShape.noTickMark),
+                        child: Slider(
+                            min: 1,
+                            max: 6,
+                            value: position,
+                            padding: EdgeInsets.zero,
+                            semanticFormatterCallback: (v) =>
+                                'L${v.round()} ${intelligenceNames[v.round() - 1]}',
+                            onChangeStart: (_) => dragging = true,
+                            onChanged: widget.editable ? _preview : null,
+                            onChangeEnd: _commit))),
+              ]);
+            }),
+            if (widget.facts.isNotEmpty) Text(widget.facts, style: TextStyle(fontSize: 12, color: muted)),
+            ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 22),
+                child: Text(status, style: TextStyle(fontSize: 11, height: 1.5, color: muted))),
+            if (widget.editable && (widget.level == null || widget.needsGrant) && preview <= widget.maximum)
+              TextButton(onPressed: () => _commit(position), child: Text('应用 L$preview')),
+          ])),
+    );
+  }
+}
+
+// Keep the whole capsule touchable while centering the stops under L1–L6.
+class _LevelTrack extends RectangularSliderTrackShape {
+  const _LevelTrack();
+  @override
+  Rect getPreferredRect(
+      {required RenderBox parentBox,
+      Offset offset = Offset.zero,
+      required SliderThemeData sliderTheme,
+      bool isEnabled = false,
+      bool isDiscrete = false}) {
+    final step = parentBox.size.width / 6;
+    return Rect.fromLTWH(offset.dx + step / 2, offset.dy, step * 5, parentBox.size.height);
   }
 }

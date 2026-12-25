@@ -15,9 +15,32 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(editable ? '当前授权最高可选 L4' : '当前账号仅可查看'), findsOneWidget);
       expect(find.byType(FilledButton), findsNothing);
-      expect(find.text(editable ? 'L6 · 经营智能' : 'L2 · 执行智能'), findsOneWidget);
+      expect(find.text('执行智能'), findsOneWidget);
     }
   });
+  testWidgets('拖动只预览，松手选择且不经过网页加载', (tester) async {
+    int? result;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) => Scaffold(
+      body: TextButton(onPressed: () async {
+        result = await showDialog<int>(context: context, builder: (_) => const IntelligenceSlider(
+          title: '小 X 智能等级', level: 6, maximum: 6, editable: true));
+      }, child: const Text('选择'))))));
+    await tester.tap(find.text('选择'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    final track = tester.getRect(find.byType(Slider));
+    final drag = await tester.startGesture(track.centerRight - Offset(track.width / 12, 0));
+    await drag.moveBy(const Offset(-22, 0));
+    await tester.pump();
+    await drag.moveTo(track.center - Offset(track.width / 12, 0));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('工作智能'), findsOneWidget);
+    expect(result, isNull);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(result, 3);
+  });
+
   testWidgets('新建助手对话使用独立会话，返回保留原草稿', (tester) async {
     await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const ChatScreen(
       conversation: ConversationItem(id: 'pinned:assistant', type: ConversationType.pinnedAssistant,
