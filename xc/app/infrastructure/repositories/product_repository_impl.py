@@ -15,7 +15,11 @@ from app.infrastructure.repositories.product_query_helpers import (
 )
 from app.infrastructure.repositories.product_repository import ProductRepository
 from app.infrastructure.repositories.product_repository_export_mixin import ProductExportMixin
-from app.infrastructure.tenant_scope import apply_tenant_filter, tenant_id_for_write
+from app.infrastructure.tenant_scope import (
+    TenantScopeError,
+    apply_tenant_filter,
+    tenant_id_for_write,
+)
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
@@ -179,7 +183,9 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                     if "purchase_units" in (tinsp.get_table_names() or []):
                         purchase_units_authoritative = True
                         for r in (
-                            cs.query(PurchaseUnitModel.unit_name)
+                            apply_tenant_filter(
+                                cs.query(PurchaseUnitModel.unit_name), PurchaseUnitModel
+                            )
                             .filter(PurchaseUnitModel.unit_name.isnot(None))
                             .filter(PurchaseUnitModel.is_active.is_(True))
                             .distinct()
@@ -199,7 +205,11 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
             with get_db() as db:
                 insp = inspect(db.bind)
                 if "products" in (insp.get_table_names() or []):
-                    for u in db.query(ProductModel.unit).distinct().all():
+                    for u in (
+                        apply_tenant_filter(db.query(ProductModel.unit), ProductModel)
+                        .distinct()
+                        .all()
+                    ):
                         if u and u[0] is not None:
                             add_label(u[0], from_products=True)
         except RECOVERABLE_ERRORS:
@@ -219,6 +229,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
 
             with get_db() as db:
                 product = ProductModel(
+                    tenant_id=tenant_id_for_write(),
                     name=product_name,
                     price=price,
                     description=description,
@@ -239,6 +250,8 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
 
             return {"success": True, "message": "产品创建成功", "product_id": product_id}
 
+        except TenantScopeError:
+            return {"success": False, "message": "产品写入需要已认证的企业租户上下文"}
         except _REPOSITORY_ERRORS:
             return {"success": False, "message": "产品创建失败，请稍后重试"}
 
@@ -460,7 +473,7 @@ class SQLAlchemyProductRepository(ProductRepository, ProductExportMixin):
                 if "products" not in inspector.get_table_names():
                     return []
 
-                query = db.query(ProductModel.name)
+                query = apply_tenant_filter(db.query(ProductModel.name), ProductModel)
 
                 if keyword:
                     query = query.filter(ProductModel.name.like(f"%{keyword}%"))
