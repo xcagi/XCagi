@@ -141,10 +141,10 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         if (!current()) return;
         setState(() => _watchers.remove(m.turnId));
         _scheduleReceiptRead();
-      }, cancelOnError: true, onDone: () {
+      }, cancelOnError: true, onDone: () async {
         if (!current()) return;
-        setState(() => _watchers.remove(m.turnId));
-        unawaited(_readOriginalChatTurn(m, observe: false));
+        await _readOriginalChatTurn(m, observe: false);
+        if (current()) setState(() => _watchers.remove(m.turnId));
       });
   }
 

@@ -108,7 +108,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
     );
   }
 
-  void _openConversation(ConversationItem item) {
+  Future<void> _openConversation(ConversationItem item) async {
     if (item.type == ConversationType.pinnedCs) {
       Navigator.of(context).push(
         MaterialPageRoute(
@@ -125,7 +125,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
       );
       return;
     }
-    Navigator.of(context).push(
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => item.type == ConversationType.pinnedAssistant
             ? AssistantEntry(_repository, item) : ChatScreen(
@@ -135,6 +135,7 @@ class _MessageListScreenState extends State<MessageListScreen> {
         ),
       ),
     );
+    if (mounted && item.type == ConversationType.pinnedAssistant) await widget.onRefresh?.call();
   }
 
   bool _isAdminCustomerServiceConversation(ConversationItem item) {
