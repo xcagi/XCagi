@@ -28,7 +28,7 @@ def test_public_developer_page_links_to_existing_portal_and_describes_current_au
         def handle_starttag(self, tag, attrs):
             if tag == "a":
                 link = urlsplit(dict(attrs).get("href") or "")
-                if not link.scheme and not link.netloc and link.path == "/market/dev":
+                if not link.scheme and not link.netloc and link.path == "/market/":
                     self.portal_links.append(link)
 
     links = Links()

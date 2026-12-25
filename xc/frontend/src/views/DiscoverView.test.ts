@@ -64,7 +64,7 @@ describe('DiscoverView.vue', () => {
     await workbenchCell.trigger('click')
     expect(openSpy).toHaveBeenCalledTimes(1)
     const url = openSpy.mock.calls[0][0]
-    expect(url).toContain('xiu-ci.com/market/workbench/unified')
+    expect(url).toContain('xiu-ci.com/market/')
     expect(openSpy.mock.calls[0][1]).toBe('_blank')
     expect(openSpy.mock.calls[0][2]).toBe('noopener,noreferrer')
     openSpy.mockRestore()

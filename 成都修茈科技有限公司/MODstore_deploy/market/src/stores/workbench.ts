@@ -240,11 +240,11 @@ export const useWorkbenchStore = defineStore('workbench', () => {
     for (let i = 0; i < keys.length - 1; i++) {
       const k = keys[i]
       if (!Object.prototype.hasOwnProperty.call(obj, k) || obj[k] == null || typeof obj[k] !== 'object') {
-        obj[k] = {}
+        Object.defineProperty(obj, k, { value: {}, writable: true, enumerable: true, configurable: true })
       }
       obj = obj[k] as Record<string, unknown>
     }
-    obj[keys[keys.length - 1]] = value
+    Object.defineProperty(obj, keys[keys.length - 1], { value, writable: true, enumerable: true, configurable: true })
     dirty.value = true
   }
 

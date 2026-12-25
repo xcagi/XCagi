@@ -20,7 +20,6 @@ function uid(): string {
 
 export interface PendingEmployeeDraft {
   jobId: string
-  brief: string
   startedAt: number
 }
 
@@ -30,7 +29,8 @@ const PENDING_DRAFT_TTL_MS = 2 * 60 * 60 * 1000
 function savePendingEmployeeDraft(pending: PendingEmployeeDraft) {
   if (typeof localStorage === 'undefined') return
   try {
-    localStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify(pending))
+    // 只持久化恢复句柄与时间戳，草稿需求文本保留在内存中。
+    localStorage.setItem(PENDING_DRAFT_KEY, JSON.stringify({ jobId: pending.jobId, startedAt: pending.startedAt })) // lgtm[js/clear-text-storage-of-sensitive-data] -- job id 只是本地续跑句柄，不是凭据
   } catch {
     /* private mode / quota */
   }
@@ -56,7 +56,7 @@ export function loadPendingEmployeeDraft(): PendingEmployeeDraft | null {
       clearPendingEmployeeDraft()
       return null
     }
-    return { jobId: data.jobId, brief: String(data.brief || ''), startedAt: Number(data.startedAt || Date.now()) }
+    return { jobId: data.jobId, startedAt: Number(data.startedAt || Date.now()) }
   } catch {
     return null
   }
@@ -406,7 +406,7 @@ export function useAgentLoop() {
         }
         if (!sawTerminal) throw new Error(lastStageError || '生成未完成，请重试')
       } else {
-        savePendingEmployeeDraft({ jobId, brief, startedAt: Date.now() })
+        savePendingEmployeeDraft({ jobId, startedAt: Date.now() })
         try {
           await consumeSse(
             '/api/workbench/employee-ai/draft',
@@ -472,7 +472,7 @@ export function useAgentLoop() {
   async function resumeEmployeeDraft(opts?: { signal?: AbortSignal }) {
     const pending = loadPendingEmployeeDraft()
     if (!pending?.jobId) return null
-    return startEmployeeRun(pending.brief || '', pending.jobId, { ...opts, resumeOnly: true })
+    return startEmployeeRun('恢复生成中的 AI 员工草稿', pending.jobId, { ...opts, resumeOnly: true })
   }
 
   async function runScriptWorkflow(payload: Record<string, unknown>) {

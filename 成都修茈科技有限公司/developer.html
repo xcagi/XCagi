@@ -98,7 +98,7 @@
         <a href="/pricing.html" data-nav="pricing">价格</a>
         <a href="/download" data-nav="download">下载</a>
         <a href="/download/releases" data-nav="evolution">版本演进</a>
-        <a href="/market/ai-store" data-nav="market">AI 市场</a>
+        <a href="/market/" data-nav="market">AI 市场</a>
         <a href="/verify.html" data-nav="verify">验证中心</a>
         <details class="nav-secondary">
           <summary>技术与透明度</summary>
@@ -119,7 +119,7 @@
   <a href="/pricing.html" class="mobile-menu-link" data-nav="pricing">价格</a>
   <a href="/download" class="mobile-menu-link" data-nav="download">下载</a>
   <a href="/download/releases" class="mobile-menu-link" data-nav="evolution">版本演进</a>
-  <a href="/market/ai-store" class="mobile-menu-link" data-nav="market">AI 市场</a>
+  <a href="/market/" class="mobile-menu-link" data-nav="market">AI 市场</a>
   <a href="/verify.html" class="mobile-menu-link" data-nav="verify">验证中心</a>
   <details class="mobile-secondary"><summary>技术与透明度</summary>
     <a href="/developer.html" class="active mobile-menu-link" data-nav="developer" aria-current="page">开发者中心</a><a href="/world-will" class="mobile-menu-link" data-nav="world-will">世界意志 · 产品成长</a>
@@ -134,7 +134,7 @@
       <h1>让你的能力，成为产品。</h1>
       <p>开发模块、制作 AI 员工，或通过 API 连接你的系统。</p>
       <div class="hero-actions">
-        <a class="btn btn-primary" href="/market/workbench/unified">进入开发工作台</a>
+        <a class="btn btn-primary" href="/market/">进入 AI 市场</a>
         <a class="btn btn-secondary" href="#quickstart">快速开始</a>
       </div>
     </div>
@@ -151,13 +151,13 @@
           <p class="section-kicker">01 · Mod</p>
           <h3>开发模块</h3>
           <p>为业务工作台扩展界面、工具、流程和数据能力。</p>
-          <a href="/market/workbench/repository">进入模块仓库 →</a>
+          <a href="/market/">进入模块仓库 →</a>
         </article>
         <article class="card" id="employee-development">
           <p class="section-kicker">02 · AI employee</p>
           <h3>制作 AI 员工</h3>
           <p>配置岗位、职责、模型、提示词与工具，按授权运行。</p>
-          <a href="/market/workbench/employee">进入员工制作 →</a>
+          <a href="/market/">进入员工制作 →</a>
         </article>
         <article class="card" id="api-reference">
           <p class="section-kicker">03 · API</p>
@@ -170,8 +170,8 @@
           <p class="section-kicker">04 · Console</p>
           <h3>开发者工作台</h3>
           <p>登录后管理访问令牌、Webhook 和开发资料。</p>
-          <a href="/market/dev?tab=tokens">管理 API Token（需登录） →</a>
-          <a class="dev-link" href="/market/dev?tab=webhooks">管理 Webhook（需登录） →</a>
+          <a href="/market/">管理 API Token →</a>
+          <a class="dev-link" href="/market/">管理 Webhook →</a>
         </article>
       </div>
     </div>
@@ -194,7 +194,7 @@
           <p>先在开发者工作台创建含 <code>mod:sync</code> 的 PAT，并在本地设置环境变量。</p>
           <pre class="dev-api-pre"><code>curl --fail-with-body https://xiu-ci.com/v1/mod-sync/mods \
   -H "Authorization: Bearer $MODSTORE_PAT"</code></pre>
-          <a href="/market/dev?tab=tokens">创建或吊销令牌（需登录） →</a>
+          <a href="/market/">创建或吊销令牌 →</a>
         </article>
       </div>
       <details class="dev-detail" id="xcauto">
@@ -241,14 +241,14 @@
         <article class="card">
           <h3>Webhook 接入</h3>
           <p>登录后可按授权配置订阅、测试投递与查看记录。接收方应使用 HMAC 签名验证消息，并按事件 ID 去重。</p>
-          <p><a href="/market/dev?tab=webhooks">配置 Webhook（需登录） →</a></p>
+          <p><a href="/market/">配置 Webhook →</a></p>
         </article>
       </div>
       <details class="dev-detail">
         <summary>认证与权限</summary>
         <p>公开市场目录无需令牌；需认证的接口使用 <code>Authorization: Bearer &lt;token&gt;</code>。PAT 必须具备接口明确支持的 scope，且不扩大账号本身的授权。Token 明文仅显示一次，建议保存于服务端环境变量，不写入浏览器代码、URL 或仓库。</p>
         <p>通用员工、工作流、管理和凭证管理接口不接受 PAT；账户数据、模块授权和模型费用均按原合同校验。</p>
-        <a href="/market/dev?tab=tokens">管理 API Token（需登录） →</a>
+        <a href="/market/">管理 API Token →</a>
       </details>
       <details class="dev-detail">
         <summary>Python / TypeScript 示例：读取公开市场</summary>
@@ -270,7 +270,7 @@ console.log(await response.json());</code></pre>
         <p><code>400 / 422</code>：检查参数和请求体；<code>401</code>：检查登录或令牌有效性；<code>403</code>：检查授权范围；<code>404</code>：检查资源标识及访问权限；<code>409</code>：处理冲突；<code>429</code>：遵循服务端配额或限流提示，退避后重试。</p>
         <p><code>5xx</code>：服务异常。只读请求可有界退避重试；写入、模型计费或结果未知的调用不得盲目重放，应先核对原请求结果。实际额度与速率限制以账号合同和服务响应为准。</p>
       </details>
-      <p>需要全量服务契约或交互式调试？<a href="/market/dev?tab=docs">进入开发者工作台查看全量接口文档（需登录） →</a>。阅读本页无需登录。</p>
+      <p>需要全量服务契约或交互式调试？<a href="/market/">进入 AI 市场查看公开条目 →</a>。阅读本页无需登录。</p>
     </div>
   </section>
 
@@ -281,9 +281,9 @@ console.log(await response.json());</code></pre>
         <p>模块和 AI 员工共用一个市场与审核机制。</p>
       </div>
       <div class="grid grid-3">
-        <article class="card"><h3>01 · 构建</h3><p>从模板或仓库开始，声明 manifest、依赖、版本与权限。</p><a href="/market/templates">浏览模板 →</a></article>
-        <article class="card"><h3>02 · 验证</h3><p>在原工作台测试包与宿主兼容性，确认实际权限与业务结果。</p><a href="/market/workbench/unified">打开工作台 →</a></article>
-        <article class="card"><h3>03 · 发布</h3><p>按现有审核流程提交上架，审核与结算以实际账户和合同为准。</p><a href="/market/ai-store">进入 AI 市场 →</a></article>
+        <article class="card"><h3>01 · 构建</h3><p>从模板或仓库开始，声明 manifest、依赖、版本与权限。</p><a href="/market/">浏览模板 →</a></article>
+        <article class="card"><h3>02 · 验证</h3><p>在原工作台测试包与宿主兼容性，确认实际权限与业务结果。</p><a href="/market/">打开工作台 →</a></article>
+        <article class="card"><h3>03 · 发布</h3><p>按现有审核流程提交上架，审核与结算以实际账户和合同为准。</p><a href="/market/">进入 AI 市场 →</a></article>
       </div>
       <div class="dev-support">
         <p>需要开发权限或技术支持？</p>
