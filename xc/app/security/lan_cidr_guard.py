@@ -67,12 +67,7 @@ def _authenticated_public_admin(scope: Scope, cfg) -> bool:
         meta = load_session_account_meta(session_id) or {}
         return bool(meta.get("account_kind") == "admin" and meta.get("market_is_admin"))
     except RECOVERABLE_ERRORS:
-        logger.warning(
-            "public admin session validation failed: host=%s path=%s",
-            host,
-            path,
-            exc_info=True,
-        )
+        logger.warning("public admin session validation failed: host=%s path=%s", host, path, exc_info=True)
         return False
 
 
@@ -83,7 +78,13 @@ def _is_public_market_request(scope: Scope, cfg) -> bool:
     path = normalize_lan_guard_path(scope.get("path") or "/")
     if path.startswith("/fhd-api/"):
         path = path.removeprefix("/fhd-api")
-    if path.startswith("/mod/") and scope.get("method") in ("GET", "HEAD"):
+    page = path.startswith("/mod/") or path.rstrip("/") in {
+        "/settings", "/persy/knowledge", "/ai-ecosystem", "/employee-workbench",
+        "/workflow-employee-space", "/workflow-employee-space/stitch-full", "/business-docking",
+        "/attendance-industry", "/qsm-pro", "/taiyangniao-pro", "/kellai", "/materials",
+        "/purchase", "/print", "/printer-list", "/template-preview", "/approval-hub/workspace",
+    }
+    if page and scope.get("method") in ("GET", "HEAD"):
         # Only the Vue page. API permissions and LAN administrator status are independent.
         from app.infrastructure.auth.dependencies import resolve_session_user
 

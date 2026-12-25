@@ -286,5 +286,7 @@ def test_module_shell_requires_live_market_session():
         assert not allowed(scope, cfg)
         user.return_value = MagicMock(is_active=True)
         assert allowed(scope, cfg) and allowed(dict(scope, path="/fhd-api/mod/test/page"), cfg)
+        assert allowed(dict(scope, path="/settings"), cfg)
+        assert not allowed(dict(scope, path="/api/products"), cfg)
         assert not allowed(dict(scope, method="POST"), cfg)
         assert not allowed(scope, _cfg())
