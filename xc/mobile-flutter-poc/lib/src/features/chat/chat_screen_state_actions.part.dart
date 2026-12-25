@@ -144,7 +144,12 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
   }
 
   void _sendAcceptanceFollowUp() {
-    _send('回访一下最近一次任务的进度和验收结论。');
+    if (_sending || _reviewVoice) {
+      _showMessage('请先处理当前消息和附件');
+      return;
+    }
+    const prompt = '回访一下最近一次任务的进度和验收结论。';
+    _controller.value = const TextEditingValue(text: prompt, selection: TextSelection.collapsed(offset: prompt.length));
   }
 
   void _sendProblemFix() {
@@ -231,10 +236,10 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
       ];
     }
     return [
-      _ChatToolAction(
+      if (widget.conversation.type == ConversationType.pinnedAssistant) _ChatToolAction(
         icon: AppIcons.addChat,
         title: '新建对话',
-        onTap: _clearChat,
+        onTap: _newChat,
       ),
       _ChatToolAction(
         icon: AppIcons.mic,

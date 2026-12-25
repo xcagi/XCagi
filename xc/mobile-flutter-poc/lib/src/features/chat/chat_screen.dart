@@ -14,6 +14,7 @@ import 'package:flutter_chat_ui/flutter_chat_ui.dart' hide ChatMessage;
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 import 'chat_stream_frame_batcher.dart';
 import 'chat_task_feedback.dart';
+import 'intelligence_slider.dart';
 
 import '../../api/mobile_models.dart' show MobileMeData;
 import '../../data/ai_employee_profile.dart';
@@ -178,8 +179,11 @@ class _ChatScreenState extends _ChatStateActions
     );
   }
 
+  bool get _assistantLayout => _isCoreAssistantChat(widget.conversation) ||
+      (widget.conversation.type == ConversationType.pinnedAssistant && widget.conversation.id.startsWith('mobile-'));
+
   Widget _buildEmptyChat(BuildContext context) {
-    if (!_isCoreAssistantChat(widget.conversation) || _chatInvalidated) {
+    if (!_assistantLayout || _chatInvalidated) {
       return const SizedBox.shrink();
     }
     final colors = AppTheme.colors(context);
@@ -318,14 +322,17 @@ class _ChatScreenState extends _ChatStateActions
       if (platform && session.userId <= 0) {
         throw StateError('无法确认管理端账号');
       }
+      final market = platform && session.serverMode == 'cloud' && session.marketAccessToken.isNotEmpty;
       final path = platform
-          ? 'api/xcmax/market-proxy/agent/butler/life'
+          ? 'api/xcmax/market-proxy/agent/butler/life/intelligence'
           : 'api/workspace/intelligence';
       Future<Map<String, Object?>> request({String method = 'GET', Map<String, Object?>? body}) async {
         if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
           throw StateError('账号或连接已切换');
         }
-        final raw = await client.workspaceRequest(path, method: method, body: body,
+        final raw = market
+            ? await client.marketIntelligence(generation: generation, base: base, update: body)
+            : await client.workspaceRequest(path, method: method, body: body,
             expectedGeneration: generation, expectedBase: base);
         if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
           throw StateError('账号或连接已切换');
@@ -335,6 +342,9 @@ class _ChatScreenState extends _ChatStateActions
         return platform && data is Map ? Map<String, Object?>.from(data) : raw;
       }
       final snapshot = await request();
+      if (platform && (snapshot['identity_id'] is! String || (snapshot['identity_id'] as String).trim().isEmpty)) {
+        throw StateError('智能等级身份缺失');
+      }
       final owner = snapshot['owner_id'];
       final revision = snapshot['revision'];
       final maxLevel = platform ? 6 : snapshot['entitled_autonomy_level'];
@@ -346,24 +356,22 @@ class _ChatScreenState extends _ChatStateActions
         throw StateError('智能等级回执不完整');
       }
       if (!mounted) return;
-      const labels = ['辅助智能', '执行智能', '工作智能', '自治智能', '进化智能', '经营智能'];
+      final enterprise = !platform && owner is String && owner.startsWith('tenant:');
       final effective = snapshot['effective_autonomy_level'];
-      final chosen = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
-        title: const Text('智能等级'),
-        children: [
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              child: Text('当前选择：${level == null ? '未设置' : 'L$level'}'
-                  '\n当前生效：${effective is int ? 'L$effective' : '待核实或未授权'}'
-                  '${editable ? '' : '\n当前账号仅可查看'}')),
-          for (var i = 1; i <= 6; i++)
-            SimpleDialogOption(onPressed: editable && i <= maxLevel ? () => Navigator.pop(dialog, i) : null,
-                child: Text('L$i · ${labels[i - 1]}${i > maxLevel ? '（未授权）' : ''}')),
-        ],
-      ));
-      if (chosen == null || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
+      _draftFocus.unfocus();
+      final chosen = await showModalBottomSheet<int>(
+        context: context, isScrollControlled: true, showDragHandle: true,
+        builder: (_) => IntelligenceSlider(
+          title: platform ? '小 X 智能等级' : enterprise ? '企业智能等级' : '个人智能等级',
+          level: level as int?, maximum: maxLevel, editable: editable,
+          facts: enterprise ? (effective is int ? '当前生效 L$effective' : '尚无生效的自治授权') : '',
+          needsGrant: enterprise && level != null && snapshot['authorized_autonomy_level'] == null,
+        ),
+      );
+      if (chosen == null || !editable || chosen > maxLevel || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
       if (!mounted) return;
       final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
-        title: Text('切换至 L$chosen？'),
+        title: Text('切换至 L$chosen · ${intelligenceNames[chosen-1]}？'),
         content: const Text('以主运行设备返回的授权和实际生效等级为准。'),
         actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
           TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认切换'))],
@@ -382,6 +390,13 @@ class _ChatScreenState extends _ChatStateActions
         throw StateError('未取得一致的等级变更回执');
       }
       _showMessage('已核对等级设置 L$chosen；实际生效等级请重新查看。');
+    } on MobileApiException catch (error) {
+      if (!mounted || !_chatScopeCurrent) return;
+      _showMessage(error.body['error'] == 'lan_blocked' ? '当前网络不在服务端允许的网段内（403）' : switch (error.statusCode) {
+        401 || 403 => '当前会话未获智能等级访问权限（${error.statusCode}）',
+        409 => '账号或等级状态已变化，请重新打开核对',
+        _ => '智能等级请求未确认（${error.statusCode}）',
+      });
     } catch (_) {
       if (mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
     }
@@ -505,7 +520,7 @@ class _ChatScreenState extends _ChatStateActions
     final colors = AppTheme.colors(context);
     final activeGitBranches = _activeGitBranches();
     final activeGitBranch = _currentGitBranch(activeGitBranches);
-    final coreAssistant = _isCoreAssistantChat(widget.conversation);
+    final coreAssistant = _assistantLayout;
     final canConfigure = coreAssistant && _repository != null && _chatScopeCurrent && !_sending;
     return Scaffold(
       backgroundColor: coreAssistant ? colors.surface : colors.page,
@@ -586,7 +601,7 @@ class _ChatScreenState extends _ChatStateActions
               else
               _Composer(
               coreAssistant: coreAssistant,
-              onApproval: canConfigure ? _chooseApprovalMode : null,
+              onApproval: canConfigure && _isCoreAssistantChat(widget.conversation) ? _chooseApprovalMode : null,
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
               onIntelligence: canConfigure ? _openIntelligence : null,
               controller: _controller,

@@ -27,7 +27,7 @@ pytestmark = pytest.mark.skipif(
 
 def test_sync_real_modstore_reports_to_circle():
     from app.application import ai_circle_service
-    from app.application import employee_circle_sync as sync
+    from app.domain.app_pure import employee_circle_sync as sync
 
     out1 = asyncio.run(sync.sync_modstore_reports(force=True))
     assert out1.get("ok"), out1

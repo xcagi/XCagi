@@ -146,6 +146,14 @@ def record_employee_activity(
         logger.warning("failed to persist AI circle employee event", exc_info=True)
 
 
+def existing_employee_reports(refs: list[str]) -> set[str]:
+    if not refs:
+        return set()
+    ensure_ai_circle_tables()
+    with get_db() as db:
+        return {row[0] for row in db.query(AiCirclePost.source_ref).filter(AiCirclePost.source_ref.in_(refs))}
+
+
 def upsert_employee_post(
     *,
     employee_id: str,

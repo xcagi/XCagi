@@ -1,7 +1,8 @@
 part of 'fixed_partner_profile_screen.dart';
 
 class _FixedPartnerProfileTopBar extends StatelessWidget {
-  const _FixedPartnerProfileTopBar({required this.onBack});
+  const _FixedPartnerProfileTopBar({required this.onBack, required this.onAction});
+  final ValueChanged<String> onAction;
 
   final VoidCallback onBack;
 
@@ -20,14 +21,13 @@ class _FixedPartnerProfileTopBar extends StatelessWidget {
             color: colors.textPrimary,
           ),
           const Spacer(),
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: IconButton(
-              onPressed: () {},
-              icon: const Icon(Icons.more_horiz),
-              tooltip: '更多',
-              color: colors.textPrimary,
-            ),
+          PopupMenuButton<String>(
+            tooltip: '更多', icon: const Icon(Icons.more_horiz),
+            onSelected: onAction,
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'chat', child: Text('发消息')),
+              PopupMenuItem(value: 'circle', child: Text('进入 AI 交流圈')),
+            ],
           ),
         ],
       ),

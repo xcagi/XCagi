@@ -32,16 +32,6 @@ Future<void> showCallOptionsSheet(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const SizedBox(height: 8),
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: colors.divider,
-              borderRadius: BorderRadius.circular(999),
-            ),
-          ),
-          const SizedBox(height: 8),
           ListTile(
             key: const ValueKey('call_option_voice'),
             leading: Icon(
@@ -64,32 +54,8 @@ Future<void> showCallOptionsSheet(
               Icons.videocam_off_outlined,
               color: colors.textTertiary.withValues(alpha: 0.6),
             ),
-            title: Row(
-              children: [
-                Text(
-                  '视频通话',
-                  style: textTheme.bodyLarge?.copyWith(
-                    color: colors.textTertiary.withValues(alpha: 0.7),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: colors.divider,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Text(
-                    '未解锁',
-                    style: textTheme.labelSmall?.copyWith(
-                      color: colors.textTertiary,
-                      fontSize: 10,
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            title: Text('视频通话', style: textTheme.bodyLarge?.copyWith(color: colors.textTertiary)),
+            trailing: Text('暂未接入', style: textTheme.labelSmall?.copyWith(color: colors.textTertiary)),
             onTap: null,
           ),
           const SizedBox(height: 8),

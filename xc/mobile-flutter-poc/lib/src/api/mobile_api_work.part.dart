@@ -115,6 +115,14 @@ abstract class _ApiWorkBase extends _ApiPairingBase {
   }
 
   /// Native workbench requests retain the page's account and connection.
+  Future<Map<String, Object?>> marketIntelligence({
+    required int generation, required String base, Map<String, Object?>? update,
+  }) => _sendJsonRequest(
+    method: update == null ? 'GET' : 'PUT', path: 'api/agent/butler/life/intelligence',
+    body: update, baseUrl: _config.modstoreBaseUrl, allowAuthRefresh: false,
+    expectedAuthGeneration: generation, expectedConnectionBase: base,
+  );
+
   Future<Map<String, Object?>> workspaceRequest(
     String path, {
     String method = 'GET',

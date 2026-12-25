@@ -39,6 +39,7 @@ class FixedPartnerProfileScreen extends StatelessWidget {
           children: [
             _FixedPartnerProfileTopBar(
               onBack: () => Navigator.of(context).maybePop(),
+              onAction: (action) => action == 'chat' ? _openChat(context, spec) : _openCircle(context),
             ),
             Expanded(
               child: ListView(

@@ -483,20 +483,16 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
   }
 
-  void _clearChat() {
-    _streamTokenBatcher.clear();
-    setState(() {
-      _messages.clear();
-      _attachments.clear();
-      _failedAttachments.clear();
-      _recoveredAttachmentNames.clear();
-      _lastSentAttachments = const [];
-      _nextApproval = null;
-      _showToolPanel = false;
-      _replyTo = null;
-    });
-    _syncFlyerChat();
-    _controller.clear();
+  void _newChat() {
+    if (!_chatScopeCurrent || _sending || _uploading) return;
+    final current = widget.conversation;
+    final id = 'mobile-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
+    setState(() => _nextApproval = null);
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChatScreen(
+      conversation: ConversationItem(id: id, type: current.type, title: current.title,
+          avatarUrl: current.avatarUrl, subtitle: '', timestampText: ''),
+      initialMessages: const [], repository: _repository,
+    )));
   }
 
   void _stopChat() {

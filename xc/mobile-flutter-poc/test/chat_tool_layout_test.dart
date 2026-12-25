@@ -1,10 +1,40 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xcagi_flutter_poc/src/features/chat/intelligence_slider.dart';
 import 'package:xcagi_flutter_poc/src/features/chat/chat_screen.dart';
 import 'package:xcagi_flutter_poc/src/models/conversation.dart';
 import 'package:xcagi_flutter_poc/src/theme/app_theme.dart';
 
 void main() {
+  testWidgets('滑杆仅预览，限制授权并阻止只读操作', (tester) async {
+    for (final editable in [true, false]) {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: IntelligenceSlider(
+          key: ValueKey(editable), title: '智能等级', level: 2, maximum: 4, editable: editable))));
+      final slider = find.byType(Slider);
+      await tester.dragFrom(tester.getCenter(slider), const Offset(320, 0));
+      await tester.pumpAndSettle();
+      expect(find.text(editable ? '当前授权最高可选 L4' : '当前账号仅可查看'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.text(editable ? 'L6 · 经营智能' : 'L2 · 执行智能'), findsOneWidget);
+    }
+  });
+  testWidgets('新建助手对话使用独立会话，返回保留原草稿', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: const ChatScreen(
+      conversation: ConversationItem(id: 'pinned:assistant', type: ConversationType.pinnedAssistant,
+        title: '小X', subtitle: '', timestampText: ''), initialMessages: [])));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '原始草稿');
+    await tester.tap(find.byTooltip('更多工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('新建对话'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChatScreen>(find.byType(ChatScreen)).conversation.id, startsWith('mobile-'));
+    expect(find.text('原始草稿'), findsNothing);
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+    expect(find.text('原始草稿'), findsOneWidget);
+  });
+
   for (final name in ['小C', '小X']) {
     testWidgets('$name shares the canonical assistant layout', (tester) async {
       await tester.pumpWidget(MaterialApp(
