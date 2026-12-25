@@ -65,7 +65,7 @@
         <span v-if="introAct === 2" class="studio-identity-c">C</span>
       </div>
       <div v-if="introAct" class="studio-intro-actions">
-        <button type="button" class="btn text" @click="finishIntro">跳过动画，开始设置</button>
+        <button type="button" class="btn primary" @click="advanceIntro">{{ introAct === 1 ? '下一步' : '开始设置' }}</button>
       </div>
       <section v-show="!introAct" class="step-panel">
         <div v-if="loginRequired" class="status-card warn" role="status">
@@ -138,7 +138,7 @@
 
 <script setup>
 // 入口 façade：状态/行为/导航拆分至 ./product-onboarding/，此处仅装配，行为与拆分前一致
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import OnboardingCompanyStep from './product-onboarding/OnboardingCompanyStep.vue'
 import OnboardingIndustryStep from './product-onboarding/OnboardingIndustryStep.vue'
 import OnboardingConfigurationStep from './product-onboarding/OnboardingConfigurationStep.vue'
@@ -223,24 +223,16 @@ const studioTheme = ref('porcelain')
 const flowViewport = ref(null)
 const introAct = ref(currentStep.value === 'welcome' ? 1 : 0)
 const studioAct = computed(() => introAct.value || ({ welcome: 3, industry: 4, 'host-pack': 5 }[currentStep.value] || 5))
-let introTimer
 function finishIntro() {
-  clearTimeout(introTimer)
   introAct.value = 0
 }
-function playIntro() {
-  if (!introAct.value) return
-  if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    finishIntro()
+function advanceIntro() {
+  if (introAct.value === 1) {
+    introAct.value = 2
     return
   }
-  introTimer = setTimeout(() => {
-    introAct.value = 2
-    introTimer = setTimeout(finishIntro, 1350)
-  }, 2200)
+  finishIntro()
 }
-onMounted(playIntro)
-onBeforeUnmount(finishIntro)
 
 watch(
   () => route.query.step,

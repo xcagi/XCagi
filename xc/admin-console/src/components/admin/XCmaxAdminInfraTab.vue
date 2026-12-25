@@ -131,13 +131,13 @@ onMounted(() => { void refresh() })
 h3 { margin: 0 0 12px; font-size: 15px; }
 .card-info { display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 8px 16px; font-size: 13px; }
 dd { margin: 0; overflow-wrap: anywhere; }
-.ops-error { color: var(--admin-danger-text, #b91c1c); }
+.ops-error { color: var(--admin-danger-text, var(--admin-danger-text)); }
 .ops-json { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 .dept-list, .blocker-list { padding: 0; list-style: none; display: grid; gap: 12px; }
 .dept-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; }
-.blocker-list li { padding: 12px; border: 1px solid var(--admin-border, #d0d7e2); border-radius: var(--admin-control-radius, 8px); overflow-wrap: anywhere; }
+.blocker-list li { padding: 12px; border: 1px solid var(--admin-border, var(--admin-border)); border-radius: var(--admin-control-radius, 8px); overflow-wrap: anywhere; }
 .blocker-list p { margin: 6px 0; }
 .status-badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; }
-.badge-ok { background: var(--admin-success-bg, #dcfce7); color: var(--admin-success-text, #166534); }
-.badge-warn { background: var(--admin-warning-bg, #fef3c7); color: var(--admin-warning-text, #92400e); }
+.badge-ok { background: var(--admin-success-bg, var(--admin-success-bg)); color: var(--admin-success-text, var(--admin-success-text)); }
+.badge-warn { background: var(--admin-warning-bg, var(--admin-warning-bg)); color: var(--admin-warning-text, var(--admin-warning-text)); }
 </style>

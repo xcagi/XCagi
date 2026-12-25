@@ -135,7 +135,7 @@ async function mutate(action: 'approve' | 'invite' | 'revoke') {
 </script>
 
 <style scoped>
-.solution-review { background: var(--surface, #fff); border: 1px solid #d7dee6; border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+.solution-review { background: var(--surface, var(--admin-surface)); border: 1px solid var(--admin-border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
 .solution-review h3 { margin: 0 0 12px; }
 form, label { display: grid; gap: 6px; }
 form { gap: 12px; max-width: 48rem; }

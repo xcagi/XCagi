@@ -215,6 +215,32 @@ async def fetch_market_catalog_page(
     return await _http_get_json(url)
 
 
+async def resolve_market_catalog_item(pkg_id: str, version: str = "") -> dict[str, Any] | None:
+    """按包 ID 定位 AI 市场商品行，返回含数字目录 id 的原始行；查不到时返回 None。"""
+    pid = str(pkg_id or "").strip()
+    if not pid:
+        return None
+    try:
+        data = await fetch_market_catalog_page(q=pid, limit=50)
+    except (HTTPException, *RECOVERABLE_ERRORS) as exc:
+        logger.warning("market catalog item lookup failed for %s: %s", pid, exc)
+        return None
+    items = data.get("items") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return None
+    matches = [
+        row for row in items if isinstance(row, dict) and str(row.get("pkg_id") or "").strip() == pid
+    ]
+    if not matches:
+        return None
+    want = str(version or "").strip()
+    if want:
+        for row in matches:
+            if str(row.get("version") or "").strip() == want:
+                return row
+    return matches[0]
+
+
 async def _fetch_market_catalog_rows() -> list[dict[str, Any]]:
     """拉取与市场页一致的已上架商品（分页合并）。"""
     base = market_catalog_list_url()

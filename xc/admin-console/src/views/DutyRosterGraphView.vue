@@ -1,5 +1,5 @@
 <template>
-  <div class="duty-roster-graph-view" id="view-duty-roster-graph">
+  <div class="duty-roster-graph-view page-content admin-screen" id="view-duty-roster-graph">
     <DutyRosterGraphPanel variant="page" :open="true" />
   </div>
 </template>
@@ -18,9 +18,13 @@ import DutyRosterGraphPanel from '../components/workflow/DutyRosterGraphPanel.vu
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
   height: 100%;
   overflow: hidden;
-  background: var(--bg-color, #edf3fa);
+  box-sizing: border-box;
+  padding: 16px 20px;
+  background: var(--admin-surface-sunken);
+  color: var(--admin-text);
 }
 </style>

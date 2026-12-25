@@ -1,6 +1,6 @@
 <template>
   <div class="delivery-center page-content admin-screen" id="view-delivery-center">
-    <header class="delivery-hero">
+    <header class="delivery-hero page-header">
       <div>
         <h2>客户交付中心</h2>
       </div>

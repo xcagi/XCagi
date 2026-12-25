@@ -112,7 +112,6 @@ class CanonicalEmployeeBackend:
                 **work.runtime_context,
                 "tenant_id": work.tenant_id,
                 "user_id": work.user_id,
-                "session_id": work.session_id,
                 "employee_id": work.employee_id,
             },
             timeout_seconds=spec.timeout_seconds if spec else DEFAULT_TIMEOUT_SECONDS,
