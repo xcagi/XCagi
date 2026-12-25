@@ -3749,7 +3749,7 @@ void main() {
     expect(assistantBubble.color, colors.surface);
   });
 
-  testWidgets('customer service voice opens Flutter voice sheet', (
+  testWidgets('customer service voice switches to hold and back', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -3763,12 +3763,13 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('语音输入'), findsWidgets);
-    expect(find.text('取消'), findsOneWidget);
-    expect(find.text('需要麦克风权限才能使用语音输入'), findsNothing);
+    expect(find.text('按住说话'), findsOneWidget);
+    await tester.tap(find.byTooltip('键盘输入'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('语音'), findsOneWidget);
   });
 
-  testWidgets('voice input sheet follows Flutter dark theme tokens', (
+  testWidgets('hold to speak follows Flutter dark theme tokens', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -3784,10 +3785,10 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    final colors = AppTheme.colors(tester.element(find.byType(CsChatScreen)));
-    final title = tester.widget<Text>(find.text('语音输入').first);
-
-    expect(title.style?.color, colors.textPrimary);
+    final button = find.text('按住说话');
+    final colors = Theme.of(tester.element(button)).colorScheme;
+    expect(colors.brightness, Brightness.dark);
+    expect(tester.widget<Text>(button).style?.color, colors.onSurface);
   });
 
   testWidgets('customer service message menu matches the mobile actions', (
@@ -4106,7 +4107,7 @@ void main() {
     expect(find.text('先评估任务，再派给最合适的人。'), findsNothing);
   });
 
-  testWidgets('AI group chat voice opens Flutter voice sheet', (
+  testWidgets('AI group chat voice switches to hold and back', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -4123,9 +4124,10 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('语音输入'), findsWidgets);
-    expect(find.text('取消'), findsOneWidget);
-    expect(find.text('需要麦克风权限才能使用语音输入'), findsNothing);
+    expect(find.text('按住说话'), findsOneWidget);
+    await tester.tap(find.byTooltip('键盘输入'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('语音'), findsOneWidget);
   });
 
   testWidgets('AI group work modes post Flutter tool_action payloads', (
