@@ -19,6 +19,7 @@
         @click="mobileChatPanelOpen = true"
       >{{ $t('chat.taskTab') }} / {{ $t('chat.conversationTab') }}</button>
     </div>
+    <div v-if="cacheError" class="chat-cache-warning chat-composer-status chat-composer-status--error" role="alert">
       {{ cacheError }} <button type="button" class="btn btn-secondary btn-sm" @click="retryMessagesCache">重试本机保存</button>
     </div>
     <div class="chat-container" data-tour="chat-thread">
