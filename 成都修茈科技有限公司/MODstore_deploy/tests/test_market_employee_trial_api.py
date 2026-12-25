@@ -22,6 +22,8 @@ def test_trial_system_prompt_uses_employee_prompt_and_limits():
     assert "表格处理员工" in prompt
     assert "你负责处理上传的表格并输出结论。" in prompt
     assert "先核对字段" in prompt
+    assert "在线对话风格" in prompt
+    assert "不要使用 Markdown 标题" in prompt
     assert "不能声称已经真实写出文件" in prompt
 
 

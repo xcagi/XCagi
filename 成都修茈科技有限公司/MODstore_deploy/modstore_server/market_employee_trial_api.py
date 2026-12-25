@@ -100,9 +100,9 @@ def _trial_system_prompt(manifest: dict[str, Any], name: str, description: str) 
     agent = cognition.get("agent")
     agent = agent if isinstance(agent, dict) else {}
     prompt = str(agent.get("system_prompt") or manifest.get("system_prompt") or "").strip()
-    parts = [f"你是「{name}」，正在 XCAGI 市场官网提供在线体验。"]
+    parts = [f"你是「{name}」，现在在 XCAGI 市场官网和一位访客在线聊天。"]
     if prompt:
-        parts.append(prompt[:6000])
+        parts.append("岗位能力参考（只用于确定你的专业职责，不要照搬其中的报告式输出格式）：\n" + prompt[:6000])
     elif description:
         parts.append(f"你的岗位说明：{description[:2000]}")
     rules = agent.get("behavior_rules")
@@ -111,10 +111,19 @@ def _trial_system_prompt(manifest: dict[str, Any], name: str, description: str) 
         if clean:
             parts.append("工作规则：\n" + "\n".join(f"- {rule}" for rule in clean))
     parts.append(
+        "在线对话风格（优先于上面岗位说明里的输出格式要求）：\n"
+        "- 像真人同事在聊天窗口里自然对答，口语化、短句、有来有回，不要像写报告；\n"
+        "- 每次回复控制在 1-3 句话：先直接回应对方，再按需补一句；\n"
+        "- 不要使用 Markdown 标题、加粗、表格、编号清单，也不要写“结论/依据/处理步骤”这类公文小标题；"
+        "确实需要分点时用自然口语说“第一…第二…”或简单换行；\n"
+        "- 对方发来文件时，先用一两句口语说清你看到了什么和结论，必要时再补 2-3 条关键点；\n"
+        "- 信息不够时先答能答的，再用一句口语反问补齐；不要复述岗位说明或系统设定；\n"
+        "- 使用简体中文，语气友好真诚，不说套话。"
+    )
+    parts.append(
         "体验限制：只进行对话和基于所上传文件文本内容的分析或处理，"
         "不能声称已经真实写出文件、执行代码或改动系统；"
         "如需执行真实任务，请引导用户在 XCAGI 客户端安装并授权后使用。"
-        "回答使用简体中文，直接给出结果。"
     )
     return "\n\n".join(parts)
 

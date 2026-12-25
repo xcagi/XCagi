@@ -637,10 +637,17 @@
       const fileLine = message.fileName
         ? `<span class="trial-msg__file">附件：${esc(message.fileName)}</span>`
         : '';
-      return `<div class="trial-msg trial-msg--${message.role === 'user' ? 'user' : 'assistant'}">${esc(message.content)}${fileLine}</div>`;
+      if (message.role === 'user') {
+        return `<div class="trial-msg trial-msg--user">${esc(message.content)}${fileLine}</div>`;
+      }
+      const markdown = window.XCAGIMarkdown;
+      const body = markdown && typeof markdown.render === 'function'
+        ? markdown.render(message.content)
+        : `<span class="trial-plain">${esc(message.content)}</span>`;
+      return `<div class="trial-msg trial-msg--assistant">${body}${fileLine}</div>`;
     });
     if (trialState.busy) {
-      rows.push('<div class="trial-msg trial-msg--assistant">正在思考与处理…</div>');
+      rows.push('<div class="trial-msg trial-msg--assistant trial-msg--typing" aria-label="正在思考"><span class="trial-typing-dot"></span><span class="trial-typing-dot"></span><span class="trial-typing-dot"></span></div>');
     }
     thread.innerHTML = rows.join('');
     scrollTrialThread();
@@ -654,7 +661,7 @@
     trialState.lastFocus = document.activeElement;
     trialState.messages = [{
       role: 'assistant',
-      content: `你好，我是${item.title}。你可以直接和我对话，也可以上传文件测试文件处理效果（支持 txt / md / json / csv / pdf / docx / xlsx，≤2MB）。`
+      content: `你好，我是${item.title}，很高兴见到你。想了解什么可以直接问我，也可以发个文件给我试试看（txt / md / json / csv / pdf / docx / xlsx，2MB 以内）。`
     }];
     const modal = el('trialModal');
     const avatar = el('trialAvatar');
