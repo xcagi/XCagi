@@ -32,6 +32,7 @@ import io.flutter.plugin.common.MethodChannel
 import java.io.BufferedInputStream
 import java.io.File
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -568,7 +569,8 @@ class MainActivity : FlutterFragmentActivity() {
         val pendingId = pending.getLong("id", -1L)
         val id =
             if (pendingId >= 0 && pending.getString("url", null) == uri.toString() &&
-                pending.getLong("version", 0L) == targetVersionCode
+                pending.getLong("version", 0L) == targetVersionCode &&
+                isActiveDownload(manager, pendingId)
             ) {
                 pendingId
             } else {
@@ -586,7 +588,7 @@ class MainActivity : FlutterFragmentActivity() {
             check(pending.edit().putLong("id", id).putString("url", uri.toString())
                 .putLong("version", targetVersionCode).commit()
             ) { "无法保存更新任务" }
-            awaitDownload(manager, id)
+            val expectedBytes = awaitDownload(manager, id)
             val dir = File(cacheDir, "updates").also { it.mkdirs() }
             val cutoff = System.currentTimeMillis() - 24L * 60 * 60 * 1000
             dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
@@ -596,6 +598,8 @@ class MainActivity : FlutterFragmentActivity() {
                 ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
                     apk.outputStream().use { output -> input.copyTo(output) }
                 }
+                UpdatePackageVerifier.verifyArchiveBytes(apk, expectedBytes)
+                verifySignerMatchesInstalledApp(apk)
                 val archive = requireNotNull(packageManager.getPackageArchiveInfo(apk.path, 0)) {
                     "下载文件不是有效的 Android 安装包"
                 }
@@ -616,7 +620,45 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    private fun awaitDownload(manager: DownloadManager, id: Long) {
+    private fun isActiveDownload(manager: DownloadManager, id: Long): Boolean {
+        val activeStatuses = setOf(
+            DownloadManager.STATUS_PENDING,
+            DownloadManager.STATUS_RUNNING,
+            DownloadManager.STATUS_PAUSED,
+        )
+        return manager.query(DownloadManager.Query().setFilterById(id)).use { cursor ->
+            cursor != null && cursor.moveToFirst() &&
+                cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) in activeStatuses
+        }
+    }
+
+    private fun verifySignerMatchesInstalledApp(apk: File) {
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        fun signerDigests(info: android.content.pm.PackageInfo?): Set<String> {
+            val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                info?.signingInfo?.apkContentsSigners?.toList()
+            } else {
+                @Suppress("DEPRECATION")
+                info?.signatures?.toList()
+            }.orEmpty()
+            return sigs.map { sig ->
+                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+                    .joinToString("") { b -> "%02x".format(b) }
+            }.toSet()
+        }
+        val expected = signerDigests(packageManager.getPackageInfo(packageName, flags))
+        val actual = signerDigests(packageManager.getPackageArchiveInfo(apk.path, flags))
+        require(expected.isNotEmpty() && expected == actual) {
+            "安装包签名与应用签名不一致，已拦截安装"
+        }
+    }
+
+    private fun awaitDownload(manager: DownloadManager, id: Long): Long {
         val query = DownloadManager.Query().setFilterById(id)
         val deadline = SystemClock.elapsedRealtime() + 10 * 60_000
         var lastReportedBytes = -1L
@@ -637,7 +679,7 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                 }
                 when (cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
-                    DownloadManager.STATUS_SUCCESSFUL -> return
+                    DownloadManager.STATUS_SUCCESSFUL -> return totalBytes
                     DownloadManager.STATUS_FAILED -> {
                         val reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                         error("下载安装包失败（$reason）")
