@@ -411,9 +411,11 @@ def build_tool_specs_v2(*, include_mcp: bool = True, tool_id: str | None = None)
             return _native_specs(source, tool_id == "aiopen").copy()
 
     from app.application.tools.mcp.registry import merge_mcp_tools
+    from app.application.tools.mod_tool_registry import merge_mod_tools
 
     cache = _SPEC_CACHE
     registry = get_workflow_tools_from_registry()
+    registry = merge_mod_tools(registry)
     if include_mcp:
         # External providers must be revalidated even on a catalog cache hit.
         registry = merge_mcp_tools(registry)
