@@ -50,14 +50,15 @@ export function resolveMarketCollection(
   row: MarketCatalogRow,
   isWorkflowEmployee: (id: string) => boolean = id => /^xcagi-workflow-employee-/.test(id),
 ): string {
+  const id = packageId(row)
+  // 预装员工包以 ID 为准，避免远端错误 store_collection 把它落到工作流员工。
+  if (isHostFoundationEmployeePackId(id)) return STORE_COLLECTION_HOST_FOUNDATION
   const explicit = String(row.store_collection || '').trim()
   if (explicit) return explicit
   const artifact = String(row.artifact || '').trim().toLowerCase()
   if (artifact === 'employee_pack') {
     return row.config?.host_foundation_pack ? STORE_COLLECTION_HOST_FOUNDATION : STORE_COLLECTION_WORKFLOW_EMPLOYEE
   }
-  const id = packageId(row)
-  if (isHostFoundationEmployeePackId(id)) return STORE_COLLECTION_HOST_FOUNDATION
   if (isOfficeEmployeePkg(id)) return STORE_COLLECTION_OFFICE_EMPLOYEE
   if (isOfficeAuxPack1Pkg(id)) return STORE_COLLECTION_OFFICE_AUX
   if (isWorkflowEmployee(id)) return STORE_COLLECTION_WORKFLOW_EMPLOYEE

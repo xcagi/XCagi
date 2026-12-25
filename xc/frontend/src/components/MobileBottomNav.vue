@@ -1,14 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { isMarketHostMode } from '@/utils/marketHost'
 
 const route = useRoute()
 const router = useRouter()
 
-const isMarketHost = isMarketHostMode()
-
-const allTabs = [
+const tabs = [
   { name: 'chat', label: '对话', icon: 'fa-comments', to: { name: 'chat' as const } },
   { name: 'discover', label: '发现', icon: 'fa-compass', to: { name: 'discover' as const } },
   { name: 'im', label: '信息', icon: 'fa-envelope-o', to: { name: 'im' as const } },
@@ -20,9 +17,6 @@ const allTabs = [
   },
   { name: 'settings', label: '我的', icon: 'fa-user', to: { name: 'settings' as const } },
 ]
-
-// 市场端不展示信息（IM）入口
-const tabs = isMarketHost ? allTabs.filter((tab) => tab.name !== 'im') : allTabs
 
 const activeName = computed(() => {
   const name = String(route.name || '')

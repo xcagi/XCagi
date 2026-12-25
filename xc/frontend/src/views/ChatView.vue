@@ -265,8 +265,8 @@
         </template>
         <template #action-list>
           <div class="composer-primary-actions" @mousedown.stop>
-            <DouyinReception v-if="localAdmin && account.isAdminAccount && account.localUserId !== null && (intelligencePicker?.level ?? 0) >= 5" :key="String(account.localUserId)" />
-            <DesktopWorkspaceSwitch v-if="localAdmin && (intelligencePicker?.level ?? 0) >= 4" :login="false" :signed-in="account.isAdminAccount && account.localUserId !== null" />
+            <DouyinReception v-if="showDouyinReception" :key="String(account.localUserId || account.marketUserId || '')" />
+            <DesktopWorkspaceSwitch v-if="showLocalControl" mode="control" :login="false" :signed-in="localControlSignedIn" />
             <EnterpriseIntelligencePicker :platform="adminConsole" ref="intelligencePicker" />
             <button
               type="button"
@@ -1243,6 +1243,12 @@ const { onAutoRefreshToolbarChange: _legacyWechatToolbarChange } = useChatViewHo
 void _legacyWechatToolbarChange
 
 const intelligencePicker = ref<{ level: number | null } | null>(null)
+const receptionBridge = Boolean(window.xcagiAdminControl?.reception ?? window.xcagiDesktop?.reception)
+const showDouyinReception = computed(() => receptionBridge && (intelligencePicker.value?.level ?? 0) >= 5 &&
+  (localAdmin ? account.isAdminAccount && account.localUserId !== null : Boolean(account.localUserId || account.marketUserId)))
+const localControlConfirm = window.xcagiAdminControl?.confirm ?? window.xcagiDesktop?.confirmLocalControl
+const localControlSignedIn = computed(() => Boolean(account.localUserId || account.marketUserId))
+const showLocalControl = computed(() => Boolean(localControlConfirm) && localControlSignedIn.value && (intelligencePicker.value?.level ?? 0) >= 4)
 const {
   proactiveSuggestionsByMessage,
   pickProactiveSuggestion,
@@ -1324,14 +1330,9 @@ function emitSwitchView(view: string) {
   caret-color: var(--xc-color-primary);
 }
 
-/* Anchor the cue to the scrolling viewport of a multiline draft. */
 .chat-composer :deep(#messageInput:focus-visible) {
   outline: none;
   box-shadow: none;
-}
-.chat-composer :deep(.chat-rich-text:has(#messageInput:focus-visible)) {
-  outline: none;
-  box-shadow: inset 0 -2px 0 currentColor;
 }
 @media (forced-colors: active) {
   .chat-composer :deep(.chat-rich-text:has(#messageInput:focus-visible)) {

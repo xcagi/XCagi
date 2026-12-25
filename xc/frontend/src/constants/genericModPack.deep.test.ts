@@ -72,6 +72,11 @@ describe('genericModPack predicate branches', () => {
 
   it('catalogStoreCollection maps by id', () => {
     expect(catalogStoreCollection({ id: HOST_FOUNDATION_EMPLOYEE_PACK_ID })).toBe(STORE_COLLECTION_HOST_FOUNDATION)
+    expect(catalogStoreCollection({
+      id: HOST_FOUNDATION_EMPLOYEE_PACK_ID,
+      artifact: 'employee_pack',
+      store_collection: STORE_COLLECTION_WORKFLOW_EMPLOYEE,
+    })).toBe(STORE_COLLECTION_HOST_FOUNDATION)
     expect(catalogStoreCollection({ id: 'xcagi-workflow-employee-x' })).toBe(STORE_COLLECTION_WORKFLOW_EMPLOYEE)
     expect(catalogStoreCollection({ id: 'xcagi-erp-domain-bridge' })).toBe('')
     expect(catalogStoreCollection({ id: 'plain-industry' })).toBe(STORE_COLLECTION_INDUSTRY_MOD)

@@ -151,13 +151,13 @@ defineExpose({ load })
 .kpi-num {
   font-size: 24px;
   font-weight: 700;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
   line-height: 1.3;
 }
 .kpi-label {
   margin-top: 6px;
   font-size: 13px;
-  color: var(--admin-muted, #64748b);
+  color: var(--admin-muted, var(--admin-muted));
 }
 .policy-line {
   padding: 16px 18px 18px;
@@ -170,13 +170,13 @@ defineExpose({ load })
   gap: 8px;
   margin-bottom: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--admin-border, #d7dee9);
+  border-bottom: 1px solid var(--admin-border, var(--admin-border));
 }
 .policy-line__head h3 {
   margin: 0;
   font-size: 16px;
   font-weight: 700;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
 }
 .policy-steps {
   display: grid;
@@ -188,17 +188,17 @@ defineExpose({ load })
   grid-template-columns: auto 1fr;
   gap: 10px;
   padding: 12px;
-  border: 1px solid var(--admin-border, #d7dee9);
+  border: 1px solid var(--admin-border, var(--admin-border));
   border-radius: var(--admin-control-radius, 8px);
-  background: #f8fafc;
+  background: var(--admin-surface-soft);
 }
 .policy-step__id {
   min-width: 40px;
   height: fit-content;
   padding: 4px 8px;
   border-radius: 6px;
-  background: #e8f3ff;
-  color: var(--admin-primary, #1677ff);
+  background: var(--admin-primary-soft);
+  color: var(--admin-primary, var(--admin-primary));
   font-size: 12px;
   font-weight: 700;
   text-align: center;
@@ -207,13 +207,13 @@ defineExpose({ load })
   display: block;
   margin-bottom: 6px;
   font-size: 14px;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
 }
 .policy-step__body p {
   margin: 0 0 4px;
   font-size: 13px;
   line-height: 1.5;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
 }
 .policy-step__body .muted {
   margin-right: 6px;

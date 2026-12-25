@@ -483,6 +483,7 @@ async def run_xiaox_agent(
                     result,
                     status="blocked",
                     error="原生轮次终态缺失，原任务与回执已保留；不得重复执行未知效果。",
+                    preserve_artifacts=bool(budget_stop),
                 )
                 result.update(
                     native_failure_code=original_error,
@@ -1789,9 +1790,18 @@ async def run_xiaox_agent(
                                 if is_honest_unavailable_reply(output):
                                     # An admission does not attest to any other model claims.
                                     texts.clear()
-                                    texts["unverified_reply"] = (
-                                        "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
-                                    )
+                                    if any(
+                                        token in output
+                                        for token in ("capability_not_found", "permission_denied", "未注册")
+                                    ):
+                                        texts["unverified_reply"] = (
+                                            "所需工具或动作未注册或未授权，平台未返回可用执行回执，"
+                                            "本轮未能完成操作，未提供推测结果。"
+                                        )
+                                    else:
+                                        texts["unverified_reply"] = (
+                                            "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
+                                        )
                                 else:
                                     result.update(
                                         error_code="tool_evidence_missing",

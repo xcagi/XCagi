@@ -167,6 +167,10 @@ def catalog_store_collection(row: dict[str, Any]) -> str:
     """从 Catalog / 本机行推断商店分区。"""
     if not isinstance(row, dict):
         return STORE_COLLECTION_INDUSTRY_MOD
+    mid = str(row.get("id") or row.get("pkg_id") or "").strip()
+    # 市场远端可能把预装员工包误标成 workflow_employee；ID 是权威归属。
+    if is_host_foundation_employee_pack(mid):
+        return STORE_COLLECTION_HOST_FOUNDATION
     sc = str(row.get("store_collection") or "").strip()
     if sc:
         return sc
@@ -178,9 +182,6 @@ def catalog_store_collection(row: dict[str, Any]) -> str:
         if cfg.get("host_foundation_pack"):
             return STORE_COLLECTION_HOST_FOUNDATION
         return STORE_COLLECTION_WORKFLOW_EMPLOYEE
-    mid = str(row.get("id") or row.get("pkg_id") or "").strip()
-    if is_host_foundation_employee_pack(mid):
-        return STORE_COLLECTION_HOST_FOUNDATION
     if is_workflow_employee_mod_id(mid):
         return STORE_COLLECTION_WORKFLOW_EMPLOYEE
     if is_infrastructure_mod_hidden_from_store(mid):

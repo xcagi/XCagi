@@ -639,6 +639,6 @@ onBeforeUnmount(() => { generation++ })
 
 <style scoped src="./CustomerServiceTickets.css"></style>
 <style scoped>
-.cs-steps li.is-failed { color: #b91c1c; }
-.cs-steps li.is-failed::before { background: #dc2626; color: #fff; }
+.cs-steps li.is-failed { color: var(--admin-danger-text); }
+.cs-steps li.is-failed::before { background: var(--admin-danger-text); color: var(--admin-surface); }
 </style>

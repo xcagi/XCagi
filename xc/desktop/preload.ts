@@ -39,8 +39,24 @@ contextBridge.exposeInMainWorld('xcagiDesktop', {
     ipcRenderer.invoke('xcagi:report-error', payload),
   consumeReleaseNotes: () => ipcRenderer.invoke('xcagi:consume-release-notes'),
   captureScreenshot: () => ipcRenderer.invoke('xcagi:capture-screenshot'),
+  screenRecorder: (action: string, payload?: unknown) =>
+    ipcRenderer.invoke('xcagi:screen-recorder', action, payload),
+  onScreenRecorderStatus: (callback: (status: unknown) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: unknown) => callback(status)
+    ipcRenderer.on('xcagi:screen-recorder-status', listener)
+    return () => ipcRenderer.removeListener('xcagi:screen-recorder-status', listener)
+  },
   confirmLocalControl: process.argv.includes('--xcagi-main-workspace')
     ? (nonce: string) => ipcRenderer.invoke('xcagi:confirm-local-control', nonce) : undefined,
+  reception: process.argv.includes('--xcagi-main-workspace')
+    ? (data: Record<string, string>) => ipcRenderer.invoke('xcagi:reception', data) : undefined,
+  wechatReception: process.argv.includes('--xcagi-main-workspace')
+    ? (data: Record<string, unknown>) => ipcRenderer.invoke('xcagi:wechat-reception', data) : undefined,
+  wechatEvent: (callback: (payload: Record<string, unknown>) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: Record<string, unknown>) => callback(payload)
+    ipcRenderer.on('xcagi:wechat-event', listener)
+    return () => ipcRenderer.removeListener('xcagi:wechat-event', listener)
+  },
   adminCenter: process.argv.includes('--xcagi-main-workspace')
     ? (action: 'open' | 'local' | 'close' | 'reset') => ipcRenderer.invoke('xcagi:admin-center', action) : undefined,
   onAdminCenterFailed: (callback: () => void) => {

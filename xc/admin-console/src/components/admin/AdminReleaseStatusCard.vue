@@ -134,31 +134,31 @@ defineExpose({ refresh })
 
 <style scoped>
 .card-header { display: flex; align-items: center; gap: 10px; }
-.card-header h3 { margin: 0; color: #172033; font-size: 15px; font-weight: 700; flex: 1; }
-.card-icon { width: 22px; color: #1890ff; font-size: 18px; text-align: center; }
+.card-header h3 { margin: 0; color: var(--admin-text); font-size: 15px; font-weight: 700; flex: 1; }
+.card-icon { width: 22px; color: var(--admin-primary); font-size: 18px; text-align: center; }
 .card-info { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
 .card-info dt { color: rgba(23, 32, 51, .55); font-weight: 600; white-space: nowrap; }
-.card-info dd { margin: 0; color: #172033; word-break: break-all; }
+.card-info dd { margin: 0; color: var(--admin-text); word-break: break-all; }
 .card-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .status-badge { display: inline-flex; padding: 2px 10px; border-radius: 20px; font-size: 11px; }
-.badge-ok { background: #d1fae5; color: #047857; }
-.badge-error { background: #fee2e2; color: #b91c1c; }
-.badge-warn { background: #fef3c7; color: #b45309; }
-.badge-info { background: #dbeafe; color: #1d4ed8; }
-.badge-dim { background: #e2e8f0; color: #475569; }
-.release-hint { margin: 0; padding: 9px 11px; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #475569; font-size: 12px; line-height: 1.5; }
-.release-hint.is-ok { border-color: #bbf7d0; background: #ecfdf5; color: #047857; }
-.release-hint.is-warn { border-color: #fde68a; background: #fffbeb; color: #b45309; }
-.release-hint.is-info { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
-.release-hint.is-error { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+.badge-ok { background: var(--admin-success-bg); color: var(--admin-success-text); }
+.badge-error { background: var(--admin-danger-bg); color: var(--admin-danger-text); }
+.badge-warn { background: var(--admin-warning-bg); color: var(--admin-warning-text); }
+.badge-info { background: var(--admin-primary-soft); color: var(--admin-primary-hover); }
+.badge-dim { background: var(--admin-border); color: var(--admin-text-soft); }
+.release-hint { margin: 0; padding: 9px 11px; border: 1px solid var(--admin-border); border-radius: 8px; background: var(--admin-surface-soft); color: var(--admin-text-soft); font-size: 12px; line-height: 1.5; }
+.release-hint.is-ok { border-color: var(--admin-success-border); background: var(--admin-success-bg); color: var(--admin-success-text); }
+.release-hint.is-warn { border-color: var(--admin-warning-border); background: var(--admin-warning-bg); color: var(--admin-warning-text); }
+.release-hint.is-info { border-color: var(--admin-primary-soft); background: var(--admin-primary-soft); color: var(--admin-primary-hover); }
+.release-hint.is-error { border-color: var(--admin-danger-border); background: var(--admin-danger-bg); color: var(--admin-danger-text); }
 .install-receipts { display: grid; gap: 7px; }
 .install-receipts > div { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 8px 9px; border: 1px solid rgba(24, 144, 255, .13); border-radius: 9px; background: rgba(239, 246, 255, .58); }
 .install-receipts strong, .install-receipts small { display: block; }
-.install-receipts strong { color: #172033; font-size: 12px; }
-.install-receipts small { margin-top: 2px; color: #64748b; font-size: 10px; line-height: 1.4; word-break: break-all; }
-.install-receipts b { color: #0f5fb8; font-size: 10px; white-space: nowrap; }
-.receipt-dot { width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: #94a3b8; }
-.receipt-dot.is-installed { background: #16a34a; }
-.receipt-dot.is-failed, .receipt-dot.is-rolled_back { background: #dc2626; }
-.receipt-error { color: #b91c1c !important; }
+.install-receipts strong { color: var(--admin-text); font-size: 12px; }
+.install-receipts small { margin-top: 2px; color: var(--admin-muted); font-size: 10px; line-height: 1.4; word-break: break-all; }
+.install-receipts b { color: var(--admin-primary-active); font-size: 10px; white-space: nowrap; }
+.receipt-dot { width: 8px; height: 8px; margin-top: 4px; border-radius: 50%; background: var(--admin-text-faint); }
+.receipt-dot.is-installed { background: var(--admin-success-text); }
+.receipt-dot.is-failed, .receipt-dot.is-rolled_back { background: var(--admin-danger-text); }
+.receipt-error { color: var(--admin-danger-text) !important; }
 </style>

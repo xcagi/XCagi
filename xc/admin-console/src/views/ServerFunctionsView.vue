@@ -14,7 +14,7 @@
           >
             <i class="fa fa-shield" aria-hidden="true"></i>
             身份码 <code>{{ latestIdentityCode }}</code>
-            <i v-if="identityCopied" class="fa fa-check" aria-hidden="true" style="color:#10b759"></i>
+            <i v-if="identityCopied" class="fa fa-check" aria-hidden="true" style="color:var(--admin-ok)"></i>
           </button>
           <button class="btn btn-secondary" :disabled="refreshing" @click="refreshActiveTab">
             <i class="fa fa-refresh" :class="{ 'fa-spin': refreshing }" aria-hidden="true"></i>

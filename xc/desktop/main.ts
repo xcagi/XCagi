@@ -53,7 +53,8 @@ import {
   readDesktopSettings,
   setAutoLaunchEnabled,
 } from './app-shell'
-import { registerDesktopIpcHandlers } from './ipc-handlers'
+import { registerDesktopIpcHandlers, registerEnterpriseReception } from './ipc-handlers'
+import { shutdownScreenRecorder } from './screen-recorder'
 import { syncWindowsBackupTasks } from './backup-task-sync'
 
 // 与 paths.py / 安装器太阳鸟种子目录一致（勿用 package.json 默认 xcagi-desktop）
@@ -143,6 +144,7 @@ function bootstrap(): void {
     app.on('before-quit', () => {
       app.isQuitting = true
       stopBackendHealthWatchdog()
+      void shutdownScreenRecorder()
     })
     // before-quit and will-quit can still be cancelled; only a confirmed quit
     // after the owned writer stopped is evidence of a clean session.
@@ -157,7 +159,7 @@ function bootstrap(): void {
       }
       event.preventDefault()
       if (!desktopRuntime.backendShutdownPromise) {
-        desktopRuntime.backendShutdownPromise = stopBackend().then(() => {
+        desktopRuntime.backendShutdownPromise = Promise.all([stopBackend(), shutdownScreenRecorder()]).then(() => {
           desktopRuntime.backendShutdownComplete = true
           app.quit()
         }, error => {
@@ -215,35 +217,35 @@ function bootstrap(): void {
       createMenu()
       createTray()
       if (!isE2ERun) {
+        const registerShortcut = (preferred: string, fallbacks: string[], handler: () => void): void => {
+          for (const accelerator of [preferred, ...fallbacks]) {
+            try {
+              if (globalShortcut.register(accelerator, handler)) {
+                if (accelerator !== preferred) {
+                  writeBackendLog(`[shortcut] ${preferred} 被占用，已改用 ${accelerator}\n`)
+                }
+                return
+              }
+            } catch (error) {
+              writeBackendLog(`[shortcut] 注册 ${accelerator} 异常：${error instanceof Error ? error.message : error}\n`)
+            }
+          }
+          writeBackendLog(`[shortcut] 注册 ${preferred} 失败（主键与备用键均被占用）\n`)
+        }
         // 全局快捷键：唤起 / 隐藏主窗口（常驻模式直达）
-        try {
-          const okToggle = globalShortcut.register('CommandOrControl+Shift+X', () => toggleMainWindow())
-          if (!okToggle) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+X 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+X 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        registerShortcut('CommandOrControl+Shift+X', ['CommandOrControl+Alt+X', 'Alt+Shift+X'], () => toggleMainWindow())
         // 全局截图：截图数据写入数据目录 + 复制到剪贴板，并通知渲染端。
-        try {
-          const okShot = globalShortcut.register('CommandOrControl+Shift+5', () => {
-            void captureFullScreenScreenshot().then(result => {
-              broadcastToRenderer('xcagi:screenshot-captured', result)
-              if (result.ok) writeBackendLog(`[capture] saved ${result.path}\n`)
-            })
+        registerShortcut('CommandOrControl+Shift+5', ['CommandOrControl+Alt+5'], () => {
+          void captureFullScreenScreenshot().then(result => {
+            broadcastToRenderer('xcagi:screenshot-captured', result)
+            if (result.ok) writeBackendLog(`[capture] saved ${result.path}\n`)
           })
-          if (!okShot) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+5 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+5 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        })
         // 语音唤起：唤起窗口（只显示不隐藏）并通知渲染端聚焦/展开语音输入（具体语音交互由前端实现）。
-        try {
-          const okVoice = globalShortcut.register('CommandOrControl+Shift+V', () => {
-            showMainWindow()
-            broadcastToRenderer('xcagi:voice-invoke')
-          })
-          if (!okVoice) writeBackendLog('[shortcut] 注册 CommandOrControl+Shift+V 失败（可能被占用）\n')
-        } catch (error) {
-          writeBackendLog(`[shortcut] 注册 CommandOrControl+Shift+V 异常：${error instanceof Error ? error.message : error}\n`)
-        }
+        registerShortcut('CommandOrControl+Shift+V', ['CommandOrControl+Alt+V'], () => {
+          showMainWindow()
+          broadcastToRenderer('xcagi:voice-invoke')
+        })
       }
 
       // 更新后首次启动观察期：检查 rollback marker
@@ -277,6 +279,7 @@ function bootstrap(): void {
       try {
         // 先出 Splash，再并行拉起后端，避免用户长时间无窗口反馈
         await createWindow()
+        registerEnterpriseReception()
         updateSplashProgress(12, '正在连接本地服务…')
         await startBackend()
         // 后端就绪后开始常驻健康看门狗：进程还在但接口失联时原地重启。
@@ -418,7 +421,7 @@ function bootstrap(): void {
         return
       }
       if (BrowserWindow.getAllWindows().length === 0) {
-        void createWindow()
+        void createWindow().then(() => registerEnterpriseReception())
       }
     })
   }

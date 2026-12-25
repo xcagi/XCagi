@@ -275,14 +275,14 @@ onMounted(() => {
 }
 
 .ops-error {
-  color: #b91c1c;
+  color: var(--admin-danger-text);
   font-size: 13px;
 }
 
 .ops-label {
   display: block;
   font-size: 12px;
-  color: #64748b;
+  color: var(--admin-muted);
   margin-bottom: 6px;
 }
 
@@ -300,8 +300,8 @@ onMounted(() => {
   margin-top: 10px;
   padding: 10px;
   font-size: 11px;
-  background: #0f172a;
-  color: #e2e8f0;
+  background: var(--admin-code-bg);
+  color: var(--admin-code-text);
   border-radius: 6px;
   overflow: auto;
   max-height: 200px;
@@ -311,7 +311,7 @@ onMounted(() => {
   margin: 8px 0 0;
   padding-left: 18px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--admin-muted);
 }
 
 .admin-card {
@@ -374,7 +374,7 @@ onMounted(() => {
 }
 
 .empty-hint {
-  color: #64748b;
+  color: var(--admin-muted);
   font-size: 13px;
 }
 
@@ -385,13 +385,13 @@ onMounted(() => {
 }
 
 .badge-ok {
-  background: #dcfce7;
-  color: #166534;
+  background: var(--admin-success-bg);
+  color: var(--admin-success-text);
 }
 
 .badge-warn {
-  background: #fef3c7;
-  color: #92400e;
+  background: var(--admin-warning-bg);
+  color: var(--admin-warning-text);
 }
 
 .badge-info {

@@ -1,18 +1,13 @@
 """Local 小X: match the wallet, use the bound model, reserve once, learn on readback only."""
 
 import asyncio
-import hashlib
-import hmac
 import json
 import logging
 import os
 import re
-import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 
-from app.application.agent_runtime.chat import xiaox_admin
-from app.application.agent_task_context import authorized_personal_memory_id
 from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_feature_isolation import SMART_CHAT, ai_feature_channel
 from app.application.modstore_conversation_app import request_model_scope
@@ -186,7 +181,9 @@ def reconcile_inbox(context, binding):
 
 async def owner_reply(request, context, binding, channel, event, message, history, approval=None):
     from app.application.ai_chat.compat.direct_reply import (
-        _decision, _messages, trusted_douyin_history,
+        _decision,
+        _messages,
+        trusted_douyin_history,
     )
     from app.application.ai_chat.compat.entry import execute_compat_chat
     from app.application.workflow.multimodal_user_content import is_visual
@@ -421,11 +418,11 @@ async def explain_task_result(request, context, task_message, detail):
 
 
 async def followup_action(request, context, binding, data):
-    from app.application.desktop_consent import platform_level
+    from app.application.desktop_consent import reception_level
 
     action = data.get("action")
     followup = str(data.get("followup") or "")
-    if await platform_level(request) < 5:
+    if await reception_level(request) < 5:
         raise PermissionError("自动接待需要 L5 或以上")
     if not re.fullmatch("[a-f0-9]{64}", followup):
         raise ValueError("缺少原任务回执标识")
@@ -483,7 +480,7 @@ async def followup_action(request, context, binding, data):
 
 async def manage_contacts(request, context, binding, command):
     """Same owner-pair list as the panel. Never grant tools, memory or proactive messaging."""
-    from app.application.desktop_consent import platform_level
+    from app.application.desktop_consent import reception_level
     from app.application.tools.douyin_follow import resolve_contacts
 
     if not primary_admin(context):
@@ -517,7 +514,7 @@ async def manage_contacts(request, context, binding, command):
             selected.extend(group if split else [name])
         names = list(dict.fromkeys(selected))
         ids.extend(found[n] for n in names)
-    if (await request.is_disconnected() or await platform_level(request) < 5
+    if (await request.is_disconnected() or await reception_level(request) < 5
             or (await asyncio.to_thread(account, context))[1] != binding):
         raise PermissionError("接待状态变化，未操作")
     before = set(contacts)
@@ -535,10 +532,10 @@ async def manage_contacts(request, context, binding, command):
 
 
 async def respond(request, context, data, background=None):
-    from app.application.desktop_consent import platform_level
+    from app.application.desktop_consent import reception_level
 
     async def require_level():
-        if await platform_level(request) < 5:
+        if await reception_level(request) < 5:
             raise PermissionError("自动接待需要 L5 或以上")
 
     scope, binding = await asyncio.to_thread(account, context)

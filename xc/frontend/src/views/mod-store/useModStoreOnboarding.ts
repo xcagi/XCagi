@@ -48,7 +48,6 @@ export function useModStoreOnboarding(
     const redirect = onboardingRedirect()
     if (redirect !== '/') return redirect
     if (tab === 'office' || tab === 'office_aux') return '/workflow-employee-space'
-    if (tab === 'workflow') return '/employee-workspace'
     return '/'
   }
 

@@ -114,20 +114,20 @@ watch(() => props.ticket, hydrate, { immediate: true })
 </script>
 
 <style scoped>
-.delivery-commerce { margin: 0 18px 15px; padding: 14px; border: 1px solid #d6e4f1; border-radius: 13px; background: #f7fbff; }
+.delivery-commerce { margin: 0 18px 15px; padding: 14px; border: 1px solid #d6e4f1; border-radius: 13px; background: var(--admin-surface-soft); }
 .delivery-commerce > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
 .delivery-commerce h3 { margin: 0; color: #315879; font-size: 12px; }
 .delivery-commerce header p { margin: 4px 0 0; color: #72869a; font-size: 10px; }
 .delivery-commerce__rule { color: #315f8c !important; font-weight: 700; }
-.delivery-commerce__included { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid #bfe3d4; border-radius: 10px; background: #f0faf6; color: #28795c; }
+.delivery-commerce__included { display: flex; align-items: flex-start; gap: 10px; padding: 12px; border: 1px solid var(--admin-success-border); border-radius: 10px; background: #f0faf6; color: var(--admin-success-text); }
 .delivery-commerce__included i { margin-top: 2px; font-size: 18px; }
 .delivery-commerce__included strong,.delivery-commerce__included span { display: block; }
 .delivery-commerce__included span { margin-top: 4px; color: #5d7b70; font-size: 10px; line-height: 1.5; }
 .commerce-state { border-radius: 999px; padding: 4px 9px; font-size: 9px; font-weight: 800; }
-.commerce-state.is-ready { background: #e4f6ee; color: #247b5c; }
-.commerce-state.is-pending { background: #fff2df; color: #a96125; }
+.commerce-state.is-ready { background: var(--admin-success-bg); color: var(--admin-success-text); }
+.commerce-state.is-pending { background: var(--admin-warning-bg); color: var(--admin-warning-text); }
 .delivery-commerce__grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 9px; }
-.delivery-commerce__grid label { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid #dfe9f2; border-radius: 10px; background: #fff; }
+.delivery-commerce__grid label { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid #dfe9f2; border-radius: 10px; background: var(--admin-surface); }
 .delivery-commerce__grid label > span { color: #466884; font-size: 10px; font-weight: 800; }
 .delivery-commerce__grid button:disabled { opacity: .5; cursor: wait; }
 @media (max-width: 1100px) { .delivery-commerce__grid { grid-template-columns: repeat(2,minmax(0,1fr)); } }

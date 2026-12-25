@@ -606,7 +606,7 @@
     max-height: 240px;
     overflow: auto;
     font: inherit;
-    background: var(--admin-surface, #f8fafc);
+    background: var(--admin-surface, var(--admin-surface-soft));
     padding: 16px;
     border-radius: 8px;
   }

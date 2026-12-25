@@ -274,10 +274,10 @@ defineExpose({ load })
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
 }
 .mo-head__meta {
-  color: var(--admin-muted, #64748b);
+  color: var(--admin-muted, var(--admin-muted));
   font-size: 12px;
 }
 .mo-head__actions {
@@ -302,19 +302,19 @@ defineExpose({ load })
   padding: 8px 14px;
 }
 .mo-kpi__label {
-  color: var(--admin-muted, #64748b);
+  color: var(--admin-muted, var(--admin-muted));
   font-size: 12px;
 }
 .mo-kpi__value {
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
   font-size: 20px;
   font-weight: 700;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
-.mo-kpi.is-pending .mo-kpi__value { color: #b45309; }
-.mo-kpi.is-restricted .mo-kpi__value { color: #b91c1c; }
-.mo-kpi.is-listed .mo-kpi__value { color: #047857; }
+.mo-kpi.is-pending .mo-kpi__value { color: var(--admin-warning-text); }
+.mo-kpi.is-restricted .mo-kpi__value { color: var(--admin-danger-text); }
+.mo-kpi.is-listed .mo-kpi__value { color: var(--admin-success-text); }
 .mo-card {
   display: flex;
   flex-direction: column;
@@ -335,8 +335,8 @@ defineExpose({ load })
 .mo-table :deep(th.el-table__cell) {
   height: 34px;
   padding: 0;
-  background: #f7fafd;
-  color: var(--admin-muted, #64748b);
+  background: var(--admin-surface-soft);
+  color: var(--admin-muted, var(--admin-muted));
   font-size: 12px;
   font-weight: 600;
 }
@@ -345,13 +345,13 @@ defineExpose({ load })
 .mo-name {
   display: block;
   overflow: hidden;
-  color: var(--admin-text, #172033);
+  color: var(--admin-text, var(--admin-text));
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .mo-sub {
   display: block;
-  color: #94a3b8;
+  color: var(--admin-text-faint);
   font-size: 11px;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -359,7 +359,7 @@ defineExpose({ load })
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12px;
 }
-.mo-time { color: var(--admin-muted, #64748b); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.mo-time { color: var(--admin-muted, var(--admin-muted)); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .mo-price { font-variant-numeric: tabular-nums; }
 .mo-actions { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 .mo-pager {
@@ -369,8 +369,8 @@ defineExpose({ load })
   gap: 12px;
   flex: 0 0 auto;
   padding: 6px 12px;
-  border-top: 1px solid #eef2f7;
-  color: var(--admin-muted, #64748b);
+  border-top: 1px solid var(--admin-border-soft);
+  color: var(--admin-muted, var(--admin-muted));
   font-size: 12px;
 }
 @media (max-width: 1279px) {

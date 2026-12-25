@@ -11,6 +11,7 @@ from app.infrastructure.mods.catalog_client import (
     fetch_market_catalog_page,
     iter_catalog_packages,
     market_item_to_package_row,
+    resolve_market_catalog_item,
 )
 from app.infrastructure.mods.catalog_visibility import is_public_catalog_row
 
@@ -23,5 +24,6 @@ __all__ = [
     "iter_catalog_packages",
     "market_item_to_package_row",
     "normalize_package_zip_path",
+    "resolve_market_catalog_item",
     "sync_modstore_library_to_local",
 ]

@@ -27,7 +27,7 @@
 }
 
 /* ── 页面与卡片入场 ────────────────────────────────────────────────────── */
-#view-xcmax-admin .page-content > .page-header {
+#app .page-content > .page-header {
   animation: admin-rise var(--admin-dur-slow) var(--admin-ease-out) both;
 }
 
@@ -40,19 +40,19 @@
 #view-xcmax-admin .admin-grid.is-entering > .admin-card:nth-child(4) { animation-delay: 120ms; }
 #view-xcmax-admin .admin-grid.is-entering > .admin-card:nth-child(n + 5) { animation-delay: 160ms; }
 
-#view-xcmax-admin .error-item {
+#app .page-content .error-item {
   animation: admin-rise var(--admin-dur-base) var(--admin-ease-out) both;
 }
 
 /* 卡片悬停：只做外扩阴影与 2px 上浮，避免裁切祖先容器 */
 @media (hover: hover) and (pointer: fine) {
-  #view-xcmax-admin .admin-card {
+  #app .page-content .admin-card {
     transition:
       transform var(--admin-dur-base) var(--admin-ease-out),
       box-shadow var(--admin-dur-base) var(--admin-ease-out),
       border-color var(--admin-dur-base) var(--admin-ease-out);
   }
-  #view-xcmax-admin .admin-card:hover {
+  #app .page-content .admin-card:hover {
     transform: translateY(-2px);
     box-shadow: var(--admin-shadow-hover);
     border-color: rgba(22, 119, 255, 0.18);
@@ -82,7 +82,7 @@
 .card-state--skeleton .el-skeleton__item + .el-skeleton__item { margin-top: 12px; }
 
 /* ── 状态徽标：呼吸点 + 等宽数字 ──────────────────────────────────────── */
-#view-xcmax-admin .status-badge::before {
+#app .page-content .status-badge::before {
   content: '';
   width: 6px;
   height: 6px;
@@ -93,29 +93,29 @@
   opacity: 0.9;
 }
 
-#view-xcmax-admin .status-badge.badge-ok::before {
+#app .page-content .status-badge.badge-ok::before {
   box-shadow: 0 0 0 3px rgba(16, 183, 89, 0.16);
 }
 
-#view-xcmax-admin .status-badge.badge-info::before {
+#app .page-content .status-badge.badge-info::before {
   animation: admin-dot-pulse 1.4s ease-in-out infinite;
 }
 
-#view-xcmax-admin :is(.card-info dd, .error-time, .module-table td.mono) {
+#app .page-content :is(.card-info dd, .error-time, .module-table td.mono, .metric-card strong, .kpi-value, .stat-value) {
   font-variant-numeric: tabular-nums;
 }
 
 /* ── 表格：行悬停与粘性表头 ────────────────────────────────────────────── */
-#view-xcmax-admin .module-table tbody tr {
+#app .page-content :is(.module-table, .data-table, .cs-table, .order-table) tbody tr {
   transition: background var(--admin-dur-fast) var(--admin-ease-out);
 }
 
-#view-xcmax-admin .module-table tbody tr:hover {
+#app .page-content :is(.module-table, .data-table, .cs-table, .order-table) tbody tr:hover {
   background: rgba(22, 119, 255, 0.045);
 }
 
 /* ── 按钮六态：Default / Hover / Active / Disabled / Loading / Focus ───── */
-#view-xcmax-admin .btn {
+#app .page-content :is(.btn, .cs-btn, .refresh-button) {
   transition:
     transform var(--admin-dur-fast) var(--admin-ease-out),
     box-shadow var(--admin-dur-fast) var(--admin-ease-out),
@@ -124,32 +124,32 @@
     opacity var(--admin-dur-fast) var(--admin-ease-out);
 }
 
-#view-xcmax-admin .btn:not(:disabled):active {
+#app .page-content :is(.btn, .cs-btn, .refresh-button):not(:disabled):active {
   transform: translateY(1px) scale(0.99);
 }
 
-#view-xcmax-admin .btn:focus-visible {
+#app .page-content :is(.btn, .cs-btn, .refresh-button):focus-visible {
   outline: none;
   box-shadow: var(--admin-focus-ring);
 }
 
-#view-xcmax-admin .btn-primary:not(:disabled):hover {
+#app .page-content :is(.btn-primary, .cs-btn-primary, .refresh-button):not(:disabled):hover {
   transform: translateY(-1px);
-  box-shadow: 0 6px 16px rgba(22, 119, 255, 0.24);
+  box-shadow: var(--admin-shadow-primary);
 }
 
-#view-xcmax-admin .btn-secondary:not(:disabled):hover {
+#app .page-content :is(.btn-secondary, .cs-btn-secondary):not(:disabled):hover {
   transform: translateY(-1px);
-  border-color: rgba(22, 119, 255, 0.28);
+  border-color: var(--admin-primary-border);
 }
 
-#view-xcmax-admin .btn:disabled {
+#app .page-content :is(.btn, .cs-btn, .refresh-button):disabled {
   opacity: 0.55;
   cursor: not-allowed;
   transform: none;
 }
 
-#view-xcmax-admin .btn .fa-spin {
+#app .page-content :is(.btn, .cs-btn, .refresh-button) .fa-spin {
   animation-duration: 0.9s;
 }
 
@@ -215,6 +215,9 @@ html.xcmax-admin-shell .page-title {
 
 /* ── 减弱动效：系统级双层守卫 ──────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
+  #app .page-content *,
+  #app .page-content *::before,
+  #app .page-content *::after,
   #view-xcmax-admin *,
   html.xcmax-admin-shell .sidebar *,
   html.xcmax-admin-shell .top-bar * {
