@@ -11,16 +11,15 @@ from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import text
+from sqlalchemy import false, text
 from sqlalchemy.exc import DataError, IntegrityError
 from sqlalchemy.orm import Session
 
 from app.db.models import Product
 from app.db.session import get_db
-from app.domain.context.current_request import current_tenant_id
-from app.infrastructure.tenant_scope import (
+from app.domain.context.current_request import (
     TenantScopeError,
-    apply_tenant_filter,
+    current_tenant_id,
     tenant_id_for_write,
 )
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
@@ -195,10 +194,12 @@ class ProductImportService(NeuroEventPublisherMixin):
 
                 # 检查型号/编码是否重复（Excel 列名多为 product_code，库字段为 model_number）
                 code = str(row.get("product_code") or row.get("model_number") or "").strip()
+                tid = current_tenant_id()
+                tenant_filter = false() if tid is None else Product.tenant_id == tid
                 if code:
                     existing = (
-                        apply_tenant_filter(db.query(Product), Product)
-                        .filter(Product.model_number == code)
+                        db.query(Product)
+                        .filter(tenant_filter, Product.model_number == code)
                         .first()
                     )
                     if existing:
@@ -206,8 +207,8 @@ class ProductImportService(NeuroEventPublisherMixin):
 
                 # 如果没有产品编码，检查产品名称 + 规格
                 if not is_duplicate and row.get("product_name"):
-                    query = apply_tenant_filter(db.query(Product), Product).filter(
-                        Product.name == row["product_name"]
+                    query = db.query(Product).filter(
+                        tenant_filter, Product.name == row["product_name"]
                     )
                     if row.get("specification"):
                         query = query.filter(Product.specification == row["specification"])
