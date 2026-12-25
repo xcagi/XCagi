@@ -385,7 +385,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       }
     }
     final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
-    if (persisted != null && (receipt.isEmpty || state == 'completed')) {
+    if (persisted != null && !const {'queued', 'running', 'accepted', 'planning', 'retrying'}.contains(state)) {
       final text = (persisted['text'] ?? '').toString().trim();
       final summary = persisted['summary'] is Map
           ? Map<String, Object?>.from(persisted['summary'] as Map)
