@@ -111,6 +111,15 @@ _ensure_stub(
     },
 )
 
+# --- aux_employee_store ---
+_ensure_stub(
+    "app.mod_sdk.aux_employee_store",
+    {
+        "STORE_COLLECTION_WORKFLOW_EMPLOYEE": "workflow_employee",
+        "is_aux_employee_pack_mod_id": MagicMock(return_value=False),
+    },
+)
+
 # --- industry_seed ---
 _ensure_stub(
     "app.mod_sdk.industry_seed",

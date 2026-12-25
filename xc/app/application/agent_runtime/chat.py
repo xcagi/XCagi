@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import hashlib
+import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any
 
 from filelock import FileLock, Timeout
+
+logger = logging.getLogger(__name__)
+
+
+def _chat_file_lock(lock: Path) -> FileLock:
+    if os.name == "nt":
+        try:
+            return FileLock(lock, timeout=0, preserve_lock_file=True)
+        except TypeError:
+            return FileLock(lock, timeout=0)
+    return FileLock(lock, timeout=0, mode=0o600)
 
 from app.application.agent_runtime.configuration import RuntimePolicyError
 from app.application.agent_runtime.runtime_error_surface import (
@@ -374,12 +387,20 @@ def run_runtime_chat(
         return _chat_busy(session, run_id)
     disk_lock: FileLock | None = None
     try:
+        lock_path = _chat_file_lock_path(owner)
         try:
-            disk_lock = FileLock(_chat_file_lock_path(owner), timeout=0, mode=0o600)
+            disk_lock = _chat_file_lock(lock_path)
             disk_lock.acquire(timeout=0)
         except Timeout:
             return _chat_busy(session, run_id)
-        except (OSError, RuntimePolicyError):
+        except (OSError, RuntimePolicyError) as exc:
+            logger.warning(
+                "chat_lock path=%s err=%s errno=%s winerror=%s",
+                lock_path,
+                type(exc).__name__,
+                getattr(exc, "errno", None),
+                getattr(exc, "winerror", None),
+            )
             return runtime_chat_payload(
                 {
                     "ok": False,

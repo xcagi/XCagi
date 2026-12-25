@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -17,6 +18,28 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 from filelock import FileLock, Timeout
+
+logger = logging.getLogger(__name__)
+
+
+def _state_file_lock(lock: Path) -> FileLock:
+    if os.name == "nt":
+        try:
+            return FileLock(lock, timeout=0, preserve_lock_file=True)
+        except TypeError:
+            return FileLock(lock, timeout=0)
+    return FileLock(lock, timeout=0, mode=0o600)
+
+
+def _log_os_err(tag: str, path: object, exc: OSError) -> None:
+    logger.warning(
+        "%s path=%s err=%s errno=%s winerror=%s",
+        tag,
+        path,
+        type(exc).__name__,
+        exc.errno,
+        getattr(exc, "winerror", None),
+    )
 
 if TYPE_CHECKING:
     from app.application.agent_runtime.model_feedback import RoutingScope
@@ -169,8 +192,10 @@ def _private_directory(path: Path) -> Path:
                 "runtime_storage_invalid", "运行状态目录不是独立私有目录，请检查本机数据目录。"
             )
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
-        path.chmod(0o700)
+        if os.name != "nt":
+            path.chmod(0o700)
     except OSError as exc:
+        _log_os_err("private_dir", path, exc)
         raise RuntimeSetupError(
             "runtime_storage_invalid", "运行状态目录无法写入，请检查本机数据目录权限。"
         ) from exc
@@ -214,7 +239,7 @@ def _qualified_settings(
             raise RuntimeSetupError(
                 "runtime_storage_invalid", "运行验收目录无效，请检查本机数据目录。"
             )
-        with FileLock(lock, timeout=0, mode=0o600):
+        with _state_file_lock(lock):
             upgrade = False
             try:
                 require_qualified()
@@ -333,6 +358,7 @@ def _qualified_settings(
             "runtime_qualification_in_progress", "当前模型正在完成运行验收，请稍后继续。"
         ) from exc
     except OSError as exc:
+        _log_os_err("qualify_lock", lock, exc)
         raise RuntimeSetupError(
             "runtime_storage_invalid", "运行验收状态无法安全保存，请检查本机数据目录权限。"
         ) from exc
@@ -519,7 +545,7 @@ def _account_runtime_inputs(
         raise RuntimeSetupError(
             "runtime_changed", "原任务的模型配置已变化，请恢复原路由后继续；任务和回执已保留。"
         )
-    scope = hashlib.sha256((connection.platform_url + "\0" + owner).encode()).hexdigest()
+    scope_full = hashlib.sha256((connection.platform_url + "\0" + owner).encode()).hexdigest()
     try:
         host = qualification_host_identity()
     except RuntimePolicyError as exc:
@@ -529,9 +555,15 @@ def _account_runtime_inputs(
     host_key = hashlib.sha256(json.dumps(host, sort_keys=True).encode()).hexdigest()
     try:
         state = Path(get_desktop_state_dir(create=False)).expanduser().resolve()
-        # Keep the legacy on-disk namespace for new and upgraded accounts.
-        # Existing Xiaox-only state must also remain in place: moving it would
-        # invalidate absolute evidence references and risk duplicate paid calls.
+        # Keep existing 64-char dirs untouched; use 24-char scopes for new state (Windows MAX_PATH).
+        scope = scope_full[:24]
+        for name in ("codex-runtime", "xiaox-runtime"):
+            try:
+                if (state / name / scope_full).exists():
+                    scope = scope_full
+                    break
+            except OSError:
+                pass
         legacy, renamed = (state / name / scope for name in ("codex-runtime", "xiaox-runtime"))
         for candidate in (legacy, renamed):
             for directory in (candidate.parent, candidate):
@@ -546,10 +578,17 @@ def _account_runtime_inputs(
             )
         root = renamed if renamed.exists() else legacy
     except OSError as exc:
+        _log_os_err("account_state_dir", scope_full[:12], exc)
         raise RuntimeSetupError(
             "runtime_storage_invalid", "本机运行状态目录无法读取，请检查数据目录权限。"
         ) from exc
-    evidence_root = root / "qualifications" / route.identity / host_key
+    pair_key = hashlib.sha256(f"{route.identity}\0{host_key}".encode()).hexdigest()[:24]
+    legacy_ev = root / "qualifications" / route.identity / host_key
+    try:
+        has_legacy_ev = legacy_ev.exists()
+    except OSError:
+        has_legacy_ev = False
+    evidence_root = legacy_ev if has_legacy_ev else root / "q" / pair_key
     settings = RuntimeSettings(
         route=route,
         runtime_root=root,
@@ -726,6 +765,7 @@ def _validate_storage(settings: RuntimeSettings, *, create: bool = False) -> Non
             if create and path != root.parent:
                 _private_directory(path)
     except OSError as exc:
+        _log_os_err("validate_storage", root, exc)
         raise RuntimeSetupError(
             "runtime_storage_invalid", "运行验收目录无法访问，请检查本机数据目录权限。"
         ) from exc
@@ -824,7 +864,7 @@ def _runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
     if not lock.exists():
         return read()
     try:
-        with FileLock(lock, timeout=0, mode=0o600):
+        with _state_file_lock(lock):
             return read()
     except Timeout:
         status.update(
@@ -839,6 +879,7 @@ def runtime_qualification_status(settings: RuntimeSettings) -> dict[str, Any]:
     try:
         return _runtime_qualification_status(settings)
     except OSError as exc:
+        _log_os_err("qual_status", settings.runtime_root, exc)
         raise RuntimeSetupError(
             "runtime_storage_invalid", "运行验收状态无法读取，请检查本机数据目录权限。"
         ) from exc

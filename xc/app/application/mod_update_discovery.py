@@ -51,7 +51,7 @@ def available_updates(
             if previous and remote_version <= (release_version(previous["new_version"]) or ()):
                 continue
             version = str(row["version"])
-            choices[mid] = {
+            entry: dict[str, Any] = {
                 "mod_id": mid,
                 "current_version": str(local["version"]),
                 "new_version": version,
@@ -60,4 +60,8 @@ def available_updates(
                 "source": source,
                 "package_sha256": str(row.get("package_sha256") or row.get("sha256") or ""),
             }
+            download_url = str(row.get("download_url") or "").strip()
+            if download_url:
+                entry["download_url"] = download_url
+            choices[mid] = entry
     return [choices[mid] for mid in sorted(choices)]

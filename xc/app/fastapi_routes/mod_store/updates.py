@@ -9,6 +9,8 @@ from fastapi import HTTPException, Request
 from app.application.mod_store.protocols import CatalogInstall, Payload
 from app.application.mod_store.schemas import ModStoreInstallResult, ModStoreUpdatesResponse
 
+from .packages import safe_catalog_download_path
+
 
 class UpdateCoordinator:
     def __init__(
@@ -68,6 +70,17 @@ class UpdateCoordinator:
             result["entitlements_refreshed"] = await refresh_delivery_entitlements(request, token)
             result["receipts"] = await retry_delivery_receipts_best_effort(request, token)
             return ModStoreInstallResult(success=True, message=result["message"], data=result)
+        download_path = safe_catalog_download_path(
+            payload.get("download_path") or payload.get("download_url") or update.get("download_url")
+        )
+        if download_path:
+            return await self._install(
+                pkg_id,
+                update["new_version"],
+                activate=True,
+                download_path=download_path,
+                expected_sha256=update["package_sha256"],
+            )
         return await self._install(
             pkg_id, update["new_version"], activate=True, expected_sha256=update["package_sha256"]
         )
