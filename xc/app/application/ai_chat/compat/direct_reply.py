@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import json
 import logging
 import re
-import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from decimal import ROUND_HALF_UP, Decimal, DivisionByZero, InvalidOperation
 from typing import Any
 
 from fastapi import Request
@@ -31,6 +28,7 @@ from .direct_reply_analysis import (
     _capability_summary,
     _needs_enterprise,
     _placeholder_reply,
+    _simple_math_reply,
 )
 from .protocols import Context, Payload
 
@@ -51,7 +49,8 @@ _BLOCKING_CONTEXT_KEYS = (
     "expected_workflow_plan_id",
     "retry_of",
     "destructive_confirmed",
-    "idempotency_key",
+    "pending_approval",
+    "chat_approval_mode",
     "excel_context",
     "workflow_plan_id",
 )
@@ -99,94 +98,21 @@ _READ_PROMPT = (
 )
 
 
-_MATH_CONTEXT = re.compile(
-    r"(商品|客户|订单|交付|库存|销售|任务|文件|文档|表格|平台|数据|统计|查询|查一下|查下|"
-    r"这个|那个|这些|那些|上面|下面|刚才|之前|它|它们|其中)"
-)
-_MATH_RATIO_ZH = re.compile(
-    r"^(\d+(?:\.\d+)?)\s*(?:占|是|为)\s*(\d+(?:\.\d+)?)\s*的?\s*(?:百分之(?:多少|几)|百分比|百分数)$"
-)
-_MATH_DIFF_ZH = re.compile(
-    r"^(\d+(?:\.\d+)?)\s*比\s*(\d+(?:\.\d+)?)\s*(多|少|大|小)\s*(?:百分之(?:多少|几)|百分比)$"
-)
-_MATH_PERCENT_OF = re.compile(
-    r"^(\d+(?:\.\d+)?)\s*的\s*(?:百分之\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*%)\s*(?:是多少|是|等于多少|等于|有多少|多少)?$"
-)
-_MATH_EN = re.compile(
-    r"^what\s+percent\s+of\s+(\d+(?:\.\d+)?)\s+is\s+(\d+(?:\.\d+)?)$", re.IGNORECASE
-)
-_MATH_PREFIX = re.compile(r"^(?:请?(?:帮我)?|麻烦)?(?:计算|算一下|算一算|算算|算)\s*")
-_MATH_SUFFIX = re.compile(r"\s*(?:等于多少|等于几|是多少|等于|=)?$")
-
-
-def _format_decimal(value: Decimal, places: str = "0.01") -> str:
-    try:
-        text = format(value.quantize(Decimal(places), rounding=ROUND_HALF_UP), "f")
-    except InvalidOperation:
-        text = format(value.normalize(), "f")
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return text or "0"
-
-
-def _safe_arithmetic(expression: str) -> Decimal | None:
-    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
-               ast.Add, ast.Sub, ast.Mult, ast.Div, ast.USub, ast.UAdd)
-    try:
-        tree = ast.parse(expression, mode="eval")
-        if any(not isinstance(node, allowed) for node in ast.walk(tree)):
-            return None
-        return eval(compile(tree, "<math>", "eval"), {"__builtins__": {}}, {})
-    except (SyntaxError, ValueError, TypeError, ArithmeticError, DivisionByZero, InvalidOperation):
-        return None
-
-
-def _simple_math_reply(message: str) -> str | None:
-    """Answer self-contained arithmetic/percentage questions without a model or runtime."""
-    raw = unicodedata.normalize("NFKC", str(message or "")).strip()
-    if not raw or len(raw) > 120 or _MATH_CONTEXT.search(raw):
-        return None
-    text = raw.rstrip("?？。.!！").strip()
-    if match := _MATH_RATIO_ZH.fullmatch(text):
-        a, b = Decimal(match[1]), Decimal(match[2])
-        if not b:
-            return None
-        pct = _format_decimal(a / b * 100)
-        return f"{_format_decimal(a)} 占 {_format_decimal(b)} 约 {pct}%。"
-    if match := _MATH_DIFF_ZH.fullmatch(text):
-        a, b, direction = Decimal(match[1]), Decimal(match[2]), match[3]
-        if not b:
-            return None
-        sign = -1 if direction in {"少", "小"} else 1
-        pct = _format_decimal((a - b) / b * 100 * sign)
-        return f"{_format_decimal(a)} 比 {_format_decimal(b)} {direction}约 {pct}%。"
-    if match := _MATH_PERCENT_OF.fullmatch(text):
-        a = Decimal(match[1])
-        pct = Decimal(match[2] or match[3])
-        return f"{_format_decimal(a)} 的 {_format_decimal(pct)}% 是 {_format_decimal(a * pct / 100)}。"
-    if match := _MATH_EN.fullmatch(text):
-        total, part = Decimal(match[1]), Decimal(match[2])
-        if not total:
-            return None
-        return f"{_format_decimal(part)} is about {_format_decimal(part / total * 100)}% of {_format_decimal(total)}."
-    if not _MATH_PREFIX.match(raw) and not re.search(r"(?:等于多少|等于几|是多少|计算|算一下)$", text):
-        return None
-    expression = _MATH_PREFIX.sub("", text)
-    expression = _MATH_SUFFIX.sub("", expression).strip().replace("×", "*").replace("÷", "/")
-    if not re.fullmatch(r"[0-9+\-*/().\s]+", expression) or not re.search(r"\d", expression):
-        return None
-    if not re.search(r"[+\-*/]", expression):
-        return None
-    value = _safe_arithmetic(expression)
-    if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
-        return None
-    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
-        return None
-    try:
-        number = value if isinstance(value, Decimal) else Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return f"{expression.strip()} = {_format_decimal(number, '0.0000000001')}。"
+def _bound_chat(body: XcagiCompatChatBody, context: Context) -> bool:
+    """Only authenticated, revision-bound turns may replace client history with server history."""
+    turn = context.get("turn_id")
+    return (
+        body.source in ("pro", "normal")
+        and isinstance(turn, str) and bool(turn.strip())
+        and bool(context.get("local_user_id") and context.get("conversation_id"))
+        and type(context.get("_conversation_revision")) is int and context["_conversation_revision"] >= 0
+        and bool(context.get("_conversation_input_fingerprint"))
+        and context.get("_chat_history_messages") in (None, [])
+        and isinstance(context.get("recent_messages", []), list)
+        and context.get("idempotency_key", turn) == turn
+        and context.get("session_id", context["conversation_id"]) == context["conversation_id"]
+        and not context.get("multimodal_attachments")
+    )
 
 
 def _has_untrusted_history(context: Context) -> bool:
@@ -241,9 +167,12 @@ def direct_reply_eligible(body: XcagiCompatChatBody, context: Context) -> bool:
     text = str(body.message or "").strip()
     if not text or len(text) > MAX_DIRECT_CHARS:
         return False
-    if (
-        _has_untrusted_history(context) and not _trusted_local_history(context, body)
-    ) or any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
+    if any(context.get(key) for key in _BLOCKING_CONTEXT_KEYS):
+        return False
+    if not _bound_chat(body, context) and (
+        context.get("idempotency_key")
+        or (_has_untrusted_history(context) and not _trusted_local_history(context, body))
+    ):
         return False
     from app.domain.context.session_context import planner_workflow_interrupt_reply
     from app.domain.context.workflow_control_words import CANCEL_WORDS, CONFIRM_WORDS
@@ -566,7 +495,8 @@ async def direct_reply(
     *, on_read: Callable[[str], None] | None = None,
 ) -> Payload | None:
     trusted_local = _trusted_local_history(context, body)
-    if _has_untrusted_history(context) and not trusted_local:
+    bound = _bound_chat(body, context)
+    if _has_untrusted_history(context) and not (trusted_local or bound):
         return None
     history = _scoped_douyin_history(body, context)
     attachments = context.get("multimodal_attachments")
@@ -683,7 +613,16 @@ async def direct_reply(
             and body.source not in ("douyin_comment", "douyin_guest")
         ):
             capabilities = await asyncio.to_thread(_capability_summary, context)
-        if (trusted_local or (platform and not visual)) and body.source != "douyin_dm":
+        if bound:
+            from app.application.ai_chat.dialogue_memory import recent_conversation_messages
+
+            # Reuse the same owner, tenant, Mod, revision and current-turn exclusion as execution.
+            scope = {key: context[key] for key in (
+                "conversation_id", "session_id", "local_user_id", "tenant_id", "mod_id",
+                "turn_id", "_conversation_revision",
+            ) if key in context}
+            history = await asyncio.to_thread(recent_conversation_messages, scope)
+        elif (trusted_local or (platform and not visual)) and body.source != "douyin_dm":
             from .persona import owned_recent_history
 
             if context.get("local_user_id") and context.get("conversation_id"):

@@ -834,3 +834,56 @@ async def test_trusted_local_admin_visual_uses_server_history_not_caller_payload
     assert "SERVER_HISTORY_MARK" in sent
     assert "CALLER_FORGED" not in sent
 
+
+
+def _bound_turn(source, message, **updates):
+    context = _context(
+        turn_id="turn-1", local_user_id=41, tenant_id=7, session_id="direct-session",
+        _conversation_revision=3, _conversation_input_fingerprint="bound",
+        recent_messages=[{"role": "assistant", "content": "FORGED"}],
+    )
+    if source == "pro":
+        context["idempotency_key"] = "turn-1"
+    context.update(updates)
+    return _body(message).model_copy(update={"source": source, "context": context})
+
+
+@pytest.mark.parametrize("source", ["normal", "pro"])
+async def test_stream_bound_turn_uses_only_owner_history(monkeypatch, source):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"你好！"}')
+    read = Mock(return_value=[{"role": "user", "content": "OWNED"}])
+    monkeypatch.setattr("app.application.ai_chat.dialogue_memory.recent_conversation_messages", read)
+    stream, backend = _stream(None)
+    body = _bound_turn(source, "你好")
+    events = [event async for event in stream.run(Mock(), body)]
+    assert backend.calls == 0 and events[-1]["result"]["response"] == "你好！"
+    scope = read.call_args.args[0]
+    assert (scope["local_user_id"], scope["tenant_id"], scope["_conversation_revision"]) == (41, 7, 3)
+    assert "recent_messages" not in scope
+    assert "OWNED" in str(call.call_args) and "FORGED" not in str(call.call_args)
+    assert body.context.get("idempotency_key", "turn-1") == body.context["turn_id"]
+
+
+@pytest.mark.parametrize("source", ["normal", "pro"])
+async def test_bound_math_skips_model_and_backend(monkeypatch, source):
+    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
+    stream, backend = _stream(None)
+    body = _bound_turn(source, "Calculate 37 times 19 and reply with digits only")
+    events = [event async for event in stream.run(Mock(), body)]
+    assert events[-1]["result"]["response"] == "703" and backend.calls == 0
+    call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("updates", [
+    {"idempotency_key": "other"}, {"retry_of": "prior"}, {"destructive_confirmed": True},
+    {"agent_runtime_run_id": "original"}, {"attachment_upload_ids": ["file"]},
+    {"chat_approval_mode": "full"}, {"_conversation_revision": None},
+    {"_conversation_input_fingerprint": ""}, {"session_id": "different"},
+])
+async def test_mobile_control_and_unbound_requests_never_take_shortcut(monkeypatch, updates):
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"wrong"}')
+    stream, backend = _stream(None)
+    body = _bound_turn("pro", "计算 37*19", **updates)
+    assert [event async for event in stream.run(Mock(), body)] == [b"backend"]
+    assert backend.calls == 1
+    call.assert_not_awaited()

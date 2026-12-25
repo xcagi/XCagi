@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import re
+import unicodedata
+from decimal import ROUND_HALF_UP, Decimal, DivisionByZero, InvalidOperation
 from typing import Any
 
 from app.application.agent_runtime.prompt_registry import get_prompt
@@ -177,3 +180,101 @@ _PLACEHOLDER_ONLY = re.compile(r"^[.。…·\s]+$")
 def _placeholder_reply(reply: str) -> bool:
     text = reply.strip()
     return not text or text in _PLACEHOLDER_REPLIES or bool(_PLACEHOLDER_ONLY.fullmatch(text))
+
+
+_MATH_CONTEXT = re.compile(
+    r"(商品|客户|订单|交付|库存|销售|任务|文件|文档|表格|平台|数据|统计|查询|查一下|查下|"
+    r"这个|那个|这些|那些|上面|下面|刚才|之前|它|它们|其中)"
+)
+_MATH_RATIO_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(?:占|是|为)\s*(\d+(?:\.\d+)?)\s*的?\s*(?:百分之(?:多少|几)|百分比|百分数)$"
+)
+_MATH_DIFF_ZH = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*比\s*(\d+(?:\.\d+)?)\s*(多|少|大|小)\s*(?:百分之(?:多少|几)|百分比)$"
+)
+_MATH_PERCENT_OF = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*的\s*(?:百分之\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*%)\s*(?:是多少|是|等于多少|等于|有多少|多少)?$"
+)
+_MATH_EN = re.compile(
+    r"^what\s+percent\s+of\s+(\d+(?:\.\d+)?)\s+is\s+(\d+(?:\.\d+)?)$", re.IGNORECASE
+)
+_MATH_PREFIX = re.compile(r"^(?:请?(?:帮我)?|麻烦)?(?:计算|算一下|算一算|算算|算)\s*")
+_MATH_SUFFIX = re.compile(r"\s*(?:等于多少|等于几|是多少|等于|=)?$")
+
+
+def _format_decimal(value: Decimal, places: str = "0.01") -> str:
+    try:
+        text = format(value.quantize(Decimal(places), rounding=ROUND_HALF_UP), "f")
+    except InvalidOperation:
+        text = format(value.normalize(), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _safe_arithmetic(expression: str) -> Decimal | None:
+    allowed = (ast.Expression, ast.BinOp, ast.UnaryOp, ast.Constant,
+               ast.Add, ast.Sub, ast.Mult, ast.Div, ast.USub, ast.UAdd)
+    try:
+        tree = ast.parse(expression, mode="eval")
+        if any(not isinstance(node, allowed) for node in ast.walk(tree)):
+            return None
+        return eval(compile(tree, "<math>", "eval"), {"__builtins__": {}}, {})
+    except (SyntaxError, ValueError, TypeError, ArithmeticError, DivisionByZero, InvalidOperation):
+        return None
+
+
+def _simple_math_reply(message: str) -> str | None:
+    """Answer self-contained arithmetic/percentage questions without a model or runtime."""
+    raw = unicodedata.normalize("NFKC", str(message or "")).strip()
+    if not raw or len(raw) > 120 or _MATH_CONTEXT.search(raw):
+        return None
+    text = raw.rstrip("?？。.!！").strip()
+    if match := _MATH_RATIO_ZH.fullmatch(text):
+        a, b = Decimal(match[1]), Decimal(match[2])
+        if not b:
+            return None
+        pct = _format_decimal(a / b * 100)
+        return f"{_format_decimal(a)} 占 {_format_decimal(b)} 约 {pct}%。"
+    if match := _MATH_DIFF_ZH.fullmatch(text):
+        a, b, direction = Decimal(match[1]), Decimal(match[2]), match[3]
+        if not b:
+            return None
+        sign = -1 if direction in {"少", "小"} else 1
+        pct = _format_decimal((a - b) / b * 100 * sign)
+        return f"{_format_decimal(a)} 比 {_format_decimal(b)} {direction}约 {pct}%。"
+    if match := _MATH_PERCENT_OF.fullmatch(text):
+        a = Decimal(match[1])
+        pct = Decimal(match[2] or match[3])
+        return f"{_format_decimal(a)} 的 {_format_decimal(pct)}% 是 {_format_decimal(a * pct / 100)}。"
+    if match := _MATH_EN.fullmatch(text):
+        total, part = Decimal(match[1]), Decimal(match[2])
+        if not total:
+            return None
+        return f"{_format_decimal(part)} is about {_format_decimal(part / total * 100)}% of {_format_decimal(total)}."
+    english = re.fullmatch(
+        r"calculate\s+([0-9.()+*/\s-]+(?:times[0-9.()+*/\s-]+)?)(?:\s+and reply with digits only)?",
+        text, re.I,
+    )
+    if english:
+        text = "计算" + re.sub(r"\btimes\b", "*", english[1], flags=re.I)
+    if not (_MATH_PREFIX.match(text) or re.search(r"(?:等于多少|等于几|是多少)$", text)
+            or re.search(r"\d\s*[+*×÷]", text)):
+        return None
+    expression = _MATH_PREFIX.sub("", text)
+    expression = _MATH_SUFFIX.sub("", expression).strip().replace("×", "*").replace("÷", "/")
+    if not re.fullmatch(r"[0-9+\-*/().\s]+", expression) or not re.search(r"\d", expression):
+        return None
+    if not re.search(r"[+\-*/]", expression) or "**" in expression or "//" in expression:
+        return None
+    value = _safe_arithmetic(expression)
+    if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
+        return None
+    if isinstance(value, float) and (value != value or value in (float("inf"), float("-inf"))):
+        return None
+    try:
+        number = value if isinstance(value, Decimal) else Decimal(str(value))
+    except InvalidOperation:
+        return None
+    formatted = _format_decimal(number, "0.0000000001")
+    return formatted if english else f"{expression.strip()} = {formatted}。"
