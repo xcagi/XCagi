@@ -33,7 +33,7 @@ describe('market catalog tab selection boundary', () => {
 
       expect(persistedCatalogKeys()).toEqual([])
       expect(fetchMarketCatalog).not.toHaveBeenCalled()
-      expect(state.currentTab.value).toBe('host_foundation')
+      expect(state.currentTab.value).toBe('all')
       expect(state.filterInstalled.value).toBe(false)
       expect(apiFetch).toHaveBeenCalledWith('/api/mod-store/catalog', { timeoutMs: 90_000 })
     },
@@ -57,8 +57,8 @@ describe('market catalog tab selection boundary', () => {
         expect(stored).not.toHaveProperty('tab')
       }
     }
-    expect(persistedCatalogKeys()).toHaveLength(5)
-    expect(fetchMarketCatalog).toHaveBeenCalledTimes(5)
+    expect(persistedCatalogKeys()).toHaveLength(4)
+    expect(fetchMarketCatalog).toHaveBeenCalledTimes(4)
   })
 
   it('loads public modules from the market instead of hiding them behind the local catalog', async () => {

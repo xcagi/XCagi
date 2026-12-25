@@ -1,4 +1,4 @@
-import { MARKET_NAV_TABS } from '@/constants/modStoreNavigation'
+import { MARKET_DEFAULT_EMPLOYEE_TAB, MARKET_NAV_TABS } from '@/constants/modStoreNavigation'
 import { computed } from 'vue'
 import type { ComputedRef } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
@@ -7,7 +7,6 @@ import {
   catalogStoreCollection,
   STORE_COLLECTION_HOST_FOUNDATION,
   STORE_COLLECTION_INDUSTRY_MOD,
-  STORE_COLLECTION_WORKFLOW_EMPLOYEE,
 } from '@/constants/genericModPack'
 import {
   isOfficeAuxPack1Pkg,
@@ -71,10 +70,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
       artifact: 'employee_pack',
       material_category: 'ai_employee',
     },
-    workflow: {
-      // 市场不支持按 collection 过滤（传了会返回空），先按 AI 员工拉全量再本地按 collection 精筛。
-      material_category: 'ai_employee',
-    },
     ai_employee: {
       material_category: 'ai_employee',
     },
@@ -90,7 +85,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     if (currentTab.value === 'host_foundation') return '宿主基础能力（预装员工）'
     if (currentTab.value === 'office') return '办公员工包'
     if (currentTab.value === 'office_aux') return '办公员工附属包1'
-    if (currentTab.value === 'workflow') return '工作流员工'
     if (currentTab.value === 'ai_employee') return 'AI 员工'
     if (currentTab.value === 'industry_mod') return '行业扩展'
     if (currentTab.value === 'installed') return '已安装'
@@ -99,9 +93,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
 
   const refineMarketItems = (items: StoreModRow[], tab: string): StoreModRow[] => {
     items = items.filter((item) => marketItemType(item) === marketType.value)
-    if (tab === 'workflow') {
-      return items.filter((m) => catalogStoreCollection(m) === STORE_COLLECTION_WORKFLOW_EMPLOYEE)
-    }
     if (tab === 'office') {
       return items.filter((m) => isOfficeEmployeePkg(m.pkg_id || m.id))
     }
@@ -121,9 +112,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     }
     if (currentTab.value === 'office_aux') {
       return mods.filter((m) => isOfficeAuxPack1Pkg(m.pkg_id || m.id))
-    }
-    if (currentTab.value === 'workflow') {
-      return mods.filter((m) => catalogStoreCollection(m) === STORE_COLLECTION_WORKFLOW_EMPLOYEE)
     }
     if (currentTab.value === 'industry_mod') {
       return mods.filter((m) => catalogStoreCollection(m) === STORE_COLLECTION_INDUSTRY_MOD)
@@ -269,7 +257,7 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
 
   const switchTab = async (tab: string): Promise<void> => {
     // Resolve caller input to a fixed navigation ID before loading or caching.
-    currentTab.value = storeNavTabs.find(entry => entry.id === tab)?.id ?? 'host_foundation'
+    currentTab.value = storeNavTabs.find(entry => entry.id === tab)?.id ?? MARKET_DEFAULT_EMPLOYEE_TAB
     filterInstalled.value = currentTab.value === 'installed'
     allMods.value = []
     filteredMods.value = []

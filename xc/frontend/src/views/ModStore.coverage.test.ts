@@ -242,10 +242,10 @@ describe('ModStore.coverage – 计算属性与标签函数', () => {
 
   it('mainListTitle：覆盖所有 tab 标题分支', async () => {
     const tabs = [
+      { tab: 'all', expectText: '全部员工' },
       { tab: 'host_foundation', expectText: '宿主基础' },
       { tab: 'office', expectText: '办公员工包' },
       { tab: 'office_aux', expectText: '办公员工附属包1' },
-      { tab: 'workflow', expectText: '工作流员工' },
       { tab: 'ai_employee', expectText: 'AI 员工' },
       { tab: 'industry_mod', expectText: '业务模块' },
       { tab: 'installed', expectText: '已安装' },
@@ -272,9 +272,9 @@ describe('ModStore.coverage – 计算属性与标签函数', () => {
     // office aux
     mockCatalogStoreCollection.mockReturnValue('office_employee_aux_pack_1')
     expect(vm.modIconClass(makeMod())).toBe('fa fa-bar-chart')
-    // workflow employee
+    // 已解散的工作流员工分组不再有专属图标，回退默认图标
     mockCatalogStoreCollection.mockReturnValue('workflow_employee')
-    expect(vm.modIconClass(makeMod())).toBe('fa fa-users')
+    expect(vm.modIconClass(makeMod())).toBe('fa fa-puzzle-piece')
     // industry mod
     mockCatalogStoreCollection.mockReturnValue('industry_mod')
     expect(vm.modIconClass(makeMod())).toBe('fa fa-industry')
@@ -297,7 +297,7 @@ describe('ModStore.coverage – 计算属性与标签函数', () => {
     mockCatalogStoreCollection.mockReturnValue('office_employee_aux_pack_1')
     expect(vm.collectionLabel(makeMod())).toBe('办公附属包1')
     mockCatalogStoreCollection.mockReturnValue('workflow_employee')
-    expect(vm.collectionLabel(makeMod())).toBe('工作流员工')
+    expect(vm.collectionLabel(makeMod())).toBe('')
     mockCatalogStoreCollection.mockReturnValue('industry_mod')
     expect(vm.collectionLabel(makeMod())).toBe('行业扩展')
     mockCatalogStoreCollection.mockReturnValue('')
@@ -425,7 +425,7 @@ describe('ModStore.coverage – oneClickPendingCount / oneClickCtaLabel', () => 
         makeMod({ id: 'wf3', store_collection: 'workflow_employee', is_installed: false }),
       ],
     })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     expect(vm.oneClickPendingCount).toBe(2)
@@ -438,7 +438,7 @@ describe('ModStore.coverage – oneClickPendingCount / oneClickCtaLabel', () => 
     const vm: any = wrapper.vm
     vm.currentTab = 'all'
     expect(vm.oneClickCtaLabel).toBe('一键安装并入驻')
-    vm.currentTab = 'workflow'
+    vm.currentTab = 'ai_employee'
     vm.allMods = []
     expect(vm.oneClickCtaLabel).toBe('完成入驻')
     vm.allMods = [makeMod({ id: 'wf1', store_collection: 'workflow_employee', is_installed: false })]
@@ -570,13 +570,14 @@ describe('ModStore.coverage – onboarding / 导航', () => {
     wrapper.unmount()
   })
 
-  it('finishOnboardingFromStore：workflow tab 推断 /employee-workspace', async () => {
+  it('finishOnboardingFromStore：已解散的 workflow tab 回退全部员工并推断 /', async () => {
     const { wrapper, router } = await mountModStore({ onboarding: '1', tab: 'workflow' })
     await waitForAsync()
+    expect((wrapper.vm as any).currentTab).toBe('all')
     const replaceSpy = vi.spyOn(router, 'replace')
     ;(wrapper.vm as any).finishOnboardingFromStore()
     await flushPromises()
-    expect(replaceSpy).toHaveBeenCalledWith('/employee-workspace')
+    expect(replaceSpy).toHaveBeenCalledWith('/')
     wrapper.unmount()
   })
 
@@ -940,7 +941,7 @@ describe('ModStore.coverage – searchMods', () => {
 
   it('searchMods：market tab 走 loadMarketTab(force=true)', async () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1' })] })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.searchQuery = 'kw'
@@ -1196,7 +1197,7 @@ describe('ModStore.coverage – loadMods / loadMarketTab 错误路径', () => {
 
   it('loadMods：market tab 走 loadMarketTab', async () => {
     mockFetchMarketCatalog.mockResolvedValue({ items: [makeMod({ id: 'm1' })] })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     mockFetchMarketCatalog.mockClear()
@@ -1219,7 +1220,7 @@ describe('ModStore.coverage – loadMods / loadMarketTab 错误路径', () => {
         },
       }),
     })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     // 回退成功时 loadError 应包含「市场分类接口较慢」或为空（取决于 allMods 是否非空）
     const loadError = (wrapper.vm as any).loadError
@@ -1235,7 +1236,7 @@ describe('ModStore.coverage – loadMods / loadMarketTab 错误路径', () => {
       ok: true,
       json: async () => ({ success: false, message: 'catalog down' }),
     })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     expect((wrapper.vm as any).loadError).toBeTruthy()
     wrapper.unmount()
@@ -1276,7 +1277,7 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
   })
 
   it('pending=0 时直接 finishOnboardingFromStore', async () => {
-    const { wrapper, router } = await mountModStore({ tab: 'workflow' })
+    const { wrapper, router } = await mountModStore({ tab: 'ai_employee' })
     const replaceSpy = vi.spyOn(router, 'replace')
     await waitForAsync()
     const vm: any = wrapper.vm
@@ -1407,7 +1408,7 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
   it('completePackOnboard：promptResult=started 时不 replace', async () => {
     mockFetchDeliverableStatus.mockResolvedValue({ deliverable: true, missing_mod_ids: [] })
     mockPromptAdvancedTutorialAfterInstall.mockResolvedValue('started')
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.allMods = []
@@ -1431,7 +1432,7 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
       ok: true,
       json: async () => ({ success: true }),
     })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     // 确保 allMods 有未安装的 mod（pending>0 才会走 install 循环）
@@ -1463,7 +1464,7 @@ describe('ModStore.coverage – runOneClickInstallAndOnboard', () => {
       ok: true,
       json: async () => ({ success: true }),
     })
-    const { wrapper, router } = await mountModStore({ tab: 'workflow' })
+    const { wrapper, router } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.allMods = [
@@ -1514,17 +1515,17 @@ describe('ModStore.coverage – onMounted / onBeforeUnmount', () => {
     mockResolveEnterpriseModStack.mockResolvedValue({ stackLabel: '' })
   })
 
-  it('onMounted：非法 tab query 时回退到 host_foundation', async () => {
+  it('onMounted：非法 tab query 时回退到全部员工', async () => {
     const { wrapper } = await mountModStore({ tab: 'invalid-tab' })
     await waitForAsync()
-    expect((wrapper.vm as any).currentTab).toBe('host_foundation')
+    expect((wrapper.vm as any).currentTab).toBe('all')
     wrapper.unmount()
   })
 
-  it('onMounted：无 tab query 时默认 host_foundation', async () => {
+  it('onMounted：无 tab query 时默认全部员工', async () => {
     const { wrapper } = await mountModStore()
     await waitForAsync()
-    expect((wrapper.vm as any).currentTab).toBe('host_foundation')
+    expect((wrapper.vm as any).currentTab).toBe('all')
     wrapper.unmount()
   })
 
@@ -1639,7 +1640,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
   })
 
   it('渲染：collectionLabel 非空时显示分类标签', async () => {
-    mockCatalogStoreCollection.mockReturnValue('workflow_employee')
+    mockCatalogStoreCollection.mockReturnValue('host_foundation')
     mockApiFetch.mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -1651,7 +1652,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     })
     const { wrapper } = await mountModStore({ tab: 'all' })
     await waitForAsync()
-    expect(wrapper.text()).toContain('工作流员工')
+    expect(wrapper.text()).toContain('宿主基础员工')
     wrapper.unmount()
   })
 
@@ -1688,7 +1689,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
   })
 
   it('渲染：oneClickProgress 非空时显示进度提示', async () => {
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.oneClickProgress = '正在安装...'
@@ -1702,7 +1703,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
     mockFetchMarketCatalog.mockResolvedValue({
       items: [makeMod({ id: 'wf1', store_collection: 'workflow_employee', is_installed: false })],
     })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.oneClickProgress = ''
@@ -1713,7 +1714,7 @@ describe('ModStore.coverage – 条件渲染分支', () => {
 
   it('渲染：deliverableOk=false 时显示「将先装齐宿主基础员工包」提示', async () => {
     mockFetchDeliverableStatus.mockResolvedValue({ deliverable: false, missing_mod_ids: [] })
-    const { wrapper } = await mountModStore({ tab: 'workflow' })
+    const { wrapper } = await mountModStore({ tab: 'ai_employee' })
     await waitForAsync()
     const vm: any = wrapper.vm
     vm.allMods = [] // pending=0
@@ -1826,10 +1827,9 @@ describe('ModStore market discovery presentation', () => {
       vm.filteredMods = []
       await flushPromises()
       const packs = wrapper.findAll('.store-feature')
-      expect(packs.map(pack => pack.get('.store-feature__name').text())).toEqual(['办公员工包', '办公员工附属包1', '工作流员工'])
+      expect(packs.map(pack => pack.get('.store-feature__name').text())).toEqual(['办公员工包', '办公员工附属包1'])
       expect(packs[0].get('.store-feature__meta').text()).toContain('10 个员工')
       expect(packs[1].get('.store-feature__meta').text()).toContain('5 个员工')
-      expect(packs[2].get('.store-feature__meta').text()).toContain('2 个员工 · 已装 1')
     } finally { wrapper.unmount() }
   })
 
@@ -1950,7 +1950,7 @@ describe('AI market modules and employees', () => {
       await router.push({ query: {} })
       await waitForAsync()
       expect((wrapper.vm as any).marketType).toBe('employee')
-      expect((wrapper.vm as any).currentTab).toBe('host_foundation')
+      expect((wrapper.vm as any).currentTab).toBe('all')
     } finally { wrapper.unmount() }
   })
 
