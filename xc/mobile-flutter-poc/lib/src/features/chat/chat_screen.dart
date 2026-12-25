@@ -570,6 +570,21 @@ class _ChatScreenState extends _ChatStateActions
                 ),
               )
             else
+              if (_voiceMode && !_sending)
+                VoiceInputBar(
+                  review: _reviewVoice,
+                  onKeyboard: () => setState(() => _voiceMode = false),
+                  onResult: (text) {
+                    final review = _reviewVoice;
+                    _insertVoiceText(text);
+                    if (review) {
+                      setState(() => _voiceMode = false);
+                    } else {
+                      _send();
+                    }
+                  },
+                )
+              else
               _Composer(
               coreAssistant: coreAssistant,
               onApproval: canConfigure ? _chooseApprovalMode : null,

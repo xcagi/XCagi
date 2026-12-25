@@ -88,9 +88,15 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
     );
   }
 
-  Future<void> _startVoiceInput() async {
-    setState(() => _showToolPanel = false);
-    await showVoiceInputSheet(context, onResult: _insertVoiceText);
+  bool get _reviewVoice => _controller.text.isNotEmpty || _attachments.isNotEmpty || _uploading ||
+      _failedAttachments.isNotEmpty || _recoveredAttachmentNames.isNotEmpty || _replyTo != null;
+
+  void _startVoiceInput() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _showToolPanel = false;
+      _voiceMode = true;
+    });
   }
 
   void _openProfileOrTools() {

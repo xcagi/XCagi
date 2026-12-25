@@ -181,6 +181,8 @@ class _VoiceCallScreenState extends State<VoiceCallScreen> {
         _endWithError(speechRecognitionUnavailableMessage);
         return;
       }
+      _speech.errorListener = _onSpeechError;
+      _speech.statusListener = _onSpeechStatus;
       _speechReady = true;
       await _startListening();
     } catch (_) {
