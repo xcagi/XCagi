@@ -8,10 +8,6 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.application.elt.errors import EltError
-from app.application.elt.product_identity import (
-    database_model_ambiguity_issue,
-    product_name_key,
-)
 from app.application.elt.targets.customer_product_support import owned_query
 from app.application.elt.targets.helpers import (
     assert_created_row_unchanged,
@@ -29,6 +25,10 @@ from app.application.elt.targets.targets_base import (
     json_safe,
 )
 from app.db.models.product import Product
+from app.domain.product.product_identity import (
+    database_model_ambiguity_issue,
+    product_name_key,
+)
 from app.infrastructure.tenant_scope import tenant_id_for_write
 
 

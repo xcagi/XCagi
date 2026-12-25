@@ -126,6 +126,16 @@ def _management_skills(records: dict[str, dict[str, Any]]) -> dict[str, list[dic
     return result
 
 
+def _display_runtime_kind(handlers: list[str], *, prompt_only: bool) -> str:
+    """Classify the declared handlers, not the presence of Python files."""
+    kinds = {kind for kind in handlers if kind in {"agent", "direct_python"}}
+    if len(kinds) == 2:
+        return "mixed"
+    if kinds:
+        return kinds.pop()
+    return "prompt_only" if prompt_only else "unknown"
+
+
 def build_employee_directory(
     include_prompt_only: bool = False,
     *,
@@ -197,7 +207,9 @@ def build_employee_directory(
                 ),
                 "runtime_ok": runtime_ok,
                 "prompt_only": prompt_only,
-                "runtime_kind": "direct_python" if runtime_ok else "prompt_only",
+                "runtime_kind": _display_runtime_kind(
+                    handlers if manifest else [], prompt_only=prompt_only
+                ),
                 "handlers": handlers,
                 **(
                     {"management_employee": True, "management_skills": skills.get(pack_id, [])}

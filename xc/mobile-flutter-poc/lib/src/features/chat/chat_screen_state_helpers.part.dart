@@ -13,6 +13,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
       InMemoryChatController();
   final _controller = TextEditingController();
   var _showToolPanel = false;
+  var _voiceMode = false;
   var _sending = false;
   ({String mode, int generation, String base})? _nextApproval;
   var _uploading = false;
@@ -146,11 +147,6 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
     unawaited(_flyerChatController.setMessages(messages));
   }
 
-  /// 同一消息内容/状态变化后使用新的列表项 id：flutter_chat_ui 2.12 对同 id 改内容会走
-  /// remove+insert 同一 ValueKey，在 SliverAnimatedList 中引发重复键生命周期断言（已复现）。
-  static String _flyerItemId(ChatMessage message) =>
-      '${message.id}#${message.status.index}#${message.terminalFailure ? 1 : 0}#${message.body.hashCode}';
-
   /// 没有缓存时间戳的消息（本地新建/测试注入）首次渲染时固定 createdAt，
   /// 避免每次同步都换时间导致 flutter_chat_ui 的动画列表重排断言。
   Message _toFlyerMessage(ChatMessage message) {
@@ -160,14 +156,14 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
             .putIfAbsent(message.id, DateTime.now)
             .millisecondsSinceEpoch;
     return TextMessage(
-      id: _flyerItemId(message),
+      id: message.id,
       authorId:
           message.role == ChatRole.user ? _flyerMeId : widget.conversation.id,
       createdAt: DateTime.fromMillisecondsSinceEpoch(createdMs),
       text: message.body,
       status: switch (message.status) {
         ChatDeliveryStatus.sent => MessageStatus.sent,
-        ChatDeliveryStatus.pending => MessageStatus.sent,
+        ChatDeliveryStatus.pending => MessageStatus.sending,
         ChatDeliveryStatus.sending => MessageStatus.sending,
         ChatDeliveryStatus.queued => MessageStatus.sending,
         ChatDeliveryStatus.failed => MessageStatus.error,
@@ -203,31 +199,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
   void _appendMessageBody(String messageId, String token) {
     final index = _messages.indexWhere((message) => message.id == messageId);
     if (index < 0 || token.isEmpty) return;
-    final current = _messages[index];
-    final updated = ChatMessage(
-      id: current.id,
-      conversationId: current.conversationId,
-      role: current.role,
-      body: '${current.body}$token',
-      timeText: '刚刚',
-      senderName: current.senderName,
-      senderAvatarUrl: current.senderAvatarUrl,
-      hasEmployeeProfile: current.hasEmployeeProfile,
-      status: current.status,
-      quote: current.quote,
-      cacheTimestampMs: current.cacheTimestampMs,
-      turnId: current.turnId,
-    );
-    _messages[index] = updated;
-    // flutter_chat_core supports a single-row controller update. Keep the
-    // full-list fallback only for a message not yet inserted into the controller.
-    for (final previous in _flyerChatController.messages) {
-      if (previous.id != messageId) continue;
-      unawaited(_flyerChatController.updateMessage(
-        previous, _toFlyerMessage(updated)));
-      return;
-    }
-    _syncFlyerChat();
+    _replaceMessage(messageId, body: '${_messages[index].body}$token');
   }
 
   void _replaceMessage(
@@ -256,7 +228,10 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
           ? false
           : (terminalFailure ?? current.terminalFailure),
     );
-    _syncFlyerChat();
+    // Keep the same row mounted while tokens, receipts and status change.
+    final previous = _flyerChatController.messages[index];
+    assert(previous.id == messageId);
+    unawaited(_flyerChatController.updateMessage(previous, _toFlyerMessage(_messages[index])));
   }
 
   void _removeMessage(String messageId) {

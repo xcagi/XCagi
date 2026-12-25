@@ -88,9 +88,15 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
     );
   }
 
-  Future<void> _startVoiceInput() async {
-    setState(() => _showToolPanel = false);
-    await showVoiceInputSheet(context, onResult: _insertVoiceText);
+  bool get _reviewVoice => _controller.text.isNotEmpty || _attachments.isNotEmpty || _uploading ||
+      _failedAttachments.isNotEmpty || _recoveredAttachmentNames.isNotEmpty || _replyTo != null;
+
+  void _startVoiceInput() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _showToolPanel = false;
+      _voiceMode = true;
+    });
   }
 
   void _openProfileOrTools() {
@@ -138,7 +144,12 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
   }
 
   void _sendAcceptanceFollowUp() {
-    _send('回访一下最近一次任务的进度和验收结论。');
+    if (_sending || _reviewVoice) {
+      _showMessage('请先处理当前消息和附件');
+      return;
+    }
+    const prompt = '回访一下最近一次任务的进度和验收结论。';
+    _controller.value = const TextEditingValue(text: prompt, selection: TextSelection.collapsed(offset: prompt.length));
   }
 
   void _sendProblemFix() {
@@ -190,142 +201,43 @@ abstract class _ChatStateActions extends _ChatAttachmentActions {
   }
 
   List<_ChatToolAction> _toolActions() {
-    final isSuperEmployee = widget.conversation.type.superTool != null;
-    final activeGitBranches = _activeGitBranches();
-    if (isSuperEmployee && activeGitBranches.isNotEmpty) {
-      final branch =
-          _currentGitBranch(activeGitBranches) ?? activeGitBranches.last;
-      return [
-        _ChatToolAction(
-          icon: Icons.difference,
-          title: '查看 diff',
-          onTap: () => _openDiffViewer(branch),
-        ),
-        _ChatToolAction(
-          icon: Icons.account_tree,
-          title: '分支与审批',
-          onTap: () => _openBranchDetail(branch),
-        ),
-        _ChatToolAction(
-          icon: Icons.timeline,
-          title: '执行回顾',
-          onTap: () => _openTimeline(),
-        ),
-        ..._sharedToolActions(),
-      ];
-    }
-    if (isSuperEmployee) {
-      return [
-        _ChatToolAction(
-          icon: Icons.timeline,
-          title: '执行回顾',
-          onTap: () => _openTimeline(),
-        ),
-        ..._sharedToolActions(),
-      ];
-    }
+    final assistant = widget.conversation.type == ConversationType.pinnedAssistant;
+    final employee = widget.conversation.type.superTool != null;
+    final branches = _activeGitBranches();
+    final branch = _currentGitBranch(branches) ?? branches.lastOrNull;
     return [
-      _ChatToolAction(
-        icon: AppIcons.addChat,
-        title: '新建对话',
-        onTap: _clearChat,
-      ),
-      _ChatToolAction(
-        icon: AppIcons.mic,
-        title: '语音输入',
-        onTap: _startVoiceInput,
-      ),
-      ..._sharedToolActions(),
+      if (employee) ...[
+        if (branch != null) ...[
+          _ChatToolAction(icon: Icons.difference, title: '查看 diff', onTap: () =>
+              _showTool((repo) => DiffViewerScreen(branch: branch, repository: repo))),
+          _ChatToolAction(icon: Icons.account_tree, title: '分支与审批', onTap: () =>
+              _showTool((repo) => BranchDetailScreen(branch: branch, repository: repo))),
+        ],
+        _ChatToolAction(icon: Icons.timeline, title: '执行回顾', onTap: _openTimeline),
+      ] else ...[
+        if (assistant) _ChatToolAction(icon: AppIcons.addChat, title: '新建对话', onTap: _newChat),
+        _ChatToolAction(icon: AppIcons.mic, title: '语音输入', onTap: _startVoiceInput),
+      ],
+      _ChatToolAction(icon: AppIcons.attach, title: assistant ? '添加文件' : '文件交给小C', onTap: _pickAttachments),
+      if (assistant) _ChatToolAction(icon: AppIcons.camera, title: '拍照上传', onTap: _takeAttachmentPhoto),
+      _ChatToolAction(icon: AppIcons.clients, title: '任务派工', onTap: _sendTaskDispatch),
+      _ChatToolAction(icon: AppIcons.approval, title: '验收回访', onTap: _sendAcceptanceFollowUp),
+      _ChatToolAction(icon: AppIcons.spark, title: '问题修复', onTap: _sendProblemFix),
     ];
   }
 
-  void _openDiffViewer(String branch) {
-    final repository = _repository;
-    if (repository == null) return;
+  void _showTool(Widget Function(MobileRepository) build) {
+    final repo = _repository;
+    if (repo == null || !_chatScopeCurrent) return;
     setState(() => _showToolPanel = false);
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) =>
-            DiffViewerScreen(branch: branch, repository: repository),
-      ),
-    );
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => build(repo)));
   }
 
-  void _openBranchDetail(String branch) {
-    final repository = _repository;
-    if (repository == null) return;
-    setState(() => _showToolPanel = false);
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) =>
-            BranchDetailScreen(branch: branch, repository: repository),
-      ),
-    );
-  }
-
-  void _openTimeline() {
-    final repository = _repository;
-    if (repository == null) return;
-    setState(() => _showToolPanel = false);
-    final toolLabel = _resolvedTitle;
-    final calls = _collectRecentToolCalls();
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TimelineScreen(
-          repository: repository,
-          taskId: '',
-          toolLabel: toolLabel,
-          initialCalls: calls,
-        ),
-      ),
-    );
-  }
-
-  void _openTimelineForMessage(ChatMessage message) {
-    final repository = _repository;
-    if (repository == null) return;
-    final calls = _toolCallsFor(message);
-    if (calls.isEmpty) return;
-    setState(() => _showToolPanel = false);
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => TimelineScreen(
-          repository: repository,
-          taskId: '',
-          toolLabel: _resolvedTitle,
-          initialCalls: calls,
-        ),
-      ),
-    );
-  }
-
-  List<_ChatToolAction> _sharedToolActions() {
-    return [
-      _ChatToolAction(
-          icon: AppIcons.attach,
-          title: widget.conversation.type == ConversationType.pinnedAssistant
-              ? '添加文件'
-              : '文件交给小C',
-          onTap: _pickAttachments),
-      if (widget.conversation.type == ConversationType.pinnedAssistant)
-        _ChatToolAction(
-            icon: AppIcons.camera, title: '拍照上传', onTap: _takeAttachmentPhoto),
-      _ChatToolAction(
-        icon: AppIcons.clients,
-        title: '任务派工',
-        onTap: _sendTaskDispatch,
-      ),
-      _ChatToolAction(
-        icon: AppIcons.approval,
-        title: '验收回访',
-        onTap: _sendAcceptanceFollowUp,
-      ),
-      _ChatToolAction(
-        icon: AppIcons.spark,
-        title: '问题修复',
-        onTap: _sendProblemFix,
-      ),
-    ];
+  void _openTimeline([ChatMessage? message]) {
+    final calls = message == null ? _collectRecentToolCalls() : _toolCallsFor(message);
+    if (message != null && calls.isEmpty) return;
+    _showTool((repo) => TimelineScreen(repository: repo, taskId: '',
+        toolLabel: _resolvedTitle, initialCalls: calls));
   }
 
   Widget? _composerTopContent(List<String> branches, String? branch) {

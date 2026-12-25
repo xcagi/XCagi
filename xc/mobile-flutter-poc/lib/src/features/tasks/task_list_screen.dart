@@ -313,7 +313,7 @@ class _TaskListScreenState extends State<TaskListScreen>
     if (!_session.active || _refreshing) return;
     await Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => NativeTaskWorkspaceScreen(
-            taskId: task.taskId,
+            taskId: task.taskId, initialTitle: task.title,
             activeModId: task.activeModId,
             repository: _repository)));
     if (mounted) await _reconcileVisible();
@@ -400,7 +400,8 @@ class _TaskCell extends StatelessWidget {
     final value = target.trim();
     if (value.isEmpty || value == 'unknown') return '执行端未知';
     if (value == 'cloud') return '云端';
-    if (value.startsWith('desktop:')) return '桌面端';
+    if (value == 'host') return '运行主机';
+    if (value == 'desktop' || value.startsWith('desktop:')) return '桌面端';
     return value;
   }
 }

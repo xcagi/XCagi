@@ -1,6 +1,6 @@
 """ELT batches switch from startup to individual stage deadlines."""
 
-from app.application.agent_orchestrator.tool_timeouts import (
+from app.domain.task_lifecycle.tool_timeouts import (
     ELT_FILE_PHASES,
     ELT_FILE_WATCHDOG_SECONDS,
     ELT_LINKED_PREVIEW_TIMEOUT_SECONDS,

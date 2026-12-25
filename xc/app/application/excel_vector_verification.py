@@ -69,8 +69,8 @@ def capture_excel_vector(step, context) -> dict[str, Any]:
 
 
 def verify_excel_vector(step, call, output, context) -> dict[str, Any]:
-    from app.application.agent_orchestrator.verification_receipt_shape import _report
     from app.application.excel_vector_app_service import get_excel_vector_search_app_service
+    from app.domain.task_lifecycle.verification_receipt_shape import _report
 
     source = "owned_excel_index"
     before = (call.metadata.get("verification_contract") or {}).get("excel_vector_baseline") or {}

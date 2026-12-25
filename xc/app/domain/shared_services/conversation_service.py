@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import AIConversation, AIConversationSession
 from app.db.session import get_db
+from app.domain.conversation.builtin_sessions import BUILTIN_SESSION_IDS
 from app.domain.conversation.message_visibility import (
     EMPLOYEE_MEMORY_PREFIX,
     employee_memory_rows,
@@ -71,6 +72,8 @@ def lock_conversation_session(
             raise ConversationRevisionError("conversation no longer exists")
         if (
             scope
+            # Built-in shortcuts are member-scoped aliases, never physical history IDs.
+            and session_id not in BUILTIN_SESSION_IDS
             and db.query(AIConversationSession.id)
             .filter(
                 AIConversationSession.session_id == session_id,

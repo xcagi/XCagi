@@ -532,6 +532,12 @@ def _execute_queued_runtime(
                 or model_unsettled(current)
             ):
                 raise XiaoxBindingError("binding_conflict", "接单时原请求已变化")
+            from app.node_role import company_platform_host
+            from app.utils.deployment import is_desktop_mode
+
+            parent.metadata["execution_target"] = (
+                "cloud" if company_platform_host() else "desktop" if is_desktop_mode() else "host"
+            )
             harness = harness_event_context(parent)
             if outer.get("turn_id"):
                 harness["turn_id"] = outer["turn_id"]

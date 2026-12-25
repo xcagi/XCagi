@@ -31,6 +31,8 @@ class _Api extends MobileApiClient {
           ),
         );
 
+  Completer<String>? delayedReply;
+  void Function(String)? emit;
   int remainingReads = 0;
   final blockedRead = Completer<String>();
   final sentModes = <String?>[];
@@ -57,6 +59,8 @@ class _Api extends MobileApiClient {
     expect(sessionId, _conversation.id);
     expect(resumeOnly, isFalse);
     sentModes.add(approval?.mode);
+    emit = onToken;
+    if (delayedReply != null) return delayedReply!.future;
     return '收到';
   }
 }
@@ -121,6 +125,34 @@ Future<void> _send(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('stream stays visible until the reader scrolls up', (tester) async {
+    final api = _Api()..delayedReply = Completer<String>();
+    final repo = _Repository(api);
+    addTearDown(api.dispose);
+    addTearDown(repo.dispose);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: ChatScreen(
+      conversation: _conversation, initialMessages: const [], repository: repo)));
+    await tester.pumpAndSettle();
+    await _send(tester);
+    final lines = List.generate(50, (i) => 'line $i').join('\n');
+    api.emit!(lines);
+    await tester.pumpAndSettle();
+    final list = find.byType(CustomScrollView).first;
+    final position = tester.state<ScrollableState>(
+        find.descendant(of: list, matching: find.byType(Scrollable)).first).position;
+    expect(position.maxScrollExtent, greaterThan(0));
+    expect(position.extentAfter, lessThan(2));
+    await tester.drag(list, const Offset(0, 260));
+    await tester.pumpAndSettle();
+    final before = position.pixels;
+    api.emit!('\n$lines');
+    await tester.pumpAndSettle();
+    expect(position.extentAfter, greaterThan(100));
+    expect(position.pixels, closeTo(before, 1));
+    api.delayedReply!.complete('$lines\n$lines');
+    await tester.pumpAndSettle();
+  });
+
   for (final mode in ['auto', 'full']) {
     final full = mode == 'full';
     final option = full ? '全权限自动（仍受服务端安全约束）' : '自动审批（仍受服务端授权）';

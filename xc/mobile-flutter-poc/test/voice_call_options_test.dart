@@ -29,7 +29,7 @@ void main() {
     await openSheet(tester, onVoice: () {});
     expect(find.text('语音通话'), findsOneWidget);
     expect(find.text('视频通话'), findsOneWidget);
-    expect(find.text('未解锁'), findsOneWidget);
+    expect(find.text('暂未接入'), findsOneWidget);
   });
 
   testWidgets('点击语音通话关闭选择并进入语音', (tester) async {
@@ -41,7 +41,7 @@ void main() {
     expect(find.text('语音通话'), findsNothing);
   });
 
-  testWidgets('视频通话显示未解锁且不可点击', (tester) async {
+  testWidgets('视频通话显示暂未接入且不可点击', (tester) async {
     var started = 0;
     await openSheet(tester, onVoice: () => started += 1);
     await tester.tap(find.byKey(const ValueKey('call_option_video')));

@@ -33,95 +33,23 @@ List<ConversationItem> _fixedConversationItems({
   required bool showCustomerService,
   required Map<String, _ConversationListState> states,
 }) {
-  final items = <ConversationItem>[
-    ConversationItem(
-      id: PinnedIds.assistant,
-      type: ConversationType.pinnedAssistant,
-      title: MobileConversationRuntimePolicy.assistantDisplayName(adminMode),
-      subtitle: states[PinnedIds.assistant]?.preview ?? '',
-      timestampText: states[PinnedIds.assistant]?.timestampText ?? '',
-      timestampMs: states[PinnedIds.assistant]?.timestampMs ?? 0,
-      isPinned: true,
-    ),
+  final shortcuts = [
+    (PinnedIds.assistant, ConversationType.pinnedAssistant,
+        MobileConversationRuntimePolicy.assistantDisplayName(adminMode)),
+    if (adminMode) ...[
+      (PinnedIds.codex, ConversationType.pinnedCodex, '超级员工-Codex'),
+      (PinnedIds.cursor, ConversationType.pinnedCursor, '超级员工-Cursor'),
+      (PinnedIds.claude, ConversationType.pinnedClaude, '超级员工-Claude'),
+      (PinnedIds.trae, ConversationType.pinnedTrae, '超级员工-Trae'),
+    ],
+    if (showCustomerService) (PinnedIds.cs, ConversationType.pinnedCs, '专属客服'),
   ];
-
-  if (adminMode) {
-    final state = states[PinnedIds.codex];
-    items.add(
-      ConversationItem(
-        id: PinnedIds.codex,
-        type: ConversationType.pinnedCodex,
-        title: '超级员工-Codex',
-        subtitle: state?.preview ?? '',
-        timestampText: state?.timestampText ?? '',
-        timestampMs: state?.timestampMs ?? 0,
-        isOnline: true,
-        isPinned: true,
-      ),
-    );
-  }
-  if (adminMode) {
-    final state = states[PinnedIds.cursor];
-    items.add(
-      ConversationItem(
-        id: PinnedIds.cursor,
-        type: ConversationType.pinnedCursor,
-        title: '超级员工-Cursor',
-        subtitle: state?.preview ?? '',
-        timestampText: state?.timestampText ?? '',
-        timestampMs: state?.timestampMs ?? 0,
-        isOnline: true,
-        isPinned: true,
-      ),
-    );
-  }
-  if (adminMode) {
-    final state = states[PinnedIds.claude];
-    items.add(
-      ConversationItem(
-        id: PinnedIds.claude,
-        type: ConversationType.pinnedClaude,
-        title: '超级员工-Claude',
-        subtitle: state?.preview ?? '',
-        timestampText: state?.timestampText ?? '',
-        timestampMs: state?.timestampMs ?? 0,
-        isOnline: true,
-        isPinned: true,
-      ),
-    );
-  }
-  if (adminMode) {
-    final state = states[PinnedIds.trae];
-    items.add(
-      ConversationItem(
-        id: PinnedIds.trae,
-        type: ConversationType.pinnedTrae,
-        title: '超级员工-Trae',
-        subtitle: state?.preview ?? '',
-        timestampText: state?.timestampText ?? '',
-        timestampMs: state?.timestampMs ?? 0,
-        isOnline: true,
-        isPinned: true,
-      ),
-    );
-  }
-  if (showCustomerService) {
-    final state = states[PinnedIds.cs];
-    items.add(
-      ConversationItem(
-        id: PinnedIds.cs,
-        type: ConversationType.pinnedCs,
-        title: '专属客服',
-        subtitle: state?.preview ?? '',
-        timestampText: state?.timestampText ?? '',
-        timestampMs: state?.timestampMs ?? 0,
-        isOnline: true,
-        isPinned: true,
-      ),
-    );
-  }
-
-  return items;
+  return [
+    for (final (id, type, title) in shortcuts)
+      ConversationItem(id: id, type: type, title: title,
+        subtitle: states[id]?.preview ?? '', timestampText: states[id]?.timestampText ?? '',
+        timestampMs: states[id]?.timestampMs ?? 0, isOnline: id != PinnedIds.assistant, isPinned: true),
+  ];
 }
 
 class _ConversationListState {
@@ -147,8 +75,6 @@ Future<Map<String, _ConversationListState>> _loadConversationListStates(
   if (store == null) return result;
 
   for (final entry in (await store.latestMessagePreviews()).entries) {
-    final existing = result[entry.key];
-    if (existing != null && existing.preview.isNotEmpty) continue;
     final role = entry.value['role'] == ChatRole.user.name
         ? ChatRole.user
         : ChatRole.assistant;
@@ -158,7 +84,9 @@ Future<Map<String, _ConversationListState>> _loadConversationListStates(
     );
     final timestampMs = _firstPositiveInt([entry.value['ts']]);
     if (preview.isEmpty && timestampMs <= 0) continue;
-    result[entry.key] = _ConversationListState(
+    final id = RegExp(r'^mobile-[0-9]+-[0-9a-f]+$').hasMatch(entry.key) ? PinnedIds.assistant : entry.key;
+    if ((result[id]?.timestampMs ?? -1) >= timestampMs) continue;
+    result[id] = _ConversationListState(
       preview: preview,
       timestampMs: timestampMs,
     );

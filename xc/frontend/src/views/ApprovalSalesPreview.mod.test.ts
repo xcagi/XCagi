@@ -20,6 +20,25 @@ function render(items: Record<string, unknown>[], tool = 'sales', status = 'pend
   return { wrapper, approve, request, before }
 }
 
+describe('AI approval titles', () => {
+  it('shows the customer or product subject next to the action label', () => {
+    const customer = formatRequestTitle({
+      title: '智能对话写操作：customers.create',
+      business_data: { tool_id: 'customers', action: 'create', params: { customer_name: '验收客户' } },
+    } as never)
+    const product = formatRequestTitle({
+      title: '智能对话写操作：products.create',
+      business_data: {
+        tool_id: 'products',
+        action: 'create',
+        params: { product_name: '验收产品', unit_name: '验收客户' },
+      },
+    } as never)
+    expect(customer).toBe('客户 · 创建 · 验收客户')
+    expect(product).toBe('产品 · 创建 · 验收产品')
+  })
+})
+
 describe('sales approval details before execution', () => {
   it('shows the actual customer, item and total before approving the same request once', async () => {
     const f = render([{ product_name: '验收包装盒', model_number: 'BOX-1', quantity: 2, unit_price: 12.5 }])

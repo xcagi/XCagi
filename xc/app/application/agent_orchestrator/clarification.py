@@ -304,7 +304,7 @@ def apply_clarification_answer(
         raise ClarificationAnswerError("原引用澄清凭据或答复身份已变化")
     spec = get_tool_action_spec(target.tool_id, target.action)
     missing = set(missing_tool_fields(target.tool_id, target.action, target.params))
-    from app.application.shipment_inputs import shipment_call_payload
+    from app.domain.shipment.shipment_inputs import shipment_call_payload
 
     shipment = shipment_call_payload(target.tool_id, target.action, target.params)
     detail = step.params.get("clarification")
@@ -615,7 +615,7 @@ def apply_clarification_answer(
 
 
 def pause_for_clarification(run: AgentRun, step: AgentStep, outputs: dict | None = None) -> bool:
-    from app.application.shipment_inputs import (
+    from app.domain.shipment.shipment_inputs import (
         missing_shipment_fields,
         resolve_shipment_product_source,
         shipment_call_payload,
@@ -693,7 +693,7 @@ def pause_for_clarification(run: AgentRun, step: AgentStep, outputs: dict | None
             max_bytes=MAX_ATTACHMENT_BYTES,
         )
     if target and target.tool_id == "sales" and target.action in {"quote", "create_order"}:
-        from app.application.sales_quote_inputs import quote_question_fields
+        from app.domain.product.sales_quote_inputs import quote_question_fields
 
         step.output["fields"] = [
             field

@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 
-from app.application.sales_quote_inputs import validated_quote_items
+from app.domain.product.sales_quote_inputs import validated_quote_items
 
 
 class CrmError(ValueError):

@@ -107,7 +107,7 @@ class SalesQuotes:
     def quote(self, data: dict[str, Any], *, db: Session | None = None) -> dict[str, Any]:
         """创建幂等报价；传入 db 时仅 flush/refresh，缺省时使用自有会话并提交。"""
         from app.application.network_stability import emit_current_lane
-        from app.application.sales_quote_inputs import validated_quote_request
+        from app.domain.product.sales_quote_inputs import validated_quote_request
 
         emit_current_lane("erp")
 

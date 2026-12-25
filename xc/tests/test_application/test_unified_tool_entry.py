@@ -171,6 +171,24 @@ def test_public_pending_approval_receipt_keeps_actionable_message_and_request_id
     assert result["message"] == "该 ERP 操作已创建审批请求，审批前不会执行。"
 
 
+def test_public_permission_denial_keeps_safe_reason_and_message():
+    from app.fastapi_routes.tools_execute import _capability_http_receipt
+
+    result, status = _capability_http_receipt(
+        {
+            "success": False,
+            "error_code": "tool_permission_denied",
+            "reason": "permission_denied",
+            "message": "权限不足，已拒绝执行工具",
+        }
+    )
+    assert status == 403
+    assert result["success"] is False
+    assert result["error_code"] == "tool_permission_denied"
+    assert result["reason"] == "permission_denied"
+    assert result["message"] == "权限不足，已拒绝执行工具"
+
+
 @pytest.mark.parametrize(
     "path", ["/api/tools/execute", "/api/mod/xcagi-planner-bridge/tools/execute"]
 )

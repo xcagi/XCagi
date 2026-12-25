@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime
 from typing import Any
@@ -56,22 +57,22 @@ async def sync_modstore_reports(*, limit: int = 200, force: bool = False) -> dic
 
     synced = 0
     scanned = 0
-    for t in threads:
-        if not isinstance(t, dict) or not str(t.get("title") or "").startswith(_TITLE_PREFIX):
-            continue
-        tid = int(t.get("id") or 0)
-        if tid <= 0:
-            continue
+    slots = asyncio.Semaphore(4)
+
+    async def messages(tid: int) -> list:
         try:
-            mdata = await modstore_get(
-                f"{_THREADS_PATH}/{tid}/messages", query=f"limit={int(limit)}"
-            )
+            async with slots:
+                data = await modstore_get(f"{_THREADS_PATH}/{tid}/messages", query=f"limit={int(limit)}")
+            return data["items"] if isinstance(data, dict) and isinstance(data.get("items"), list) else []
         except RECOVERABLE_ERRORS:
             logger.warning("circle sync: messages failed tid=%s", tid, exc_info=True)
-            continue
-        msgs = mdata.get("items") if isinstance(mdata, dict) else None
-        if not isinstance(msgs, list):
-            continue
+            return []
+
+    ids = [int(t.get("id") or 0) for t in threads if isinstance(t, dict)
+           and str(t.get("title") or "").startswith(_TITLE_PREFIX)]
+    for msgs in await asyncio.gather(*(messages(tid) for tid in ids if tid > 0)):
+        refs = [f"modstore-collab:{int(m.get('id') or 0)}" for m in msgs if isinstance(m, dict)]
+        known = await asyncio.to_thread(ai_circle_service.existing_employee_reports, refs)
         for m in msgs:
             if not isinstance(m, dict):
                 continue
@@ -79,10 +80,11 @@ async def sync_modstore_reports(*, limit: int = 200, force: bool = False) -> dic
             mid = int(m.get("id") or 0)
             sender = str(m.get("sender_employee_id") or "").strip()
             body = str(m.get("content") or "").strip()
-            if mid <= 0 or not sender or not body:
+            if mid <= 0 or not sender or not body or f"modstore-collab:{mid}" in known:
                 continue
             try:
-                new_id = ai_circle_service.upsert_employee_post(
+                new_id = await asyncio.to_thread(
+                    ai_circle_service.upsert_employee_post,
                     employee_id=sender,
                     author_name=sender,
                     body=body,

@@ -15,6 +15,7 @@ abstract class _AiGroupChatStateBase extends State<AiGroupChatScreen> {
   var _selectedBranch = '';
   GroupWorkMode? _workMode;
   var _showTools = false;
+  var _voiceMode = false;
   var _sending = false;
   var _pendingDispatchMode = false;
 

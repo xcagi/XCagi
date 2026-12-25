@@ -1472,7 +1472,6 @@
               ]
             }
           },
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "update": {
@@ -1483,7 +1482,6 @@
           ],
           "availability": "shared",
           "action_class": "business_db.write",
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "delete": {
@@ -1494,7 +1492,6 @@
           ],
           "availability": "shared",
           "action_class": "delete.batch",
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "batch_create": {
@@ -1505,7 +1502,6 @@
           ],
           "availability": "shared",
           "action_class": "bulk_import",
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "batch_delete": {
@@ -1516,7 +1512,6 @@
           ],
           "availability": "shared",
           "action_class": "delete.batch",
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "clear": {
@@ -1525,7 +1520,6 @@
           "required_params": [],
           "availability": "shared",
           "action_class": "delete.batch",
-          "data_scope": "legacy_global",
           "permission": "product.edit"
         },
         "import_price_list_template": {

@@ -431,12 +431,12 @@ def _worker(
         restore_worker_claim,
     )
     from app.application.agent_orchestrator.run_models import agent_step_from_dict
-    from app.application.agent_orchestrator.tool_timeouts import (
+    from app.application.tool_execution_deadline import invocation_deadline
+    from app.domain.task_lifecycle.tool_timeouts import (
         ELT_FILE_PHASES,
         ELT_FILE_WATCHDOG_SECONDS,
         uses_elt_file_deadlines,
     )
-    from app.application.tool_execution_deadline import invocation_deadline
     from app.infrastructure.llm.client import (
         llm_client_factory_scope,
         restore_worker_llm_client,
@@ -833,11 +833,11 @@ def _worker_acknowledged(
 
 
 def execute_isolated(executor, step, context, deadline: float) -> dict[str, Any]:
-    from app.application.agent_orchestrator.tool_timeouts import (
+    from app.application.tool_execution_deadline import remaining_invocation_seconds
+    from app.domain.task_lifecycle.tool_timeouts import (
         ELT_FILE_WATCHDOG_SECONDS,
         uses_elt_file_deadlines,
     )
-    from app.application.tool_execution_deadline import remaining_invocation_seconds
     from app.infrastructure.chat_stream_lifetime import current_lifetime
     from app.infrastructure.llm.client import capture_worker_llm_scope, record_worker_route_metadata
 

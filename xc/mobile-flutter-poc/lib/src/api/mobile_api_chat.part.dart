@@ -191,6 +191,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       'idempotency_key': turnId,
       'turn_id': turnId,
       'conversation_id': sessionId ?? '',
+      if (sessionId != null && sessionId.isNotEmpty) 'session_id': sessionId,
       if (attachmentUploadIds.isNotEmpty)
         'attachment_upload_ids': attachmentUploadIds,
     };
@@ -282,14 +283,8 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         }
 
         final buffer = StringBuffer();
-        await for (final line
-            in response.timeout(_config.timeout).transform(utf8.decoder).transform(const LineSplitter())) {
-          await _requireStreamScope(generation, base);
-          final trimmed = line.trim();
-          if (!trimmed.startsWith('data:')) continue;
-          final payload = trimmed.substring('data:'.length).trim();
-          if (payload.isEmpty || payload == '[DONE]') continue;
-
+        await for (final payload in _chatFrames(response, generation, base,
+            path == XcagiMobileEndpoints.aiChatStream ? turnId : '')) {
           final json = _asObjectMap(jsonDecode(payload));
           final eventType = json['type']?.toString() ?? '';
           switch (eventType) {
@@ -353,6 +348,46 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     }
   }
 
+  Stream<String> _chatFrames(HttpClientResponse response, int generation, String base,
+      String turn) async* {
+    var cursor = '';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      var nextId = '';
+      try {
+        await for (final line in response.timeout(_config.timeout)
+            .transform(utf8.decoder).transform(const LineSplitter())) {
+          if (line.startsWith('id:')) nextId = line.substring(3).trim();
+          if (!line.startsWith('data:')) continue;
+          final payload = line.substring(5).trim();
+          if (payload.isEmpty || payload == '[DONE]') continue;
+          await _requireStreamScope(generation, base);
+          if (nextId.isNotEmpty && nextId == cursor) continue;
+          yield payload;
+          cursor = nextId;
+          nextId = '';
+        }
+      } on IOException {
+        if (cursor.isEmpty) rethrow;
+      } on TimeoutException {
+        if (cursor.isEmpty) rethrow;
+      }
+      if (turn.isEmpty || cursor.isEmpty || attempt > 0) return;
+      final request = await _open('GET', 'api/ai/chat/stream/resume', baseUrl: base,
+          query: {'turn_id': turn, 'after': cursor});
+      await _requireStreamScope(generation, base, request: request);
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      response = await request.close().timeout(_config.timeout);
+      await _requireStreamScope(generation, base);
+      if (response.statusCode != 200) {
+        request.abort();
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          throw MobileApiException(statusCode: response.statusCode, message: '对话授权已变更', body: const {});
+        }
+        return;
+      }
+    }
+  }
+
   Future<String> _readChatTurn(String conversationId, String turnId,
       int generation, String base, {String? connectionBase, String? tool}) async {
     final scopeBase = connectionBase ?? base;
@@ -384,7 +419,12 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         }
       }
     }
-    if (persisted != null) {
+    final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
+    if (state == 'completed' && receipt['durable'] == true &&
+        (receipt['message']?.toString().trim().isNotEmpty ?? false)) {
+      return chatReceiptText(receipt, turnId, '');
+    }
+    if (persisted != null && const {'unknown','completed'}.contains(state)) {
       final text = (persisted['text'] ?? '').toString().trim();
       final summary = persisted['summary'] is Map
           ? Map<String, Object?>.from(persisted['summary'] as Map)
@@ -402,7 +442,6 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       }
       if (text.isNotEmpty) return text;
     }
-    final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
         '原任务已完成，请在任务工作区查看结果。');
   }
@@ -656,6 +695,64 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         body: {'turn_id': idempotencyKey, 'execution_state': 'unknown', 'requires_reconciliation': true});
   }
 
+  // Project public reply events only. Final text always comes from the original turn.
+  Stream<String> assistantProgress(String room, String turn, int generation) async* {
+    final base = await resolveSessionBaseUrl();
+    final page = await workspaceRequest('api/conversations/${Uri.encodeComponent(room)}',
+        query: {'turn_id': turn}, expectedGeneration: generation, expectedBase: base);
+    final receipt = _asObjectMap(page['active_turn'] ?? page['turn_receipt']);
+    final run = receipt['run_id'];
+    if (page['id'] != room || page['mod_id'] != '' || page['durable'] != true ||
+        receipt['turn_id'] != turn || receipt['durable'] != true || receipt['receipt_kind'] != 'run' ||
+        run is! String || !RegExp(r'^[\w.:-]{1,256}$').hasMatch(run) ||
+        const {'completed','failed','cancelled','rejected'}.contains(receipt['status'])) { return; }
+    final seen = <String>{};
+    var text = '';
+    final path = 'api/agent/runs/${Uri.encodeComponent(run)}/events/stream';
+    await for (final event in _events(path, base, generation, base, '')) {
+      final id = event['event_id'];
+      if (event['run_id'] != run || id is! String || !seen.add(id)) continue;
+      final data = _asObjectMap(event['data']);
+      final bound = _asObjectMap(data['harness'])['turn_id'];
+      if (bound != null && bound != '' && bound != turn) continue;
+      final type = event['event_type'];
+      if (type == 'runtime.model.delta' && data['reply'] is String) {
+        text += data['reply'] as String;
+        if (text.isNotEmpty) yield text;
+      } else if (text.isEmpty && type == 'runtime.worker.claimed') {
+        yield '正在处理…';
+      } else if (text.isEmpty && type == 'runtime.model.started') {
+        yield '正在生成回复…';
+      }
+      if (const {'runtime.xiaox.finished','run.completed','run.failed','run.cancelled','run.rejected'}.contains(type)) break;
+    }
+  }
+
+  Stream<Map<String,Object?>> _events(String path, String baseUrl, int generation,
+      String sessionBase, String cursor) async* {
+    final request = await _open('GET', path, baseUrl: baseUrl,
+        query: {if (cursor.isNotEmpty) 'after_event_id': cursor});
+    try {
+      await _requireStreamScope(generation, sessionBase, request: request);
+      request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
+      final response = await request.close().timeout(_config.timeout);
+      await _requireStreamScope(generation, sessionBase);
+      if (response.statusCode != 200) {
+        throw MobileApiException(statusCode: response.statusCode, message: '执行事件暂不可用',
+            errorCode: 'CHAT_RECEIPT_PENDING', body: const {});
+      }
+      await for (final line in response.timeout(const Duration(seconds: 65))
+          .transform(utf8.decoder).transform(const LineSplitter())) {
+        if (line.trim() == 'event: stream.closed') break;
+        if (!line.startsWith('data:')) continue;
+        await _requireStreamScope(generation, sessionBase);
+        yield _asObjectMap(jsonDecode(line.substring(5).trim()));
+      }
+    } finally {
+      request.abort();
+    }
+  }
+
   Future<String> _observeSuperEmployeeRun(String tool, String runId, {
     required String conversationId, required String turnId, required int generation,
     required String sessionBase, required String baseUrl,
@@ -725,7 +822,6 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     }
     // Only reconnect the existing read stream. This path never submits or approves work.
     for (var connection = 0; connection < 3; connection++) {
-      HttpClientRequest? request;
       try {
         final run = await readRun();
         final state = run['status']?.toString() ?? 'unknown';
@@ -739,28 +835,8 @@ abstract class _ApiChatBase extends _ApiWorkBase {
           'waiting_auth': '等待授权，请在任务工作区查看',
         }[MobileTaskSummary.fromJson(run).presentationStatus];
         if (waitMessage != null) onStatus?.call(waitMessage);
-        request = await _open('GET', '$path/events/stream', baseUrl: baseUrl,
-            query: {if (cursor.isNotEmpty) 'after_event_id': cursor});
-        await _requireStreamScope(generation, sessionBase, request: request);
-        request.headers.set(HttpHeaders.acceptHeader, 'text/event-stream');
-        final response = await request.close().timeout(_config.timeout);
-        await checkScope();
-        if (response.statusCode < 200 || response.statusCode >= 300) {
-          if (response.statusCode == 401 || response.statusCode == 403) {
-            throw MobileApiException(statusCode: response.statusCode,
-                errorCode: 'UNAUTHORIZED', message: '原任务的访问授权已失效', body: {});
-          }
-          throw pending();
-        }
-        var eventType = '';
-        // The existing server closes each observer after 60 seconds, even while awaiting approval.
-        await for (final line in response.timeout(const Duration(seconds: 65))
-            .transform(utf8.decoder).transform(const LineSplitter())) {
+        await for (final event in _events('$path/events/stream', baseUrl, generation, sessionBase, cursor)) {
           await checkScope();
-          if (line.startsWith('event:')) eventType = line.substring(6).trim();
-          if (!line.startsWith('data:')) continue;
-          if (eventType == 'stream.closed') break;
-          final event = _asObjectMap(jsonDecode(line.substring(5).trim()));
           if (event['run_id'] != runId) throw pending();
           final id = event['event_id']?.toString() ?? '';
           if (id.isEmpty || seen.contains(id)) continue;
@@ -803,8 +879,6 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         await checkScope();
       } on FormatException {
         throw pending();
-      } finally {
-        request?.abort();
       }
     }
     throw pending();
@@ -846,6 +920,10 @@ Map<String, Object?>? _persistedTurnAssistant(
     final summary = meta['summary'] is Map
         ? Map<String, Object?>.from(meta['summary'] as Map)
         : <String, Object?>{};
+    final ui = _asObjectMap(meta['ui']);
+    if (const {'queued','running','accepted','planning','retrying'}.contains(
+        summary['status'] ?? summary['execution_state']) ||
+        const {'queued','running'}.contains(ui['workflowAction'])) { continue; }
     final rowTurn = (row['turn_id'] ??
             summary['turn_id'] ??
             _asObjectMap(meta['business_harness'])['turn_id'] ??
