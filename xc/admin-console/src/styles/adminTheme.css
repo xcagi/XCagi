@@ -15,19 +15,72 @@
   min-height: 32px; border-radius: var(--admin-control-radius); font-family: inherit;
   font-size: var(--admin-control-size); line-height: 1.4;
 }
-#app .page-content :is(.btn, .cs-btn):where(:not(.btn-danger, .is-danger)) { padding: 8px 12px; border: 1px solid var(--admin-border); background: #fff; color: var(--admin-text); cursor: pointer; }
+#app .page-content :is(.btn, .cs-btn):where(:not(.btn-danger, .is-danger)) { padding: 8px 12px; border: var(--admin-hairline) solid var(--admin-border); background: var(--admin-surface); color: var(--admin-text); cursor: pointer; }
 #app .page-content :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   min-width: 0; min-height: 36px; padding: 8px 10px; border-color: var(--admin-border); border-radius: var(--admin-control-radius);
   color: var(--admin-text); font-family: inherit; font-size: var(--admin-control-size);
 }
 #app .page-content :is(.admin-card, .cs-card, .card, .kpi, .overall-card, .attention-card, .live-card, .truth-card, .dimension-card, .delivery-stats > article, .enterprise-customer-roster, .enterprise-roster, .mac-control) {
   border-color: var(--admin-border); border-radius: var(--admin-radius-lg);
-  background-color: #fff; box-shadow: var(--admin-shadow-card);
+  background-color: var(--admin-surface); box-shadow: var(--admin-shadow-card);
 }
 #app .page-content :is(.btn-primary, .cs-btn-primary, .refresh-button, .delivery-commerce__grid button) {
   min-height: 36px; padding: 8px 12px; border-color: var(--admin-primary);
-  background: var(--admin-primary); color: #fff; box-shadow: 0 2px 6px rgba(22, 119, 255, 0.18);
+  background: var(--admin-primary); color: var(--admin-surface); box-shadow: 0 2px 6px rgba(22, 119, 255, 0.18);
 }
+
+/* 平台基础控件：页面/组件未显式声明平台类时也获得统一的按钮、输入框与交互反馈。 */
+#app .page-content :is(button, [role="button"]):not([class]) {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: 32px; padding: 7px 12px;
+  border: var(--admin-hairline) solid var(--admin-border); border-radius: var(--admin-control-radius);
+  background: var(--admin-surface); color: var(--admin-text);
+  font-family: inherit; font-size: var(--admin-control-size); line-height: 1.4; font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--admin-dur-fast) var(--admin-ease-out), border-color var(--admin-dur-fast) var(--admin-ease-out), color var(--admin-dur-fast) var(--admin-ease-out), box-shadow var(--admin-dur-fast) var(--admin-ease-out), transform var(--admin-dur-fast) var(--admin-ease-out);
+}
+#app .page-content :is(button, [role="button"]):not([class]):hover:not(:disabled):not([aria-disabled="true"]) {
+  border-color: var(--admin-border-strong); background: var(--admin-surface-soft);
+}
+#app .page-content :is(button, [role="button"]):not([class]):active:not(:disabled):not([aria-disabled="true"]) {
+  transform: translateY(1px); background: var(--admin-surface-muted);
+}
+#app .page-content :is(button, [role="button"]):not([class]):disabled,
+#app .page-content :is(button, [role="button"]):not([class])[aria-disabled="true"] {
+  opacity: 0.55; cursor: not-allowed; transform: none;
+}
+#app .page-content :is(input:not([class]):not([type="checkbox"]):not([type="radio"]), select:not([class]), textarea:not([class])) {
+  border: var(--admin-hairline) solid var(--admin-border); border-radius: var(--admin-control-radius);
+  background: var(--admin-surface); color: var(--admin-text);
+  transition: border-color var(--admin-dur-fast) var(--admin-ease-out), box-shadow var(--admin-dur-fast) var(--admin-ease-out), background-color var(--admin-dur-fast) var(--admin-ease-out);
+}
+#app .page-content :is(input:not([class]):not([type="checkbox"]):not([type="radio"]), select:not([class]), textarea:not([class])):hover:not(:disabled) {
+  border-color: var(--admin-border-strong);
+}
+#app .page-content :is(input:not([class]):not([type="checkbox"]):not([type="radio"]), select:not([class]), textarea:not([class])):focus {
+  outline: none; border-color: var(--admin-primary); box-shadow: var(--admin-focus-ring);
+}
+#app .page-content :is(input, select, textarea):disabled {
+  background: var(--admin-surface-muted); color: var(--admin-text-faint); cursor: not-allowed;
+}
+#app .page-content :is(input[type="checkbox"], input[type="radio"]) {
+  width: 16px; height: 16px; accent-color: var(--admin-primary); cursor: pointer;
+}
+#app .page-content :is(.btn, .cs-btn, .refresh-button):not(:disabled):hover {
+  border-color: var(--admin-border-strong); background: var(--admin-surface-soft);
+}
+#app .page-content :is(.btn-primary, .cs-btn-primary, .refresh-button):not(:disabled):hover {
+  border-color: var(--admin-primary-hover); background: var(--admin-primary-hover);
+}
+#app .page-content :is(.btn-primary, .cs-btn-primary, .refresh-button):not(:disabled):active {
+  border-color: var(--admin-primary-active); background: var(--admin-primary-active);
+}
+#app .page-content :is(.btn, .cs-btn, .refresh-button):disabled { opacity: 0.55; cursor: not-allowed; }
+#app .page-content a:not([class]) { color: var(--admin-primary); text-decoration: none; transition: color var(--admin-dur-fast) var(--admin-ease-out); }
+#app .page-content a:not([class]):hover { color: var(--admin-primary-hover); text-decoration: underline; }
+#app .page-content summary { cursor: pointer; }
+#app .page-content summary:not([class]) { padding: 4px 0; color: var(--admin-muted); }
+#app .page-content table { font-variant-numeric: tabular-nums; }
 #app .page-content :is(.enterprise-customer-roster__grid, .enterprise-roster__state) button {
   border: 1px solid var(--admin-warning-border); border-radius: var(--admin-control-radius);
   background: var(--admin-warning-bg); color: var(--admin-warning-text); padding: 7px 9px;
@@ -57,7 +110,7 @@
 
 #app .page-content table th {
   font-weight: 600;
-  color: #475569;
+  color: var(--admin-text-soft);
 }
 
 #app .page-content :is(button, a, input, select, textarea, summary, [role="tab"]):focus-visible {
@@ -66,7 +119,7 @@
 }
 
 #app .page-content :is(input, select, textarea)::placeholder {
-  color: #94a3b8;
+  color: var(--admin-text-faint);
 }
 
 /* Fixed page tools with independently scrollable task content. Small screens retain document flow. */
@@ -110,7 +163,7 @@
   #app .modules-panel .module-list { display:flex; flex-direction:column; flex:1 1 0; min-height:0; }
   #app .modules-panel .module-toolbar { flex-shrink:0; padding:12px 16px; }
   #app .modules-panel .table-scroll { flex:1 1 0; min-height:0; overflow:auto; }
-  #app :is(.data-table,.module-table,.cs-table,.order-table) thead { position:sticky; top:0; z-index:1; background:#f5f7fa; }
+  #app :is(.data-table,.module-table,.cs-table,.order-table) thead { position:sticky; top:0; z-index:1; background:var(--admin-surface-sunken); }
   #app .delivery-center { padding:16px 20px; }
   #app .delivery-hero { margin-bottom:12px; }
   #app .delivery-tabs { margin-bottom:12px; }
@@ -135,14 +188,14 @@
   #app .admin-screen { height:100%; min-height:0; overflow:auto; }
   #app .admin-screen > * { flex-shrink:0; }
   #app .admin-pane { overflow:visible; }
-  #app .admin-section-nav { position:sticky; top:0; background:var(--admin-bg,#f5f7fa); z-index:2; }
+  #app .admin-section-nav { position:sticky; top:0; background:var(--admin-bg,var(--admin-surface-sunken)); z-index:2; }
 }
 @media (min-width:900px) and (min-height:620px) {
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) { display:flex; flex-direction:column; min-height:0; }
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) > .admin-pane { flex:1 1 0; }
   #app :is(.xcmax-admin-infra,.xcmax-admin-ops,.admin-orders-tab) > :not(.admin-pane) { flex-shrink:0; }
   #app .admin-entitlements-view :is(.admin-user-detail,.admin-create-account) { flex:1 1 0; min-height:0; overflow:auto; }
-  #app .admin-entitlements-view .admin-user-detail__head { position:sticky; top:0; z-index:2; background:#fff; padding:12px 0; }
+  #app .admin-entitlements-view .admin-user-detail__head { position:sticky; top:0; z-index:2; background:var(--admin-surface); padding:12px 0; }
   #app .admin-entitlements-view .admin-user-grid { align-content:start; }
 }
 @media (min-width:900px) and (min-height:620px) {

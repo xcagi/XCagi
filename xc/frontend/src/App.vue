@@ -133,8 +133,8 @@ const routeReadinessHandlers = computed(() => {
       </div>
     </div>
   </section>
-  <DesktopWorkspaceSwitch v-if="desktopCenter && !startupVisible && (!hideChrome || currentRoute.name === 'login')"
-    :key="cacheScope" :login="currentRoute.name === 'login'" :signed-in="Boolean(account.localUserId || account.marketUserId)"
+  <DesktopWorkspaceSwitch v-if="desktopCenter && !startupVisible && currentRoute.name === 'login'"
+    :key="cacheScope" login :signed-in="Boolean(account.localUserId || account.marketUserId)"
     @active="centerActive = $event" />
   <div class="app-shell" data-testid="startup-workspace" :inert="startupVisible || centerActive || undefined"
     :aria-hidden="startupVisible || undefined" :aria-busy="startupVisible || undefined"

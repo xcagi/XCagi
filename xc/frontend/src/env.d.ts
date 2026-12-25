@@ -20,6 +20,9 @@ interface Window {
     platform: NodeJS.Platform
     versions: Record<string, string>
     confirmLocalControl?: (nonce: string) => Promise<string>
+    reception?: (data: Record<string, string>) => Promise<Record<string, string>>
+    wechatReception?: (data: Record<string, unknown>) => Promise<Record<string, unknown>>
+    wechatEvent?: (cb: (payload: Record<string, unknown>) => void) => () => void
     adminCenter?: (action: 'open' | 'local' | 'close' | 'reset') => Promise<{ ok: boolean }>
     onAdminCenterFailed?: (callback: () => void) => () => void
     getAppIdentity?: () => Promise<{

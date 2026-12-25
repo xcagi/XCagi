@@ -239,15 +239,6 @@ export function useVisibleNavItems() {
             })
           }
         }
-        const marketHost = typeof window !== 'undefined' && Boolean((window as Window & { __XCMAX_MARKET_HOST__?: boolean }).__XCMAX_MARKET_HOST__)
-        if (marketHost) {
-          // 市场端只保留三个模块入口：AI 市场、AI 员工制作、模块制作
-          return [
-            { key: 'mod-store', name: 'AI 市场', iconClass: 'fa-shopping-bag' },
-            { key: 'workbench-employee', name: 'AI 员工制作', iconClass: 'fa-user-plus' },
-            { key: 'workbench-modules', name: '模块制作', iconClass: 'fa-cube' },
-          ] as ResolvedSidebarMenuItem[]
-        }
         return [...adminOperatorTop, ...baseCore, ...industryDelivery]
       },
     ),
@@ -255,7 +246,6 @@ export function useVisibleNavItems() {
 
   const trailingLocalized = computed((): ResolvedSidebarMenuItem[] =>
     memoTrailingLocalized([industryId.value, modsForUi.value, roleMenuProfile.value, accountProfileStore.isAdminAccount], () => {
-      if (typeof window !== 'undefined' && (window as Window & { __XCMAX_MARKET_HOST__?: boolean }).__XCMAX_MARKET_HOST__) return []
       const id = industryId.value
       const adminShell = isAdminConsoleSpa() && accountProfileStore.isAdminAccount
       const trailingSource = adminShell ? ADMIN_OPERATOR_AUX_MENU_ITEMS : CORE_MENU_ITEMS_TRAILING
@@ -308,6 +298,7 @@ export function useVisibleNavItems() {
           if (String(accountProfileStore.userRole || '').startsWith('tenant:')) return false
           const navKey = normalizeModSidebarNavKey(String(item.key || ''))
           if (shouldHideAttendanceModSidebarMenu(navKey)) return false
+          if (item.modId === 'x-live-studio' || navKey === 'mod-x-live-studio' || navKey === 'x-live-studio') return false
           if (industryId.value !== '考勤' && item.modId === 'xcagi-erp-domain-bridge' && navKey.startsWith('mod-erp-') && !industryKeys.has(navKey.slice('mod-erp-'.length))) return false
           if (
             roleMenuProfile.value.role === 'enterprise-user' &&

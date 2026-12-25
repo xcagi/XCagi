@@ -310,7 +310,7 @@ onMounted(loadOrders)
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #172033;
+  color: var(--admin-text);
 }
 .ot-head__meta {
   color: rgba(23, 32, 51, 0.55);
@@ -338,14 +338,14 @@ onMounted(loadOrders)
   padding: 10px 14px;
   border: 1px solid rgba(15, 76, 129, 0.1);
   border-radius: 10px;
-  background: #fff;
+  background: var(--admin-surface);
 }
 .ot-kpi__label {
   color: rgba(23, 32, 51, 0.55);
   font-size: 12px;
 }
 .ot-kpi__value {
-  color: #172033;
+  color: var(--admin-text);
   font-size: 20px;
   font-weight: 700;
   line-height: 1.25;
@@ -380,7 +380,7 @@ onMounted(loadOrders)
   overflow: hidden;
   border: 1px solid rgba(15, 76, 129, 0.1);
   border-radius: 12px;
-  background: #fff;
+  background: var(--admin-surface);
 }
 .ot-card__head {
   display: flex;
@@ -395,7 +395,7 @@ onMounted(loadOrders)
   margin: 0;
   font-size: 14px;
   font-weight: 600;
-  color: #172033;
+  color: var(--admin-text);
 }
 .ot-card__count {
   color: rgba(23, 32, 51, 0.55);
@@ -419,7 +419,7 @@ onMounted(loadOrders)
 .ot-table :deep(th.el-table__cell) {
   height: 36px;
   padding: 0;
-  background: #f7fafd;
+  background: var(--admin-surface-soft);
   color: rgba(23, 32, 51, 0.6);
   font-size: 12px;
   font-weight: 600;

@@ -173,6 +173,43 @@ class TestInstallRoute:
                 resp = client.post("/install", json={"package_file": "my-mod:2.0"})
         assert resp.status_code == 200
 
+    def test_install_request_cannot_disable_signature_verification(self):
+        with self._patch_install() as mock_install:
+            with store_client() as client:
+                resp = client.post(
+                    "/install",
+                    json={
+                        "pkg_id": "my-mod",
+                        "version": "1.0",
+                        "verify_signature": False,
+                    },
+                )
+        assert resp.status_code == 200
+        assert "verify_signature" not in mock_install.await_args.kwargs
+
+
+class TestFromCatalogSignature:
+    @pytest.mark.asyncio
+    async def test_from_catalog_always_verifies_signature(self):
+        from app.fastapi_routes.mod_store.packages import PackageInstaller
+
+        installer = PackageInstaller(
+            get_json=AsyncMock(return_value={}),
+            download=AsyncMock(),
+            normalize_catalog=lambda path: path,
+            normalize_upload=lambda path: path,
+            artifact=lambda path: "employee_pack",
+            mods=MagicMock,
+            employees=MagicMock,
+            foundation=AsyncMock(),
+            logger=MagicMock(),
+        )
+        installer._install = MagicMock(
+            return_value=store_routes.ModStoreInstallResult(success=True, message="ok")
+        )
+        await installer.from_catalog("office-pack", "1.0")
+        assert installer._install.call_args.kwargs["verify_signature"] is True
+
 
 class TestReloadEmployeesRoute:
     def test_returns_success(self):
@@ -722,3 +759,105 @@ class TestInstallCustomerDeliverySeedRoute:
             {"type": "http", "headers": [(b"x-session-id", b"session-after-seed-test")]}
         )
         assert auth_dependencies.session_id_from_request(request) == "session-after-seed-test"
+
+
+class TestFromCatalogMarketDownload:
+    @staticmethod
+    def _installer(download, *, market_item=None):
+        from app.fastapi_routes.mod_store.packages import PackageInstaller
+
+        async def resolve(pkg_id, version):
+            return market_item
+
+        installer = PackageInstaller(
+            get_json=AsyncMock(return_value={}),
+            download=download,
+            normalize_catalog=lambda path: path,
+            normalize_upload=lambda path: path,
+            artifact=lambda path: "employee_pack",
+            mods=MagicMock(),
+            employees=MagicMock(),
+            foundation=AsyncMock(),
+            logger=MagicMock(),
+            resolve_market_item=resolve if market_item is not None else None,
+        )
+        installer._install = MagicMock(
+            return_value=store_routes.ModStoreInstallResult(success=True, message="ok")
+        )
+        return installer
+
+    @pytest.mark.asyncio
+    async def test_prefers_market_catalog_download_when_item_has_numeric_id(self):
+        download = AsyncMock()
+        installer = self._installer(
+            download, market_item={"id": 145, "pkg_id": "8d-report-writer", "version": "1.0.0"}
+        )
+        await installer.from_catalog(
+            "8d-report-writer", "1.0.0", authorization="Bearer market-token"
+        )
+        assert download.await_args.args[0] == "/api/market/catalog/145/download"
+        assert download.await_args.kwargs["headers"] == {"Authorization": "Bearer market-token"}
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_legacy_download_when_market_endpoint_fails(self):
+        download = AsyncMock(
+            side_effect=[
+                HTTPException(status_code=502, detail="远端 Mod 包下载失败 401: 缺少认证凭证"),
+                None,
+            ]
+        )
+        installer = self._installer(
+            download, market_item={"id": 145, "pkg_id": "8d-report-writer", "version": "1.0.0"}
+        )
+        await installer.from_catalog("8d-report-writer", "1.0.0")
+        assert download.await_args_list[0].args[0] == "/api/market/catalog/145/download"
+        assert download.await_args_list[1].args[0] == "/packages/8d-report-writer/1.0.0/download"
+
+    @pytest.mark.asyncio
+    async def test_reports_both_failures_with_market_login_hint(self):
+        download = AsyncMock(
+            side_effect=[
+                HTTPException(status_code=502, detail="远端 Mod 包下载失败 401: 缺少认证凭证"),
+                HTTPException(status_code=502, detail="远端 Mod 包下载失败 404: 未找到"),
+            ]
+        )
+        installer = self._installer(
+            download, market_item={"id": 145, "pkg_id": "8d-report-writer", "version": "1.0.0"}
+        )
+        with pytest.raises(HTTPException) as exc:
+            await installer.from_catalog("8d-report-writer", "1.0.0")
+        assert exc.value.status_code == 502
+        assert "市场包下载失败" in exc.value.detail
+        assert "请先登录修茈市场账号" in exc.value.detail
+        assert "旧包库回退也失败" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_uses_market_item_version_when_request_omits_it(self):
+        download = AsyncMock()
+        installer = self._installer(
+            download, market_item={"id": 145, "pkg_id": "8d-report-writer", "version": "1.0.0"}
+        )
+        await installer.from_catalog("8d-report-writer", "")
+        assert download.await_args.args[0] == "/api/market/catalog/145/download"
+
+
+class TestResolveMarketCatalogItem:
+    @pytest.mark.asyncio
+    async def test_matches_exact_pkg_id_and_version(self, monkeypatch):
+        from app.infrastructure.mods import catalog_client
+
+        async def fake_page(**kwargs):
+            if kwargs["q"] != "8d-report-writer":
+                return {"items": []}
+            return {
+                "items": [
+                    {"id": 144, "pkg_id": "8d-report-writer-pro", "version": "1.0.0"},
+                    {"id": 145, "pkg_id": "8d-report-writer", "version": "1.0.0"},
+                    {"id": 146, "pkg_id": "8d-report-writer", "version": "1.1.0"},
+                ]
+            }
+
+        monkeypatch.setattr(catalog_client, "fetch_market_catalog_page", fake_page)
+        assert (await catalog_client.resolve_market_catalog_item("8d-report-writer", "1.0.0"))["id"] == 145
+        assert (await catalog_client.resolve_market_catalog_item("8d-report-writer", "1.1.0"))["id"] == 146
+        assert (await catalog_client.resolve_market_catalog_item("missing-pkg", "1.0.0")) is None

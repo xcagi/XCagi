@@ -339,10 +339,10 @@ onMounted(() => {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  color: #172033;
+  color: var(--admin-text);
 }
 .at-head__meta {
-  color: #64748b;
+  color: var(--admin-muted);
   font-size: 12px;
 }
 .at-head__actions {
@@ -359,8 +359,8 @@ onMounted(() => {
   font-size: 13px;
   flex: 0 0 auto;
 }
-.banner-error { background: #fff1f0; color: #cf1322; border: 1px solid #ffa39e; }
-.banner-ok { background: #ecfdf5; color: #047857; border: 1px solid #bbf7d0; }
+.banner-error { background: var(--admin-danger-bg); color: var(--admin-danger-text); border: 1px solid var(--admin-danger-border); }
+.banner-ok { background: var(--admin-success-bg); color: var(--admin-success-text); border: 1px solid var(--admin-success-border); }
 .at-panel {
   flex: 1 1 0;
   min-height: 0;
@@ -385,19 +385,19 @@ onMounted(() => {
   padding: 8px 14px;
   border: 1px solid rgba(15, 76, 129, 0.1);
   border-radius: 10px;
-  background: #fff;
+  background: var(--admin-surface);
 }
-.kpi-label { color: #64748b; font-size: 12px; }
+.kpi-label { color: var(--admin-muted); font-size: 12px; }
 .kpi-value {
   margin-top: 2px;
-  color: #172033;
+  color: var(--admin-text);
   font-size: 20px;
   font-weight: 700;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
 }
 .card {
-  background: #fff;
+  background: var(--admin-surface);
   border: 1px solid rgba(15, 76, 129, 0.1);
   border-radius: 10px;
 }
@@ -413,7 +413,7 @@ onMounted(() => {
   margin: 0 0 8px;
   font-size: 14px;
   font-weight: 600;
-  color: #172033;
+  color: var(--admin-text);
 }
 .at-trend { grid-column: 1; grid-row: 2; }
 .at-gate { grid-column: 2; grid-row: 2; }
@@ -436,7 +436,7 @@ onMounted(() => {
   width: 100%;
   height: 100%;
   min-height: 90px;
-  background: #f8fafc;
+  background: var(--admin-surface-soft);
   border-radius: 8px;
 }
 .data-table {
@@ -448,7 +448,7 @@ onMounted(() => {
 .data-table th,
 .data-table td {
   padding: 6px 8px;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--admin-border-soft);
   text-align: left;
   vertical-align: top;
   overflow-wrap: anywhere;
@@ -457,8 +457,8 @@ onMounted(() => {
   position: sticky;
   top: 0;
   z-index: 1;
-  background: #f7fafd;
-  color: #64748b;
+  background: var(--admin-surface-soft);
+  color: var(--admin-muted);
   font-weight: 600;
   white-space: nowrap;
 }
@@ -468,7 +468,7 @@ onMounted(() => {
   overflow-wrap: anywhere;
 }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
-.empty { color: #94a3b8; text-align: center; padding: 18px; }
+.empty { color: var(--admin-text-faint); text-align: center; padding: 18px; }
 .gate-list,
 .gh-list { list-style: none; margin: 0; padding: 0; }
 .gate-list li,
@@ -476,7 +476,7 @@ onMounted(() => {
   display: flex;
   gap: 10px;
   padding: 8px 0;
-  border-bottom: 1px solid #eef2f7;
+  border-bottom: 1px solid var(--admin-border-soft);
 }
 .gate-list li:last-child,
 .gh-list li:last-child { border-bottom: none; }
@@ -490,9 +490,9 @@ onMounted(() => {
   font-weight: 700;
   flex-shrink: 0;
 }
-.badge.ok { background: #e6f9f0; color: #10b759; }
-.badge.err { background: #fff1f0; color: #e53e3e; }
-.muted { color: #94a3b8; font-size: 12px; }
+.badge.ok { background: var(--admin-success-bg); color: var(--admin-ok); }
+.badge.err { background: var(--admin-danger-bg); color: var(--admin-err); }
+.muted { color: var(--admin-text-faint); font-size: 12px; }
 .card-head-row {
   display: flex;
   align-items: center;
@@ -504,15 +504,15 @@ onMounted(() => {
 .card-head-row h3 { margin: 0; }
 .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
 .tabs button {
-  border: 1px solid #d0d7e2;
-  background: #fff;
+  border: 1px solid var(--admin-border);
+  background: var(--admin-surface);
   border-radius: 999px;
   padding: 4px 10px;
   cursor: pointer;
   font-size: 12px;
 }
-.tabs button.active { background: #1890ff; border-color: #1890ff; color: #fff; }
-.link { color: #1890ff; text-decoration: none; font-size: 12px; }
+.tabs button.active { background: var(--admin-primary); border-color: var(--admin-primary); color: var(--admin-surface); }
+.link { color: var(--admin-primary); text-decoration: none; font-size: 12px; }
 .at-audit {
   display: flex;
   flex: 1 1 0;
@@ -528,7 +528,7 @@ onMounted(() => {
   gap: 8px 12px;
   flex: 0 0 auto;
   margin: 8px 0;
-  color: #475569;
+  color: var(--admin-text-soft);
   font-size: 12px;
 }
 .at-audit__source { flex: 0 0 auto; margin-top: 6px; font-size: 12px; }
