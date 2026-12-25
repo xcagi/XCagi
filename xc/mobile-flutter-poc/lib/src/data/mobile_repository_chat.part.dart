@@ -444,7 +444,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
       await cache(ChatRole.user, text);
     }
     final employeeRef = _employeeConversationRef(conversation.id);
-    final effectiveUserId = userId > 0 ? userId : await _loadCurrentUserId();
+    final effectiveUserId = resumeOnly || userId > 0 ? userId : await _loadCurrentUserId();
     await requireScope();
     late final String reply;
     try {

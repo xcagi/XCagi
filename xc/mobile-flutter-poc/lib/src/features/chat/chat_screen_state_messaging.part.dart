@@ -2,6 +2,7 @@ part of 'chat_screen.dart';
 
 // 消息发送、流式回复与远端消息同步链路。
 abstract class _ChatStateMessaging extends _ChatStateHelpers {
+  final _replyScroll = ScrollController();
   String _chatRevocationMessage = '账号或连接已变更，请返回会话列表重新打开。';
 
   Future<void> _loadRemoteMessages() async {
@@ -136,7 +137,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _messages.any((item) => item.id == m.id && _hasPendingTurn(item));
     _watchers[m.turnId] = repo.client.assistantProgress(widget.conversation.id, m.turnId, _chatGeneration)
       .listen((text) {
-        if (current()) _replaceMessageBody(m.id, text);
+        if (current()) _replaceMessage(m.id, body: text);
       }, onError: (Object e) {
         if (!current()) return;
         setState(() => _watchers.remove(m.turnId));
@@ -338,6 +339,12 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     });
     _syncFlyerChat();
     _controller.clear();
+    // Flyer sees the assistant placeholder as the last insertion, not the sender.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _replyScroll.hasClients && _chatForeground) {
+        _replyScroll.jumpTo(_replyScroll.position.maxScrollExtent);
+      }
+    });
 
     await _streamAssistantReply(
       assistantId: assistantId,
@@ -382,10 +389,11 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       }
     }
 
-    void traceFirstToken() {
-      if (!diagnostic || firstTokenSeen) return;
+    void receive(String token) {
+      if (!mounted || _stopRequested || _activeAssistantId != assistantId) return;
+      if (!firstTokenSeen) trace('first_token');
       firstTokenSeen = true;
-      trace('first_token');
+      _queueStreamToken(assistantId, token);
     }
 
     trace(resumeOnly ? 'receipt_resume' : 'send_start');
@@ -399,14 +407,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               idempotencyKey: idempotencyKey,
               resumeOnly: resumeOnly,
               recentMessages: recentMessages,
-              onToken: (token) {
-                if (mounted &&
-                    !_stopRequested &&
-                    _activeAssistantId == assistantId) {
-                  traceFirstToken();
-                  _queueStreamToken(assistantId, token);
-                }
-              })
+              onToken: receive)
           : await repository.streamMessage(
               conversation: widget.conversation,
               body: outgoing,
@@ -416,12 +417,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
               resumeOnly: resumeOnly,
               cacheUserMessage: !resumeOnly,
               recentMessages: recentMessages,
-              onToken: (token) {
-                if (!mounted) return;
-                if (_stopRequested || _activeAssistantId != assistantId) return;
-                traceFirstToken();
-                _queueStreamToken(assistantId, token);
-              },
+              onToken: receive,
               onStatus: (progress) {
                 if (!mounted) return;
                 if (_stopRequested || _activeAssistantId != assistantId) return;

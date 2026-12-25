@@ -192,6 +192,7 @@ class _ChatScreenState extends _ChatStateActions
     _persistChatDraftSnapshot();
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();
+    _replyScroll.dispose();
     _flyerChatController.dispose();
     _draftFocus.dispose();
     _controller.dispose();
@@ -626,6 +627,10 @@ class _ChatScreenState extends _ChatStateActions
                       ChatAnimatedList(
                         itemBuilder: itemBuilder,
                         reversed: !coreAssistant,
+                        scrollController: coreAssistant ? _replyScroll : null,
+                        physics: coreAssistant ? const _ReplyScrollPhysics() : null,
+                        insertAnimationDuration: coreAssistant ? Duration.zero : const Duration(milliseconds: 250),
+                        scrollToEndAnimationDuration: coreAssistant ? Duration.zero : const Duration(milliseconds: 250),
                         handleSafeArea: false,
                         bottomPadding: 8,
                       ),
@@ -692,5 +697,25 @@ class _ChatScreenState extends _ChatStateActions
         ),
       ),
     );
+  }
+}
+
+
+// A streaming row changes height without inserting a new list item.
+class _ReplyScrollPhysics extends ScrollPhysics {
+  const _ReplyScrollPhysics({super.parent});
+
+  @override
+  _ReplyScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ReplyScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({required ScrollMetrics oldPosition,
+      required ScrollMetrics newPosition, required bool isScrolling, required double velocity}) {
+    if (!isScrolling && oldPosition.extentAfter <= 1 && !oldPosition.outOfRange) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(oldPosition: oldPosition,
+        newPosition: newPosition, isScrolling: isScrolling, velocity: velocity);
   }
 }

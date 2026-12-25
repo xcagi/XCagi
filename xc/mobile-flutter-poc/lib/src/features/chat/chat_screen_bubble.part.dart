@@ -104,6 +104,32 @@ class _ChatRichBody extends StatelessWidget {
   }
 }
 
+// Interpolate only newly received text. Never replay history or delay the final receipt.
+class _LiveReply extends StatelessWidget {
+  const _LiveReply({required this.text, required this.style});
+  final String text;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) {
+    if (text.isEmpty) return Text('正在发送…', style: style);
+    final length = text.length;
+    if (length < 12 || length > 16384 || MediaQuery.disableAnimationsOf(context)) {
+      return Text(text, style: style);
+    }
+    final units = text.characters;
+    final end = units.length;
+    return TweenAnimationBuilder<int>(
+      tween: IntTween(begin: min(end, 6), end: end),
+      duration: const Duration(milliseconds: 240),
+      builder: (_, value, child) {
+        final count = max(value, end - 120);
+        return Text(count >= end ? text : units.take(count).toString(), style: style);
+      },
+    );
+  }
+}
+
 class MessageBubble extends StatelessWidget {
   const MessageBubble({
     super.key,
@@ -287,7 +313,9 @@ class MessageBubble extends StatelessWidget {
                               ),
                               const SizedBox(height: 8),
                             ],
-                            if (message.status == ChatDeliveryStatus.sending && message.body.length > 16384)
+                            if (openReply && (observing || message.status == ChatDeliveryStatus.sending))
+                              _LiveReply(text: message.body, style: bodyStyle)
+                            else if (message.status == ChatDeliveryStatus.sending && message.body.length > 16384)
                               Text(visibleBody, style: bodyStyle)
                             else
                               _ChatRichBody(

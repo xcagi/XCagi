@@ -208,13 +208,31 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
             return view
         outputs = business_harness._iter_result_payloads(run)
         business_result = run.final_output.get("business_result")
+        result = run.final_output.get("xiaox_result")
+        completed_reply = (
+            run.status == "completed" and run.metadata.get("runtime_type") == "xiaox"
+            and isinstance(result, dict) and result.get("run_id") == run_id
+            and result.get("ok") is True and result.get("execution_state") == "completed"
+            and isinstance(result.get("output"), str) and result["output"].strip()
+        )
+        receipt = _step_results(run, outputs)
         if isinstance(business_result, dict):
-            outputs.append(business_result)
+            # Only the chat view distinguishes a completed reply from an unverified business goal.
+            if (
+                completed_reply and result.get("reply_completed") is True
+                and business_result.get("protocol") == "xcagi.business-harness.v1"
+                and business_result.get("status") == "reply_completed"
+                and business_result.get("reply_completed") is True
+                and business_result.get("success") is False
+            ):
+                business_result = {k: v for k, v in business_result.items() if k != "success"}
+                receipt["final_output"] = dict(receipt["final_output"], business_result=business_result)
+            receipt["outputs"].append(business_result)
         payload = {
             "execution_state": run.status
             if run.status in {"queued", "planning", "running", "retrying"}
             else dispatched_run_state(run)[0],
-            **_step_results(run, outputs),
+            **receipt,
         }
         if (run.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required":
             payload["requires_reconciliation"] = True
@@ -239,15 +257,9 @@ def _stored_turn_view(context: dict[str, Any], turn_id: str) -> dict[str, Any] |
     else:
         from app.application.ai_chat.queued_chat_delivery import _reply_changed
 
-        result = run.final_output.get("xiaox_result")
         if isinstance(result, dict) and _reply_changed(result):
             return view  # The task summary can contain the same changed reply.
-        if (
-            run.status == "completed" and run.metadata.get("runtime_type") == "xiaox"
-            and isinstance(result, dict) and result.get("run_id") == run_id
-            and result.get("ok") is True and result.get("execution_state") == "completed"
-            and isinstance(result.get("output"), str) and result["output"].strip()
-        ):
+        if completed_reply:
             # Task summaries are bounded. Rebuild the reply through the live chat projection.
             from app.application.agent_runtime.chat import runtime_chat_payload
             from app.application.agent_runtime.public_result import public_runtime_result
