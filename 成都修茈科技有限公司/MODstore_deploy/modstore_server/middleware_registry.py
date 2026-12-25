@@ -5,6 +5,8 @@ import os
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from modstore_server.api.middleware import (
     market_history_spa_middleware,
@@ -79,6 +81,22 @@ def _get_cors_origin_regex() -> str | None:
     return r"^https://[a-zA-Z0-9.-]+\.edgeone\.cool$"
 
 
+class _CatalogGZipMiddleware:
+    """仅压缩市场公开目录 JSON，避免影响 SSE、音频与包下载流。"""
+
+    _PATHS = frozenset({"/api/market/catalog", "/api/market/facets"})
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self._gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") in self._PATHS:
+            await self._gzip(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
 def register_all_middleware(app: FastAPI) -> None:
     _validate_production_secrets()
 
@@ -114,3 +132,4 @@ def register_all_middleware(app: FastAPI) -> None:
     from modstore_server.customer_ticket_reader import reader_boundary
 
     app.middleware("http")(reader_boundary)
+    app.add_middleware(_CatalogGZipMiddleware)

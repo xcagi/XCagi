@@ -202,7 +202,6 @@ export default {
       storeNavTabs,
       isMarketCollectionTab,
       mainListTitle,
-      warmCatalogSnapshot,
       loadMods,
       searchMods,
       applyFilters,
@@ -291,7 +290,6 @@ export default {
       currentTab.value = selection.tab
       if (selection.type === 'employee') lastEmployeeTab = selection.tab
       filterInstalled.value = currentTab.value === 'installed'
-      if (marketType.value === 'employee') void warmCatalogSnapshot()
       void loadMods(false)
       void refreshDeliverable()
       void resolveEnterpriseStack()

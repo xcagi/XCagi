@@ -189,6 +189,7 @@ def _catalog_item_payload(
     favorite_count: int = 0,
     user_has_review: bool = False,
     complaint_count: int = 0,
+    include_partition: bool = True,
 ) -> Dict[str, Any]:
     material_category = _normalize_material_category(
         getattr(item, "material_category", None),
@@ -196,11 +197,15 @@ def _catalog_item_payload(
         getattr(item, "pkg_id", None),
     )
     license_scope = _effective_license_scope(item)
-    employee_partition = employee_partition_meta(
-        getattr(item, "pkg_id", None),
-        getattr(item, "artifact", None),
+    employee_partition = (
+        employee_partition_meta(
+            getattr(item, "pkg_id", None),
+            getattr(item, "artifact", None),
+        )
+        if include_partition
+        else {}
     )
-    return {
+    payload = {
         "id": item.id,
         "pkg_id": item.pkg_id,
         "version": item.version,
@@ -229,8 +234,9 @@ def _catalog_item_payload(
         "user_has_review": user_has_review,
         "complaint_count": complaint_count,
         "created_at": item.created_at.isoformat() if item.created_at else "",
-        **employee_partition,
     }
+    payload.update(employee_partition)
+    return payload
 
 
 def _grant_catalog_entitlement(

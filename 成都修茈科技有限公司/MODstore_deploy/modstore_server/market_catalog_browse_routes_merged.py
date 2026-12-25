@@ -210,6 +210,7 @@ def api_market_catalog(
                     favorited=int(r.id) in favorited_ids,
                     favorite_count=favorite_counts.get(int(r.id), 0),
                     complaint_count=complaint_counts.get(int(r.id), 0),
+                    include_partition=False,
                 )
                 for r in rows
             ],

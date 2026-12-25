@@ -32,7 +32,6 @@ export interface ModStoreCatalog {
   refineMarketItems: (items: StoreModRow[], tab: string) => StoreModRow[]
   filterByCollectionTab: (mods: StoreModRow[]) => StoreModRow[]
   loadCatalogAvailable: () => Promise<StoreModRow[]>
-  warmCatalogSnapshot: () => Promise<StoreModRow[]>
   loadMods: (force?: boolean) => Promise<void>
   searchMods: () => Promise<void>
   applyFilters: () => void
@@ -132,22 +131,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     const rows = await requestCatalogAvailable()
     catalogSnapshot.value = rows
     return rows
-  }
-
-  let catalogSnapshotPromise: Promise<StoreModRow[]> | null = null
-
-  const warmCatalogSnapshot = (): Promise<StoreModRow[]> => {
-    if (catalogSnapshot.value.length) {
-      return Promise.resolve(catalogSnapshot.value)
-    }
-    if (!catalogSnapshotPromise) {
-      catalogSnapshotPromise = loadCatalogAvailable().catch((err) => {
-        catalogSnapshotPromise = null
-        console.warn('[ModStore] catalog snapshot prefetch failed:', err)
-        return []
-      })
-    }
-    return catalogSnapshotPromise
   }
 
   const applyFilters = () => {
@@ -272,7 +255,6 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     refineMarketItems,
     filterByCollectionTab,
     loadCatalogAvailable,
-    warmCatalogSnapshot,
     loadMods,
     searchMods,
     applyFilters,
