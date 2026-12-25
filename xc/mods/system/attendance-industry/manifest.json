@@ -2,13 +2,15 @@
   "id": "attendance-industry",
   "name": "通用考勤模块",
   "mod_category": "system",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "elt_target_contract": 2,
   "public_listing": true,
   "author": "XCAGI",
   "description": "主系统共享考勤工作区：部门、人员、排班资源与考勤记录；客户模板转换按账号定制权益开放。",
   "primary": true,
-  "legacy_mod_ids": ["taiyangniao-pro"],
+  "legacy_mod_ids": [
+    "taiyangniao-pro"
+  ],
   "dependencies": {
     "xcagi": ">=1.0.0",
     "host:hrm-workspace": "==1"
@@ -43,7 +45,9 @@
       "primary_label": "出勤天数",
       "secondary_label": "工时",
       "spec_label": "班次",
-      "conversion": { "天_to_小时": 8.0 }
+      "conversion": {
+        "天_to_小时": 8.0
+      }
     },
     "quantity_fields": {
       "primary_field": "days",
@@ -66,11 +70,29 @@
       "return": "异常单"
     },
     "intent_keywords": {
-      "create_order": ["录考勤", "登记出勤", "排班", "生成考勤单"],
+      "create_order": [
+        "录考勤",
+        "登记出勤",
+        "排班",
+        "生成考勤单"
+      ],
       "quantity_unit": "天",
-      "print_label": ["考勤表", "工时单", "标签"],
-      "product": ["员工", "工号", "人员", "花名册"],
-      "customer": ["部门", "班组", "项目"]
+      "print_label": [
+        "考勤表",
+        "工时单",
+        "标签"
+      ],
+      "product": [
+        "员工",
+        "工号",
+        "人员",
+        "花名册"
+      ],
+      "customer": [
+        "部门",
+        "班组",
+        "项目"
+      ]
     },
     "print_config": {
       "printer_type": "PDF",
@@ -82,7 +104,12 @@
         "label": "人员管理",
         "entity": "人员",
         "fields": [
-          { "key": "model_number", "label": "工号", "type": "text", "semantic": "model" },
+          {
+            "key": "model_number",
+            "label": "工号",
+            "type": "text",
+            "semantic": "model"
+          },
           {
             "key": "name",
             "label": "姓名",
@@ -95,10 +122,29 @@
             "label": "班次",
             "type": "enum",
             "semantic": "spec",
-            "validators": [{ "type": "oneOf", "params": ["早", "中", "晚"] }]
+            "validators": [
+              {
+                "type": "oneOf",
+                "params": [
+                  "早",
+                  "中",
+                  "晚"
+                ]
+              }
+            ]
           },
-          { "key": "price", "label": "时薪", "type": "number", "unit": "元", "semantic": "price" },
-          { "key": "unit", "label": "单位", "type": "text" }
+          {
+            "key": "price",
+            "label": "时薪",
+            "type": "number",
+            "unit": "元",
+            "semantic": "price"
+          },
+          {
+            "key": "unit",
+            "label": "单位",
+            "type": "text"
+          }
         ]
       },
       "customers": {
@@ -112,18 +158,45 @@
             "required": true,
             "semantic": "entity_name"
           },
-          { "key": "contact_person", "label": "主管", "type": "text" },
-          { "key": "contact_phone", "label": "联系电话", "type": "text" },
-          { "key": "address", "label": "上级部门", "type": "text" }
+          {
+            "key": "contact_person",
+            "label": "主管",
+            "type": "text"
+          },
+          {
+            "key": "contact_phone",
+            "label": "联系电话",
+            "type": "text"
+          },
+          {
+            "key": "address",
+            "label": "上级部门",
+            "type": "text"
+          }
         ]
       },
       "orders": {
         "label": "考勤单",
         "entity": "考勤单",
         "fields": [
-          { "key": "purchase_unit", "label": "部门", "type": "text", "semantic": "foreign_ref" },
-          { "key": "product_name", "label": "事项说明", "type": "text", "semantic": "entity_name" },
-          { "key": "model_number", "label": "关联编号", "type": "text", "semantic": "model" },
+          {
+            "key": "purchase_unit",
+            "label": "部门",
+            "type": "text",
+            "semantic": "foreign_ref"
+          },
+          {
+            "key": "product_name",
+            "label": "事项说明",
+            "type": "text",
+            "semantic": "entity_name"
+          },
+          {
+            "key": "model_number",
+            "label": "关联编号",
+            "type": "text",
+            "semantic": "model"
+          },
           {
             "key": "quantity_tins",
             "label": "数量 (天/次)",
@@ -131,7 +204,12 @@
             "unit": "天",
             "semantic": "primary_qty"
           },
-          { "key": "tin_spec", "label": "班次", "type": "text", "semantic": "spec" },
+          {
+            "key": "tin_spec",
+            "label": "班次",
+            "type": "text",
+            "semantic": "spec"
+          },
           {
             "key": "quantity_kg",
             "label": "工时 (小时)",
@@ -159,9 +237,24 @@
         "label": "考勤记录",
         "entity": "考勤记录",
         "fields": [
-          { "key": "purchase_unit", "label": "部门", "type": "text", "semantic": "foreign_ref" },
-          { "key": "product_name", "label": "事项说明", "type": "text", "semantic": "entity_name" },
-          { "key": "model_number", "label": "关联编号", "type": "text", "semantic": "model" },
+          {
+            "key": "purchase_unit",
+            "label": "部门",
+            "type": "text",
+            "semantic": "foreign_ref"
+          },
+          {
+            "key": "product_name",
+            "label": "事项说明",
+            "type": "text",
+            "semantic": "entity_name"
+          },
+          {
+            "key": "model_number",
+            "label": "关联编号",
+            "type": "text",
+            "semantic": "model"
+          },
           {
             "key": "quantity_kg",
             "label": "工时 (小时)",
@@ -176,9 +269,24 @@
             "unit": "天",
             "semantic": "primary_qty"
           },
-          { "key": "tin_spec", "label": "班次", "type": "text", "semantic": "spec" },
-          { "key": "unit_price", "label": "时薪", "type": "number", "semantic": "price" },
-          { "key": "amount", "label": "金额", "type": "number", "semantic": "derived" }
+          {
+            "key": "tin_spec",
+            "label": "班次",
+            "type": "text",
+            "semantic": "spec"
+          },
+          {
+            "key": "unit_price",
+            "label": "时薪",
+            "type": "number",
+            "semantic": "price"
+          },
+          {
+            "key": "amount",
+            "label": "金额",
+            "type": "number",
+            "semantic": "derived"
+          }
         ]
       }
     }

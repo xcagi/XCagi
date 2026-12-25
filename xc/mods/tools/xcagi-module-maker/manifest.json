@@ -2,7 +2,7 @@
   "id": "xcagi-module-maker",
   "name": "模块制作",
   "mod_category": "base",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "在宿主中制作业务模块：新建、导入、AI 脚手架生成模块，编辑清单与文件并注册工作流员工。",
   "artifact": "mod",
@@ -10,7 +10,11 @@
   "public_listing": true,
   "primary": false,
   "industry": "通用",
-  "tags": ["模块制作", "Mod", "开发者"],
+  "tags": [
+    "模块制作",
+    "Mod",
+    "开发者"
+  ],
   "dependencies": {
     "xcagi": ">=1.0.1.0"
   },
@@ -35,6 +39,8 @@
   },
   "config": {
     "views_physical": true,
-    "physical_views": ["ModuleMakerView.vue"]
+    "physical_views": [
+      "ModuleMakerView.vue"
+    ]
   }
 }

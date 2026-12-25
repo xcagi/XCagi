@@ -15,7 +15,7 @@
 [domain->infrastructure] app/domain/shared_services/document_templates/crud.py:300
 [domain->infrastructure] app/domain/shared_services/document_templates/crud.py:39
 [domain->infrastructure] app/domain/shared_services/fhd_payment_reconciliation.py:36
-[domain->infrastructure] app/domain/shared_services/kellai_customer_copilot.py:144
+[domain->infrastructure] app/domain/shared_services/kellai_customer_copilot.py:142
 [domain->infrastructure] app/domain/shared_services/kitten_ai_document/generate.py:12
 [domain->infrastructure] app/domain/shared_services/materials_service.py:19
 [domain->infrastructure] app/domain/shared_services/mobile_relay_desktop_client.py:123
