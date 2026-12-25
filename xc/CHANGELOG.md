@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复市场端与桌面端市场页「宿主基础员工」分类为空的问题：远端市场目录把预装员工包 `xcagi-host-foundation-employee` 误标为 `workflow_employee` 时，前后端均以包 ID 归一化为 `host_foundation`，并由本机安装态覆盖远端 `is_installed`，使宿主基础能力分类、数量与安装控件逻辑保持一致。
 - 管理端组件平台风格化适配大检查：统一接入 `admin-tokens.css` 语义色/圆角/状态令牌，补齐原生按钮、输入框、下拉、文本域、复选/单选框的默认/悬停/激活/禁用/聚焦态和减弱动效覆盖；修复 5 个被引用但未定义的 `--admin-*` 令牌；为在岗节点图页补全 `page-content` / `admin-screen` 页面骨架，统一交付、工单、市场概览页头与背景；新增 `admin-console/tests/platform-style.test.mjs` 回归检查。
 - 修复 Windows 桌面端排查问题：Mods 发现优先使用 `XCAGI_MODS_ROOT` 并合并已安装员工包，消除 `coating-industry` 找不到 manifest 告警与市场员工包安装后 `is_installed` 恒为 false；市场安装一律强制验签；未登录前不再请求员工目录与工作流目录接口；未绑定市场账号时安装回执 409 静默保留待重试；SPA 入口 index 禁止缓存避免升级后旧 chunk 404；桌面快捷键注册失败自动回退；崩溃上报仅上传真实 minidump 并降低启动告警噪声。
 - 修复 Windows 长录屏停止时未等待最后分段落盘完成导致停止结果缺少当前分段的问题，并补充回归测试。

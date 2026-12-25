@@ -136,7 +136,14 @@ def remote_to_mod_info(
         ).strip(),
         "public_listing": bool(d.get("public_listing")),
     }
-    if not row_out["store_collection"]:
+    from app.mod_sdk.host_foundation import (
+        STORE_COLLECTION_HOST_FOUNDATION,
+        is_host_foundation_employee_pack,
+    )
+
+    if is_host_foundation_employee_pack(mid):
+        row_out["store_collection"] = STORE_COLLECTION_HOST_FOUNDATION
+    elif not row_out["store_collection"]:
         row_out["store_collection"] = catalog_store_collection(row_out)
     return row_out
 
@@ -144,16 +151,24 @@ def remote_to_mod_info(
 def inject_host_foundation_row(available: list[dict[str, Any]], installed_ids: set[str]) -> None:
     from app.mod_sdk.host_foundation import (
         HOST_FOUNDATION_EMPLOYEE_PACK_ID,
+        STORE_COLLECTION_HOST_FOUNDATION,
         host_foundation_catalog_row,
         is_host_foundation_pack_installed,
         is_infrastructure_mod_hidden_from_store,
     )
 
-    if any(str(r.get("id") or "") == HOST_FOUNDATION_EMPLOYEE_PACK_ID for r in available):
-        return
     installed = (
         HOST_FOUNDATION_EMPLOYEE_PACK_ID in installed_ids or is_host_foundation_pack_installed()
     )
+    for row in available:
+        if not isinstance(row, dict) or str(row.get("id") or "") != HOST_FOUNDATION_EMPLOYEE_PACK_ID:
+            continue
+        # 远端目录可能把宿主基础能力误归到 workflow_employee 且安装态来自远端；
+        # 用本机权威分区与安装态归一化，避免「宿主基础员工」标签为空。
+        row["store_collection"] = STORE_COLLECTION_HOST_FOUNDATION
+        row["artifact"] = "employee_pack"
+        row["is_installed"] = installed
+        return
     available.insert(0, host_foundation_catalog_row(installed=installed))
     i = 0
     while i < len(available):
