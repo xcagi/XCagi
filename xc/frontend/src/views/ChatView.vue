@@ -1324,14 +1324,9 @@ function emitSwitchView(view: string) {
   caret-color: var(--xc-color-primary);
 }
 
-/* Anchor the cue to the scrolling viewport of a multiline draft. */
 .chat-composer :deep(#messageInput:focus-visible) {
   outline: none;
   box-shadow: none;
-}
-.chat-composer :deep(.chat-rich-text:has(#messageInput:focus-visible)) {
-  outline: none;
-  box-shadow: inset 0 -2px 0 currentColor;
 }
 @media (forced-colors: active) {
   .chat-composer :deep(.chat-rich-text:has(#messageInput:focus-visible)) {
