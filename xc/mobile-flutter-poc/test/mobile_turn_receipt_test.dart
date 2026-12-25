@@ -69,7 +69,8 @@ void main() {
         expect(request.uri.queryParameters['turn_id'], 'original-turn');
         request.response.headers.contentType = ContentType.json;
         request.response.write(jsonEncode({'success': true, 'turn_receipt': receipt,
-          'id': 'session-1', 'mod_id': '', 'durable': true,
+          'id': request.uri.queryParameters['conversation_id'] ?? request.uri.pathSegments.last,
+          'mod_id': '', 'durable': true,
           if (cachedText != null) 'messages': [{'role': 'assistant', 'turn_id': 'original-turn', 'content': cachedText}]}));
       }
       await request.response.close();
