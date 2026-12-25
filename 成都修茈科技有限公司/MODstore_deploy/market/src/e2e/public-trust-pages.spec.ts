@@ -59,7 +59,7 @@ test.describe('anonymous first visit without scripts', () => {
       await expect(page.locator('#release-history')).toContainText('v1.0.0.8')
       await page.goto(origin + '/download', { waitUntil: 'commit' })
       await expect(page.locator('#download-list')).toContainText('Apple Silicon', { timeout: 3000 })
-      await expect(page.locator('main a[href="/market/ai-store"]')).toBeVisible()
+      await expect(page.locator('main a[href="/market/"]')).toBeVisible()
     })
   }
 })

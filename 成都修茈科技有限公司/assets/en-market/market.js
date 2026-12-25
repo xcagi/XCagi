@@ -126,7 +126,7 @@
   }
 
   function listingUrl(item) {
-    return `/market/catalog/${encodeURIComponent(item.id)}`;
+    return '/market/#employees';
   }
 
   function pilotMailto(item) {

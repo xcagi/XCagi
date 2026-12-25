@@ -72,7 +72,7 @@ from app.application.mod_store_catalog_app import (
     resolve_market_catalog_item,
     sync_modstore_library_to_local,
 )
-from app.fastapi_routes.mod_store import foundation, requests, workbench
+from app.fastapi_routes.mod_store import foundation, market_proxy, requests, workbench
 from app.fastapi_routes.mod_store.catalog import CatalogPorts, CatalogViews
 from app.fastapi_routes.mod_store.catalog_routes import CatalogRoutes
 from app.fastapi_routes.mod_store.commands import LocalCommands
@@ -325,6 +325,7 @@ _lifecycle_routes = LifecycleRoutes(
 )
 
 router.include_router(_catalog_routes.router)
+router.include_router(market_proxy.router)
 router.include_router(_install_routes.router)
 router.include_router(_workbench_routes.router)
 router.include_router(_lifecycle_routes.router)

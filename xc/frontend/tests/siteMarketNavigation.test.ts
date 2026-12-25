@@ -76,7 +76,7 @@ it('the consolidated solutions entry preserves legacy contact destinations and f
 })
 
 it('official storefront links open the public catalog including the legacy shop landing', () => {
-  const store = '/market/ai-store'
+  const store = '/market/'
   expect(market.getAttribute('href')).toBe(store)
   for (const [page, selector] of [
     ['download.html', '.web-row a'],
@@ -142,20 +142,13 @@ it('developer center exposes real market routes and runnable examples without sc
   const page = parse(readFileSync(join(site, 'developer.html'), 'utf8'))
   const main = page.querySelector('main')!
   const hrefs = Array.from(main.querySelectorAll('a'), (link) => link.getAttribute('href'))
-  for (const target of [
-    '/market/workbench/unified',
-    '/market/workbench/repository',
-    '/market/workbench/employee',
-    '/market/dev?tab=tokens',
-    '/market/dev?tab=webhooks',
-    '#api-docs',
-    '/market/dev?tab=docs',
-  ]) expect(hrefs).toContain(target)
-  const router = readFileSync(join(site, 'MODstore_deploy/market/src/main.ts'), 'utf8')
-  expect(router).toContain("path: '/dev'")
-  expect(router).toContain("path: '/workbench/repository'")
-  expect(router).toContain("path: '/workbench/employee'")
-  expect(router).toContain("path: '/workbench/unified'")
+  for (const target of ['/market/', '#api-docs']) expect(hrefs).toContain(target)
+  expect(hrefs.some((href) => String(href || '').startsWith('/market/workbench/'))).toBe(false)
+  expect(hrefs.some((href) => String(href || '').startsWith('/market/dev'))).toBe(false)
+  const marketIndex = readFileSync(join(site, 'MODstore_deploy/market/index.html'), 'utf8')
+  expect(marketIndex).toContain('assets/zh-market/market.js')
+  expect(marketIndex).toContain('assets/zh-market/catalog-core.js')
+  expect(marketIndex).not.toContain('/src/main.ts')
   for (const target of ['quickstart', 'open-api', 'xcauto', 'api-docs']) expect(page.getElementById(target)).not.toBeNull()
   const examples = Array.from(main.querySelectorAll('#open-api pre code'), (code) => code.textContent ?? '')
   expect(examples).toHaveLength(3)
@@ -179,13 +172,10 @@ it('public API documentation stays in the static site and console links clearly 
   expect(docs.textContent).toContain('Python / TypeScript')
   expect(docs.textContent).toContain('错误码、限流与重试')
   expect(docs.querySelectorAll('pre code')).toHaveLength(2)
-  const protectedLinks = Array.from(page.querySelectorAll('main a[href^="/market/dev?tab="]'))
-  expect(protectedLinks.length).toBeGreaterThan(0)
-  expect(protectedLinks.every(link => link.textContent?.includes('需登录'))).toBe(true)
-  const router = readFileSync(join(site, 'MODstore_deploy/market/src/main.ts'), 'utf8')
-  const developerRoute = router.match(/hostRouter\.addRoute\(\{\s*path: '\/dev'[\s\S]*?\n\}\)/)![0]
-  expect(developerRoute).toContain('DeveloperPortalView.vue')
-  expect(developerRoute).not.toContain('publicAccess: true')
+  const legacyConsoleLinks = Array.from(page.querySelectorAll('main a[href^="/market/dev"]'))
+  expect(legacyConsoleLinks).toHaveLength(0)
+  const marketLinks = Array.from(page.querySelectorAll('main a[href="/market/"]'))
+  expect(marketLinks.length).toBeGreaterThan(0)
 })
 
 it('desktop and website mount the same market presentation rather than maintaining two market pages', () => {
@@ -251,7 +241,7 @@ it('customer case page separates product evidence and scenarios from authorized 
   expect(scenarios.querySelectorAll('[data-industry]')).toHaveLength(4)
   const evidence = page.querySelector('section[aria-labelledby="product-evidence-title"]')!
   expect(evidence.textContent).toContain('不代表客户签收')
-  expect(Array.from(evidence.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/verify.html', '/download', '/download/releases', '/market/ai-store', '/solutions.html#online-consultation'])
+  expect(Array.from(evidence.querySelectorAll('a'), a => a.getAttribute('href'))).toEqual(['/verify.html', '/download', '/download/releases', '/market/', '/solutions.html#online-consultation'])
   const authorized = page.querySelector('section[aria-labelledby="verified-title"]')!
   expect(authorized.textContent).toContain('暂无获准公开的客户案例')
   expect(authorized.querySelectorAll('.case-card')).toHaveLength(0)

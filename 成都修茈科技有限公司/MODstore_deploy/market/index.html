@@ -1,60 +1,396 @@
-<!DOCTYPE html>
-<!-- market-build: 20260531-ppt-read-to-generate-bridge -->
+<!doctype html>
 <html lang="zh-CN">
-  <head>
-    <meta charset="UTF-8" />
-    <meta
-      name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
-    />
-    <title>XCAGI 市场 · 修茈科技</title>
-    <meta
-      name="description"
-      content="修茈科技 AI 市场：组合 Mod 与 AI 员工，处理单据、流程与报表；支持注册试用与进入工作台。"
-    />
-    <script>
-      (function () {
-        try {
-          var raw = localStorage.getItem('workbench_personal_settings_v1')
-          var theme = 'light'
-          if (raw) {
-            var parsed = JSON.parse(raw)
-            if (parsed && (parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'auto')) {
-              theme = parsed.theme
-            }
-          }
-          var resolved = theme
-          if (theme === 'auto') {
-            resolved =
-              window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
-          }
-          document.documentElement.setAttribute('data-workbench-theme', resolved)
-        } catch (e) {
-          document.documentElement.setAttribute('data-workbench-theme', 'light')
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XCAGI 市场 · 修茈科技</title>
+  <meta name="description" content="浏览 XCAGI 市场实时上架的 AI 员工，覆盖制造、质量、供应链、财务与办公流程；查看真实条目、版本与授权，再安装到你的 XCAGI 工作区。">
+  <meta name="robots" content="index,follow">
+  <meta name="theme-color" content="#f6f8fc">
+  <link rel="canonical" href="https://xiu-ci.com/market/">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:site_name" content="XCAGI">
+  <meta property="og:title" content="XCAGI 市场 · 修茈科技">
+  <meta property="og:description" content="实时检索 XCAGI 市场上的 AI 员工条目，查看每个员工能做什么，再进入工作区安装。">
+  <meta property="og:url" content="https://xiu-ci.com/market/">
+  <link rel="stylesheet" href="assets/zh-market/market.css?v=20261225-zh1">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "inLanguage": "zh-CN",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "这些是真实的 AI 员工吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "是。本页实时读取 XCAGI 公开市场目录接口中已审核上架的 AI 员工条目，包括名称、描述、版本、授权、发布者与能力标签；每个条目都会根据实时字段生成 AI 员工简历。"
         }
-      })()
-    </script>
-    <link
-      rel="icon"
-      type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b63f6'/%3E%3Ctext x='16' y='21' text-anchor='middle' fill='%23fff' font-size='12' font-family='system-ui,sans-serif' font-weight='600' letter-spacing='-0.02em'%3Exc%3C/text%3E%3C/svg%3E"
-    />
-    <style>
-      /* 语音模式底部勿显示 PTT 麦克风（兼容旧 JS 缓存） */
-      .wb-voice-scene .wb-voice-direct-box .wb-direct-voice-btn {
-        display: none !important;
-        pointer-events: none !important;
-        width: 0 !important;
-        height: 0 !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        overflow: hidden !important;
-        opacity: 0 !important;
+      },
+      {
+        "@type": "Question",
+        "name": "可以从这个页面安装 AI 员工吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "每个条目都会链接到 XCAGI 工作区中的真实条目页面，你可以在那里登录、查看完整条目并下载或安装。中文团队也可以先申请试点，我们会协助在你的 XCAGI 宿主上完成部署。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "「已审核」标签是什么意思？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "已审核表示该条目经过审核后在 XCAGI 市场目录中公开上架。安装到你的工作区时，仍需由你自行授权其使用的工具与权限。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "每月 tokens 估算是什么意思？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "每张卡片会给出典型工作量下的每月 token 用量估算与参考算力成本，它只是规划参考，不是购买价格。AI 员工采用买断授权（一次性购买），实际价格以实时条目为准。"
+        }
       }
-    </style>
-  </head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#employees">跳到 AI 员工列表</a>
+
+  <header class="en-header" id="top">
+    <div class="container nav-wrap">
+      <a class="brand" href="/market/" aria-label="XCAGI AI 员工市场首页">
+        <span class="brand-mark" aria-hidden="true">X</span>
+        <span>
+          <span class="brand-name">XCAGI</span>
+          <span class="brand-sub">AI 员工市场</span>
+        </span>
+      </a>
+      <nav class="en-nav" id="mainNav" aria-label="主导航">
+        <a href="#employees">AI 员工</a>
+        <a href="#how-it-works">如何聘用</a>
+        <a href="#builders">开发者上架</a>
+        <a href="#faq">常见问题</a>
+        <a href="#employees" id="shortlistNav">收藏 <span class="nav-count" id="shortlistNavCount">0</span></a>
+      </nav>
+      <div class="nav-actions">
+        <a class="lang-switch" href="/en.html" lang="en">English</a>
+        <a class="btn btn-primary btn-small" href="/download">下载客户端</a>
+        <button class="nav-toggle" id="navToggle" type="button" aria-label="打开导航" aria-expanded="false" aria-controls="mainNav">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow"><span class="eyebrow-dot"></span>AI 员工市场 · 实时目录</span>
+          <h1>聘用一位 AI 同事，<br><span class="grad">而不是再装一个工具。</span></h1>
+          <p class="hero-lead">浏览 XCAGI 市场上实时上架、已审核的 AI 员工，覆盖制造、质量、供应链、财务与办公流程。筛选真实条目，查看每个员工能做什么，再打开条目安装。</p>
+
+          <form class="hero-search" id="heroSearch" role="search">
+            <svg class="search-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+            <label class="sr-only" for="heroQuery">搜索 AI 员工</label>
+            <input id="heroQuery" type="search" placeholder="按岗位或任务搜索，例如：质量" autocomplete="off">
+            <button class="btn btn-primary" type="submit">查找同事</button>
+          </form>
+
+          <div class="quick-searches" aria-label="热门搜索">
+            <span>热门：</span>
+            <button type="button" data-search="库存">库存</button>
+            <button type="button" data-search="质量">质量</button>
+            <button type="button" data-search="设备">设备</button>
+            <button type="button" data-search="报表">报表</button>
+            <button type="button" data-search="文档">文档</button>
+            <button type="button" data-search="客服">客户服务</button>
+          </div>
+
+          <ul class="hero-proof" aria-label="实时市场数据">
+            <li><strong id="statListings">—</strong><span>实时条目</span></li>
+            <li><strong id="statCategories">—</strong><span>岗位族</span></li>
+            <li><strong id="statReviewed">—</strong><span>已审核条目</span></li>
+          </ul>
+        </div>
+
+        <div class="hero-visual" aria-label="精选 AI 员工">
+          <div class="hero-board">
+            <div class="board-head">
+              <span class="status-dot"></span>
+              精选 AI 员工
+              <span class="board-tag">实时目录</span>
+            </div>
+            <div class="board-list" id="heroRoster">
+              <div class="board-empty">正在加载实时条目…</div>
+            </div>
+            <div class="board-foot">
+              <span aria-hidden="true">✦</span>
+              数据同步自 XCAGI 实时市场目录。
+            </div>
+          </div>
+          <div class="float-card">
+            <img id="floatAvatar" src="assets/zh-market/avatars/avatar-001.jpg" width="40" height="40" alt="" />
+            <div>
+              <strong id="floatTitle">实时市场条目</strong>
+              <span id="floatMeta">正在加载目录详情…</span>
+            </div>
+          </div>
+          <div class="float-pill">实时接口</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="marketplace" id="employees">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">实时市场</span>
+            <h2>找到你的下一位 AI 同事</h2>
+            <p>搜索并筛选 XCAGI 市场上已审核的 AI 员工。打开条目查看它的职责、发布者与授权，然后进入市场工作区安装。</p>
+          </div>
+          <div class="catalog-note"><span class="dot"></span><span id="catalogNote">正在加载实时目录…</span></div>
+        </div>
+        <p class="estimate-note">* 每月 token 用量与参考算力成本仅为典型工作量的规划估算，不是购买价格。条目采用买断授权，实际价格以实时条目为准。</p>
+
+        <div class="market-layout">
+          <aside class="filters" id="filters" aria-label="市场筛选">
+            <div class="filters-head">
+              <h3>筛选</h3>
+              <button type="button" class="text-btn" id="clearFilters">清空全部</button>
+            </div>
+
+            <div class="filter-group">
+              <h4>岗位族</h4>
+              <div class="role-list" id="categoryFilters"></div>
+            </div>
+
+            <div class="filter-group">
+              <h4>价格</h4>
+              <div class="check-list" id="priceFilters"></div>
+            </div>
+
+            <div class="filter-group">
+              <h4>行业</h4>
+              <div class="check-list" id="industryFilters"></div>
+            </div>
+
+            <div class="filter-group">
+              <h4>授权</h4>
+              <div class="check-list" id="licenseFilters"></div>
+            </div>
+
+            <div class="filter-group filter-shortlist">
+              <label class="check-row">
+                <input type="checkbox" id="shortlistOnly">
+                <span class="check-ui"></span>
+                <span>仅看已收藏</span>
+                <em id="countShortlist">0</em>
+              </label>
+            </div>
+
+            <div class="filters-help">
+              <strong>需要定制？</strong>
+              <p>描述你的工作场景，我们会为你的流程规划一位 AI 员工。</p>
+              <a href="mailto:support@xiu-ci.com?subject=Custom%20AI%20employee%20request" data-custom-link>申请定制员工 →</a>
+            </div>
+            <button class="btn btn-primary btn-block filters-mobile-done" id="filtersDone" type="button">查看结果</button>
+          </aside>
+
+          <div class="market-main">
+            <div class="market-toolbar">
+              <div class="toolbar-left">
+                <button class="btn btn-secondary mobile-filter-btn" id="mobileFilterBtn" type="button" aria-expanded="false" aria-controls="filters">筛选</button>
+                <p class="result-count" id="resultCount" aria-live="polite">正在加载实时 AI 员工…</p>
+              </div>
+              <div class="toolbar-right">
+                <label class="sr-only" for="sortSelect">排序 AI 员工</label>
+                <select id="sortSelect">
+                  <option value="recommended">推荐</option>
+                  <option value="name">名称 A–Z</option>
+                  <option value="category">岗位族</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="active-chips" id="activeChips"></div>
+
+            <div class="empty-state loading-state" id="loadingState">
+              <div class="loading-orb" aria-hidden="true"></div>
+              <h3>正在加载实时 AI 员工</h3>
+              <p>正在从 XCAGI 市场目录获取已审核条目…</p>
+            </div>
+
+            <div class="empty-state" id="errorState" hidden>
+              <img src="assets/zh-market/avatars/avatar-004.jpg" width="82" height="82" alt="" />
+              <h3>实时目录暂时不可用</h3>
+              <p id="errorMessage">暂时无法连接 XCAGI 市场目录，请重试或联系我们的团队。</p>
+              <div class="empty-actions">
+                <button class="btn btn-primary" id="retryCatalog" type="button">重试实时目录</button>
+                <a class="btn btn-secondary" href="mailto:support@xiu-ci.com">联系团队</a>
+              </div>
+            </div>
+
+            <div class="employee-grid" id="employeeGrid" hidden></div>
+
+            <div class="empty-state" id="emptyState" hidden>
+              <img src="assets/zh-market/avatars/avatar-002.jpg" width="82" height="82" alt="" />
+              <h3>没有符合筛选条件的 AI 员工</h3>
+              <p>试试清空一个筛选条件或搜索其他工作场景，也可以描述你的需求，我们帮你规划定制 AI 员工。</p>
+              <button class="btn btn-primary" id="emptyClear" type="button">清空全部筛选</button>
+            </div>
+
+            <div class="load-more-wrap">
+              <button class="btn btn-secondary" id="loadMore" type="button" hidden>加载更多 AI 员工</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="how" id="how-it-works">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">如何聘用</span>
+            <h2>从实时条目到上岗同事</h2>
+            <p>从 XCAGI 市场的真实条目开始，确认职责范围与授权，再安装到你的工作区。</p>
+          </div>
+        </div>
+        <div class="steps-grid">
+          <article class="step-card">
+            <div class="step-num">01</div>
+            <h3>搜索实时条目</h3>
+            <p>按岗位族、行业、价格与授权筛选已审核的 AI 员工，每张卡片都来自公开目录接口。</p>
+          </article>
+          <article class="step-card">
+            <div class="step-num">02</div>
+            <h3>查看员工简历</h3>
+            <p>打开 AI 员工简历，查看岗位摘要、能力标签、发布者、版本、授权与审核记录。</p>
+          </article>
+          <article class="step-card">
+            <div class="step-num">03</div>
+            <h3>在工作区打开</h3>
+            <p>每个条目都对应 XCAGI 市场工作区中的真实页面，登录、结算、下载与安装都在那里完成。</p>
+          </article>
+          <article class="step-card">
+            <div class="step-num">04</div>
+            <h3>带护栏上岗</h3>
+            <p>安装到你的 XCAGI 宿主，限定它能使用的工具范围，并在外部动作前保留人工确认。</p>
+          </article>
+        </div>
+        <div class="guardrail-banner">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.6-2.8 8.1-7 10-4.2-1.9-7-5.4-7-10V6l7-3z"/><path d="M9.5 12l1.8 1.8 3.4-3.4"/></svg>
+          本页的条目与数量实时读取自 XCAGI 市场目录；安装与工具授权在你的 XCAGI 工作区内完成。
+        </div>
+      </div>
+    </section>
+
+    <section class="builders" id="builders">
+      <div class="container">
+        <div class="builders-panel">
+          <div>
+            <span class="eyebrow">开发者上架</span>
+            <h2>制作 AI 员工，<br>触达需要它的团队。</h2>
+            <p>把工作流、工具与护栏打包成 AI 员工档案，提交审核后让正在招聘这个岗位的团队发现它，并按你的发布协议获得付费销售分成。</p>
+            <div class="builders-actions">
+              <a class="btn btn-primary" href="mailto:support@xiu-ci.com?subject=Apply%20to%20publish%20an%20AI%20employee">申请上架</a>
+              <a class="btn btn-secondary" href="#employees">浏览实时条目</a>
+            </div>
+          </div>
+          <div class="builder-points">
+            <div class="builder-point">
+              <span>01</span>
+              <div><strong>档案审核</strong><p>每个条目上架前都会核对职责范围、权限与表述是否真实清晰。</p></div>
+            </div>
+            <div class="builder-point">
+              <span>02</span>
+              <div><strong>权限优先展示</strong><p>工具、数据访问与确认节点都前置展示，让买家清楚自己聘用了什么。</p></div>
+            </div>
+            <div class="builder-point">
+              <span>03</span>
+              <div><strong>发布条款</strong><p>可以只给自己的团队使用，也可以按协议中的分成条款公开发布。</p></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="faq" id="faq">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <span class="eyebrow">常见问题</span>
+            <h2>聘用前你可能想知道</h2>
+          </div>
+        </div>
+        <div class="faq-list">
+          <details open>
+            <summary>这些是真实的 AI 员工吗？</summary>
+            <p>是。本页实时读取 XCAGI 公开市场目录接口中已审核上架的 AI 员工条目，名称、描述、版本、授权、发布者、数量与能力标签都来自该目录。每个条目都会根据实时字段生成 AI 员工简历。</p>
+          </details>
+          <details>
+            <summary>可以从这个页面安装 AI 员工吗？</summary>
+            <p>每个条目都对应 XCAGI 市场工作区中的真实页面，你可以在那里登录、查看完整条目并下载或安装。也可以申请试点，我们会协助在你的 XCAGI 宿主上完成部署。</p>
+          </details>
+          <details>
+            <summary>「已审核」标签是什么意思？</summary>
+            <p>已审核表示该条目经过审核后在 XCAGI 市场目录中公开上架。安装到你的工作区时，仍需由你自行授权其使用的工具与权限。</p>
+          </details>
+          <details>
+            <summary>每月 token 估算是什么意思？</summary>
+            <p>每张卡片会给出典型工作量下的每月 token 用量估算与参考算力成本（按每月 22 个工作日、文档与对话轮次、20% 开销以及混合模型列表价估算）。它帮助你比较岗位与规划算力预算，不是购买价格。AI 员工采用买断授权（一次性购买），实际价格以实时条目为准。</p>
+          </details>
+          <details>
+            <summary>部署与计费怎么进行？</summary>
+            <p>安装与结算在 XCAGI 市场工作区完成；免费条目显示「免费」，付费条目显示标价。AI 员工采用买断授权，本页的每月 token 数字只是参考算力估算。团队级部署前，我们会先与你确认范围、支持级别与条款。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <a class="brand" href="/market/" aria-label="XCAGI AI 员工市场首页">
+            <span class="brand-mark" aria-hidden="true">X</span>
+            <span>
+              <span class="brand-name">XCAGI</span>
+              <span class="brand-sub">AI 员工市场</span>
+            </span>
+          </a>
+          <p>浏览 XCAGI 市场上的实时 AI 员工，工作流程清晰并保留人工确认。由成都修茈科技有限公司构建。</p>
+        </div>
+        <div class="footer-links">
+          <a href="#employees">AI 员工</a>
+          <a href="#how-it-works">如何聘用</a>
+          <a href="#builders">开发者上架</a>
+          <a href="#faq">常见问题</a>
+          <a href="mailto:support@xiu-ci.com">support@xiu-ci.com</a>
+          <a href="/privacy.html">隐私政策</a>
+          <a href="/" lang="zh-CN">中文官网</a>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>© 2026 成都修茈科技有限公司 · 实时目录视图 — 数据来自 XCAGI 公开市场接口。</span>
+        <span>中文版</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="overlay" id="overlay" hidden></div>
+  <aside class="drawer" id="profileDrawer" hidden role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+    <div class="drawer-inner" id="drawerContent"></div>
+  </aside>
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="assets/zh-market/catalog-core.js?v=20261225-zh1" defer></script>
+  <script src="assets/zh-market/market.js?v=20261225-zh1" defer></script>
+</body>
 </html>

@@ -77,7 +77,7 @@ import { isMarketHostMode } from '@/utils/marketHost'
 
 const router = useRouter()
 const isMarketHost = isMarketHostMode()
-const modstoreWebUrl = String(import.meta.env.VITE_MODSTORE_WEB_URL || 'https://xiu-ci.com/market/workbench/unified').replace(/\/$/, '')
+const modstoreWebUrl = String(import.meta.env.VITE_MODSTORE_WEB_URL || 'https://xiu-ci.com/market/').replace(/\/$/, '')
 
 function openWorkbench() {
   window.open(modstoreWebUrl, '_blank', 'noopener,noreferrer')
