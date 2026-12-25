@@ -2207,3 +2207,238 @@ section {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* ---------- Online consultation trial chat ---------- */
+.trial-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(11, 25, 48, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+.trial-panel {
+  width: min(640px, 100%);
+  max-height: min(760px, calc(100vh - 36px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.trial-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-soft);
+}
+
+.trial-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  background: var(--blue-soft);
+}
+
+.trial-head-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.trial-head-info h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.3;
+  color: var(--ink);
+}
+
+.trial-head-info p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trial-close {
+  flex: none;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+.trial-thread {
+  flex: 1;
+  min-height: 220px;
+  overflow-y: auto;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--bg);
+}
+
+.trial-msg {
+  max-width: 88%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.trial-msg--assistant {
+  align-self: flex-start;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.trial-msg--user {
+  align-self: flex-end;
+  background: var(--blue);
+  color: #fff;
+}
+
+.trial-msg--system {
+  align-self: center;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+}
+
+.trial-msg__file {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.trial-composer {
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.trial-file-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--blue-soft);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.trial-file-row button {
+  border: 0;
+  background: transparent;
+  color: var(--blue-deep);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.trial-input-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.trial-upload {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.trial-upload:hover {
+  border-color: var(--blue);
+  color: var(--blue-deep);
+}
+
+.trial-input-row textarea {
+  flex: 1;
+  min-height: 40px;
+  max-height: 120px;
+  resize: vertical;
+  padding: 9px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--surface);
+}
+
+.trial-input-row textarea:focus {
+  outline: none;
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(11, 99, 246, 0.12);
+}
+
+.trial-send {
+  flex: none;
+  height: 40px;
+  padding: 0 16px;
+}
+
+.trial-send:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.trial-hint {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+@media (max-width: 640px) {
+  .trial-modal {
+    padding: 0;
+    align-items: stretch;
+  }
+
+  .trial-panel {
+    width: 100%;
+    max-height: 100vh;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .trial-upload span {
+    display: none;
+  }
+
+  .trial-upload::before {
+    content: "附件";
+  }
+}
