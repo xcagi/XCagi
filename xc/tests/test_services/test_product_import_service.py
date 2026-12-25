@@ -14,6 +14,14 @@ sys.path.insert(0, PROJECT_ROOT)
 from app.domain.shared_services.product_import_service import ProductImportService
 
 
+@pytest.fixture(autouse=True)
+def _tenant_scope():
+    from app.domain.context.current_request import tenant_scope
+
+    with tenant_scope(7):
+        yield
+
+
 class TestProductImportService:
     """产品导入服务测试"""
 
