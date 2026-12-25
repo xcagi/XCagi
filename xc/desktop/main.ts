@@ -53,7 +53,7 @@ import {
   readDesktopSettings,
   setAutoLaunchEnabled,
 } from './app-shell'
-import { registerDesktopIpcHandlers } from './ipc-handlers'
+import { registerDesktopIpcHandlers, registerEnterpriseReception } from './ipc-handlers'
 import { shutdownScreenRecorder } from './screen-recorder'
 import { syncWindowsBackupTasks } from './backup-task-sync'
 
@@ -279,6 +279,7 @@ function bootstrap(): void {
       try {
         // 先出 Splash，再并行拉起后端，避免用户长时间无窗口反馈
         await createWindow()
+        registerEnterpriseReception()
         updateSplashProgress(12, '正在连接本地服务…')
         await startBackend()
         // 后端就绪后开始常驻健康看门狗：进程还在但接口失联时原地重启。
@@ -420,7 +421,7 @@ function bootstrap(): void {
         return
       }
       if (BrowserWindow.getAllWindows().length === 0) {
-        void createWindow()
+        void createWindow().then(() => registerEnterpriseReception())
       }
     })
   }

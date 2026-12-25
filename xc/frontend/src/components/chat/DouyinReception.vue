@@ -7,7 +7,17 @@ import { resolveChatIdentity } from '@/utils/chatStorageKeys'
 
 const primary = ref(false)
 const { approvalContext, state } = useApprovalMode()
-const host = window.xcagiAdminControl!
+type ReceptionHost = {
+  reception: (data: Record<string, string>) => Promise<Record<string, string>>
+  wechatReception?: (data: Record<string, unknown>) => Promise<Record<string, unknown>>
+  wechatEvent?: (cb: (payload: Record<string, unknown>) => void) => () => void
+}
+const bridge = (window.xcagiAdminControl ?? window.xcagiDesktop) as unknown as Partial<ReceptionHost> | undefined
+const host: ReceptionHost = {
+  reception: bridge?.reception ?? (() => Promise.resolve({ error: '当前桌面端不支持全渠道接待，请重启桌面应用' })),
+  wechatReception: bridge?.wechatReception,
+  wechatEvent: bridge?.wechatEvent,
+}
 const panel = ref<HTMLDialogElement>()
 const url = ref('')
 const guest = ref('')
@@ -165,7 +175,7 @@ async function followupTools(id: number, binding: Data, identity: string, follow
 }
 
 type WxRes = Record<string, any>
-const wechatHost = (window.xcagiAdminControl as unknown as { wechatReception?: (d: Record<string, unknown>) => Promise<WxRes> })?.wechatReception
+const wechatHost = host.wechatReception as ((d: Record<string, unknown>) => Promise<WxRes>) | undefined
 function wxCall(data: Record<string, unknown>): Promise<WxRes> {
   return wechatHost ? wechatHost(data) : Promise.resolve({ error: '当前桌面端不支持微信自动回复，请重启桌面应用' })
 }
@@ -186,8 +196,7 @@ function applyWechatUpdate(payload: WxRes) {
   if (Array.isArray(payload.logs)) wechatLogs.value = payload.logs.map(String)
 }
 onMounted(() => {
-  const host = window.xcagiAdminControl as unknown as { wechatEvent?: (cb: (p: WxRes) => void) => () => void }
-  offWechatEvent = host?.wechatEvent?.(applyWechatUpdate)
+  offWechatEvent = host.wechatEvent?.((payload) => applyWechatUpdate(payload as WxRes))
 })
 onBeforeUnmount(() => { offWechatEvent?.(); offWechatEvent = undefined })
 function persistGroups() { void wxCall({ action: 'set_allowlist', list: wechatGroups.value }) }

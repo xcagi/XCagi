@@ -67,11 +67,14 @@ async def desktop_control(body: DesktopConsent, request: Request):
 
 @router.post("/reception")
 async def reception(body: dict[str, str], request: Request, background: BackgroundTasks):
-    from app.application.desktop_admin_gate import local_admin_request
+    from app.application.desktop_consent import reception_level
     from app.application.douyin_reception import respond
+    from app.utils.deployment import is_desktop_mode
 
-    if not local_admin_request.get() or not request.client or request.client.host != "127.0.0.1":
-        raise HTTPException(status_code=403, detail="仅限本机小X")
+    if not is_desktop_mode() or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="仅限本机桌面端")
+    if await reception_level(request) < 5:
+        raise HTTPException(status_code=403, detail="自动接待需要 L5 或以上")
     try:
         return await respond(request, request_runtime_context(request), body, background)
     except (PermissionError, ValueError) as exc:
@@ -80,11 +83,14 @@ async def reception(body: dict[str, str], request: Request, background: Backgrou
 
 @router.post("/wechat-reception")
 async def wechat_reception(body: dict[str, Any], request: Request):
-    from app.application.desktop_admin_gate import local_admin_request
+    from app.application.desktop_consent import reception_level
     from app.application.wechat_reception import generate_reply
+    from app.utils.deployment import is_desktop_mode
 
-    if not local_admin_request.get() or not request.client or request.client.host != "127.0.0.1":
-        raise HTTPException(status_code=403, detail="仅限本机小X")
+    if not is_desktop_mode() or not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+        raise HTTPException(status_code=403, detail="仅限本机桌面端")
+    if await reception_level(request) < 5:
+        raise HTTPException(status_code=403, detail="自动回复需要 L5 或以上")
     return await generate_reply(request, request_runtime_context(request), body)
 
 

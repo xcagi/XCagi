@@ -92,6 +92,26 @@ async def platform_level(request: Any) -> int:
     return fallback
 
 
+async def reception_level(request: Any) -> int:
+    """全渠道接待等级：本机管理视图走平台等级，企业桌面端走企业/个人智能等级。"""
+    from app.application.desktop_admin_gate import local_admin_request
+
+    if local_admin_request.get():
+        return await platform_level(request)
+    try:
+        from fastapi import Response
+
+        from app.fastapi_routes.workspace_prefs_routes import get_enterprise_intelligence
+
+        snapshot = await get_enterprise_intelligence(request, Response())
+        level = effective_level(snapshot, platform=False)
+        if level:
+            return level
+    except Exception:
+        pass
+    return await platform_level(request)
+
+
 def revoke_on_downgrade(request: Any, snapshot: Any, platform: bool = False) -> None:
     if _host_key() and effective_level(snapshot, platform=platform) < 4:
         from app.application.agent_orchestrator.runtime_context import request_runtime_context
