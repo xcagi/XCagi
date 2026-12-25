@@ -28,7 +28,11 @@ describe('AI approval titles', () => {
     } as never)
     const product = formatRequestTitle({
       title: '智能对话写操作：products.create',
-      business_data: { tool_id: 'products', action: 'create', params: { name: '验收产品' } },
+      business_data: {
+        tool_id: 'products',
+        action: 'create',
+        params: { product_name: '验收产品', unit_name: '验收客户' },
+      },
     } as never)
     expect(customer).toBe('客户 · 创建 · 验收客户')
     expect(product).toBe('产品 · 创建 · 验收产品')

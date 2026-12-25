@@ -248,6 +248,37 @@ def test_agent_tool_executor_restores_durable_purchase_tenant_scope():
     mock_execute.assert_called_once()
 
 
+def test_agent_tool_executor_restores_product_write_tenant_scope():
+    from app.application.agent_orchestrator.run_models import AgentStep
+    from app.application.agent_orchestrator.tool_executor import AgentToolExecutor
+    from app.infrastructure.tenant_scope import current_tenant_id
+
+    observed_tenant_ids: list[int | None] = []
+
+    def _execute(_tool_id, _action, _params):
+        observed_tenant_ids.append(current_tenant_id())
+        return {"success": True, "data": {"id": 9}}
+
+    step = AgentStep(
+        node_id="create_product",
+        tool_id="products",
+        action="create",
+        params={"name_or_model": "验收产品", "unit": "验收客户"},
+    )
+    with patch(
+        "app.application.facades.tools_facade.execute_registered_workflow_tool",
+        side_effect=_execute,
+    ):
+        result = AgentToolExecutor().execute(
+            step,
+            runtime_context={"tenant_id": "7", "idempotency_key": f"product:{step.step_id}"},
+        )
+
+    assert result["success"] is True
+    assert observed_tenant_ids == [7]
+    assert current_tenant_id() == 1
+
+
 @pytest.mark.parametrize("tenant_id", [True, 0, -1, 1.5, "1.5", "not-a-tenant"])
 def test_agent_tool_executor_rejects_invalid_runtime_tenant_scope(tenant_id):
     from app.application.agent_orchestrator.run_models import AgentStep

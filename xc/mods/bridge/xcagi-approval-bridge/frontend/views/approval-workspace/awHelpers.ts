@@ -192,8 +192,10 @@ export function formatRequestTitle(request?: ApprovalRequest | null) {
   const actionLabel = ACTION_LABELS[action]
   if (!toolLabel && !actionLabel) return title
   const params = isRecord(data.params) ? data.params : {}
-  const subject = [params.customer_name, params.unit_name, params.product_name, params.name]
-    .find(value => typeof value === 'string' && value.trim())
+  const subjects = tool === 'products'
+    ? [params.product_name, params.name, params.model_number]
+    : [params.customer_name, params.unit_name, params.product_name, params.name]
+  const subject = subjects.find(value => typeof value === 'string' && value.trim())
   return [toolLabel || tool, actionLabel || action, typeof subject === 'string' ? subject.trim() : '']
     .filter(Boolean)
     .join(' · ')
