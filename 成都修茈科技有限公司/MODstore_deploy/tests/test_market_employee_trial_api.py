@@ -45,6 +45,15 @@ def test_trial_file_extract_accepts_text_data_url_and_limits_size():
     assert exc.value.status_code == 400
 
 
+def test_trial_reply_incomplete_retries_reasoning_only_cutoff():
+    assert trial._trial_reply_incomplete(
+        {"ok": False, "content": "", "finish_reason": "length", "reasoning_trace": "思考..."}
+    )
+    assert trial._trial_reply_incomplete({"ok": False, "content": "", "reasoning_trace": "思考..."})
+    assert not trial._trial_reply_incomplete({"ok": True, "content": "结果", "finish_reason": "stop"})
+    assert not trial._trial_reply_incomplete({"ok": False, "error": "network", "finish_reason": None})
+
+
 def test_trial_rate_limit_blocks_after_quota(monkeypatch):
     monkeypatch.setattr(trial, "_TRIAL_TIMES", trial.defaultdict(list))
     for _ in range(trial._TRIAL_LIMIT):

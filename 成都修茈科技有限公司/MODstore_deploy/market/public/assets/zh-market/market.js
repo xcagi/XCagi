@@ -752,7 +752,7 @@
       .map((message) => ({ role: message.role, content: message.content }));
     const prepare = file ? readFileDataUrl(file).then((dataUrl) => ({ name: file.name, content_base64: dataUrl })) : Promise.resolve(null);
     prepare
-      .then((filePayload) => fetchJson(`${API_BASE}/api/market/employees/${encodeURIComponent(pkgId)}/trial-chat`, 60000, {
+      .then((filePayload) => fetchJson(`${API_BASE}/api/market/employees/${encodeURIComponent(pkgId)}/trial-chat`, 95000, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-CSRF-Token': readCookie('csrf_token') },
         body: JSON.stringify({ messages: history, file: filePayload })
