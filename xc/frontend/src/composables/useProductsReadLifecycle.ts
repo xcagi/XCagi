@@ -2,6 +2,7 @@ import { onActivated, onBeforeUnmount, onDeactivated, onMounted, watch, type Ref
 import type { useProductsStore } from '@/stores/products'
 import type { ProductQueryParams } from '@/types/product'
 import customersApi from '@/api/customers'
+import { createLatestBusinessRead, requireBusinessSuccess } from '@/utils/businessPageLifecycle'
 
 export function useProductsReadLifecycle(options: {
   store: ReturnType<typeof useProductsStore>
@@ -66,21 +67,49 @@ export function createProductListLoader(options: {
 }
 
 export function createProductUnitsLoader(store: ReturnType<typeof useProductsStore>, units: Ref<string[]>) {
+  const latest = createLatestBusinessRead()
   return async (): Promise<void> => {
     const scope = store.captureProductsScope()
+    const read = latest.begin()
+    const current = () => read.isCurrent() && store.isProductsScopeCurrent(scope)
+    const pageSize = 100
+    const names = new Set<string>()
+    const ids = new Set<number>()
+    let total: number | undefined
     try {
-      const response = await customersApi.getCustomers({ page: 1, per_page: 100 })
-      if (!store.isProductsScopeCurrent(scope)) return
-      if (!response?.success) throw new Error(response?.message || '加载客户/购买单位失败')
-      const rows = response.data || []
-      units.value = Array.isArray(rows) ? rows.map(row => {
-        const name = ('unit_name' in row ? row.unit_name : null) || ('customer_name' in row ? row.customer_name : null) || row.name
-        return typeof name === 'string' ? name : ''
-      }).filter(Boolean) : []
+      for (let page = 1; ; page++) {
+        if (!current()) return
+        const response = await customersApi.getCustomers({ page, per_page: pageSize }, { signal: read.signal })
+        if (!current()) return
+        requireBusinessSuccess(response, '加载客户/购买单位失败')
+        const rows = response.data
+        if (!Array.isArray(rows) || rows.length > pageSize) throw new Error('客户分页响应无效')
+        if (page === 1) {
+          total = response.total
+          // Older single-page responses may omit total; a full page cannot prove completion.
+          if (total === undefined && rows.length < pageSize) total = rows.length
+          if (typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) throw new Error('客户分页总数无效')
+        } else if (response.total !== total) {
+          throw new Error('客户分页总数已变化，请重新加载')
+        }
+        if (total === undefined || rows.length !== Math.min(pageSize, total - (page - 1) * pageSize)) throw new Error('客户分页数据不完整')
+        for (const row of rows) {
+          if (row.id != null) {
+            if (ids.has(row.id)) throw new Error('客户分页出现重复记录，请重新加载')
+            ids.add(row.id)
+          }
+          const name = ('unit_name' in row ? row.unit_name : null) || ('customer_name' in row ? row.customer_name : null) || row.name
+          if (typeof name === 'string' && name) names.add(name)
+        }
+        if (page * pageSize >= total) break
+      }
+      if (current()) units.value = [...names]
     } catch (error) {
-      if (!store.isProductsScopeCurrent(scope)) return
+      if (!current()) return
       console.error('加载产品单位失败:', error)
       units.value = []
+    } finally {
+      read.finish()
     }
   }
 }
