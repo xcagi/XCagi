@@ -55,6 +55,21 @@ class _AgreementRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
+    final style =
+        TextStyle(color: colors.textSecondary, fontSize: 12, height: 1.27);
+    Widget link(String label, String url) => GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () async {
+            final opened = await openExternalUrl(Uri.parse(url));
+            if (!context.mounted || opened) return;
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text('无法打开$label')));
+          },
+          child: Text(label,
+              style: style.copyWith(
+                  color: colors.brand, fontWeight: FontWeight.w500)),
+        );
+
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       child: Wrap(
@@ -69,34 +84,10 @@ class _AgreementRow extends StatelessWidget {
                 padding: const EdgeInsets.all(8),
                 child: _CheckBoxMark(checked: agreed, radius: 8.5)),
           ),
-          Text(
-            '已阅读并同意 ',
-            style: TextStyle(
-              color: colors.textSecondary,
-              fontSize: 12,
-              height: 1.27,
-              letterSpacing: 0,
-            ),
-          ),
-          _AgreementLink(
-            label: '服务协议',
-            url: mobileTermsUrl,
-            openExternalUrl: openExternalUrl,
-          ),
-          Text(
-            ' 和 ',
-            style: TextStyle(
-              color: colors.textSecondary,
-              fontSize: 12,
-              height: 1.27,
-              letterSpacing: 0,
-            ),
-          ),
-          _AgreementLink(
-            label: '隐私政策',
-            url: mobilePrivacyUrl,
-            openExternalUrl: openExternalUrl,
-          ),
+          Text('已阅读并同意 ', style: style),
+          link('服务协议', mobileTermsUrl),
+          Text(' 和 ', style: style),
+          link('隐私政策', mobilePrivacyUrl),
         ],
       ),
     );
@@ -119,7 +110,7 @@ class _CheckBoxMark extends StatelessWidget {
       width: 17,
       height: 17,
       decoration: BoxDecoration(
-        color: checked ? AppTheme.brand : Colors.transparent,
+        color: checked ? colors.brandContainer : Colors.transparent,
         borderRadius: BorderRadius.circular(radius),
         border: checked
             ? null
@@ -129,43 +120,6 @@ class _CheckBoxMark extends StatelessWidget {
       child: checked
           ? const Icon(Icons.check, size: 12, color: Colors.white)
           : null,
-    );
-  }
-}
-
-class _AgreementLink extends StatelessWidget {
-  const _AgreementLink({
-    required this.label,
-    required this.url,
-    required this.openExternalUrl,
-  });
-
-  final String label;
-  final String url;
-  final ExternalUrlLauncher openExternalUrl;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () async {
-        final opened = await openExternalUrl(Uri.parse(url));
-        if (!context.mounted || opened) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('无法打开$label')));
-      },
-      child: Text(
-        label,
-        style: TextStyle(
-          color: colors.brand,
-          fontSize: 12,
-          height: 1.27,
-          fontWeight: FontWeight.w500,
-          letterSpacing: 0,
-        ),
-      ),
     );
   }
 }

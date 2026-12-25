@@ -3,6 +3,25 @@
 part of 'auth_screen.dart';
 
 class _AuthScreenState extends State<AuthScreen> {
+  static final _theme = AppTheme.dark().copyWith(
+    colorScheme:
+        const ColorScheme.dark(primary: _blue, primaryContainer: _navy),
+    extensions: [
+      XcagiThemeColors.dark.copyWith(
+        brand: _blue,
+        brandContainer: _navy,
+        surfaceHigh: const Color(0xFF101E32),
+      )
+    ],
+    focusColor: const Color(0x332E80D9),
+    textSelectionTheme: const TextSelectionThemeData(
+      cursorColor: _blue,
+      selectionColor: Color(0x663F8BE4),
+      selectionHandleColor: _blue,
+    ),
+  );
+  static const _blue = Color(0xFF70B5FF);
+  static const _navy = Color(0xFF124889);
   late final MobileRepository _repository;
   late final ExternalUrlLauncher _openExternalUrl;
   final _usernameController = TextEditingController();
@@ -48,7 +67,7 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     return Theme(
-      data: AppTheme.dark(),
+      data: _theme,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light
             .copyWith(systemNavigationBarColor: Colors.black),
@@ -178,8 +197,9 @@ class _AuthScreenState extends State<AuthScreen> {
 
   ButtonStyle _buttonStyle(XcagiThemeColors colors) => FilledButton.styleFrom(
         minimumSize: const Size.fromHeight(50),
-        foregroundColor: colors.surface,
-        backgroundColor: colors.textPrimary,
+        foregroundColor: _passwordPage ? Colors.white : colors.surface,
+        backgroundColor:
+            _passwordPage ? colors.brandContainer : colors.textPrimary,
         disabledBackgroundColor: colors.surfaceHigh,
         disabledForegroundColor: colors.textSecondary,
         shape: const StadiumBorder(),
@@ -211,9 +231,9 @@ class _AuthScreenState extends State<AuthScreen> {
         style: OutlinedButton.styleFrom(
             minimumSize: const Size.fromHeight(50),
             foregroundColor: Colors.white,
-            backgroundColor: Colors.white.withValues(alpha: .10),
+            backgroundColor: colors.brandContainer.withValues(alpha: .72),
             shape: const StadiumBorder(),
-            side: BorderSide(color: colors.textPrimary.withValues(alpha: .24))),
+            side: BorderSide(color: colors.brand.withValues(alpha: .5))),
         child: const Text('账号注册', style: TextStyle(fontSize: 15)),
       ),
     ];

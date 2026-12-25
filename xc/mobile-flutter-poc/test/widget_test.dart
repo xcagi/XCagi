@@ -2713,6 +2713,8 @@ void main() {
     await tester.pumpAndSettle();
     final agreement = tester.widgetList<Text>(find.text('已阅读并同意 ')).last;
 
+    final link = tester.widget<Text>(find.text('隐私政策'));
+    expect(link.style?.color, const Color(0xFF70B5FF));
     expect(scaffold.backgroundColor, Colors.black);
     expect(title.style?.color, Colors.white);
     expect(passwordButton.style?.backgroundColor?.resolve({}),
