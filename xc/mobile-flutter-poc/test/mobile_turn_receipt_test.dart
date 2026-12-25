@@ -13,6 +13,7 @@ void main() {
   Map<String, Object?> receipt = {};
   String? doneState;
   String? cachedText;
+  bool replay = false;
   String expectedReadPath = '/api/conversations/session-1';
   bool losePostResponse = false;
   setUp(() async {
@@ -20,6 +21,7 @@ void main() {
     approvalModes.clear();
     doneState = null;
     cachedText = null;
+    replay = false;
     expectedReadPath = '/api/conversations/session-1';
     losePostResponse = false;
     receipt = {'turn_id': 'original-turn', 'run_id': 'original-run',
@@ -43,17 +45,28 @@ void main() {
         }
         request.response.headers.contentType =
             ContentType('text', 'event-stream', charset: 'utf-8');
+        if (replay) request.response.write('id: 7\n');
         request.response.write('data: {"type":"token","text":"partial"}\n\n');
         if (doneState != null) {
           request.response.write('data: ${jsonEncode({'type': 'done', 'result': {
             'success': doneState != 'queued', 'execution_state': doneState, 'run_id': 'original-run', 'response': '尚未完成'
           }})}\n\n');
         }
+      } else if (request.uri.path == '/api/ai/chat/stream/resume') {
+        expect(request.uri.queryParameters, {'turn_id': 'original-turn', 'after': '7'});
+        request.response.write('id: 8\ndata: {"type":"done","result":{"response":"finished"}}\n\n');
+      } else if (request.uri.path == '/api/agent/runs/original-run/events/stream') {
+        for (final pair in [('other','a'), ('original-turn','b'), ('original-turn','b')]) {
+          final event = {'event_id': pair.$2,'run_id':'original-run','event_type':'runtime.model.delta',
+            'data':{'reply':'output','harness':{'turn_id':pair.$1}}};
+          request.response.write('data: ${jsonEncode(event)}\n\n');
+        }
       } else {
         expect(request.uri.path, expectedReadPath);
         expect(request.uri.queryParameters['turn_id'], 'original-turn');
         request.response.headers.contentType = ContentType.json;
         request.response.write(jsonEncode({'success': true, 'turn_receipt': receipt,
+          'id': 'session-1', 'mod_id': '', 'durable': true,
           if (cachedText != null) 'messages': [{'role': 'assistant', 'turn_id': 'original-turn', 'content': cachedText}]}));
       }
       await request.response.close();
@@ -63,6 +76,24 @@ void main() {
     api.dispose();
     http.close(force: true);
     await server.close(force: true);
+  });
+
+  test('partial SSE resumes the exact cursor without another POST', () async {
+    replay = true;
+    expect(await api.streamChat('hi', sessionId: 'session-1', idempotencyKey: 'original-turn'), 'finished');
+    expect(methods, ['POST', 'GET']);
+  });
+
+  test('run observation ignores other turns and repeated events', () async {
+    receipt.addAll({'durable': true, 'receipt_kind': 'run', 'status': 'running'});
+    expect(await api.assistantProgress('session-1', 'original-turn', api.authGeneration).toList(), ['output']);
+    expect(methods, ['GET', 'GET']);
+  });
+
+  test('final durable reply outranks a stored queue acknowledgement', () async {
+    receipt['durable'] = true;
+    cachedText = '已受理';
+    expect(await api.streamChat('', sessionId: 'session-1', idempotencyKey: 'original-turn', resumeOnly: true), '已核对原结果');
   });
 
   test('active run outranks its stored queue acknowledgement', () async {

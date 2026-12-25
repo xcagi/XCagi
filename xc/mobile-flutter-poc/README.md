@@ -40,6 +40,7 @@ python3 scripts/build_harmony_hap.py \
 ## 策略摘要
 
 - 固定联系人 / 员工头像 / 超级员工路由：见 [`FLUTTER_UNIFICATION.md`](FLUTTER_UNIFICATION.md)
+- 原生 Markdown 使用 [flutter_markdown_plus 1.1.0](https://github.com/foresightmobile/flutter_markdown_plus)（BSD-3-Clause），不加载外部图片。
 - 助手对话复用 [Flyer Chat](https://github.com/flyerhq/flutter_chat_ui) 的 `flutter_chat_ui 2.12.0`（Apache-2.0）与 `flutter_chat_core 2.9.1`（MIT），由现有会话控制器接入消息和流式更新。
 - 动效沿用 [Flutter animations 2.2.0](https://github.com/flutter/packages/tree/main/packages/animations)（BSD-3-Clause），圆角图标沿用 [Material Symbols 4.2960.0](https://github.com/timmaffett/material_symbols_icons)（Apache-2.0）。
 - 设计 token：`xc/config/mobile_design_tokens.json`。业务工作台复用 [Flutter Material 3.44.7](https://github.com/flutter/flutter/tree/3.44.7/packages/flutter/lib/src/material)（BSD-3-Clause）的悬浮按钮、列表与表单，聊天工具面板沿用 [Wolt Modal Sheet 0.11.0](https://github.com/woltapp/wolt_modal_sheet)（MIT）。

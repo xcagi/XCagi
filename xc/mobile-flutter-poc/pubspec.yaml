@@ -42,6 +42,7 @@ dependencies:
   cryptography: ^2.9.0
   flutter_tts: ^4.2.5
   flutter_tts_ohos: 4.2.5
+  flutter_markdown_plus: 1.1.0
 
 dev_dependencies:
   webview_flutter_platform_interface: ^2.15.0

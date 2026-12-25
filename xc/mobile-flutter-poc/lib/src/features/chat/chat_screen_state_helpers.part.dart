@@ -163,7 +163,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
       text: message.body,
       status: switch (message.status) {
         ChatDeliveryStatus.sent => MessageStatus.sent,
-        ChatDeliveryStatus.pending => MessageStatus.sent,
+        ChatDeliveryStatus.pending => MessageStatus.sending,
         ChatDeliveryStatus.sending => MessageStatus.sending,
         ChatDeliveryStatus.queued => MessageStatus.sending,
         ChatDeliveryStatus.failed => MessageStatus.error,

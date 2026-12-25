@@ -42,40 +42,29 @@ class _ChatRichBody extends StatelessWidget {
 
   static final RegExp _fencedCode = RegExp(r'```[^\r\n`]*\r?\n([\s\S]*?)```');
 
-  Widget _prose(String value) {
+  Widget _prose(BuildContext context, String value) {
     if (!formatProse) return Text(value, style: style);
-    final spans = <TextSpan>[];
-    final bold = RegExp(r'\*\*([^*\n]+)\*\*');
-    for (final line in value.split('\n').asMap().entries) {
-      final raw = line.value;
-      final heading = RegExp(r'^(#{1,6})\s+(.+)$').firstMatch(raw);
-      final bullet = RegExp(r'^(\s*)[-*+]\s+(.+)$').firstMatch(raw);
-      final content = heading?.group(2) ??
-          (bullet == null ? raw : '• ${bullet.group(2) ?? ''}');
-      if (line.key != 0) spans.add(const TextSpan(text: '\n'));
-      final lineStyle = heading == null ? style :
-          style.copyWith(fontWeight: FontWeight.w600, fontSize: (style.fontSize ?? 15) + (heading.group(1)!.length <= 2 ? 3 : 1));
-      var offset = 0;
-      for (final match in bold.allMatches(content)) {
-        if (match.start > offset) spans.add(TextSpan(text: content.substring(offset, match.start), style: lineStyle));
-        spans.add(TextSpan(text: match.group(1), style: lineStyle.copyWith(fontWeight: FontWeight.w600)));
-        offset = match.end;
-      }
-      if (offset < content.length) spans.add(TextSpan(text: content.substring(offset), style: lineStyle));
-    }
-    return Text.rich(TextSpan(children: spans), style: style);
+    return MarkdownBody(
+      data: value, softLineBreak: true, fitContent: true,
+      imageBuilder: (_, title, alt) => Text(alt ?? title ?? '', style: style),
+      styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+        p: style, strong: style.copyWith(fontWeight: FontWeight.w600),
+        h1: style.copyWith(fontSize: 20, fontWeight: FontWeight.w700),
+        h2: style.copyWith(fontSize: 18, fontWeight: FontWeight.w600),
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final matches = _fencedCode.allMatches(text).toList();
-    if (matches.isEmpty) return _prose(text);
+    if (matches.isEmpty) return _prose(context, text);
 
     final blocks = <Widget>[];
     var cursor = 0;
     for (final match in matches) {
       if (match.start > cursor) {
-        blocks.add(_prose(text.substring(cursor, match.start)));
+        blocks.add(_prose(context, text.substring(cursor, match.start)));
       }
       final source = match.group(1) ?? '';
       blocks.add(
@@ -105,7 +94,7 @@ class _ChatRichBody extends StatelessWidget {
       cursor = match.end;
     }
     if (cursor < text.length) {
-      blocks.add(_prose(text.substring(cursor)));
+      blocks.add(_prose(context, text.substring(cursor)));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -128,6 +117,7 @@ class MessageBubble extends StatelessWidget {
     required this.onReply,
     required this.onDelete,
     this.onResend,
+    this.observing = false,
     this.feedback,
     this.relayProgress,
     this.cancellingRelay = false,
@@ -138,6 +128,7 @@ class MessageBubble extends StatelessWidget {
   });
 
   final ChatMessage message;
+  final bool observing;
   final Widget? feedback;
   final ConversationItem conversation;
   final bool showAvatar;
@@ -171,7 +162,7 @@ class MessageBubble extends StatelessWidget {
     }
 
     final isUser = message.role == ChatRole.user;
-    final core = _isCoreAssistantChat(conversation);
+    final core = conversation.type == ConversationType.pinnedAssistant;
     final openReply = !isUser && core;
     final fallback = isUser
         ? AppAvatarFallback.user
@@ -204,7 +195,7 @@ class MessageBubble extends StatelessWidget {
     final quote = message.quote?.trim() ?? '';
     final timeText = _formatBubbleTimeText(message.timeText);
     final completed = openReply && message.status == ChatDeliveryStatus.sent && message.body.isNotEmpty;
-    final needsReceipt = !message.terminalFailure &&
+    final needsReceipt = !observing && !message.terminalFailure &&
         (message.status == ChatDeliveryStatus.pending || message.status == ChatDeliveryStatus.failed);
     final avatarSlot = SizedBox(
       width: MessageAvatarLayout.bubbleAvatarReservedWidth,
@@ -326,7 +317,7 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (completed || onOpenOriginalTask != null)
+                if (!observing && (completed || onOpenOriginalTask != null))
                   Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
                     if (completed) ...[
                       IconButton(
@@ -398,109 +389,46 @@ class _MiniTimeline extends StatelessWidget {
         decoration: BoxDecoration(
           color: colors.surfaceHigh.withValues(alpha: 0.5),
           borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: colors.divider.withValues(alpha: 0.6),
-            width: 0.5,
-          ),
+          border: Border.all(color: colors.divider.withValues(alpha: 0.6), width: 0.5),
         ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text(
-              '闭环',
-              style: TextStyle(
-                color: colors.textSecondary,
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                letterSpacing: 0.5,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(child: _buildNodes(colors)),
-            const SizedBox(width: 6),
-            Icon(Icons.chevron_right, size: 14, color: colors.textTertiary),
-          ],
-        ),
+        child: Row(children: [
+          Text('闭环', style: TextStyle(color: colors.textSecondary, fontSize: 10,
+              fontWeight: FontWeight.w600, letterSpacing: 0.5)),
+          const SizedBox(width: 8),
+          Expanded(child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final (index, call) in calls.indexed) ...[
+              _node(call, colors),
+              if (index + 1 < calls.length) Expanded(child: Padding(
+                padding: const EdgeInsets.only(top: 10.5, left: 2, right: 2),
+                child: Divider(height: 1, thickness: 1, color: call['success'] == false
+                    ? colors.divider.withValues(alpha: 0.7) : colors.success.withValues(alpha: 0.5)),
+              )),
+            ],
+          ])),
+          const SizedBox(width: 6),
+          Icon(Icons.chevron_right, size: 14, color: colors.textTertiary),
+        ]),
       ),
     );
   }
 
-  Widget _buildNodes(XcagiThemeColors colors) {
-    final children = <Widget>[];
-    for (var i = 0; i < calls.length; i++) {
-      final call = calls[i];
-      children.add(_MiniTimelineNode(call: call, colors: colors));
-      if (i < calls.length - 1) {
-        children.add(
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 10.5, left: 2, right: 2),
-              child: _MiniTimelineConnector(
-                colors: colors,
-                success: _callSuccess(call),
-              ),
-            ),
-          ),
-        );
-      }
-    }
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: children,
-    );
-  }
-
-  /// 已完成的步骤（success 为 null）按成功处理；只有显式 success=false 才视为失败。
-  bool _callSuccess(Map<String, Object?> call) {
-    final v = call['success'];
-    if (v is bool) return v;
-    return true;
-  }
-}
-
-class _MiniTimelineNode extends StatelessWidget {
-  const _MiniTimelineNode({required this.call, required this.colors});
-
-  final Map<String, Object?> call;
-  final XcagiThemeColors colors;
-
-  @override
-  Widget build(BuildContext context) {
-    final icon = _iconFor(call['icon'] ?? '');
-    final success = call['success'] != false;
-    final color = success ? colors.success : colors.danger;
-    final label = _shortLabel(call['label'] as String? ?? '');
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 22,
-          height: 22,
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.12),
-            shape: BoxShape.circle,
-          ),
-          child: Icon(icon, size: 13, color: color),
-        ),
-        const SizedBox(height: 3),
-        SizedBox(
-          width: 22,
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: colors.textSecondary,
-              fontSize: 9,
-              height: 1.0,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0,
-            ),
-          ),
-        ),
-      ],
-    );
+  Widget _node(Map<String, Object?> call, XcagiThemeColors colors) {
+    final color = call['success'] == false ? colors.danger : colors.success;
+    final icon = switch (call['icon']) {
+      'branch' => Icons.call_split,
+      'check' => Icons.check_circle_outline,
+      'upload' => Icons.cloud_upload_outlined,
+      _ => Icons.terminal,
+    };
+    return SizedBox(width: 22, child: Column(mainAxisSize: MainAxisSize.min, children: [
+      CircleAvatar(radius: 11, backgroundColor: color.withValues(alpha: 0.12),
+          child: Icon(icon, size: 13, color: color)),
+      const SizedBox(height: 3),
+      Text(_shortLabel(call['label'] as String? ?? ''), maxLines: 1,
+          overflow: TextOverflow.ellipsis, textAlign: TextAlign.center,
+          style: TextStyle(color: colors.textSecondary, fontSize: 9, height: 1,
+              fontWeight: FontWeight.w500, letterSpacing: 0)),
+    ]));
   }
 
   String _shortLabel(String raw) {
@@ -512,36 +440,5 @@ class _MiniTimelineNode extends StatelessWidget {
     if (raw.contains('执行')) return '执行';
     if (raw.length <= 2) return raw;
     return raw.substring(0, 2);
-  }
-
-  IconData _iconFor(Object? icon) {
-    switch (icon) {
-      case 'branch':
-        return Icons.call_split;
-      case 'check':
-        return Icons.check_circle_outline;
-      case 'upload':
-        return Icons.cloud_upload_outlined;
-      case 'terminal':
-      default:
-        return Icons.terminal;
-    }
-  }
-}
-
-class _MiniTimelineConnector extends StatelessWidget {
-  const _MiniTimelineConnector({required this.colors, required this.success});
-
-  final XcagiThemeColors colors;
-  final bool success;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      height: 1,
-      color: success
-          ? colors.success.withValues(alpha: 0.5)
-          : colors.divider.withValues(alpha: 0.7),
-    );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
@@ -55,6 +56,42 @@ part 'chat_screen_employee_tools.part.dart';
 bool _isCoreAssistantChat(ConversationItem conversation) =>
     conversation.type == ConversationType.pinnedAssistant &&
     conversation.id == PinnedIds.assistant;
+
+String _newSessionId() =>
+    'mobile-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
+
+class AssistantEntry extends StatefulWidget {
+  const AssistantEntry(this.repository, this.shortcut, {super.key});
+  final MobileRepository repository;
+  final ConversationItem shortcut;
+  @override
+  State<AssistantEntry> createState() => _AssistantEntryState();
+}
+
+class _AssistantEntryState extends State<AssistantEntry> {
+  late Future<ConversationItem> _selection = _latest();
+
+  Future<ConversationItem> _latest() async {
+    final repo = widget.repository;
+    final generation = repo.client.authGeneration;
+    final origin = widget.shortcut;
+    if (!(await repo.client.loadSession()).hasAuth) return origin;
+    final history = await repo.assistantSessions(origin, limit: 20);
+    if (generation != repo.client.authGeneration) throw StateError('账号已切换');
+    return history.firstOrNull ?? ConversationItem(id: _newSessionId(), type: origin.type,
+        title: origin.title, avatarUrl: origin.avatarUrl, subtitle: '', timestampText: '');
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<ConversationItem>(
+    future: _selection,
+    builder: (context, snapshot) => snapshot.hasData
+      ? ChatScreen(repository: widget.repository, conversation: snapshot.requireData, initialMessages: const [])
+      : Scaffold(appBar: AppBar(title: Text(widget.shortcut.title)), body: Center(
+          child: snapshot.hasError ? TextButton(onPressed: () => setState(() => _selection = _latest()),
+              child: const Text('历史对话加载失败，点击重试')) : const CircularProgressIndicator.adaptive())),
+  );
+}
 
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
@@ -123,7 +160,7 @@ class _ChatScreenState extends _ChatStateActions
     _levels = null;
     if (foreground) _prepareLevels();
     if (!foreground) {
-      _receiptTimer?.cancel();
+      _stopObservers();
       _persistChatDraftSnapshot();
       // Stop painting stale stream bytes without cancelling server execution.
       final assistantId = _activeAssistantId;
@@ -151,7 +188,7 @@ class _ChatScreenState extends _ChatStateActions
     WidgetsBinding.instance.removeObserver(this);
     _attachmentSessionSubscription?.cancel();
     _draftTimer?.cancel();
-    _receiptTimer?.cancel();
+    _stopObservers();
     _persistChatDraftSnapshot();
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();
@@ -184,8 +221,7 @@ class _ChatScreenState extends _ChatStateActions
     );
   }
 
-  bool get _assistantLayout => _isCoreAssistantChat(widget.conversation) ||
-      (widget.conversation.type == ConversationType.pinnedAssistant && widget.conversation.id.startsWith('mobile-'));
+  bool get _assistantLayout => widget.conversation.type == ConversationType.pinnedAssistant;
 
   Widget _buildEmptyChat(BuildContext context) {
     if (!_assistantLayout || _chatInvalidated) {
@@ -495,6 +531,7 @@ class _ChatScreenState extends _ChatStateActions
     final toolCalls = _toolCallsFor(original);
     return MessageBubble(
       message: original,
+      observing: _watchers.containsKey(original.turnId),
       conversation: widget.conversation,
       showAvatar: _showAvatarAt(originalIndex),
       userAvatarUrl: _userAvatarSource,
@@ -514,7 +551,7 @@ class _ChatScreenState extends _ChatStateActions
               [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status)
           ? () => _readOriginalChatTurn(original)
           : null,
-      feedback: _repository != null && original.role == ChatRole.assistant &&
+      feedback: _repository != null && !_hasPendingTurn(original) && original.role == ChatRole.assistant &&
               original.turnId.isNotEmpty &&
               const {ConversationType.pinnedAssistant, ConversationType.aiTask}.contains(widget.conversation.type)
           ? ChatTaskFeedback(
@@ -534,14 +571,14 @@ class _ChatScreenState extends _ChatStateActions
               },
             )
           : null,
-      onOpenOriginalTask: _isCoreAssistantChat(widget.conversation) &&
+      onOpenOriginalTask: _assistantLayout &&
               original.role == ChatRole.assistant && original.turnId.isNotEmpty &&
               _repository != null && _chatScopeCurrent
           ? () => _openOriginalTask(original)
           : null,
       toolCalls: toolCalls,
       onShowTimeline:
-          toolCalls.isEmpty ? null : () => _openTimelineForMessage(original),
+          toolCalls.isEmpty ? null : () => _openTimeline(original),
     );
   }
 
@@ -562,6 +599,7 @@ class _ChatScreenState extends _ChatStateActions
               title: _resolvedTitle, height: 60, floating: true, showBack: true,
               actions: [
                 for (final (icon, label, handler) in [
+                  if (coreAssistant && _repository != null) (Icons.history_rounded, '历史对话', _history),
                   if (coreAssistant && _repository != null) (AppIcons.tasks, '任务工作区', _openTaskWorkspace),
                   (AppIcons.video, '通话', _openCallOptions),
                   (AppIcons.more, '更多', _openProfileOrTools),

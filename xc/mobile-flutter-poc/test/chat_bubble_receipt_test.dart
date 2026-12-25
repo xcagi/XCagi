@@ -49,7 +49,9 @@ void main() {
     await tester.pumpWidget(_bubble(ChatDeliveryStatus.sent, () {},
         body: '# 工作结果\n**已检查**\n- <script>literal</script>'));
     await tester.pumpAndSettle();
-    expect(find.text('工作结果\n已检查\n• <script>literal</script>'), findsOneWidget);
+    for (final line in ['工作结果', '已检查', '<script>literal</script>']) {
+      expect(find.textContaining(line, findRichText: true), findsWidgets);
+    }
     expect(tester.takeException(), isNull);
   });
 

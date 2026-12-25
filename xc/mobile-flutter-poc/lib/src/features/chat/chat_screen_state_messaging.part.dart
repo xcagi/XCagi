@@ -9,6 +9,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     if (repository == null || !_chatScopeCurrent) return;
     final epoch = _chatEpoch;
     final generation = _chatGeneration;
+    final snapshot = List.of(_messages);
 
     try {
       final remoteMessages = await repository.loadInitialMessages(
@@ -18,8 +19,10 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
           generation != repository.client.authGeneration) {
         return;
       }
-      if (remoteMessages.isNotEmpty && !_sending) {
-        setState(() => _messages = remoteMessages);
+      if (!_sending && snapshot.length == _messages.length &&
+          snapshot.asMap().entries.every((e) => identical(_messages[e.key], e.value)) &&
+          (remoteMessages.isNotEmpty || widget.conversation.type == ConversationType.pinnedAssistant)) {
+        setState(() => _messages = [...remoteMessages]);
         _syncFlyerChat();
       }
     } catch (error) {
@@ -28,9 +31,11 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _revokeChatView(statusCode: error.statusCode);
         return;
       }
-      // Keep a scoped, read-only cached view on transport failure.
+      if (mounted && _chatScopeCurrent && widget.conversation.type == ConversationType.pinnedAssistant) {
+        _showMessage(mobileErrorText(error, fallback: '历史对话读取失败，请重新打开'));
+      }
     }
-    if (!_chatInvalidated && _chatForeground) {
+    if (mounted && epoch == _chatEpoch && !_chatInvalidated && _chatForeground) {
       if (_messages.any(_hasPendingTurn)) {
         await _resumePendingChatTurnsIfNeeded();
       } else {
@@ -59,7 +64,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     _chatInvalidated = true;
     _chatEpoch++;
     _draftTimer?.cancel();
-    _receiptTimer?.cancel();
+    _stopObservers();
     setState(() {
       _messages.clear();
       _attachments.clear();
@@ -85,37 +90,62 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       const [ChatDeliveryStatus.pending, ChatDeliveryStatus.sending,
         ChatDeliveryStatus.queued].contains(message.status);
 
+  final _watchers = <String, StreamSubscription<String>>{};
+  final _reading = <String>{};
+  final _unknown = <String>{};
+
+  void _stopObservers() {
+    _receiptTimer?.cancel();
+    for (final sub in _watchers.values) { unawaited(sub.cancel()); }
+    _watchers.clear();
+    _unknown.clear();
+  }
+
+  bool _recoverable(ChatMessage m) => _hasPendingTurn(m) &&
+      m.id != _activeAssistantId && !_unknown.contains(m.turnId);
+
   void _scheduleReceiptRead() {
     _receiptTimer?.cancel();
-    if (!mounted || !_chatScopeCurrent || !_chatForeground ||
-        !_messages.any(_hasPendingTurn)) {
-      return;
-    }
-    _receiptTimer = Timer(const Duration(seconds: 15), () async {
+    if (!mounted || !_chatScopeCurrent || !_chatForeground || !_messages.any(_recoverable)) return;
+    _receiptTimer = Timer(const Duration(seconds: 8), () async {
       if (!mounted || !_chatScopeCurrent || !_chatForeground) return;
-      if (ModalRoute.of(context)?.isCurrent == true) {
-        await _resumePendingChatTurnsIfNeeded();
-      }
+      if (ModalRoute.of(context)?.isCurrent == true) await _resumePendingChatTurnsIfNeeded();
       _scheduleReceiptRead();
     });
   }
 
-  /// Read only the original turn receipt; never replay an uncertain POST.
   Future<void> _resumePendingChatTurnsIfNeeded() async {
-    if (_resumingPendingChat || _sending || _chatInvalidated ||
-        !_chatForeground) {
-      return;
-    }
+    if (_resumingPendingChat || _chatInvalidated || !_chatForeground) return;
     _resumingPendingChat = true;
     try {
-      final pending = _messages.where(_hasPendingTurn).toList(growable: false);
-      for (final message in pending) {
-        if (!mounted || _chatInvalidated || !_chatForeground || _sending) break;
+      for (final message in _messages.where(_recoverable).toList()) {
+        if (!mounted || !_chatScopeCurrent || !_chatForeground) break;
         await _readOriginalChatTurn(message);
       }
     } finally {
       _resumingPendingChat = false;
     }
+  }
+
+  void _observe(ChatMessage m) {
+    final repo = _repository;
+    if (repo == null || widget.conversation.type != ConversationType.pinnedAssistant ||
+        _watchers.containsKey(m.turnId) || !_chatForeground || !_chatScopeCurrent) { return; }
+    final epoch = _chatEpoch;
+    bool current() => mounted && _chatScopeCurrent && _chatForeground && epoch == _chatEpoch &&
+        _messages.any((item) => item.id == m.id && _hasPendingTurn(item));
+    _watchers[m.turnId] = repo.client.assistantProgress(widget.conversation.id, m.turnId, _chatGeneration)
+      .listen((text) {
+        if (current()) _replaceMessageBody(m.id, text);
+      }, onError: (Object e) {
+        if (!current()) return;
+        setState(() => _watchers.remove(m.turnId));
+        _scheduleReceiptRead();
+      }, cancelOnError: true, onDone: () {
+        if (!current()) return;
+        setState(() => _watchers.remove(m.turnId));
+        unawaited(_readOriginalChatTurn(m, observe: false));
+      });
   }
 
   Future<void> _resumeInflightRelayIfNeeded() async {
@@ -196,7 +226,6 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         _activeRelayProgress = null;
       });
     } finally {
-      _scheduleReceiptRead();
       _streamTokenBatcher.clearFor(assistantId);
       if (mounted && _activeAssistantId == assistantId) {
         setState(() {
@@ -205,6 +234,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
           _activeRelayProgress = null;
           _cancellingRelay = false;
         });
+        _scheduleReceiptRead();
       }
     }
   }
@@ -455,8 +485,11 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
         );
         _activeRelayProgress = null;
       });
+      if (pending && error.body['run_id'] != null) {
+        final index = _messages.indexWhere((m) => m.id == assistantId);
+        if (index >= 0) _observe(_messages[index]);
+      }
     } finally {
-      _scheduleReceiptRead();
       _streamTokenBatcher.clearFor(assistantId);
       if (mounted && _activeAssistantId == assistantId) {
         setState(() {
@@ -465,18 +498,45 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
           _activeRelayProgress = null;
           _cancellingRelay = false;
         });
+        _scheduleReceiptRead();
       }
+    }
+  }
+
+  Future<void> _history() async {
+    if (!_chatScopeCurrent || _repository == null) return;
+    try {
+      final items = await _repository!.assistantSessions(widget.conversation);
+      if (!mounted || !_chatScopeCurrent) return;
+      if (items.isEmpty) return _showMessage('暂无历史对话');
+      final item = await showModalBottomSheet<ConversationItem>(context: context,
+        showDragHandle: true, useSafeArea: true, builder: (context) => ListView.builder(
+          itemCount: items.length, itemBuilder: (context, i) => ListTile(
+            title: Text(items[i].subtitle.isEmpty ? '未命名对话' : items[i].subtitle,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
+            subtitle: Text(_formatBubbleTimeText(items[i].timestampText)),
+            selected: items[i].id == widget.conversation.id,
+            onTap: () => Navigator.pop(context, items[i]))));
+      if (!mounted || !_chatScopeCurrent || item == null) return;
+      if (item.id == widget.conversation.id) return _loadRemoteMessages();
+      _openSession(item);
+    } catch (error) {
+      if (mounted && _chatScopeCurrent) _showMessage(mobileErrorText(error));
     }
   }
 
   void _newChat() {
     if (!_chatScopeCurrent || _sending || _uploading) return;
     final current = widget.conversation;
-    final id = 'mobile-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
+    final id = _newSessionId();
+    _openSession(ConversationItem(id: id, type: current.type, title: current.title,
+        avatarUrl: current.avatarUrl, subtitle: '', timestampText: ''));
+  }
+
+  void _openSession(ConversationItem item) {
     setState(() => _nextApproval = null);
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ChatScreen(
-      conversation: ConversationItem(id: id, type: current.type, title: current.title,
-          avatarUrl: current.avatarUrl, subtitle: '', timestampText: ''),
+      conversation: item,
       initialMessages: const [], repository: _repository,
     )));
   }
@@ -526,7 +586,41 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
   }
 
-  Future<void> _readOriginalChatTurn(ChatMessage message) async {
+  Future<void> _readOriginalChatTurn(ChatMessage message, {bool observe = true}) async {
+    final repo = _repository;
+    final turn = message.turnId;
+    if (!_chatScopeCurrent || repo == null) return;
+    if (widget.conversation.type == ConversationType.pinnedAssistant && turn.isNotEmpty) {
+      if (!_reading.add(turn)) return;
+      final epoch = _chatEpoch;
+      bool current() => mounted && _chatScopeCurrent && _chatForeground && epoch == _chatEpoch;
+      try {
+        final reply = await repo.streamMessage(conversation: widget.conversation, body: '',
+            idempotencyKey: turn, resumeOnly: true, cacheUserMessage: false);
+        if (!current()) return;
+        unawaited(_watchers.remove(turn)?.cancel());
+        if (current()) setState(() => _replaceMessage(message.id, body: reply, status: ChatDeliveryStatus.sent));
+      } on MobileApiException catch (e) {
+        if (!current()) return;
+        if (e.statusCode == 401 || e.statusCode == 403) {
+          _revokeChatView(statusCode: e.statusCode);
+        } else if (e.errorCode == 'CHAT_RECEIPT_PENDING') {
+          if (e.body['run_id'] == null && e.body['execution_state'] == 'unknown' && !_watchers.containsKey(turn)) {
+            _unknown.add(turn);
+          } else if (observe && e.body['run_id'] != null) {
+            _observe(message);
+          }
+        } else {
+          _replaceMessage(message.id, body: mobileErrorText(e), status: ChatDeliveryStatus.failed,
+              terminalFailure: e.errorCode == 'CHAT_RECEIPT_TERMINAL');
+        }
+      } catch (error) {
+        if (current()) _showMessage(mobileErrorText(error));
+      } finally {
+        _reading.remove(turn);
+      }
+      return;
+    }
     if (_sending || !_chatScopeCurrent) return;
     if (message.turnId.isEmpty && widget.conversation.type.superTool == null) {
       setState(() => _replaceMessage(message.id,

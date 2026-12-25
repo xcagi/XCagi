@@ -127,7 +127,8 @@ class _MessageListScreenState extends State<MessageListScreen> {
     }
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ChatScreen(
+        builder: (_) => item.type == ConversationType.pinnedAssistant
+            ? AssistantEntry(_repository, item) : ChatScreen(
           conversation: item,
           initialMessages: const [],
           repository: _repository,

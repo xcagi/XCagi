@@ -181,6 +181,63 @@ abstract class _RepoChatBase extends _RepoRelayBase {
         attachmentNames: attachmentNames);
   }
 
+  Future<List<ConversationItem>> assistantSessions(ConversationItem origin, {int limit = 100}) async {
+    final generation = _client.authGeneration;
+    final base = await _client.resolveSessionBaseUrl();
+    final result = await _client.workspaceRequest('api/conversations/sessions',
+        query: {'limit': '$limit'}, expectedGeneration: generation, expectedBase: base);
+    await _requireChatScope(generation, base);
+    if (result['success'] != true || result['mod_id'] != '' || result['sessions'] is! List) {
+      throw const MobileRepositoryException('无法核实当前账号的历史对话');
+    }
+    return [
+      for (final row in (result['sessions'] as List).whereType<Map>())
+        if (row['session_id'] case final String id)
+          if (row['message_count'] is int && row['message_count'] > 0 &&
+              (id == PinnedIds.assistant || RegExp(r'^[a-zA-Z0-9_-]{1,160}$').hasMatch(id)))
+            ConversationItem(id: id, type: ConversationType.pinnedAssistant, title: origin.title,
+              subtitle: (row['title'] ?? row['summary'] ?? '').toString(),
+              timestampText: (row['last_message_at'] ?? '').toString(), avatarUrl: origin.avatarUrl),
+    ];
+  }
+
+  Future<List<ChatMessage>> _assistantHistory(String id, int generation, String base,
+      List<ChatMessage> cached) async {
+    final page = await _client.workspaceRequest('api/conversations/${Uri.encodeComponent(id)}',
+        query: {'limit': '100'}, expectedGeneration: generation, expectedBase: base);
+    await _requireChatScope(generation, base);
+    if (page['success'] != true || page['id'] != id || page['mod_id'] != '' ||
+        page['durable'] != true || page['messages'] is! List) {
+      throw const MobileRepositoryException('对话归属未核实');
+    }
+    final rows = <String, ChatMessage>{};
+    for (final row in (page['messages'] as List).whereType<Map>()) {
+      if (row['session_id'] != id || row['id'] == null ||
+          !const {'user','assistant'}.contains(row['role'])) { continue; }
+      dynamic meta = row['metadata'];
+      if (meta is String && meta.isNotEmpty) {
+        try { meta = jsonDecode(meta); } on FormatException { meta = null; }
+      }
+      final summary = meta is Map && meta['summary'] is Map ? meta['summary'] as Map : const {};
+      final harness = meta is Map && meta['business_harness'] is Map ? meta['business_harness'] as Map : const {};
+      final turn = (row['turn_id'] ?? summary['turn_id'] ?? harness['turn_id'] ??
+          (meta is Map ? meta['idempotency_key'] : null) ?? '').toString();
+      final user = row['role'] == 'user';
+      final state = summary['status'] ?? summary['execution_state'];
+      final pending = !user && turn.isNotEmpty && (const {'running','queued','accepted','planning','retrying'}.contains(state)
+          || (state == null && harness['queued_reply'] == true));
+      final key = turn.isEmpty ? 'server-${row['id']}' : 'turn-$turn-${row['role']}';
+      rows[key] = ChatMessage(id: key, conversationId: id, turnId: turn,
+          role: user ? ChatRole.user : ChatRole.assistant, body: (row['content'] ?? '').toString(),
+          timeText: (row['timestamp'] ?? '').toString(),
+          status: pending ? ChatDeliveryStatus.pending : ChatDeliveryStatus.sent);
+    }
+    final unresolved = cached.where((m) => m.status != ChatDeliveryStatus.sent &&
+        !rows.containsKey('turn-${m.turnId}-assistant')).map((m) => m.turnId).toSet();
+    return [...rows.values, for (final m in cached)
+      if (unresolved.contains(m.turnId) && !rows.containsKey('turn-${m.turnId}-${m.role.name}')) m];
+  }
+
   Future<List<ChatMessage>> loadInitialMessages(
     ConversationItem conversation,
   ) async {
@@ -189,6 +246,16 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     unawaited(flushPendingMessages());
     final cached = await _loadCachedChat(conversation.id);
     await _requireChatScope(generation, base);
+    if (conversation.type == ConversationType.pinnedAssistant && (await _client.loadSession()).hasAuth) {
+      try {
+        return await _assistantHistory(conversation.id, generation, base, cached);
+      } on MobileApiException catch (e) {
+        if (e.statusCode == 401 || e.statusCode == 403 || cached.isEmpty) rethrow;
+      } on IOException {
+        if (cached.isEmpty) rethrow;
+      }
+      await _requireChatScope(generation, base);
+    }
     if (cached.isNotEmpty) return cached;
 
     final tool = conversation.type.superTool;

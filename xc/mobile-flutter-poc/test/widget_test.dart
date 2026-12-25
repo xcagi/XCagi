@@ -1309,7 +1309,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: HomeShell(repository: _FakeHomeShellRepository()),
+        home: HomeShell(repository: _FakeHomeShellRepository(
+            client: MobileApiClient(sessionStore: MemoryMobileSessionStore()))),
       ),
     );
     await tester.pumpAndSettle();
