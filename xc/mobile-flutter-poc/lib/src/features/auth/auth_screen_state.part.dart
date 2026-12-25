@@ -231,9 +231,9 @@ class _AuthScreenState extends State<AuthScreen> {
         style: OutlinedButton.styleFrom(
             minimumSize: const Size.fromHeight(50),
             foregroundColor: Colors.white,
-            backgroundColor: colors.brandContainer.withValues(alpha: .72),
+            backgroundColor: Colors.white.withValues(alpha: .10),
             shape: const StadiumBorder(),
-            side: BorderSide(color: colors.brand.withValues(alpha: .5))),
+            side: BorderSide(color: colors.brand.withValues(alpha: .26))),
         child: const Text('账号注册', style: TextStyle(fontSize: 15)),
       ),
     ];
