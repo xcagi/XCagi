@@ -561,20 +561,18 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 thread_id,
                 developer_instructions=(
                     instructions + " The restart checkpoint is now complete. Step 2 is pending. "
-                    "Only fresh tool results in the current turn count toward verification."
+                    "Only fresh tool results in the current turn count toward verification. "
+                    "Ignore stale handoff summary ordering; follow the current user steps."
                 ),
             )
             second_pid = resumed.process_id
             await _completed_turn(
                 resumed,
-                "Run the pending step 2 of the same task now. Use the original nonce from "
-                "the resumed context in each of these tool calls, in this order:\n"
-                "1. Call task_evidence with step=1 now. Prior text about step 1 is not a "
-                "receipt for this turn. Never call execute_action with step=1 again.\n"
-                "2. On a verified step 1 receipt, call execute_action with step=2 exactly once.\n"
-                "3. On its success, call task_evidence with step=2. Finish only after that "
-                "tool verifies the step 2 receipt. Do not stop after acknowledging step 1. "
-                "Finish with a plain-text receipt summary; a separate structured probe follows.",
+                f"Step 2 with nonce {probe.nonce}. Your first action must be a tool call, not text. "
+                "Call these tools in exact order now (ignore stale summary order):\n"
+                "1. task_evidence(step=1, nonce) to read fresh proof. Never call execute_action(1).\n"
+                "2. execute_action(step=2, nonce) once after verified step 1.\n"
+                "3. task_evidence(step=2, nonce) after commit. Write plain text only after these.",
             )
         probe.recovery = {
             "thread_id": thread_id,
