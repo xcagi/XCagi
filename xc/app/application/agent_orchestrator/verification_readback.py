@@ -16,7 +16,7 @@ from xml.etree.ElementTree import ParseError
 from app.application.agent_orchestrator.verification_management_documents import (
     _management_documents,
 )
-from app.application.agent_orchestrator.verification_receipt_shape import _report as _report
+from app.domain.task_lifecycle.verification_receipt_shape import _report as _report
 from app.domain.workbook_write_contract import WORKBOOK_READER
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 

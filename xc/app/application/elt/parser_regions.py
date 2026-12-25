@@ -27,7 +27,7 @@ from app.application.elt.parser_shipment_history import (
 )
 from app.application.elt.parser_structure import clean_cell_text, semantic_key
 from app.application.elt.parser_types import ParsedDataset, ParsedRow
-from app.application.elt.product_identity import (
+from app.domain.product.product_identity import (
     product_name_key,
     source_model_ambiguity_issues,
 )

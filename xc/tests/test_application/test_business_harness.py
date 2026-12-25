@@ -501,19 +501,12 @@ def test_statistics_receipt_exposes_actual_rows_and_amount_without_recalculation
     assert "200" in text
 
 
-def test_visible_chat_business_result_hides_completed_casual_turns() -> None:
-    assert (
-        visible_chat_business_result(
-            {
-                "protocol": BUSINESS_HARNESS_PROTOCOL,
-                "status": "completed",
-                "success": True,
-                "summary": "你好",
-                "facts": {},
-            }
-        )
-        is None
-    )
+def test_chat_omits_reply_only_receipts_without_mutating_the_ledger() -> None:
+    assert visible_chat_business_result({"status": "completed", "success": True, "summary": "你好"}) is None
+    raw = {"status": "reply_completed", "success": False, "verified_operations": True}
+    payload = {"response": "你好", "business_result": raw, "data": {"businessResult": raw}}
+    assert attach_visible_business_result_to_chat_payload(payload) == {"response": "你好", "data": {}}
+    assert payload["business_result"] is raw and raw["success"] is False
 
 
 def test_visible_chat_business_result_keeps_facts_failures_and_pending() -> None:

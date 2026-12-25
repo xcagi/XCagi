@@ -1165,7 +1165,7 @@ def execute_with_tool_deadline(
             "retryable": False,
         }
     timeout = deadline - started
-    from app.application.agent_orchestrator.tool_timeouts import uses_elt_file_deadlines
+    from app.domain.task_lifecycle.tool_timeouts import uses_elt_file_deadlines
 
     file_deadlines = isinstance(executor, AgentToolExecutor) and uses_elt_file_deadlines(
         step.tool_id, step.action, step.params or {}

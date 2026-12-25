@@ -281,6 +281,8 @@ def _project_task(run: AgentRun, existing: AgentTask | None, *, dimensions=None)
         input_required=input_required,
     )
     is_new_run = existing is not None and existing.active_run_id != run.run_id
+    if is_new_run:
+        current.metadata.pop("execution_target", None)
     current.active_run_id = run.run_id
     current.root_run_id = str(current.root_run_id or context.get("root_run_id") or run.run_id)
     current.conversation_id = str(context.get("conversation_id") or "")[:160]
@@ -321,6 +323,8 @@ def _project_task(run: AgentRun, existing: AgentTask | None, *, dimensions=None)
     current_ids = active_employee_ids or employee_ids
     current.metadata = {
         **dict(current.metadata or {}),
+        **({"execution_target": run.metadata["execution_target"]}
+           if run.metadata.get("execution_target") in ("cloud", "desktop", "host") else {}),
         "state_dimensions": dimensions,
         "input_required": input_required,
         "task_model_version": int(runtime.get("task_model_version") or 1),

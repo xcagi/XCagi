@@ -20,7 +20,6 @@ from app.application.elt.operation_owner import (
 )
 from app.application.elt.parsers import MAX_ROWS
 from app.application.elt.preview_confirmation import invalidate_preview, publish_preview
-from app.application.elt.product_identity import provenance_validation_issues
 from app.application.elt.service_support import (
     ALLOWED_VALIDATION_OPS,
     EXECUTOR,
@@ -37,6 +36,7 @@ from app.application.elt.targets.helpers import degraded_header_master
 from app.application.elt.transforms import ALLOWED_TRANSFORMS
 from app.application.elt.transforms import map_row_with_issues as _map_row_with_issues
 from app.db.models.elt import EltRun, EltRunRow
+from app.domain.product.product_identity import provenance_validation_issues
 from app.infrastructure.tenant_scope import tenant_id_for_write, tenant_scope
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 

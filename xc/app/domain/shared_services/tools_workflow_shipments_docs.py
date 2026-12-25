@@ -115,7 +115,7 @@ def _registered_router_shipment_records(
         unit = str(params.get("unit") or params.get("unit_name") or "").strip() or None
         return {"success": True, "data": svc.get_shipment_records(unit)}
     if action == "create":
-        from app.application.shipment_inputs import missing_shipment_fields
+        from app.domain.shipment.shipment_inputs import missing_shipment_fields
 
         missing = missing_shipment_fields(params)
         if missing:

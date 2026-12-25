@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../api/mobile_api.dart';
 import '../../data/mobile_repository.dart';
 import '../../data/mobile_repository_scope.dart';
 import '../../platform/external_url_launcher.dart';
-import '../../theme/app_assets.dart';
 import '../../theme/app_theme.dart';
 import '../legal/legal_consent_screen.dart'
     show mobilePrivacyUrl, mobileTermsUrl;

@@ -35,7 +35,7 @@ def test_trial_file_extract_accepts_text_data_url_and_limits_size():
     )
     filename, text, truncated = asyncio.run(trial._extract_upload(payload))
     assert filename == "demo.csv"
-    assert "张三,100" in text
+    assert text == "姓名 | 金额\n张三 | 100"
     assert truncated is False
 
     oversized = trial.TrialFilePayload(

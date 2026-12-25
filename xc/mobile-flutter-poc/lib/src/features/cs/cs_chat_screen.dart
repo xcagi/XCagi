@@ -32,6 +32,7 @@ class _CsChatScreenState extends State<CsChatScreen> {
   final _scrollController = ScrollController();
   var _messages = <CsMessage>[];
   CsInfo? _info;
+  var _voiceMode = false;
   var _streaming = false;
   String? _error;
 
@@ -153,6 +154,21 @@ class _CsChatScreenState extends State<CsChatScreen> {
                           ),
                         ),
                       ),
+                      if (_voiceMode && !_streaming)
+                        VoiceInputBar(
+                          review: _reviewVoice,
+                          onKeyboard: () => setState(() => _voiceMode = false),
+                          onResult: (text) {
+                            final review = _reviewVoice;
+                            _insertVoiceText(text);
+                            if (review) {
+                              setState(() => _voiceMode = false);
+                            } else {
+                              _send();
+                            }
+                          },
+                        )
+                      else
                       _CsInputBar(
                         controller: _controller,
                         streaming: _streaming,
@@ -249,7 +265,10 @@ class _CsChatScreenState extends State<CsChatScreen> {
     );
   }
 
-  Future<void> _startVoiceInput() async {
-    await showVoiceInputSheet(context, onResult: _insertVoiceText);
+  bool get _reviewVoice => _controller.text.isNotEmpty;
+
+  void _startVoiceInput() {
+    FocusScope.of(context).unfocus();
+    setState(() => _voiceMode = true);
   }
 }

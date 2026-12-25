@@ -106,11 +106,9 @@ def test_one_original_order_from_contact_to_desktop(
     models.init_db()
     # The repository packages are signed with the fixture trust key and are installed
     # through the actual desktop package manager, using an isolated local Mod root.
-    from app.infrastructure.mods.mod_manager import get_mod_manager
-
-    mods_root, _, archive, _ = bundle_library
-    manager = get_mod_manager()
-    monkeypatch.setattr("app.infrastructure.mods.mod_manager.get_mod_manager", lambda: manager)
+    mods_root, resolver, archive, _ = bundle_library
+    manager = resolver.mm
+    monkeypatch.setattr("app.infrastructure.mods.mod_manager._mod_manager", manager)
     catalog = tmp_path / "market-catalog"
     files = catalog / "files"
     files.mkdir(parents=True)

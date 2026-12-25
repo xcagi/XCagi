@@ -58,6 +58,7 @@ import 'fixtures/ai_group_snapshot.dart';
 import 'fixtures/demo_data.dart';
 
 void main() {
+  final lightLogo = find.image(const AssetImage(appLauncherForegroundAsset));
   TestWidgetsFlutterBinding.ensureInitialized();
   driftRuntimeOptions.dontWarnAboutMultipleDatabases = true;
   setUp(MobileProductSkuConfig.resetRemoteSku);
@@ -1125,14 +1126,14 @@ void main() {
     expect(buttonStyle?.height, textTheme.bodyLarge?.height);
   });
 
-  testWidgets('floating assistant and compact employee bars retain 48dp targets', (tester) async {
-    for (final (chat, height) in [(demoConversations.first, 60.0), (_fakeUnreadConversation, 48.0)]) {
+  testWidgets('assistant and employee bars share floating controls with 48dp targets', (tester) async {
+    for (final chat in [demoConversations.first, demoConversations[1], _fakeUnreadConversation]) {
       await tester.pumpWidget(MaterialApp(
         key: ValueKey(chat.id), theme: AppTheme.light(),
         home: ChatScreen(conversation: chat, initialMessages: const []),
       ));
-      final bar = find.byKey(ValueKey('we_top_bar_surface_${chat.title}'));
-      expect(tester.getSize(bar), Size(800, height));
+      final bar = tester.widget<WeTopBar>(find.byType(WeTopBar));
+      expect((bar.height, bar.floating), (60.0, true));
       for (final label in ['返回', '通话', '更多']) {
         final button = find.ancestor(of: find.byTooltip(label), matching: find.byType(IconButton));
         expect(tester.getSize(button), const Size.square(48));
@@ -1308,7 +1309,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.light(),
-        home: HomeShell(repository: _FakeHomeShellRepository()),
+        home: HomeShell(repository: _FakeHomeShellRepository(
+            client: MobileApiClient(sessionStore: MemoryMobileSessionStore()))),
       ),
     );
     await tester.pumpAndSettle();
@@ -2448,10 +2450,7 @@ void main() {
     expect(find.text('关于'), findsOneWidget);
     expect(find.byKey(const ValueKey('we_top_bar_divider_关于')), findsOneWidget);
     expect(find.text('XCAGI'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text(MobileBuildConfig.displayVersion), findsWidgets);
     expect(find.text('公司'), findsOneWidget);
     expect(find.text('成都修茈科技有限公司'), findsWidgets);
@@ -2611,6 +2610,20 @@ void main() {
     expect(opened.map((uri) => uri.path), ['/privacy.html', '/privacy.html']);
   });
 
+  testWidgets('login shows a single white wordmark in either host theme', (tester) async {
+    for (final dark in [false, true]) {
+      await tester.pumpWidget(MaterialApp(
+        theme: dark ? AppTheme.dark() : AppTheme.light(),
+        home: const AuthScreen(),
+      ));
+      await tester.pumpAndSettle();
+      final wordmark = tester.widget<Text>(find.text('XCAGI'));
+      expect(wordmark.style?.color, Colors.white);
+      expect(find.image(const AssetImage(appLauncherForegroundDarkAsset)), findsNothing);
+      expect(lightLogo, findsNothing);
+    }
+  });
+
   testWidgets(
       'auth page exposes password and scan login without unsupported SMS', (
     WidgetTester tester,
@@ -2630,10 +2643,6 @@ void main() {
     ));
 
     expect(find.text('XCAGI'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
     // 登录页副标题与「服务器连接/企业工作台」分段已下线。
     expect(find.text('连接服务器后台、企业工作台和电脑执行端'), findsNothing);
     expect(find.text('密码登录'), findsOneWidget);
@@ -2641,9 +2650,8 @@ void main() {
     expect(find.text('企业工作台'), findsNothing);
     expect(find.text('服务器后台'), findsNothing);
     expect(find.text(MobileBuildConfig.displayVersion), findsOneWidget);
+    expect(find.image(const AssetImage('assets/brand/login-earth.jpg')), findsOneWidget);
     expect(find.text('扫码绑定/登录'), findsOneWidget);
-    expect(find.text('记住密码'), findsOneWidget);
-    expect(find.text('免登录'), findsOneWidget);
     expect(find.text('账号注册'), findsOneWidget);
     expect(find.byKey(const ValueKey('android-register-link')), findsOneWidget);
     final registerRect = tester.getRect(
@@ -2668,7 +2676,15 @@ void main() {
     expect(find.text('请输入手机号'), findsNothing);
     expect(find.text('验证码'), findsNothing);
     expect(find.text('获取验证码'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('密码登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('记住密码'), findsOneWidget);
+    expect(find.text('免登录'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('扫码绑定/登录'), findsOneWidget);
   });
 
   testWidgets('auth page follows Flutter dark theme tokens', (
@@ -2687,7 +2703,10 @@ void main() {
     final colors = AppTheme.colors(tester.element(find.byType(AuthScreen)));
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     final title = tester.widget<Text>(find.text('XCAGI'));
-    final selectedTab = tester.widget<Text>(find.text('密码登录'));
+    final passwordButton = tester.widget<FilledButton>(find.ancestor(
+      of: find.text('密码登录'),
+      matching: find.byWidgetPredicate((w) => w is FilledButton),
+    ));
     await tester.drag(
       find.byType(SingleChildScrollView),
       const Offset(0, -500),
@@ -2695,9 +2714,12 @@ void main() {
     await tester.pumpAndSettle();
     final agreement = tester.widgetList<Text>(find.text('已阅读并同意 ')).last;
 
-    expect(scaffold.backgroundColor, colors.surface);
-    expect(title.style?.color, colors.textPrimary);
-    expect(selectedTab.style?.color, colors.textPrimary);
+    final link = tester.widget<Text>(find.text('隐私政策'));
+    expect(link.style?.color, const Color(0xFF70B5FF));
+    expect(scaffold.backgroundColor, Colors.black);
+    expect(title.style?.color, Colors.white);
+    expect(passwordButton.style?.backgroundColor?.resolve({}),
+        colors.textPrimary);
     expect(agreement.style?.color, colors.textSecondary);
   });
 
@@ -2725,6 +2747,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('密码登录'));
+    await tester.pumpAndSettle();
     expect(find.text('remembered-admin'), findsOneWidget);
     expect(find.text('记住密码'), findsOneWidget);
     expect(find.text('免登录'), findsOneWidget);
@@ -2780,6 +2804,8 @@ void main() {
       home: AuthScreen(
           repository: _FakeAuthRepository(api), onDone: () => completed = true),
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('密码登录'));
     await tester.pumpAndSettle();
     expect(
       tester
@@ -3724,7 +3750,7 @@ void main() {
     expect(assistantBubble.color, colors.surface);
   });
 
-  testWidgets('customer service voice opens Flutter voice sheet', (
+  testWidgets('customer service voice switches to hold and back', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -3738,12 +3764,13 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('语音输入'), findsWidgets);
-    expect(find.text('取消'), findsOneWidget);
-    expect(find.text('需要麦克风权限才能使用语音输入'), findsNothing);
+    expect(find.text('按住说话'), findsOneWidget);
+    await tester.tap(find.byTooltip('键盘输入'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('语音'), findsOneWidget);
   });
 
-  testWidgets('voice input sheet follows Flutter dark theme tokens', (
+  testWidgets('hold to speak follows Flutter dark theme tokens', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -3759,10 +3786,10 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    final colors = AppTheme.colors(tester.element(find.byType(CsChatScreen)));
-    final title = tester.widget<Text>(find.text('语音输入').first);
-
-    expect(title.style?.color, colors.textPrimary);
+    final button = find.text('按住说话');
+    final colors = Theme.of(tester.element(button)).colorScheme;
+    expect(colors.brightness, Brightness.dark);
+    expect(tester.widget<Text>(button).style?.color, colors.onSurface);
   });
 
   testWidgets('customer service message menu matches the mobile actions', (
@@ -4081,7 +4108,7 @@ void main() {
     expect(find.text('先评估任务，再派给最合适的人。'), findsNothing);
   });
 
-  testWidgets('AI group chat voice opens Flutter voice sheet', (
+  testWidgets('AI group chat voice switches to hold and back', (
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(
@@ -4098,9 +4125,10 @@ void main() {
     await tester.tap(find.byTooltip('语音'));
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('语音输入'), findsWidgets);
-    expect(find.text('取消'), findsOneWidget);
-    expect(find.text('需要麦克风权限才能使用语音输入'), findsNothing);
+    expect(find.text('按住说话'), findsOneWidget);
+    await tester.tap(find.byTooltip('键盘输入'));
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('语音'), findsOneWidget);
   });
 
   testWidgets('AI group work modes post Flutter tool_action payloads', (
@@ -4451,10 +4479,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Agent 远程控制'), findsOneWidget);
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text('XCAGI 修茈企业版'), findsOneWidget);
     expect(find.text('扫描绑定'), findsOneWidget);
     expect(find.text('返回'), findsWidgets);
@@ -4919,10 +4944,7 @@ void main() {
       find.byKey(const ValueKey('we_top_bar_divider_Agent 远程控制')),
       findsOneWidget,
     );
-    expect(
-      find.image(const AssetImage(appLauncherForegroundAsset)),
-      findsOneWidget,
-    );
+    expect(lightLogo, findsOneWidget);
     expect(find.text('XCAGI 修茈企业版'), findsOneWidget);
     final connectTitle = tester.widget<Text>(
       find.byKey(const ValueKey('connect_title')),

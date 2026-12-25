@@ -3,6 +3,7 @@ part of 'chat_screen.dart';
 // 输入区与 git 操作条组件。
 class _Composer extends StatelessWidget {
   const _Composer({
+    super.key,
     required this.controller,
     required this.focusNode,
     this.coreAssistant = false,
