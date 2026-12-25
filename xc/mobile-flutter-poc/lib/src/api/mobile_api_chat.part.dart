@@ -384,7 +384,8 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         }
       }
     }
-    if (persisted != null) {
+    final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
+    if (persisted != null && (receipt.isEmpty || state == 'completed')) {
       final text = (persisted['text'] ?? '').toString().trim();
       final summary = persisted['summary'] is Map
           ? Map<String, Object?>.from(persisted['summary'] as Map)
@@ -402,7 +403,6 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       }
       if (text.isNotEmpty) return text;
     }
-    final state = receipt['execution_state'] ?? receipt['status'] ?? 'unknown';
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
         '原任务已完成，请在任务工作区查看结果。');
   }

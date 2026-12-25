@@ -76,6 +76,7 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
           states.any((state) => state != 'completed')));
   if (uncertain || state == 'outcome_unknown') state = 'unknown';
   final terminalFailure = receipt['success'] == false &&
+      !const {'queued', 'running', 'accepted'}.contains(state) &&
       receipt['requires_reconciliation'] != true &&
       receipt['requires_confirmation'] != true &&
       receipt['needs_user_input'] != true;
