@@ -16,7 +16,8 @@ export type DirectoryEmployee = {
   runtime_ok: boolean
   /** 仅提示词、无本地 Python 运行时的对话型员工 */
   prompt_only: boolean
-  runtime_kind: 'direct_python' | 'prompt_only'
+  /** 展示分类，不代表执行资格；执行资格仍由 runtime_ok 及服务端校验决定。 */
+  runtime_kind: 'agent' | 'direct_python' | 'mixed' | 'unknown' | 'prompt_only'
   management_employee?: boolean
   management_skills?: { id: string; label: string }[]
   handlers: string[]
