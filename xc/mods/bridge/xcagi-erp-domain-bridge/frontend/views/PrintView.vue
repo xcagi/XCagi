@@ -4,19 +4,29 @@
       <div class="page-header"><h2>标签输出与打印</h2></div>
       <div class="card">
         <div class="card-header">1. 选择产品与标签模板</div>
-        <p v-if="loadError" role="alert">{{ loadError }} <button @click="loadOptions">重新加载</button></p>
-        <p v-if="templateOptionsError" role="alert">{{ templateOptionsError }} <button @click="loadTemplates">重新加载模板</button></p>
+        <div v-if="loadError" class="print-alert" role="alert">
+          <span>{{ loadError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" @click="loadOptions">重新加载</button>
+        </div>
+        <div v-if="templateOptionsError" class="print-alert" role="alert">
+          <span>{{ templateOptionsError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" @click="loadTemplates">重新加载模板</button>
+        </div>
         <div class="form-group">
           <label for="label-search">查找业务产品</label>
-          <input id="label-search" v-model="productKeyword" placeholder="输入产品名称或型号" :disabled="busy || productsLoading" @keyup.enter="loadProducts(true)">
-          <button :disabled="busy || productsLoading" @click="loadProducts(true)">搜索产品</button>
+          <div class="print-search-row">
+            <input id="label-search" v-model="productKeyword" placeholder="输入产品名称或型号" :disabled="busy || productsLoading" @keyup.enter="loadProducts(true)">
+            <button type="button" class="btn btn-secondary" :disabled="busy || productsLoading" @click="loadProducts(true)">搜索产品</button>
+          </div>
           <label for="label-product">选择业务产品</label>
           <select id="label-product" v-model="productId" :disabled="busy">
             <option value="">请选择产品</option>
             <option v-for="product in products" :key="product.id" :value="String(product.id)">{{ product.name }} · {{ product.model_number || '无型号' }}{{ product.specification ? ` · ${product.specification}` : '' }} （编号 {{ product.id }}）</option>
           </select>
-          <p>已显示 {{ products.length }} / {{ productsTotal }} 个产品，可按名称或型号搜索。</p>
-          <button v-if="products.length < productsTotal" :disabled="busy || productsLoading" @click="loadProducts(false)">加载更多产品</button>
+          <p class="print-hint">已显示 {{ products.length }} / {{ productsTotal }} 个产品，可按名称或型号搜索。</p>
+          <div v-if="products.length < productsTotal" class="print-actions">
+            <button type="button" class="btn btn-secondary btn-sm" :disabled="busy || productsLoading" @click="loadProducts(false)">加载更多产品</button>
+          </div>
         </div>
         <div class="form-group">
           <label for="label-template">标签模板</label>
@@ -24,10 +34,15 @@
             <option value="">请选择已保存的标签模板</option>
             <option v-for="template in templates" :key="template.id" :value="template.id">{{ template.name }}</option>
           </select>
-          <p>使用所选模板的字段与位置。动态字段需绑定产品名称、型号、规格、单价等真实产品数据。</p>
-          <RouterLink :to="{ path: resolveErpPagePath('/label-editor'), query: { returnTo: route.fullPath } }">创建标签模板</RouterLink>
+          <p class="print-hint">使用所选模板的字段与位置。动态字段需绑定产品名称、型号、规格、单价等真实产品数据。</p>
+          <div class="print-actions">
+            <RouterLink class="btn btn-secondary btn-sm" :to="{ path: resolveErpPagePath('/label-editor'), query: { returnTo: route.fullPath } }">创建标签模板</RouterLink>
+          </div>
         </div>
-        <p v-if="templateError" role="alert">{{ templateError }} <button @click="loadTemplate">重试模板加载</button></p>
+        <div v-if="templateError" class="print-alert" role="alert">
+          <span>{{ templateError }}</span>
+          <button type="button" class="btn btn-secondary btn-sm" @click="loadTemplate">重试模板加载</button>
+        </div>
         <div class="form-group">
           <label for="label-copies">标签张数（每页一张）</label>
           <input id="label-copies" v-model.number="copies" type="number" min="1" max="100" step="1" :disabled="busy">
@@ -37,29 +52,39 @@
           <input id="label-width" v-model.number="widthMm" type="number" min="10" max="500" step="0.1" :disabled="busy || paperLocked" @input="updateHeight">
           <label for="label-height">纸张高度（mm）</label>
           <input id="label-height" :value="heightMm" type="number" readonly>
-          <p>{{ paperLocked ? '沿用模板保存的纸张尺寸。' : '模板未指定纸张尺寸，请输入实际标签宽度；高度按模板比例计算。' }}打印前请在打印机驱动中选择相同纸张规格。</p>
+          <p class="print-hint">{{ paperLocked ? '沿用模板保存的纸张尺寸。' : '模板未指定纸张尺寸，请输入实际标签宽度；高度按模板比例计算。' }}打印前请在打印机驱动中选择相同纸张规格。</p>
         </div>
-        <button class="btn btn-primary" :disabled="!canGenerate" @click="generate">{{ busy ? '处理中…' : '生成标签 PDF' }}</button>
-        <p v-if="error" role="alert">{{ error }}</p>
+        <div class="print-actions">
+          <button type="button" class="btn btn-primary" :disabled="!canGenerate" @click="generate">{{ busy ? '处理中…' : '生成标签 PDF' }}</button>
+        </div>
+        <div v-if="error" class="print-alert" role="alert">
+          <span>{{ error }}</span>
+        </div>
       </div>
       <div v-if="job" class="card">
         <div class="card-header">2. 预览与下载</div>
-        <p>{{ job.product_name }} · {{ job.template_name }} · {{ job.copies }} 张 · {{ job.paper_width_mm }} × {{ job.paper_height_mm }} mm</p>
-        <p role="status">{{ job.message }}</p>
-        <p v-if="stale">选择已变更，重新生成后才能打印当前选择。</p>
+        <p class="print-summary">{{ job.product_name }} · {{ job.template_name }} · {{ job.copies }} 张 · {{ job.paper_width_mm }} × {{ job.paper_height_mm }} mm</p>
+        <p class="print-hint" role="status">{{ job.message }}</p>
+        <p v-if="stale" class="print-alert print-alert--warn">选择已变更，重新生成后才能打印当前选择。</p>
         <iframe v-if="previewUrl" :src="previewUrl" title="生成的标签 PDF 预览" class="label-pdf-preview" />
-        <p v-else>预览尚未载入，可重试加载文件。</p>
-        <button :disabled="busy" @click="loadPreview">重新加载预览</button>
-        <a v-if="previewUrl" :href="previewUrl" :download="`labels-${job.id}.pdf`">下载标签 PDF</a>
-        <div class="card-header">3. 确认提交打印</div>
-        <p>提交打印队列后仍需现场核对出纸结果。Windows 需要已安装的 Adobe PDF 打印程序；也可下载后手动打印。</p>
-        <button :disabled="!canConfirm" @click="preparePrint">{{ job.status === 'failed' ? '重新确认打印' : '准备打印' }}</button>
-        <button v-if="['waiting_approval', 'submitting', 'outcome_unknown'].includes(job.status)" :disabled="busy" @click="refreshStatus">刷新任务状态</button>
-        <RouterLink v-if="job.task_id" :to="`/workspaces/${encodeURIComponent(job.task_id)}`">查看执行与审批任务</RouterLink>
-        <div v-if="confirmation" role="dialog" aria-label="确认打印标签">
+        <p v-else class="print-hint">预览尚未载入，可重试加载文件。</p>
+        <div class="print-actions">
+          <button type="button" class="btn btn-secondary" :disabled="busy" @click="loadPreview">重新加载预览</button>
+          <a v-if="previewUrl" class="btn btn-secondary" :href="previewUrl" :download="`labels-${job.id}.pdf`">下载标签 PDF</a>
+        </div>
+        <div class="card-header print-section-title">3. 确认提交打印</div>
+        <p class="print-hint">提交打印队列后仍需现场核对出纸结果。Windows 需要已安装的 Adobe PDF 打印程序；也可下载后手动打印。</p>
+        <div class="print-actions">
+          <button type="button" class="btn btn-primary" :disabled="!canConfirm" @click="preparePrint">{{ job.status === 'failed' ? '重新确认打印' : '准备打印' }}</button>
+          <button v-if="['waiting_approval', 'submitting', 'outcome_unknown'].includes(job.status)" type="button" class="btn btn-secondary" :disabled="busy" @click="refreshStatus">刷新任务状态</button>
+          <RouterLink v-if="job.task_id" class="print-link" :to="`/workspaces/${encodeURIComponent(job.task_id)}`">查看执行与审批任务</RouterLink>
+        </div>
+        <div v-if="confirmation" class="print-confirm" role="dialog" aria-label="确认打印标签">
           <p>{{ confirmation.confirm_prompt }}</p>
-          <button :disabled="busy" @click="submitPrint">确认并提交打印</button>
-          <button :disabled="busy" @click="confirmation = null">取消</button>
+          <div class="print-actions">
+            <button type="button" class="btn btn-primary" :disabled="busy" @click="submitPrint">确认并提交打印</button>
+            <button type="button" class="btn btn-secondary" :disabled="busy" @click="confirmation = null">取消</button>
+          </div>
         </div>
       </div>
     </div>
@@ -229,11 +254,26 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.label-pdf-preview { display: block; width: 100%; height: 420px; border: 1px solid #ccc; margin: 12px 0; }
-.card { margin-bottom: 16px; padding: 16px; }
-.form-group { margin-bottom: 12px; }
-label { display: block; margin-bottom: 4px; }
-button, a { margin-right: 12px; }
-[role="alert"] { color: #a52424; }
-[role="dialog"] { margin-top: 12px; padding: 16px; border: 1px solid #888; }
+#view-print .card { margin-bottom: 16px; padding: 20px; }
+#view-print .form-group { margin-bottom: 16px; }
+#view-print .form-group label { margin-bottom: 6px; color: var(--app-text-secondary); font-size: var(--app-font-size-caption); font-weight: 500; }
+#view-print .form-group label:not(:first-child) { margin-top: 14px; }
+#view-print .form-group input,
+#view-print .form-group select { width: 100%; }
+.print-search-row { display: flex; align-items: center; gap: 10px; }
+.print-search-row input { flex: 1; min-width: 0; }
+.print-search-row .btn { flex-shrink: 0; }
+.print-hint { margin: 8px 0 0; color: var(--app-text-secondary); font-size: var(--app-font-size-caption); line-height: 1.6; }
+.print-summary { margin: 0 0 8px; color: var(--app-text-strong); font-size: 14px; line-height: 1.6; }
+.print-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 12px; padding: 10px 12px; border: 1px solid #f5c2c7; border-radius: var(--app-radius-md); background: #fff5f5; color: #842029; font-size: 13px; line-height: 1.5; }
+.print-alert--warn { border-color: #f5d79a; background: #fff9ec; color: #805b22; }
+.print-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 12px; }
+.print-actions .btn { margin: 0; }
+.print-link { color: var(--app-interactive, #166fc2); font-size: 13px; font-weight: 600; text-decoration: none; }
+.print-link:hover { text-decoration: underline; }
+.print-section-title { margin-top: 20px; }
+.label-pdf-preview { display: block; width: 100%; height: 420px; margin: 12px 0; border: 1px solid var(--app-border-default, #d5deeb); border-radius: var(--app-radius-md); background: #fff; }
+.print-confirm { margin-top: 14px; padding: 16px; border: 1px solid var(--app-border-default, #d5deeb); border-radius: var(--app-radius-md); background: var(--app-surface-muted, #f7f9fc); }
+.print-confirm p { margin: 0; color: var(--app-text-strong); line-height: 1.6; }
+.print-confirm .print-actions { margin-top: 12px; }
 </style>
