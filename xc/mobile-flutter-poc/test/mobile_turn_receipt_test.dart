@@ -261,6 +261,15 @@ void main() {
     expect(methods, ['GET']);
   });
 
+  test('completed chat is independent of the business verdict but preserves approvals', () {
+    final business = <String, Object?>{'protocol': 'xcagi.business-harness.v1',
+      'status': 'reply_completed', 'reply_completed': true, 'success': false};
+    final reply = {'execution_state': 'completed', 'response': '正文', 'business_result': business};
+    expect(chatReceiptText(reply, 'turn', ''), '正文');
+    business['pending_approval'] = true;
+    expect(() => chatReceiptText(reply, 'turn', ''), throwsA(isA<MobileApiException>()));
+  });
+
   for (final envelope in ['data', 'result', 'payload', 'business_result']) {
     test('inner $envelope pending overrides outer completed', () {
       expect(() => chatReceiptText({'execution_state': 'completed', 'success': true,

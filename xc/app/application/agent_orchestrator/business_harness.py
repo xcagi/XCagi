@@ -551,11 +551,7 @@ def ensure_terminal_business_result(run: Any) -> dict[str, Any]:
         # Completing a reply or some verified actions cannot prove the user's
         # whole business goal. The reply and business projections stay distinct.
         result_status = "reply_completed"
-        summary = (
-            "本轮回复已完成；已有操作回执通过核验，整体业务目标尚待核对"
-            if runtime_result.get("verified_operations") is True
-            else "本轮回复已完成，尚未核验业务目标完成"
-        )
+        summary = ""
         if runtime_result.get("reconciliation_required") or runtime_result.get(
             "requires_reconciliation"
         ):
@@ -565,7 +561,7 @@ def ensure_terminal_business_result(run: Any) -> dict[str, Any]:
             result_status = _text(runtime_result.get("execution_state"), limit=32) or "failed"
             if result_status == "completed":
                 result_status = "goal_verification_required"
-            summary = _text(runtime_result.get("error"), limit=800) or "业务目标尚未通过核验"
+            summary = _text(runtime_result.get("error"), limit=800) or "本次操作未完成，请查看具体错误。"
     result = {
         "protocol": BUSINESS_HARNESS_PROTOCOL,
         "status": result_status,
@@ -664,11 +660,17 @@ def _payload_has_business_execution(payload: Any) -> bool:
     return False
 
 
+def _reply_only(result: Any) -> bool:
+    return isinstance(result, dict) and result.get("status") == "reply_completed" and not any(
+        result.get(key) for key in ("pending_approval", "requires_reconciliation", "reconciliation_required", "error")
+    )
+
+
 def visible_chat_business_result(
     result: Any, *, payload: Any | None = None
 ) -> dict[str, Any] | None:
     """Return a UI-visible business result; hide completed casual turns with no facts."""
-    if not isinstance(result, dict) or not result:
+    if not isinstance(result, dict) or not result or _reply_only(result):
         return None
     status = _text(result.get("status"), limit=32)
     if (
@@ -689,40 +691,29 @@ def visible_chat_business_result(
     return None
 
 
+def _chat_sources(payload):
+    for _ in range(3):
+        if not isinstance(payload, dict):
+            break
+        yield payload
+        payload = payload.get("data")
+
+
 def extract_payload_business_result(payload: Any) -> dict[str, Any] | None:
-    if not isinstance(payload, dict):
-        return None
-    sources: list[Any] = [payload]
-    data = payload.get("data")
-    if isinstance(data, dict):
-        sources.append(data)
-        inner = data.get("data")
-        if isinstance(inner, dict):
-            sources.append(inner)
-    for source in sources:
-        if not isinstance(source, dict):
-            continue
-        visible = visible_chat_business_result(
-            source.get("businessResult") or source.get("business_result"),
-            payload=payload,
-        )
-        if visible is not None:
-            return visible
+    for source in _chat_sources(payload):
+        for key in ("businessResult", "business_result"):
+            visible = visible_chat_business_result(source.get(key), payload=payload)
+            if visible is not None:
+                return visible
     return None
 
 
-def _payload_has_explicit_business_result(payload: dict[str, Any]) -> bool:
-    sources: list[Any] = [payload]
-    data = payload.get("data")
-    if isinstance(data, dict):
-        sources.append(data)
-        inner = data.get("data")
-        if isinstance(inner, dict):
-            sources.append(inner)
-    for source in sources:
-        if isinstance(source, dict) and ("businessResult" in source or "business_result" in source):
-            return True
-    return False
+def _without_reply_receipts(payload: dict, depth: int = 0) -> dict:
+    clean = {k: v for k, v in payload.items()
+             if k not in ("businessResult", "business_result") or not _reply_only(v)}
+    if depth < 2 and isinstance(clean.get("data"), dict):
+        clean["data"] = _without_reply_receipts(clean["data"], depth + 1)
+    return clean
 
 
 def _run_id_from_payload(payload: dict[str, Any]) -> str:
@@ -746,8 +737,11 @@ def attach_visible_business_result_to_chat_payload(
         return payload
     visible = extract_payload_business_result(payload)
     target = run
-    if visible is None and target is None and _payload_has_explicit_business_result(payload):
-        return payload
+    explicit = any("businessResult" in row or "business_result" in row for row in _chat_sources(payload))
+    if explicit:
+        payload = _without_reply_receipts(payload)
+        if visible is None and target is None:
+            return payload
     if visible is None and target is None:
         run_id = _run_id_from_payload(payload)
         if run_id:

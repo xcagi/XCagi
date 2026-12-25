@@ -572,7 +572,7 @@ class _ChatScreenState extends _ChatStateActions
               },
             )
           : null,
-      onOpenOriginalTask: _assistantLayout &&
+      onOpenOriginalTask: _assistantLayout && original.status != ChatDeliveryStatus.sent &&
               original.role == ChatRole.assistant && original.turnId.isNotEmpty &&
               _repository != null && _chatScopeCurrent
           ? () => _openOriginalTask(original)

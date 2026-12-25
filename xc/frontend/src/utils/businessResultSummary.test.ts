@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { formatBusinessResultSummary } from './businessResultSummary'
 
 describe('formatBusinessResultSummary', () => {
+  it('omits historical reply-only receipts', () => {
+    expect(formatBusinessResultSummary({ status: 'reply_completed', success: false, summary: '旧提示' })).toBe('')
+  })
+
   it('renders summary and labeled facts', () => {
     expect(
       formatBusinessResultSummary({

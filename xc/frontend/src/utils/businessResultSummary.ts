@@ -20,6 +20,7 @@ const FACT_LABELS: Record<string, string> = {
 export function formatBusinessResultSummary(result: unknown): string {
   if (!result || typeof result !== 'object') return ''
   const row = result as Record<string, unknown>
+  if (row.status === 'reply_completed' && !row.pending_approval && !row.requires_reconciliation) return ''
   const summary = typeof row.summary === 'string' ? row.summary.trim() : ''
   const facts =
     row.facts && typeof row.facts === 'object' && !Array.isArray(row.facts)
