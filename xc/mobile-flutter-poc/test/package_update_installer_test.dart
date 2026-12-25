@@ -1,10 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
+import 'package:xcagi_flutter_poc/src/features/update/app_update_check.dart';
 import 'package:xcagi_flutter_poc/src/features/update/package_update_installer.dart';
+import 'package:xcagi_flutter_poc/src/theme/app_theme.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -58,7 +63,8 @@ void main() {
         );
 
     const store = 'https://apps.apple.com/app/id123456';
-    expect(await installer.startPackageUpdate(storeResult(store)), '已打开 App Store');
+    expect(await installer.startPackageUpdate(storeResult(store)),
+        '已打开 App Store');
     for (final url in [
       'https://xiu-ci.com/download/enterprise/app.apk',
       'https://apps.apple.com.example.com/app/id123456',
@@ -92,8 +98,11 @@ void main() {
     setInstalledPackage(TargetPlatform.android);
     final api = _UpdateApi({'min_android_version': 200, 'force_update': true});
     addTearDown(api.dispose);
-    for (final url in ['', 'https://xiu-ci.com/app.hap',
-                      'https://xiu-ci.com/app.apk']) {
+    for (final url in [
+      '',
+      'https://xiu-ci.com/app.hap',
+      'https://xiu-ci.com/app.apk'
+    ]) {
       api.metadata['apk_download_url'] = url;
       api.metadata['latest_android_version'] = 199;
       final update = await api.checkForUpdate();
@@ -118,7 +127,9 @@ void main() {
     addTearDown(api.dispose);
     await api.appConfig();
     expect(api.query, {
-      'platform': 'ohos', 'sku': 'enterprise', 'current_version_code': '123'
+      'platform': 'ohos',
+      'sku': 'enterprise',
+      'current_version_code': '123'
     });
     final missing = await api.checkForUpdate();
     expect(missing.channelAvailable, isFalse);
@@ -177,6 +188,136 @@ void main() {
     api.metadata['latest_ios_version_name'] = '1.0.8';
     expect((await api.checkForUpdate()).available, isFalse);
   });
+
+  test('Android forwards native download progress during startPackageUpdate',
+      () async {
+    const channel = MethodChannel('xcagi/update_installer');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const codec = StandardMethodCodec();
+    final gate = Completer<String>();
+    messenger.setMockMethodCallHandler(channel, (call) => gate.future);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    const result = MobileUpdateCheckResult(
+      available: true,
+      force: false,
+      versionName: '1.0.2.3',
+      downloadUrl: 'https://xiu-ci.com/download/enterprise/app.apk',
+      raw: {},
+      targetVersionCode: 200,
+    );
+    final progress = <List<int>>[];
+    final pending = const PlatformPackageUpdateInstaller().startPackageUpdate(
+      result,
+      onProgress: (done, total) => progress.add([done, total]),
+    );
+    await Future<void>.delayed(Duration.zero);
+    for (final args in [
+      {'bytesDownloaded': 50, 'totalBytes': 200},
+      {'bytesDownloaded': 200, 'totalBytes': 200},
+    ]) {
+      await messenger.handlePlatformMessage(
+        'xcagi/update_installer',
+        codec.encodeMethodCall(MethodCall('onDownloadProgress', args)),
+        (_) {},
+      );
+    }
+    expect(progress, [
+      [50, 200],
+      [200, 200],
+    ]);
+
+    gate.complete('系统安装器已打开，请确认安装');
+    expect(await pending, '系统安装器已打开，请确认安装');
+    await messenger.handlePlatformMessage(
+      'xcagi/update_installer',
+      codec.encodeMethodCall(
+        const MethodCall(
+            'onDownloadProgress', {'bytesDownloaded': 1, 'totalBytes': 2}),
+      ),
+      (_) {},
+    );
+    expect(progress, hasLength(2));
+  });
+
+  testWidgets('Android update dialog shows live download progress',
+      (tester) async {
+    setInstalledPackage(TargetPlatform.android);
+    final api = _UpdateApi({
+      'latest_android_version': 200,
+      'min_android_version': 10,
+      'apk_download_url': 'https://xiu-ci.com/download/enterprise/app.apk',
+    });
+    addTearDown(api.dispose);
+    final installer = _PendingProgressInstaller();
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(430, 900);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => runAppUpdateCheck(
+                context,
+                api,
+                installer: installer,
+              ),
+              child: const Text('check-update'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('check-update'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('去更新'));
+    await tester.pump();
+
+    expect(find.textContaining('正在连接下载服务器…'), findsOneWidget);
+    installer.emit(50, 200);
+    await tester.pump();
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byKey(const ValueKey('app_update_progress_bar')),
+    );
+    expect(bar.value, 0.25);
+    expect(find.textContaining('25%'), findsOneWidget);
+
+    installer.emit(100, 200);
+    await tester.pump();
+    expect(find.textContaining('50%'), findsOneWidget);
+
+    installer.finish('系统安装器已打开，请确认安装');
+    await tester.pumpAndSettle();
+    expect(find.text('系统安装器已打开，请确认安装'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
+  });
+}
+
+class _PendingProgressInstaller implements PackageUpdateInstaller {
+  final Completer<String> _completer = Completer<String>();
+  UpdateDownloadProgress? _progress;
+
+  void emit(int downloaded, int total) {
+    _progress?.call(downloaded, total);
+  }
+
+  void finish(String message) {
+    _completer.complete(message);
+  }
+
+  @override
+  Future<String> startPackageUpdate(
+    MobileUpdateCheckResult result, {
+    UpdateDownloadProgress? onProgress,
+  }) {
+    _progress = onProgress;
+    return _completer.future;
+  }
 }
 
 void setInstalledPackage(TargetPlatform platform) {

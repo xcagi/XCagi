@@ -6524,7 +6524,10 @@ class _FakeUpdateInstaller implements PackageUpdateInstaller {
   final List<MobileUpdateCheckResult> calls = [];
 
   @override
-  Future<String> startPackageUpdate(MobileUpdateCheckResult result) async {
+  Future<String> startPackageUpdate(
+    MobileUpdateCheckResult result, {
+    UpdateDownloadProgress? onProgress,
+  }) async {
     calls.add(result);
     return message;
   }

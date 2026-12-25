@@ -10,6 +10,7 @@ class WeDialog extends StatelessWidget {
     this.confirmText = '确定',
     this.dismissText = '取消',
     this.confirmDanger = false,
+    this.progress,
   });
 
   final VoidCallback onDismiss;
@@ -19,6 +20,7 @@ class WeDialog extends StatelessWidget {
   final String confirmText;
   final String? dismissText;
   final bool confirmDanger;
+  final Widget? progress;
 
   @override
   Widget build(BuildContext context) {
@@ -66,6 +68,10 @@ class WeDialog extends StatelessWidget {
                             letterSpacing: 0,
                           ),
                         ),
+                      ],
+                      if (progress != null) ...[
+                        const SizedBox(height: 14),
+                        progress!,
                       ],
                     ],
                   ),
