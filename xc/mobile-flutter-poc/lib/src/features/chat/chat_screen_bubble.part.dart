@@ -150,7 +150,6 @@ class MessageBubble extends StatelessWidget {
     this.onCancelRelay,
     this.toolCalls = const <Map<String, Object?>>[],
     this.onShowTimeline,
-    this.onOpenOriginalTask,
   });
 
   final ChatMessage message;
@@ -170,7 +169,6 @@ class MessageBubble extends StatelessWidget {
   final VoidCallback? onCancelRelay;
   final List<Map<String, Object?>> toolCalls;
   final VoidCallback? onShowTimeline;
-  final VoidCallback? onOpenOriginalTask;
 
   @override
   Widget build(BuildContext context) {
@@ -221,7 +219,7 @@ class MessageBubble extends StatelessWidget {
     final quote = message.quote?.trim() ?? '';
     final timeText = _formatBubbleTimeText(message.timeText);
     final completed = openReply && message.status == ChatDeliveryStatus.sent && message.body.isNotEmpty;
-    final needsReceipt = !observing && !message.terminalFailure &&
+    final needsReceipt = !core && !observing && !message.terminalFailure &&
         (message.status == ChatDeliveryStatus.pending || message.status == ChatDeliveryStatus.failed);
     final avatarSlot = SizedBox(
       width: MessageAvatarLayout.bubbleAvatarReservedWidth,
@@ -345,9 +343,8 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (!observing && (completed || onOpenOriginalTask != null))
+                if (!observing && completed)
                   Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    if (completed) ...[
                       IconButton(
                         tooltip: '复制回复',
                         onPressed: () => _copyChatText(context, message.body),
@@ -357,11 +354,6 @@ class MessageBubble extends StatelessWidget {
                         tooltip: '引用回复', onPressed: onReply,
                         icon: Icon(Icons.reply_rounded, size: 21, color: colors.textSecondary),
                       ),
-                    ],
-                    if (onOpenOriginalTask != null)
-                      TextButton.icon(onPressed: onOpenOriginalTask,
-                          icon: const Icon(Icons.assignment_outlined, size: 18),
-                          label: const Text('核对关联任务')),
                   ]),
                 if (feedback != null) feedback!,
                 if (needsReceipt)

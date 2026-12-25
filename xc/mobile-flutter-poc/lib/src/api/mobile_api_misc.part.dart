@@ -76,12 +76,17 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
   var state = states.isEmpty ? '' : states.first;
   final hasExecution = rows.any((row) => const ['run_id', 'agent_run_id', 'task_id']
       .any((key) => (row[key]?.toString().trim() ?? '').isNotEmpty));
+  final data = _asObjectMap(receipt['data']);
+  if (state.isEmpty && receipt['success'] == true && data['action'] == 'chat_reply' &&
+      const {'direct', 'direct_read'}.contains(data['lane']) && _chatResultText(result).isNotEmpty &&
+      !rows.any((row) => row['task_id'] != null || row['error'] != null)) { state = 'completed'; }
   final uncertain = rows.any((row) => row['requires_reconciliation'] == true ||
       row['reconciliation_required'] == true || row['outcome_unknown'] == true ||
       row['execution_outcome'] == 'unknown' || row['outcome'] == 'unknown') ||
       states.any((state) => state == 'unknown' || state == 'outcome_unknown') ||
       (state.isEmpty && hasExecution) ||
-      (state == 'completed' && (rows.any((row) => row['success'] == false || row['pending_approval'] == true || row['requires_token'] == true) ||
+      (state == 'completed' && (rows.any((row) => row['success'] == false || row['pending_approval'] == true || row['requires_token'] == true ||
+          row['needs_user_input'] == true || row['requires_confirmation'] == true) ||
           states.any((state) => state != 'completed')));
   if (uncertain || state == 'outcome_unknown') state = 'unknown';
   final terminalFailure = receipt['success'] == false &&
@@ -91,8 +96,8 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
       receipt['needs_user_input'] != true;
   if (!terminalFailure && state.isNotEmpty && !const ['completed', 'failed', 'cancelled', 'interrupted', 'rejected'].contains(state)) {
     throw MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
-        message: state == 'unknown' ? '原任务结果待核对，请读取原任务状态，勿重复提交。'
-            : _chatResultText(result).ifEmpty('原任务尚未完成，请核对原任务状态，勿重复提交。'),
+        message: state == 'unknown' ? '正在恢复回复…'
+            : _chatResultText(result).ifEmpty('任务仍在处理，可在任务工作区查看进度。'),
         body: {...receipt, 'turn_id': turnId, 'execution_state': state,
           'requires_reconciliation': state == 'unknown'});
   }

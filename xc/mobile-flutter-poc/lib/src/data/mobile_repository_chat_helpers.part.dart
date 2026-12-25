@@ -120,7 +120,7 @@ abstract class _RepoHelpersBase extends _RepoPairingAuthBase {
     return messages.expand((message) => [message,
       if (message.role == ChatRole.user && message.turnId.isNotEmpty && !answeredTurns.contains(message.turnId))
         ChatMessage(id: 'turn-${message.turnId}-assistant', conversationId: id,
-            role: ChatRole.assistant, body: '原任务回执待核对，请读取原任务状态，勿重复提交。',
+            role: ChatRole.assistant, body: '正在恢复回复…',
             timeText: message.timeText, turnId: message.turnId, status: ChatDeliveryStatus.pending)
     ]).toList();
   }

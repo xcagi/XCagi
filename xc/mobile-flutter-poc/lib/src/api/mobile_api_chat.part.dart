@@ -250,6 +250,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     void Function(String token)? onToken,
   }) async {
     final bytes = utf8.encode(jsonEncode(body));
+    final host = path == XcagiMobileEndpoints.aiChatStream;
     MobileApiException? httpFailure;
     for (var attempt = 0; attempt < 2; attempt++) {
       final request = await _open('POST', path, baseUrl: base);
@@ -284,9 +285,10 @@ abstract class _ApiChatBase extends _ApiWorkBase {
 
         final buffer = StringBuffer();
         await for (final payload in _chatFrames(response, generation, base,
-            path == XcagiMobileEndpoints.aiChatStream ? turnId : '')) {
+            host ? turnId : '')) {
           final json = _asObjectMap(jsonDecode(payload));
           final eventType = json['type']?.toString() ?? '';
+          if (host && json['turn_id'] != null && json['turn_id'] != turnId) continue;
           switch (eventType) {
             case 'token':
               final token = json['text']?.toString() ?? '';
@@ -297,13 +299,21 @@ abstract class _ApiChatBase extends _ApiWorkBase {
               break;
             case 'done':
               final result = json['result'];
+              if (host && result is Map && result['turn_id'] != null && result['turn_id'] != turnId) continue;
               final finalText = chatReceiptText(result, turnId, buffer.toString());
               return finalText.ifEmpty(emptyReply);
             case 'error':
+              final code = _errorCodeFromBody(json);
+              if (host && const {'STREAM_INTERRUPTED', 'REPLAY_UNAVAILABLE', 'REPLAY_SCOPE_UNAVAILABLE'}.contains(code)) {
+                throw const HttpException('回复连接中断');
+              }
+              if (host && code == 'STREAM_ACCESS_REVOKED') {
+                throw MobileApiException(statusCode: 403, message: '对话授权已变更', body: json);
+              }
               throw _MobileChatStreamError(
                 message: _errorMessageFromBody(json, 200).ifEmpty(streamError),
                 body: json,
-                errorCode: _errorCodeFromBody(json),
+                errorCode: code,
               );
             default:
               // Ordinary chat historically ignores typed control/progress frames.
@@ -350,21 +360,23 @@ abstract class _ApiChatBase extends _ApiWorkBase {
 
   Stream<String> _chatFrames(HttpClientResponse response, int generation, String base,
       String turn) async* {
+    final idle = turn.isEmpty ? _config.timeout : const Duration(seconds: 45);
     var cursor = '';
     for (var attempt = 0; attempt < 2; attempt++) {
       var nextId = '';
       try {
-        await for (final line in response.timeout(_config.timeout)
+        await for (final line in response.timeout(idle)
             .transform(utf8.decoder).transform(const LineSplitter())) {
           if (line.startsWith('id:')) nextId = line.substring(3).trim();
           if (!line.startsWith('data:')) continue;
           final payload = line.substring(5).trim();
           if (payload.isEmpty || payload == '[DONE]') continue;
           await _requireStreamScope(generation, base);
-          if (nextId.isNotEmpty && nextId == cursor) continue;
-          yield payload;
-          cursor = nextId;
+          final id = nextId;
           nextId = '';
+          if (id.isNotEmpty && id == cursor) continue;
+          yield payload;
+          if (id.isNotEmpty) cursor = id;
         }
       } on IOException {
         if (cursor.isEmpty) rethrow;
@@ -406,12 +418,15 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         final data = _asObjectMap(history['data']);
         final candidate = _asObjectMap(history['turn_receipt'] ?? history['active_turn'] ??
             data['turn_receipt'] ?? data['active_turn']);
-        if (candidate['turn_id'] == turnId &&
+        if ((history['id'] == null || history['id'] == conversationId) && candidate['turn_id'] == turnId &&
             ((candidate['run_id']?.toString().trim().isNotEmpty ?? false) ||
                 (candidate['receipt_kind'] == 'turn' && candidate['durable'] == true))) {
           receipt = candidate;
         }
-        if (tool == null) persisted = _persistedTurnAssistant(history, turnId);
+        if (tool == null && history['durable'] == true && history['id'] == conversationId &&
+            history['success'] == true && history['mod_id'] == '') {
+          persisted = _persistedTurnAssistant(history, turnId);
+        }
       } catch (error) {
         await _requireStreamScope(generation, scopeBase);
         if (error is MobileApiException && [401, 403].contains(error.statusCode)) {
@@ -424,23 +439,10 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         (receipt['message']?.toString().trim().isNotEmpty ?? false)) {
       return chatReceiptText(receipt, turnId, '');
     }
-    if (persisted != null && const {'unknown','completed'}.contains(state)) {
+    if (persisted != null && (receipt.isEmpty || state == 'completed')) {
       final text = (persisted['text'] ?? '').toString().trim();
-      final summary = persisted['summary'] is Map
-          ? Map<String, Object?>.from(persisted['summary'] as Map)
-          : const <String, Object?>{};
-      if (summary['success'] == false ||
-          const ['failed', 'cancelled', 'rejected', 'interrupted'].contains(
-            (summary['execution_state'] ?? summary['status'] ?? '').toString(),
-          )) {
-        throw MobileApiException(
-          statusCode: 409,
-          errorCode: 'CHAT_RECEIPT_TERMINAL',
-          message: text.ifEmpty('原任务未完成。'),
-          body: {'turn_id': turnId, 'success': false},
-        );
-      }
-      if (text.isNotEmpty) return text;
+      final answer = chatReceiptText({..._asObjectMap(persisted['summary']), 'response': text}, turnId, text);
+      return chatReceiptText({...receipt, 'response': answer}, turnId, answer);
     }
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
         '原任务已完成，请在任务工作区查看结果。');
@@ -905,7 +907,8 @@ Map<String, Object?>? _persistedTurnAssistant(
   if (rawList == null) return null;
   for (final item in rawList.reversed) {
     final row = _asObjectMap(item);
-    if (row['role']?.toString() != 'assistant') continue;
+    if (!const {'assistant', 'ai'}.contains(row['role']) ||
+        (row['session_id'] != null && row['session_id'] != history['id'])) { continue; }
     var meta = const <String, Object?>{};
     final metaRaw = row['metadata'];
     try {
@@ -921,9 +924,6 @@ Map<String, Object?>? _persistedTurnAssistant(
         ? Map<String, Object?>.from(meta['summary'] as Map)
         : <String, Object?>{};
     final ui = _asObjectMap(meta['ui']);
-    if (const {'queued','running','accepted','planning','retrying'}.contains(
-        summary['status'] ?? summary['execution_state']) ||
-        const {'queued','running'}.contains(ui['workflowAction'])) { continue; }
     final rowTurn = (row['turn_id'] ??
             summary['turn_id'] ??
             _asObjectMap(meta['business_harness'])['turn_id'] ??
@@ -932,6 +932,9 @@ Map<String, Object?>? _persistedTurnAssistant(
         .toString()
         .trim();
     if (rowTurn != turnId) continue;
+    if (const {'queued','running'}.contains(ui['workflowAction']) ||
+        _asObjectMap(meta['business_harness'])['queued_reply'] == true ||
+        row['partial'] == true || meta['partial'] == true) { return null; }
     final text = (row['content'] ?? row['text'] ?? row['reply'] ?? '').toString().trim();
     if (text.isEmpty) continue;
     return {'text': text, 'summary': summary};

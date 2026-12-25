@@ -83,7 +83,11 @@ class _Repository extends MobileRepository {
     if (resumeOnly) {
       turnKeys.add(idempotencyKey);
       expect(body, isEmpty);
-      return '已核对原附件结果';
+      if (turnKeys.length == 2) {
+        throw const MobileApiException(statusCode: 409, errorCode: 'CHAT_RECEIPT_PENDING',
+            message: '读取中', body: {'execution_state': 'unknown'});
+      }
+      return '原附件处理完成';
     }
     return '已收到';
   }
@@ -288,7 +292,7 @@ void main() {
   });
 
   testWidgets(
-      'attachment retry keeps turn key and new send creates another key',
+      'automatic attachment recovery reads only its turn and a new send uses a fresh key',
       (tester) async {
     final api = _Api()..attempts = 1;
     final repo = _Repository(api);
@@ -327,15 +331,18 @@ void main() {
         .widgetList<MessageBubble>(find.byType(MessageBubble))
         .singleWhere(
             (bubble) => bubble.message.status == ChatDeliveryStatus.pending);
-    failed.onResend!();
+    expect(failed.onResend, isNull);
+    expect(find.textContaining('核对'), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(seconds: 2));
     await tester.pumpAndSettle();
-    expect(repo.turnKeys, hasLength(2));
-    expect(repo.turnKeys[1], repo.turnKeys[0]);
-    expect(repo.sentBodies, hasLength(1));
-    expect(find.text('已核对原附件结果'), findsOneWidget);
-    await attachAndSend();
     expect(repo.turnKeys, hasLength(3));
-    expect(repo.turnKeys[2], isNot(repo.turnKeys[0]));
+    expect(repo.turnKeys.toSet(), hasLength(1));
+    expect(repo.sentBodies, hasLength(1));
+    expect(find.text('原附件处理完成'), findsOneWidget);
+    await attachAndSend();
+    expect(repo.turnKeys, hasLength(4));
+    expect(repo.turnKeys.last, isNot(repo.turnKeys[0]));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.runAsync(() async {
       await repo.dispose();
