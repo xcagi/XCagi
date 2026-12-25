@@ -1,4 +1,7 @@
 ## Unreleased
+- 前端与 MOD 旧链减法清理：清退 35 份已有真实测试覆盖或无实质断言的 `*.coverage.test.ts` 补测及 4 个零生产引用的前端工具模块与单测（前端 stub 基线自 40 收紧至 5，保留 CI 门禁与唯一测试）；退役无生产引用的 `app/infrastructure/mods/index_service.py`、`test_mod_index_service.py` 及冗余的 `test_install_resolver_cov.py`，清理 `test_crm_mod_installation.py` 与 `test_enterprise_solution_chain.py` 的旧链引用（保留受 CI 门禁校验的 `install_resolver.py` 与 `test_mod_bundle_lifecycle.py`）。
+- 代码整洁第二批清退：基于生产入口可达性图扫描清退 23 个零生产引用模块（含 7 个闲置安全助手存根、`sales_contract_generator`、`admin_init`、`service_optimizers`、`intent_trainer`/`train_intent`、`auth_decorators`/`security_middleware`、`decorators`/性能配置孤岛、`mod_schema_router` 分库遗留、`error_handling`、`mods/base` 及 `desktop_runtime` 闲置缓存与日志模块）及 19 份专属或失效测试，同步清理 `guard_utils_boundary` 与 `count_raw_sql` 过期条目，净减约 9,700 行代码与测试。
+- 代码整洁与工程门禁收紧：清退 14 个未接入生产调用的闲置后端模块（含 `security_controls`、旧版发货编号模式与预览兜底、发货审单残留、`v1_builtin_nodes` 等）及 8 份仅服务于这些模块或已退役片段的测试，修复 116 处代码规范与导入格式问题，收紧前端覆盖率注水测试基线（46→40）与百余个超长文件行数上限，净减约 4,850 行代码与测试，不改变任何现有功能与接口。
 - 完善海外端到端流程与国际化支持：补齐海外试用沙箱、英文市场与前端多语言支持，并在 MODstore 市场端与服务端接入 Stripe 美元结账与支付回调校验。
 - 打通 AI 市场安装下载链路：市场目录商品（含大多数 AI 员工包）此前只按旧包库地址 `/v1/packages/{id}/{version}/download` 下载，102/133 个商品返回 404 导致安装失败；现安装时按包 ID 精确解析市场目录行并优先使用带鉴权的 `/api/market/catalog/{id}/download`，旧包库作为兼容回退，双失败时透出真实原因并提示登录修茈市场账号；同时保留市场包强制验签。
 - 修复「标签输出与打印」页控件未按软件风格渲染的问题：所有操作按钮统一使用应用按钮样式（主/次按钮），错误与提示改为统一告警样式，搜索行、表单标签、说明文案、预览区与确认对话框统一使用应用设计令牌与圆角/间距。

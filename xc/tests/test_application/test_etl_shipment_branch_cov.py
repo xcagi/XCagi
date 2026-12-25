@@ -1,7 +1,7 @@
 """ETL 发货/转换模块行为测试（分支覆盖补测）。
 
-覆盖 app/application/elt/ 下 8 个模块：
-  shipment_compat_parser / shipment_preview_fallback / shipment_template_extractor
+覆盖 app/application/elt/ 下 7 个模块：
+  shipment_compat_parser / shipment_template_extractor
   parser_shipment_history / target_detection / transforms / mapping_assist / product_identity
 """
 
@@ -967,16 +967,3 @@ class TestMappingAssist:
         assert mappings[1]["source"] == "" and mappings[1]["confidence"] == 0.0
         assert mappings[1]["suggested_by"] == "llm_unresolved"
         assert deterministic[1]["source"] == "p3"
-
-
-# ---------------------------------------------------------------------------
-# shipment_preview_fallback.py
-# ---------------------------------------------------------------------------
-
-
-def partial_context(db):
-    @contextmanager
-    def _cm():
-        yield db
-
-    return _cm
