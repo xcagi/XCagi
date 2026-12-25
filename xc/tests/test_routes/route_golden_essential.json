@@ -414,6 +414,7 @@
   "/api/mod-store/issue-runtime/{ticket_id}",
   "/api/mod-store/issue-runtime/{ticket_id}/decision",
   "/api/mod-store/market-catalog",
+  "/api/mod-store/market-proxy/{path}",
   "/api/mod-store/mod/{mod_id}/details",
   "/api/mod-store/mod/{mod_id}/rate",
   "/api/mod-store/package/{package_file}",
