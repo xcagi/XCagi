@@ -18,12 +18,17 @@ from sqlalchemy.orm import Session
 from app.db.models import Product
 from app.db.session import get_db
 from app.domain.context.current_request import current_tenant_id
+from app.infrastructure.tenant_scope import (
+    TenantScopeError,
+    apply_tenant_filter,
+    tenant_id_for_write,
+)
 from app.neuro_bus.event_publisher_mixin import NeuroEventPublisherMixin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 logger = logging.getLogger(__name__)
 _ATTENDANCE_TAG = "__from_attendance_detail__"
-_IMPORT_ERRORS = (*RECOVERABLE_ERRORS, IntegrityError, DataError)
+_IMPORT_ERRORS = (*RECOVERABLE_ERRORS, IntegrityError, DataError, TenantScopeError)
 
 
 _PRODUCT_COLUMNS = {
@@ -191,13 +196,19 @@ class ProductImportService(NeuroEventPublisherMixin):
                 # 检查型号/编码是否重复（Excel 列名多为 product_code，库字段为 model_number）
                 code = str(row.get("product_code") or row.get("model_number") or "").strip()
                 if code:
-                    existing = db.query(Product).filter(Product.model_number == code).first()
+                    existing = (
+                        apply_tenant_filter(db.query(Product), Product)
+                        .filter(Product.model_number == code)
+                        .first()
+                    )
                     if existing:
                         is_duplicate = True
 
                 # 如果没有产品编码，检查产品名称 + 规格
                 if not is_duplicate and row.get("product_name"):
-                    query = db.query(Product).filter(Product.name == row["product_name"])
+                    query = apply_tenant_filter(db.query(Product), Product).filter(
+                        Product.name == row["product_name"]
+                    )
                     if row.get("specification"):
                         query = query.filter(Product.specification == row["specification"])
                     existing = query.first()
@@ -295,6 +306,7 @@ class ProductImportService(NeuroEventPublisherMixin):
                 for row in data:
                     try:
                         product = Product(
+                            tenant_id=tenant_id_for_write(),
                             model_number=(
                                 row.get("product_code") or row.get("model_number") or None
                             )

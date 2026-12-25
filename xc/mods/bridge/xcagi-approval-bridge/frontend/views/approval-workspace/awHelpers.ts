@@ -149,6 +149,8 @@ const TOOL_LABELS: Record<string, string> = {
   business_db: '业务数据',
   sales: '销售',
   customers: '客户',
+  products: '产品',
+  materials: '物料',
   orders: '订单',
   tickets: '工单',
   im: '客服会话',
@@ -189,7 +191,12 @@ export function formatRequestTitle(request?: ApprovalRequest | null) {
   const toolLabel = TOOL_LABELS[tool]
   const actionLabel = ACTION_LABELS[action]
   if (!toolLabel && !actionLabel) return title
-  return [toolLabel || tool, actionLabel || action].filter(Boolean).join(' · ')
+  const params = isRecord(data.params) ? data.params : {}
+  const subject = [params.customer_name, params.unit_name, params.product_name, params.name]
+    .find(value => typeof value === 'string' && value.trim())
+  return [toolLabel || tool, actionLabel || action, typeof subject === 'string' ? subject.trim() : '']
+    .filter(Boolean)
+    .join(' · ')
 }
 
 export const getActionIcon = (action: string) => {

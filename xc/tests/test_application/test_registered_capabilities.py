@@ -615,14 +615,24 @@ def test_independent_batch_calls_in_one_turn_have_distinct_durable_approvals(
         assert session.query(ApprovalRequest).count() == 2
 
 
-def test_tenant_cannot_create_approval_for_legacy_global_product_delete(db, batch_approval_context):
-    result = _batch_call(batch_approval_context, "products")
+def test_tenant_cannot_create_approval_for_legacy_global_material_delete(db, batch_approval_context):
+    result = _batch_call(batch_approval_context, "materials")
     assert result["success"] is False
     assert result["error_code"] == "tool_permission_denied"
     assert result["reason"] == "legacy_store_not_scoped"
     assert not result.get("run_id")
     with db() as session:
         assert session.query(ApprovalRequest).count() == 0
+
+
+def test_tenant_can_request_product_delete_through_approval(db, batch_approval_context):
+    result = _batch_call(batch_approval_context, "products")
+    assert result["success"] is False
+    assert result.get("pending_approval") is True
+    assert result.get("run_id")
+    assert result.get("approval_request_id")
+    with db() as session:
+        assert session.query(ApprovalRequest).count() == 1
 
 
 @pytest.mark.parametrize("identity", ["legacy_hash", "stored_opaque_id"])

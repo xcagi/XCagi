@@ -98,6 +98,7 @@ def _capability_http_receipt(receipt: dict[str, Any]) -> tuple[dict[str, Any], i
         safe_keys = {
             "success",
             "error_code",
+            "reason",
             "task_id",
             "request_id",
             "root_task_id",
@@ -143,6 +144,18 @@ def _capability_http_receipt(receipt: dict[str, Any]) -> tuple[dict[str, Any], i
     if error == "task_idempotency_conflict":
         return output, 409
     if error in {"tool_permission_denied", "tool_identity_required"}:
+        denial_message = (
+            str(receipt.get("message") or "").strip() if str(receipt.get("reason") or "") else ""
+        )
+        output["message"] = (
+            denial_message[:200]
+            if denial_message
+            else (
+                "工具任务需要有效的身份授权，请重新登录或授权"
+                if error == "tool_identity_required"
+                else "权限不足，已拒绝执行工具"
+            )
+        )
         return output, 403
     if (
         unknown
