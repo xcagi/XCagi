@@ -136,11 +136,15 @@ class _AuthScreenState extends State<AuthScreen> {
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 20),
       child: Column(children: [
-        Image.asset('assets/brand/login-lake.png',
-            width: compact ? 220 : 344,
-            height: compact ? 146 : 229,
-            fit: BoxFit.contain,
-            excludeFromSemantics: true),
+        ShaderMask(
+          blendMode: BlendMode.srcIn,
+          shaderCallback: const RadialGradient(
+            center: Alignment(-.38, -.5),
+            radius: .84,
+            colors: [Color(0xFF69D5FF), Color(0xFF3483F5), Color(0xFF2543AD)],
+          ).createShader,
+          child: Icon(Icons.public_rounded, size: compact ? 124 : 176),
+        ),
         SizedBox(height: compact ? 16 : 26),
         Text('让 AI 成为你的工作搭档',
             textAlign: TextAlign.center,

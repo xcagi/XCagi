@@ -2649,6 +2649,7 @@ void main() {
     expect(find.text('企业工作台'), findsNothing);
     expect(find.text('服务器后台'), findsNothing);
     expect(find.text(MobileBuildConfig.displayVersion), findsOneWidget);
+    expect(find.byIcon(Icons.public_rounded), findsOneWidget);
     expect(find.text('扫码绑定/登录'), findsOneWidget);
     expect(find.text('账号注册'), findsOneWidget);
     expect(find.byKey(const ValueKey('android-register-link')), findsOneWidget);
