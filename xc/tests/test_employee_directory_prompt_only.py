@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 import app.mod_sdk.employee_directory as employee_directory
 
 
@@ -87,3 +89,46 @@ def test_directory_preserves_explicit_department_without_reclassifying_by_name(m
     row = employee_directory.build_employee_directory()[0]
     assert row["enterprise_layer"] == "service"
     assert row["area"] == "craft-workshop"
+
+
+@pytest.mark.parametrize(
+    ("handlers", "runtime_ok", "expected"),
+    [
+        (["agent"], True, "agent"),
+        (["direct_python"], True, "direct_python"),
+        (["agent", "direct_python"], True, "mixed"),
+        ([], True, "unknown"),
+        (["echo"], True, "unknown"),
+        (["agent"], False, "agent"),
+        ([], False, "prompt_only"),
+        (["agent", "agent", "voice_output"], True, "agent"),
+    ],
+)
+def test_directory_classifies_handlers_without_changing_eligibility(
+    monkeypatch, handlers, runtime_ok, expected
+):
+    pack_id = "directory-kind-example"
+    manifest = _manifest(pack_id)
+    manifest["employee_config_v2"]["actions"] = {"handlers": handlers}
+    _patch(
+        monkeypatch,
+        [{"pack_id": pack_id, "runtime_ok": runtime_ok, "handlers": handlers}],
+        [{"pack_id": pack_id, "manifest": manifest}],
+    )
+    rows = employee_directory.build_employee_directory(include_prompt_only=True)
+    assert len(rows) == 1
+    assert rows[0]["runtime_kind"] == expected
+    assert rows[0]["runtime_ok"] is runtime_ok
+    assert rows[0]["prompt_only"] is (not runtime_ok)
+    assert bool(employee_directory.build_employee_directory()) is runtime_ok
+
+
+def test_directory_does_not_classify_a_missing_manifest_from_cached_handlers(monkeypatch):
+    _patch(
+        monkeypatch,
+        [{"pack_id": "missing-manifest", "runtime_ok": True, "handlers": ["agent"]}],
+        [],
+    )
+    row = employee_directory.build_employee_directory()[0]
+    assert row["runtime_kind"] == "unknown"
+    assert row["runtime_ok"] is True

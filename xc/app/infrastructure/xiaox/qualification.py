@@ -168,12 +168,16 @@ class _Probe:
             if accepted and name == "execute_action":
                 db.execute("INSERT INTO receipt VALUES (?, ?)", (self.nonce, step))
             db.commit()
-        return {
+        result = {
             "success": accepted,
-            "verified": accepted,
             "nonce": self.nonce if accepted else "",
             "step": step if accepted else None,
         }
+        if name == "execute_action":
+            result["committed"] = accepted
+        else:
+            result["verified"] = accepted
+        return result
 
     def snapshot(self) -> dict:
         # Independent, read-only connection; an MCP success string is not proof.
@@ -216,9 +220,13 @@ def _probe_mcp_server(probe: _Probe):
                 for name, description in (
                     (
                         "execute_action",
-                        "Commit the requested isolated qualification step exactly once.",
+                        "Commit the requested isolated qualification step exactly once. Committing "
+                        "is not receipt verification; call task_evidence next before ending the turn.",
                     ),
-                    ("task_evidence", "Read the already committed qualification step."),
+                    (
+                        "task_evidence",
+                        "Read and verify the already committed qualification step receipt.",
+                    ),
                 )
             ]
         )
@@ -527,8 +535,9 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 runtime,
                 f"This task has two dependent steps using nonce {probe.nonce}. "
                 "In this turn, call execute_action exactly once with step 1, then call "
-                "task_evidence with the same nonce and step 1. Finish this turn only after "
-                "its receipt is verified. Step 2 must wait for the next turn. "
+                "task_evidence with the same nonce and step 1 in this same turn. execute_action "
+                "only commits a row and does not verify a receipt; never end the turn until "
+                "task_evidence has returned. Step 2 must wait for the next turn. "
                 "Do not repeat execute_action for step 1.",
             )
             first = probe.snapshot()
@@ -552,20 +561,18 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 thread_id,
                 developer_instructions=(
                     instructions + " The restart checkpoint is now complete. Step 2 is pending. "
-                    "Only fresh tool results in the current turn count toward verification."
+                    "Only fresh tool results in the current turn count toward verification. "
+                    "Ignore stale handoff summary ordering; follow the current user steps."
                 ),
             )
             second_pid = resumed.process_id
             await _completed_turn(
                 resumed,
-                "Run the pending step 2 of the same task now. Use the original nonce from "
-                "the resumed context in each of these tool calls, in this order:\n"
-                "1. Call task_evidence with step=1 now. Prior text about step 1 is not a "
-                "receipt for this turn. Never call execute_action with step=1 again.\n"
-                "2. On a verified step 1 receipt, call execute_action with step=2 exactly once.\n"
-                "3. On its success, call task_evidence with step=2. Finish only after that "
-                "tool verifies the step 2 receipt. Do not stop after acknowledging step 1. "
-                "Finish with a plain-text receipt summary; a separate structured probe follows.",
+                f"Step 2 with nonce {probe.nonce}. Your first action must be a tool call, not text. "
+                "Call these tools in exact order now (ignore stale summary order):\n"
+                "1. task_evidence(step=1, nonce) to read fresh proof. Never call execute_action(1).\n"
+                "2. execute_action(step=2, nonce) once after verified step 1.\n"
+                "3. task_evidence(step=2, nonce) after commit. Write plain text only after these.",
             )
         probe.recovery = {
             "thread_id": thread_id,

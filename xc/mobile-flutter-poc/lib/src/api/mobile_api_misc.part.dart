@@ -57,8 +57,17 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
     if (row.isEmpty) return;
     yield row;
     if (depth >= 3) return;
-    for (final key in const ['data', 'result', 'payload', 'business_result']) {
-      yield* envelopes(row[key], depth + 1);
+    for (final key in const ['data', 'result', 'payload', 'business_result', 'businessResult']) {
+      final child = _asObjectMap(row[key]);
+      if (child.isEmpty) continue;
+      // Business success is independent of delivery. Keep errors and approval flags.
+      if (key.startsWith('business') && child['status'] == 'reply_completed' &&
+          child['reply_completed'] == true && child['protocol'] == 'xcagi.business-harness.v1' &&
+          child['error'] == null && child['ok'] != false) {
+        yield* envelopes({...child}..remove('success')..remove('status'), depth + 1);
+      } else {
+        yield* envelopes(child, depth + 1);
+      }
     }
   }
   final rows = envelopes(receipt).toList();
@@ -76,6 +85,7 @@ String chatReceiptText(Object? result, String turnId, String fallback) {
           states.any((state) => state != 'completed')));
   if (uncertain || state == 'outcome_unknown') state = 'unknown';
   final terminalFailure = receipt['success'] == false &&
+      !const {'queued', 'running', 'accepted'}.contains(state) &&
       receipt['requires_reconciliation'] != true &&
       receipt['requires_confirmation'] != true &&
       receipt['needs_user_input'] != true;

@@ -22,6 +22,8 @@ def test_trial_system_prompt_uses_employee_prompt_and_limits():
     assert "表格处理员工" in prompt
     assert "你负责处理上传的表格并输出结论。" in prompt
     assert "先核对字段" in prompt
+    assert "在线对话风格" in prompt
+    assert "不要使用 Markdown 标题" in prompt
     assert "不能声称已经真实写出文件" in prompt
 
 
@@ -33,7 +35,7 @@ def test_trial_file_extract_accepts_text_data_url_and_limits_size():
     )
     filename, text, truncated = asyncio.run(trial._extract_upload(payload))
     assert filename == "demo.csv"
-    assert "张三,100" in text
+    assert text == "姓名 | 金额\n张三 | 100"
     assert truncated is False
 
     oversized = trial.TrialFilePayload(
@@ -43,6 +45,15 @@ def test_trial_file_extract_accepts_text_data_url_and_limits_size():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(trial._extract_upload(oversized))
     assert exc.value.status_code == 400
+
+
+def test_trial_reply_incomplete_retries_reasoning_only_cutoff():
+    assert trial._trial_reply_incomplete(
+        {"ok": False, "content": "", "finish_reason": "length", "reasoning_trace": "思考..."}
+    )
+    assert trial._trial_reply_incomplete({"ok": False, "content": "", "reasoning_trace": "思考..."})
+    assert not trial._trial_reply_incomplete({"ok": True, "content": "结果", "finish_reason": "stop"})
+    assert not trial._trial_reply_incomplete({"ok": False, "error": "network", "finish_reason": None})
 
 
 def test_trial_rate_limit_blocks_after_quota(monkeypatch):

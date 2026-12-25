@@ -9,10 +9,10 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from app.application.agent_orchestrator.public_step_errors import public_step_error
 from app.db.db_base import Base
 from app.db.models import InventoryLedger, InventoryTransaction, Product, Warehouse
 from app.domain.shared_services.inventory_service import InventoryService
+from app.domain.task_lifecycle.public_step_errors import public_step_error
 from tests.test_application.ai_chat_test_helpers import (
     _make_agent_run,
     _make_plan,
@@ -131,7 +131,7 @@ def test_reference_message_can_be_suppressed():
 
 def test_desktop_business_summary_uses_safe_inventory_guidance():
     from app.application.agent_orchestrator.business_harness import _result_summary
-    from app.application.agent_orchestrator.public_step_errors import public_run_error
+    from app.domain.task_lifecycle.public_step_errors import public_run_error
 
     step = _make_step(
         status="failed",

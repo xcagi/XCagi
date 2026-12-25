@@ -47,8 +47,6 @@ def test_read_or_receipt_permission_cannot_authorize_business_mutations(
 @pytest.mark.parametrize(
     "tool,action,params",
     [
-        ("products", "delete", {"id": 1}),
-        ("products", "create", {"name_or_model": "scoped-test"}),
         ("customers", "get_addresses", {"customer_id": 1}),
         ("customers", "set_credit_limit", {"customer_id": 1, "credit_limit": 100}),
         ("materials", "list", {}),
@@ -94,6 +92,12 @@ def test_legacy_store_contract_hides_and_denies_tenant_admin_before_task_admissi
     "tool,action,permission",
     [
         ("products", "query", "product.view"),
+        ("products", "create", "product.edit"),
+        ("products", "update", "product.edit"),
+        ("products", "delete", "product.edit"),
+        ("products", "batch_create", "product.edit"),
+        ("products", "batch_delete", "product.edit"),
+        ("products", "clear", "product.edit"),
         ("customers", "query", "customer.view"),
         ("customers", "create", "customer.edit"),
         ("shipment_orders", "delete", "shipment.edit"),
@@ -111,7 +115,14 @@ def test_tenant_actions_require_their_business_permission(trusted_actor, tool, a
 
 @pytest.mark.parametrize(
     "tool,action",
-    [("customers", "delete"), ("customers", "batch_delete"), ("print", "list"), ("print", "test")],
+    [
+        ("products", "delete"),
+        ("products", "batch_delete"),
+        ("customers", "delete"),
+        ("customers", "batch_delete"),
+        ("print", "list"),
+        ("print", "test"),
+    ],
 )
 def test_tenant_owned_customer_deletion_and_printer_devices_remain_authorized(
     trusted_actor, tool, action

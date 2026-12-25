@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException, Request
 
 from app.application.ai_chat.compat import helpers as chat_helpers
+from app.fastapi_routes.domains.conversation import helpers
 
 # ---------------------------------------------------------------------------
 # _chat_request_subject
@@ -61,9 +62,58 @@ from app.application.ai_chat.compat import helpers as chat_helpers
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    "name",
+    [
+        "_xcagi_chat_timeout_error_payload",
+        "_xcagi_chat_timeout_seconds",
+        "_xcagi_stream_first_token_timeout_seconds",
+        "_xcagi_stream_idle_notice_seconds",
+    ],
+)
+def test_timeout_helpers_share_implementation(name):
+    assert getattr(helpers, name) is getattr(chat_helpers, name)
+
+
+class TestXcagiChatTimeoutSeconds:
+    def test_default(self, monkeypatch):
+        monkeypatch.delenv("XCAGI_CHAT_TIMEOUT_SEC", raising=False)
+        assert helpers._xcagi_chat_timeout_seconds() == 120.0
+
+    def test_custom(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_TIMEOUT_SEC", "60")
+        assert helpers._xcagi_chat_timeout_seconds() == 60.0
+
+    def test_clamped_min(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_TIMEOUT_SEC", "1")
+        assert helpers._xcagi_chat_timeout_seconds() == 5.0
+
+    def test_clamped_max(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_TIMEOUT_SEC", "9999")
+        assert helpers._xcagi_chat_timeout_seconds() == 600.0
+
+    def test_invalid(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_TIMEOUT_SEC", "abc")
+        assert helpers._xcagi_chat_timeout_seconds() == 120.0
+
+
 # ---------------------------------------------------------------------------
 # _xcagi_stream_first_token_timeout_seconds
 # ---------------------------------------------------------------------------
+
+
+class TestXcagiStreamFirstTokenTimeoutSeconds:
+    def test_default(self, monkeypatch):
+        monkeypatch.delenv("XCAGI_CHAT_STREAM_FIRST_TOKEN_TIMEOUT_SEC", raising=False)
+        assert helpers._xcagi_stream_first_token_timeout_seconds() == 20.0
+
+    def test_custom(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_STREAM_FIRST_TOKEN_TIMEOUT_SEC", "30")
+        assert helpers._xcagi_stream_first_token_timeout_seconds() == 30.0
+
+    def test_invalid(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_STREAM_FIRST_TOKEN_TIMEOUT_SEC", "bad")
+        assert helpers._xcagi_stream_first_token_timeout_seconds() == 20.0
 
 
 # ---------------------------------------------------------------------------
@@ -71,9 +121,30 @@ from app.application.ai_chat.compat import helpers as chat_helpers
 # ---------------------------------------------------------------------------
 
 
+class TestXcagiStreamIdleNoticeSeconds:
+    def test_default(self, monkeypatch):
+        monkeypatch.delenv("XCAGI_CHAT_STREAM_IDLE_NOTICE_SEC", raising=False)
+        assert helpers._xcagi_stream_idle_notice_seconds() == 12.0
+
+    def test_custom(self, monkeypatch):
+        monkeypatch.setenv("XCAGI_CHAT_STREAM_IDLE_NOTICE_SEC", "15")
+        assert helpers._xcagi_stream_idle_notice_seconds() == 15.0
+
+
 # ---------------------------------------------------------------------------
 # _xcagi_chat_timeout_error_payload
 # ---------------------------------------------------------------------------
+
+
+class TestXcagiChatTimeoutErrorPayload:
+    def test_structure(self):
+        payload = helpers._xcagi_chat_timeout_error_payload(120.0)
+        assert payload["success"] is False
+        assert "120" in payload["message"]
+        assert payload["execution_outcome"] == "unknown"
+        assert payload["requires_reconciliation"] is True
+        assert payload["message"] == payload["response"] == payload["data"]["text"]
+        assert "勿重复提交" in payload["message"]
 
 
 # ---------------------------------------------------------------------------

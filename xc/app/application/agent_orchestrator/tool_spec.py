@@ -600,7 +600,7 @@ def _validate_input_schema_with_references(
     has_references = bool(unresolved_placeholders(params))
     if has_references and allow_references_from is None:
         return False, "参数含有尚未解析的前序结果引用"
-    from app.application.shipment_inputs import missing_shipment_call_fields
+    from app.domain.shipment.shipment_inputs import missing_shipment_call_fields
 
     # Domain-specific cross-field checks need concrete values. Defer only those
     # checks that depend on a reference; the full JSON shape is still checked now.
@@ -633,7 +633,7 @@ def _validate_input_schema_with_references(
         and spec.tool_id == "sales"
         and spec.action in {"quote", "create_order"}
     ):
-        from app.application.sales_quote_inputs import validated_quote_request
+        from app.domain.product.sales_quote_inputs import validated_quote_request
 
         try:
             validated_quote_request(params)

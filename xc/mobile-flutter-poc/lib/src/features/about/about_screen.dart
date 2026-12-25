@@ -66,12 +66,7 @@ class _AboutScreenState extends State<AboutScreen> {
                   Center(
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(16),
-                      child: Image.asset(
-                        appLauncherForegroundAsset,
-                        width: 72,
-                        height: 72,
-                        fit: BoxFit.contain,
-                      ),
+                      child: appBrandLogo(context, size: 72),
                     ),
                   ),
                   const SizedBox(height: 12),

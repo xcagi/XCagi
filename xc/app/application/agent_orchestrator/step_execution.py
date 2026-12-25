@@ -616,7 +616,7 @@ class StepExecution:
                     from app.application.agent_orchestrator.tool_executor import (
                         execute_with_tool_deadline,
                     )
-                    from app.application.agent_orchestrator.tool_timeouts import (
+                    from app.domain.task_lifecycle.tool_timeouts import (
                         tool_timeout_seconds,
                     )
                     from app.infrastructure.llm.model_admission import model_billing_run_scope

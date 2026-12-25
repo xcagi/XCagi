@@ -129,6 +129,7 @@
 </template>
 
 <script setup lang="ts">
+import { formatBusinessResultSummary } from '@/utils/businessResultSummary'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import AgentArtifactDownloadList from './AgentArtifactDownloadList.vue'
 import AgentClarificationForm, { type ClarificationQuestion } from './AgentClarificationForm.vue'
@@ -406,27 +407,9 @@ const resultSummary = computed(() => {
   if (verification.value && !verificationAccepted.value) return '结果尚未完成核验。'
   const businessResult =
     output.business_result && typeof output.business_result === 'object' ? (output.business_result as Record<string, unknown>) : null
-  const projectedSummary = businessResult?.summary
-  if (typeof projectedSummary === 'string' && projectedSummary.trim()) {
-    const facts = businessResult?.facts && typeof businessResult.facts === 'object' ? (businessResult.facts as Record<string, unknown>) : {}
-    const factLabels: Record<string, string> = {
-      customer_id: '客户 ID',
-      product_id: '产品 ID',
-      material_id: '原材料 ID',
-      order_id: '订单 ID',
-      record_id: '记录 ID',
-      request_no: '请求单号',
-      order_number: '业务单号',
-      doc_name: '文档',
-      created: '新增',
-      updated: '更新',
-      count: '数量',
-      total: '合计',
-    }
-    const renderedFacts = Object.entries(facts)
-      .filter(([, value]) => value !== '' && value !== null && value !== undefined)
-      .map(([key, value]) => `${factLabels[key] || key}：${String(value)}`)
-    return [projectedSummary.trim(), ...renderedFacts].join('；').slice(0, 800)
+  if (typeof businessResult?.summary === 'string' && businessResult.summary.trim()) {
+    const summary = formatBusinessResultSummary(businessResult)
+    if (summary) return summary
   }
   const chatPayload = output.chat_payload
   const chatRecord = chatPayload && typeof chatPayload === 'object' ? (chatPayload as Record<string, unknown>) : null

@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from app.application.agent_orchestrator.verification_receipt_shape import _report
+from app.domain.task_lifecycle.verification_receipt_shape import _report
 
 
 def _management_documents(step: Any, output: dict[str, Any]) -> dict[str, Any]:

@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from app.domain.shipment.shipment_inputs import missing_shipment_call_fields, missing_shipment_fields
 from app.domain.shipment.shipment_quantities import (
     ShipmentQuantityValidationError,
     resolve_shipment_quantity,
@@ -181,7 +182,6 @@ def test_agent_clarification_and_schema_accept_actual_kg(weight):
     from app.application.agent_orchestrator.tool_spec_data.input_schemas import (
         _SHIPMENT_PRODUCTS_SCHEMA,
     )
-    from app.application.shipment_inputs import missing_shipment_fields
 
     product = {"name": "p", "unit_price": 2, **weight}
     assert missing_shipment_fields({"unit_name": "customer", "products": [product]}) == []
@@ -431,7 +431,6 @@ def test_schema_and_shared_validator_support_same_explicit_aliases(fields):
     from app.application.agent_orchestrator.tool_spec_data.input_schemas import (
         _SHIPMENT_PRODUCTS_SCHEMA,
     )
-    from app.application.shipment_inputs import missing_shipment_fields
 
     product = {"name": "p", "unit_price": 3, **fields}
     validate([product], _SHIPMENT_PRODUCTS_SCHEMA)
@@ -449,7 +448,6 @@ def test_schema_and_shared_validator_support_same_explicit_aliases(fields):
     ],
 )
 def test_product_source_does_not_hide_invalid_quantity_fields(field, value):
-    from app.application.shipment_inputs import missing_shipment_call_fields
 
     product = {
         "product_name": "Paint",
@@ -472,7 +470,6 @@ def test_product_source_does_not_hide_invalid_quantity_fields(field, value):
     ],
 )
 def test_quantity_error_uses_actual_non_null_source(item):
-    from app.application.shipment_inputs import missing_shipment_call_fields
 
     payload = {
         "unit_name": "Co",

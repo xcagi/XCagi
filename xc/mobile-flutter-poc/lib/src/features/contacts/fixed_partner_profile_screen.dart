@@ -39,6 +39,7 @@ class FixedPartnerProfileScreen extends StatelessWidget {
           children: [
             _FixedPartnerProfileTopBar(
               onBack: () => Navigator.of(context).maybePop(),
+              onAction: (action) => action == 'chat' ? _openChat(context, spec) : _openCircle(context),
             ),
             Expanded(
               child: ListView(
@@ -90,7 +91,8 @@ class FixedPartnerProfileScreen extends StatelessWidget {
     final conversation = repositoryConversation ?? spec.conversation;
     Navigator.of(context).push(
       MaterialPageRoute(
-        builder: (_) => ChatScreen(
+        builder: (_) => conversation.id == PinnedIds.assistant && repository != null
+            ? AssistantEntry(repository!, conversation) : ChatScreen(
           conversation: conversation,
           initialMessages: const [],
           repository: repository,

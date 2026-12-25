@@ -255,16 +255,26 @@ export function useCustomers() {
 
   // A 2xx transport status does not prove that the customer mutation committed.
   // Unknown commit outcomes must be reconciled against the original task ID.
-  function requireCommittedCustomerWrite(result: ApiResponse<unknown>, action: string) {
-    if (result?.success === true) return;
+  function requireCommittedCustomerWrite(result: ApiResponse<unknown>, action: string): boolean {
+    if (result?.success === true) return true;
     const receipt = result as (ApiResponse<unknown> & {
       outcome?: string;
       reconciliation_required?: boolean;
+      pending_approval?: boolean;
+      error_code?: string;
+      execution_state?: string;
     }) | undefined;
     if (receipt?.outcome === 'unknown' || receipt?.reconciliation_required === true) {
       throw new Error(`${action}结果尚未确认，请先核对原任务及数据库回执，禁止重复提交`);
     }
+    if (receipt?.pending_approval === true || receipt?.error_code === 'approval_required' || receipt?.execution_state === 'waiting_approval') {
+      return false;
+    }
     throw new Error(receipt?.message || `${action}失败`);
+  }
+
+  async function notifyApprovalSubmitted() {
+    await appAlert('已提交审批，请在「审批工作台」审批通过后生效', '已提交审批');
   }
 
   const confirmDelete = async () => {
@@ -272,7 +282,9 @@ export function useCustomers() {
     saving.value = true;
     try {
       const outcome = await customersApi.deleteCustomer(itemToDelete.value.id, true);
-      requireCommittedCustomerWrite(outcome, '客户删除');
+      if (!requireCommittedCustomerWrite(outcome, '客户删除')) {
+        await notifyApprovalSubmitted();
+      }
       await loadCustomers({ reset: true });
     } catch (e) {
       console.error('删除客户失败:', e);
@@ -290,7 +302,9 @@ export function useCustomers() {
     saving.value = true;
     try {
       const outcome = await customersApi.batchDeleteCustomers([...selectedIds.value]);
-      requireCommittedCustomerWrite(outcome, '批量删除');
+      if (!requireCommittedCustomerWrite(outcome, '批量删除')) {
+        await notifyApprovalSubmitted();
+      }
       selectedIds.value = [];
     } catch (e) {
       console.error('批量删除失败:', e);
@@ -344,8 +358,11 @@ export function useCustomers() {
         contact_phone: addForm.value.contact_phone,
         contact_address: addForm.value.address,
       } as CustomerCreateDTO);
-      requireCommittedCustomerWrite(outcome, '客户创建');
-      await appAlert(`${entityName.value}创建成功`);
+      if (requireCommittedCustomerWrite(outcome, '客户创建')) {
+        await appAlert(`${entityName.value}创建成功`);
+      } else {
+        await notifyApprovalSubmitted();
+      }
       closeAddModal();
       await loadCustomers({ reset: true });
     } catch (e) {
@@ -368,8 +385,11 @@ export function useCustomers() {
         contact_address: editForm.value.address,
         ...(editForm.value.expected_version !== undefined ? { expected_version: editForm.value.expected_version } : {}),
       } as CustomerUpdateDTO);
-      requireCommittedCustomerWrite(outcome, '客户更新');
-      await appAlert('保存成功');
+      if (requireCommittedCustomerWrite(outcome, '客户更新')) {
+        await appAlert('保存成功');
+      } else {
+        await notifyApprovalSubmitted();
+      }
       closeEditModal();
       await loadCustomers({ reset: true });
     } catch (e) {

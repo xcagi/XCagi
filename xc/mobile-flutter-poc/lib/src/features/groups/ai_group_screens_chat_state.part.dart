@@ -128,6 +128,21 @@ class _AiGroupChatScreenState extends _AiGroupChatStateBase {
                                     },
                                   ),
                       ),
+                      if (_voiceMode && !_sending)
+                        VoiceInputBar(
+                          review: _reviewVoice,
+                          onKeyboard: () => setState(() => _voiceMode = false),
+                          onResult: (text) {
+                            final review = _reviewVoice;
+                            _insertVoiceText(text);
+                            if (review) {
+                              setState(() => _voiceMode = false);
+                            } else {
+                              _send();
+                            }
+                          },
+                        )
+                      else
                       _GroupInputBar(
                         controller: _controller,
                         sending: _sending,
@@ -281,8 +296,13 @@ class _AiGroupChatScreenState extends _AiGroupChatStateBase {
     );
   }
 
-  Future<void> _startVoiceInput() async {
-    setState(() => _showTools = false);
-    await showVoiceInputSheet(context, onResult: _insertVoiceText);
+  bool get _reviewVoice => _controller.text.isNotEmpty || _workMode != null;
+
+  void _startVoiceInput() {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _showTools = false;
+      _voiceMode = true;
+    });
   }
 }

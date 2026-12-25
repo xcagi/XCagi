@@ -60,6 +60,7 @@ def test_product_price_roundtrip_sqlite(monkeypatch, repo, price):
 
     from app.db.db_base import Base
     from app.db.models import Product
+    from app.domain.context.current_request import tenant_scope
     from app.domain.shared_services.products_service import ProductsService
     from app.mod_sdk.erp_products_facade import _map_create_body
 
@@ -72,21 +73,73 @@ def test_product_price_roundtrip_sqlite(monkeypatch, repo, price):
         )
         service = ProductsService(repository=repo)
         service._cache = None
-        created = service.create_product(_map_create_body({"name": "商品", "price": price}))
-        assert created["success"] is True, created
-        product_id = created["product_id"]
-        stored = select(Product.name, Product.price).where(Product.id == product_id)
-        with Session(engine) as db:
-            assert db.execute(stored).one() == ("商品", 0 if price == "" else price)
-        for change, expected in (
-            ({"price": 0}, ("商品", 0)),
-            ({"price": 12.5}, ("商品", 12.5)),
-            ({"name": "新商品"}, ("新商品", 12.5)),
-        ):
-            updated = service.update_product(product_id, change)
-            assert updated["success"] is True, updated
+        with tenant_scope(7):
+            created = service.create_product(_map_create_body({"name": "商品", "price": price}))
+            assert created["success"] is True, created
+            product_id = created["product_id"]
+            stored = select(Product.name, Product.price, Product.tenant_id).where(
+                Product.id == product_id
+            )
             with Session(engine) as db:
-                assert db.execute(stored).one() == expected
+                assert db.execute(stored).one() == (
+                    "商品",
+                    0 if price == "" else price,
+                    7,
+                )
+            for change, expected in (
+                ({"price": 0}, ("商品", 0)),
+                ({"price": 12.5}, ("商品", 12.5)),
+                ({"name": "新商品"}, ("新商品", 12.5)),
+            ):
+                updated = service.update_product(product_id, change)
+                assert updated["success"] is True, updated
+                with Session(engine) as db:
+                    assert db.execute(stored).one()[:2] == expected
+    finally:
+        engine.dispose()
+
+
+def test_product_writes_and_reads_stay_inside_the_current_tenant(monkeypatch, repo):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import Session
+
+    from app.db.db_base import Base
+    from app.db.models import Product
+    from app.domain.context.current_request import tenant_scope
+    from app.domain.shared_services.products_service import ProductsService
+
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        monkeypatch.setattr(
+            "app.infrastructure.repositories.product_repository_impl.get_db",
+            lambda: Session(engine),
+        )
+        service = ProductsService(repository=repo)
+        service._cache = None
+        with tenant_scope(7):
+            created = service.create_product({"name": "租户七产品", "model_number": "T7-1"})
+            assert created["success"] is True, created
+            with Session(engine) as db:
+                row = db.execute(select(Product)).scalars().one()
+                assert row.tenant_id == 7
+        with tenant_scope(8):
+            assert service.get_products()["data"] == []
+            assert service.get_product_names()["data"] == []
+            assert repo.find_names() == []
+            assert repo.find_product_units() == []
+            created_other = service.create_product({"name": "租户八产品", "model_number": "T8-1"})
+            assert created_other["success"] is True, created_other
+            assert [item["name"] for item in service.get_products()["data"]] == ["租户八产品"]
+        with tenant_scope(7):
+            assert [item["name"] for item in service.get_products()["data"]] == ["租户七产品"]
+            assert repo.find_names() == ["租户七产品"]
+        with tenant_scope(None):
+            without_tenant = service.create_product({"name": "无租户产品"})
+            assert without_tenant["success"] is False
+        for tid, expected in ((7, 1), (8, 1)):
+            with tenant_scope(tid), Session(engine) as db:
+                assert db.query(Product).count() == expected
     finally:
         engine.dispose()
 

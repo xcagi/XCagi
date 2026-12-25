@@ -1004,7 +1004,7 @@ def test_execute_waits_for_linked_preview_before_submitting_main(elt_tools):
 def test_linked_preview_gets_bounded_read_budget_before_normal_write_budget(elt_tools):
     import time
 
-    from app.application.agent_orchestrator.tool_timeouts import ELT_LINKED_PREVIEW_TIMEOUT_SECONDS
+    from app.domain.task_lifecycle.tool_timeouts import ELT_LINKED_PREVIEW_TIMEOUT_SECONDS
 
     elt, service = elt_tools
     primary = _run(

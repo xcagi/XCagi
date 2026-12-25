@@ -76,9 +76,9 @@ def test_b33_b42_cleaning_keeps_business_values(tmp_path):
     from openpyxl import Workbook
 
     from app.application.elt.parsers import _parse_csv, _parse_workbook
-    from app.application.elt.product_identity import model_token
     from app.application.elt.targets.helpers import optional_text
     from app.application.elt.transforms import apply_transform
+    from app.domain.product.product_identity import model_token
 
     book = Workbook()
     sheet = book.active

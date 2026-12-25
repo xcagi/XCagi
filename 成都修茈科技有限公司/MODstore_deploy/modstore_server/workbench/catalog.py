@@ -150,9 +150,14 @@ def store_employee_archive(
         PackageConflictError,
         append_package,
         package_manifest_alignment_errors,
+        sign_market_archive_bytes,
     )
     from modstore_server.employee_asset_pipeline import mirror_catalog_file_to_market_files
 
+    try:
+        archive = sign_market_archive_bytes(archive)
+    except ValueError as exc:
+        raise HTTPException(400, f"员工包签名失败: {exc}") from exc
     errors = package_manifest_alignment_errors(rec, archive)
     if errors:
         raise HTTPException(400, "员工包 metadata 与包内 manifest 不一致: " + "; ".join(errors))

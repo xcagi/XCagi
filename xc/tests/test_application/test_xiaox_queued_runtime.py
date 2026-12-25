@@ -283,6 +283,9 @@ def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
     state.drain(run_id)
     events = state.repository.get(run_id).events
     receipts = [e for e in events if e.event_type == "runtime.worker.claimed"]
+    from app.application.agent_orchestrator.task_models import task_from_run
+
+    assert task_from_run(state.repository.get(run_id)).metadata["execution_target"] in ("cloud", "desktop", "host")
     assert len(receipts) == 1
     assert receipts[0].data["execution_count"] == 1
     assert receipts[0].data["harness"]["turn_id"] == "queued-request"

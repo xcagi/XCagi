@@ -185,8 +185,8 @@ def test_memory_filter_failure_has_code_and_does_not_leak_store_diagnostics():
 
 
 def test_domain_validation_messages_preserve_actionable_input_errors():
-    from app.application.sales_quote_inputs import validated_quote_request
     from app.domain.app_pure.inventory_inputs import validate_stock_in_request
+    from app.domain.product.sales_quote_inputs import validated_quote_request
 
     stock = {"product_id": 1, "warehouse_id": 2, "quantity": PRIVATE}
     with pytest.raises(ValueError, match="^入库数量必须是有效正数$"):

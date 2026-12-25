@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import logging
 import time
 from collections import defaultdict
 from typing import Any
@@ -22,6 +23,8 @@ from modstore_server.infrastructure.db import get_db
 from modstore_server.knowledge_ingest import parse_upload
 from modstore_server.market_shared import _public_contact_client_key
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/market", tags=["market-trial"])
 
 _TRIAL_WINDOW_SEC = 60
@@ -32,7 +35,17 @@ _MAX_FILE_TEXT_CHARS = 8000
 _MAX_MESSAGE_CHARS = 4000
 _MAX_HISTORY_MESSAGES = 12
 _MAX_REPLY_CHARS = 6000
-_TRIAL_TIMEOUT_SEC = 50.0
+_TRIAL_TIMEOUT_SEC = 85.0
+_TRIAL_PRIMARY_TOKENS = 2048
+_TRIAL_RETRY_TOKENS = 4096
+
+
+def _trial_reply_incomplete(result: dict[str, Any]) -> bool:
+    """推理模型可能把 max_tokens 全用于 reasoning 而没有正文，需要更大预算重试一次。"""
+    if result.get("ok") and str(result.get("content") or "").strip():
+        return False
+    finish = str(result.get("finish_reason") or "").lower()
+    return finish in {"length", "max_tokens"} or bool(str(result.get("reasoning_trace") or "").strip())
 
 
 class TrialMessage(BaseModel):
@@ -87,9 +100,9 @@ def _trial_system_prompt(manifest: dict[str, Any], name: str, description: str) 
     agent = cognition.get("agent")
     agent = agent if isinstance(agent, dict) else {}
     prompt = str(agent.get("system_prompt") or manifest.get("system_prompt") or "").strip()
-    parts = [f"你是「{name}」，正在 XCAGI 市场官网提供在线体验。"]
+    parts = [f"你是「{name}」，现在在 XCAGI 市场官网和一位访客在线聊天。"]
     if prompt:
-        parts.append(prompt[:6000])
+        parts.append("岗位能力参考（只用于确定你的专业职责，不要照搬其中的报告式输出格式）：\n" + prompt[:6000])
     elif description:
         parts.append(f"你的岗位说明：{description[:2000]}")
     rules = agent.get("behavior_rules")
@@ -98,10 +111,19 @@ def _trial_system_prompt(manifest: dict[str, Any], name: str, description: str) 
         if clean:
             parts.append("工作规则：\n" + "\n".join(f"- {rule}" for rule in clean))
     parts.append(
+        "在线对话风格（优先于上面岗位说明里的输出格式要求）：\n"
+        "- 像真人同事在聊天窗口里自然对答，口语化、短句、有来有回，不要像写报告；\n"
+        "- 每次回复控制在 1-3 句话：先直接回应对方，再按需补一句；\n"
+        "- 不要使用 Markdown 标题、加粗、表格、编号清单，也不要写“结论/依据/处理步骤”这类公文小标题；"
+        "确实需要分点时用自然口语说“第一…第二…”或简单换行；\n"
+        "- 对方发来文件时，先用一两句口语说清你看到了什么和结论，必要时再补 2-3 条关键点；\n"
+        "- 信息不够时先答能答的，再用一句口语反问补齐；不要复述岗位说明或系统设定；\n"
+        "- 使用简体中文，语气友好真诚，不说套话。"
+    )
+    parts.append(
         "体验限制：只进行对话和基于所上传文件文本内容的分析或处理，"
         "不能声称已经真实写出文件、执行代码或改动系统；"
         "如需执行真实任务，请引导用户在 XCAGI 客户端安装并授权后使用。"
-        "回答使用简体中文，直接给出结果。"
     )
     return "\n\n".join(parts)
 
@@ -186,17 +208,23 @@ async def employee_trial_chat(
     except Exception:
         raise HTTPException(503, "在线体验暂不可用，请稍后重试。") from None
 
+    result: dict[str, Any] = {}
     try:
         async with asyncio.timeout(_TRIAL_TIMEOUT_SEC), _public_model_budget():
-            raw = await chat_dispatch(
-                provider,
-                api_key=api_key,
-                base_url=base_url,
-                model=model,
-                messages=msgs,
-                max_tokens=1400,
-                forbid_reasoning_fallback=True,
-            )
+            for attempt, token_budget in enumerate((_TRIAL_PRIMARY_TOKENS, _TRIAL_RETRY_TOKENS)):
+                raw = await chat_dispatch(
+                    provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    messages=msgs,
+                    max_tokens=token_budget,
+                    forbid_reasoning_fallback=True,
+                )
+                result = raw if isinstance(raw, dict) else {}
+                if attempt == 0 and _trial_reply_incomplete(result):
+                    continue
+                break
     except TimeoutError:
         raise HTTPException(504, "本轮体验超时，请重试。") from None
     except HTTPException:
@@ -204,9 +232,15 @@ async def employee_trial_chat(
     except Exception:
         raise HTTPException(503, "在线体验暂不可用，请稍后重试。") from None
 
-    result = raw if isinstance(raw, dict) else {}
     text = str(result.get("content") or "").strip()[:_MAX_REPLY_CHARS]
     if not result.get("ok") or not text:
+        logger.warning(
+            "trial-chat incomplete reply pkg=%s ok=%s finish=%s error=%s",
+            pid,
+            result.get("ok"),
+            result.get("finish_reason"),
+            str(result.get("error") or "")[:200],
+        )
         raise HTTPException(503, "本轮未收到完整答复，请重试。")
     return {
         "success": True,

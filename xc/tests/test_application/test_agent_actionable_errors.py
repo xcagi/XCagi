@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.application.agent_orchestrator.public_step_errors import (
-    public_run_error,
-    public_step_error,
-)
 from app.application.agent_runtime.runtime_error_surface import (
     actionable_execution_failure,
     gateway_failure_message,
+)
+from app.domain.task_lifecycle.public_step_errors import (
+    public_run_error,
+    public_step_error,
 )
 
 

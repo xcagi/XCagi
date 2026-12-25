@@ -352,14 +352,6 @@ def _task_envelope(
     payload = project_execution_failure(task, execution, current_run=active).to_dict()
     if active is not None:
         payload["progress"] = payload.get("progress") or task.metadata.get("progress")
-    payload["runs"] = [
-        public_run_dict(
-            project_execution_failure(run, execution_for_run(run, executions.get(run.run_id))),
-            read_run=orchestrator.get_run,
-            principal=viewer,
-        )
-        for run in runs
-    ]
     payload["active_run"] = (
         public_run_dict(
             active, read_run=orchestrator.get_run, principal=viewer, compact=compact, lite=lite
@@ -367,6 +359,16 @@ def _task_envelope(
         if active is not None
         else None
     )
+    payload["runs"] = [
+        dict(payload["active_run"])
+        if active is not None and run.run_id == active.run_id and not (compact or lite)
+        else public_run_dict(
+            project_execution_failure(run, execution_for_run(run, executions.get(run.run_id))),
+            read_run=orchestrator.get_run,
+            principal=viewer,
+        )
+        for run in runs
+    ]
     if include_runs and active is not None:
         payload["active_run"] = _with_related_artifacts(orchestrator, active, payload["active_run"])
     payload["capabilities"] = task_capabilities(active) if active is not None else {}
