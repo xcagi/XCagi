@@ -6,6 +6,8 @@ import hashlib
 import json
 from typing import Any
 
+from app.utils.time import utc_now_iso as now_iso
+
 
 class KellaiCopilotError(RuntimeError):
     """A safe client-facing copilot error."""
