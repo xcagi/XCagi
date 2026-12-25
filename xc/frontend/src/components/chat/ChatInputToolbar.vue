@@ -38,7 +38,7 @@
         :class="{ 'is-active': approvalMode.state.enabled }"
         @click="toggleApproval"
       >
-        <CircleCheck aria-hidden="true" /> {{ $t('chat.approvalMode') }}
+        <ElIcon aria-hidden="true"><CircleCheck /></ElIcon> {{ $t('chat.approvalMode') }}
       </button>
       <div
         v-if="approvalMode.state.enabled"
@@ -144,16 +144,14 @@ function onFileChange(event: Event) {
 <style scoped>
 .input-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
 
-.toolbar-toggle-text {
-  /* Avoid fractional inherited leading in these centered flex text items. */
-  line-height: 1;
-}
-
 .approval-mode {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
+
+.approval-mode__toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; white-space: nowrap; }
+.approval-mode__toggle :deep(.el-icon) { width: 16px; height: 16px; font-size: 16px; flex-shrink: 0; }
 
 .approval-mode__toggle.is-active {
   color: var(--xc-color-primary);
