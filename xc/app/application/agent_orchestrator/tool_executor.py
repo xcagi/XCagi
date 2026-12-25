@@ -587,6 +587,7 @@ class AgentToolExecutor:
             )
         if validation.normalized_params is not None:
             params = validation.normalized_params
+        authorized_spec = None
         expected_schema = context.get("tool_schema_digest")
         if expected_schema is not None:
             from app.application.capability_catalog import authorized_tool_specs
@@ -611,16 +612,20 @@ class AgentToolExecutor:
                         "message": "原调用发现的工具契约已变化，本次未执行，请重新读取契约。",
                     }
                 )
-            valid, message = validate_schema_object(authorized_spec.input_schema, params)
-            if not valid:
-                return _pre_dispatch_refusal(
-                    {
-                        "success": False,
-                        "error_code": "schema_validation_failed",
-                        "execution_status": "not_started",
-                        "message": message,
-                    }
-                )
+            if (
+                validation.spec is None
+                or authorized_spec.input_schema != validation.spec.input_schema
+            ):
+                valid, message = validate_schema_object(authorized_spec.input_schema, params)
+                if not valid:
+                    return _pre_dispatch_refusal(
+                        {
+                            "success": False,
+                            "error_code": "schema_validation_failed",
+                            "execution_status": "not_started",
+                            "message": message,
+                        }
+                    )
         if validation.spec is not None and validation.spec.availability == "aiopen":
             from app.application.aiopen.agent_bridge import supports_aiopen_step
 
@@ -658,6 +663,7 @@ class AgentToolExecutor:
             validation.action or step.action,
             dict(runtime_context or {}),
             params,
+            resolved_spec=authorized_spec or validation.spec,
         )
         if denied is not None:
             return denied
