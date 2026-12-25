@@ -1,4 +1,5 @@
 ## Unreleased
+- 修复员工市场加载慢：市场目录列表接口此前在每个条目重复返回整份全公司编制矩阵（`planned_ids`/`areas`/`departments`，约 560KB），现列表只返回条目自身字段（详情接口保留分区元数据），并仅对 `/api/market/catalog` 与 `/api/market/facets` 启用 gzip 压缩；宿主 AI 市场首屏不再额外预取完整本机目录，减少重复请求。
 - 修复桌面/企业宿主「制作功能」市场代理接口在生成接口文档时触发重复操作标识告警、导致模块生态检查失败的问题：同一代理处理器改为按各 HTTP 方法分别注册，代理转发、鉴权与流式响应行为保持不变。
 - 取消市场端独立 SPA：`/market/` 整页替换为外网版 `en.html` 的中文静态市场页（复用实时目录接口、筛选/收藏/条目详情抽屉，资源位于 `MODstore_deploy/market/public/assets/zh-market/`），官网导航、开发者中心与旧 `/market/ai-store` 链接统一指向 `/market/`；「AI 员工制作」「模块制作」从市场端迁入宿主源码（`xc/frontend/src/maker/`）并作为可安装模块 `xcagi-employee-maker`、`xcagi-module-maker` 上架模块市场，宿主新增 `/api/mod-store/market-proxy/*` 将制作所需市场接口代理到修茈市场并保留鉴权与流式响应。
 - 安全依赖升级：修复全仓 npm 锁文件（`desktop`、`frontend`、`capability_trainer_deps`、`codex`、`opencode` 及 `MODstore_deploy/desktop-shell`、`market`）全部已知漏洞（`npm audit` 清零），并将 Python 依赖 `filelock` 升级至 `4.7.0`、`pypdf` 升级至 `7.4.2`、`lxml-html-clean` 升级至 `0.4.9`、`transformers` 升级至 `5.24.1`（`XCAGI/requirements.lock.txt` 至 `5.27.1`），同步更新 `uv.lock` 与部署锁文件。
