@@ -40,6 +40,8 @@ void _showUpdatePrompt(
     barrierDismissible: !result.force,
     builder: (dialogContext) {
       var downloading = false;
+      var downloadedBytes = 0;
+      var totalBytes = 0;
       var statusMessage = '';
 
       return StatefulBuilder(
@@ -60,6 +62,14 @@ void _showUpdatePrompt(
             },
             title: result.title,
             message: content.toString(),
+            progress: downloading && !result.usesStore
+                ? LinearProgressIndicator(
+                    key: const ValueKey('app_update_progress_bar'),
+                    value: totalBytes > 0
+                        ? (downloadedBytes / totalBytes).clamp(0.0, 1.0)
+                        : null,
+                  )
+                : null,
             confirmText: downloading ? '下载中' : '去更新',
             dismissText: result.force ? null : '稍后',
             onConfirm: () async {
@@ -81,7 +91,27 @@ void _showUpdatePrompt(
                     : '正在连接下载服务器…';
               });
               try {
-                final message = await installer.startPackageUpdate(result);
+                final message = await installer.startPackageUpdate(
+                  result,
+                  onProgress: (received, total) {
+                    if (!dialogContext.mounted || !downloading) return;
+                    setDialogState(() {
+                      downloadedBytes = received;
+                      totalBytes = total;
+                      final mbDone = (received / 1048576).toStringAsFixed(1);
+                      if (total > 0) {
+                        final percent = (received * 100 / total)
+                            .clamp(0, 100)
+                            .toStringAsFixed(0);
+                        final mbTotal = (total / 1048576).toStringAsFixed(1);
+                        statusMessage =
+                            '正在下载更新包：$percent%（$mbDone / $mbTotal MB）';
+                      } else {
+                        statusMessage = '正在下载更新包：已下载 $mbDone MB';
+                      }
+                    });
+                  },
+                );
                 if (!dialogContext.mounted || !context.mounted) {
                   return;
                 }

@@ -507,3 +507,14 @@ def test_workflow_refreshes_scheduled_and_stacked_pr_events_without_pr_code():
 def test_standalone_checkout_does_not_schedule_an_implicit_second_hygiene_writer():
     for workflow in (ROOT / ".github/workflows").glob("*.yml"):
         assert "pr_hygiene.py --apply-labels" not in workflow.read_text()
+
+
+def test_root_fhd_pr_hygiene_schedules_controlled_initialization():
+    source = (ROOT / ".github/workflows/fhd-pr-hygiene.yml").read_text()
+    workflow = yaml.load(source, Loader=yaml.BaseLoader)
+    assert set(workflow["jobs"]) == {"refresh-engineering-state"}
+    refresh = workflow["jobs"]["refresh-engineering-state"]
+    commands = "\n".join(step.get("run", "") for step in refresh["steps"])
+    assert "para_pr_integration.py refresh --initialize" in commands
+    assert "pr_hygiene.py --apply-labels" not in source
+

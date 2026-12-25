@@ -1,5 +1,8 @@
 ## Unreleased
 - 修复真机市场员工包安装与目录安装态识别及运行状态目录兼容性：市场目录 `remote_rows` 与 `map_market_catalog_page` 结合本机 `is_host_foundation_pack_installed()` 判定宿主基础包安装态，`LocalCommands.install` / `UpdateCoordinator.apply` / `PackageInstaller.from_catalog` 安全透传并校验相对 `download_url`，`catalog_download_to` 启用 `shared_ssl_context()`，前端安装/卸载/更新后强制刷新目录缓存；运行状态目录对新账号使用 24 位短路径并保留旧 64 位目录兼容，Windows 下跳过 POSIX `chmod(0o700)`/`chmod(0o600)` 与 `FileLock` POSIX 权限参数并补充 `errno`/`winerror` 日志。
+- 修复移动端「检查更新 → 去更新」下载安装包不显示进度：系统下载器轮询上报已下载/总字节并实时推送给 Flutter，更新弹窗显示进度条与百分比/大小，同时开启系统通知栏下载中进度显示。
+- 恢复共享工程租约根级受控调度入口（#3200，`.github/workflows/fhd-pr-hygiene.yml`）；收敛 `AgentToolExecutor` 重复 schema 校验与 `actor_tool_denial` 契约传参（#3414）；新增 `mod_tool_registry` 实现 Mod → AI Tool 动态加载、禁用/卸载实时移除与授权能力卡片投影（#3412）。
+- 修复移除运行验收提示后聊天页本地缓存错误提示的模板闭合。
 - 修复主干工程门禁与发布阻塞：更新 `arch_fitness_baseline.txt` 偏移行号（#3488 等）；为 #3465 中修改 `mod_category` 的 17 个公开模块递增补丁版本号以恢复 `mod_publish_plan.py`（#3468）；静态市场页 `markdown.js` 改为构建期由 `lightMarkdown.ts` 单一源打包生成并移除重复手写脚本（#3473）。
 - 移除小 X 和员工对话、排队及恢复时的模型运行验收，取消桌面自动探测和验收入口。移动端新建小 X 会话可选择单轮审批方式。
 - 修复资源库/物料被租户账号 403 拒绝的问题：物料读写与导出改为按企业租户隔离并走原审批链路，审批通过后的后台执行恢复任务租户与活动 Mod 作用域；同时修复数据对接入库审批通过后因活动 Mod 上下文不一致导致批次失败（提示「入库范围或业务空间已变化」）的问题。

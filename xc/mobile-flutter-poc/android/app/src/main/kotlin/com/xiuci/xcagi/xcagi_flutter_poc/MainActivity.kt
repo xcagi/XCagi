@@ -51,6 +51,7 @@ private val UpdateInProgress = AtomicBoolean()
 
 class MainActivity : FlutterFragmentActivity() {
     private var deepLinkChannel: MethodChannel? = null
+    private var updateChannel: MethodChannel? = null
     private var pendingDeepLinkRoute: String? = null
     private var deepLinkReady = false
     private var pendingRecordAudioPermissionResult: MethodChannel.Result? = null
@@ -87,6 +88,8 @@ class MainActivity : FlutterFragmentActivity() {
         deepLinkReady = false
         deepLinkChannel?.setMethodCallHandler(null)
         deepLinkChannel = null
+        updateChannel?.setMethodCallHandler(null)
+        updateChannel = null
         WorkerSessionFile.detach(this)
         super.cleanUpFlutterEngine(flutterEngine)
     }
@@ -169,18 +172,21 @@ class MainActivity : FlutterFragmentActivity() {
                 else -> result.notImplemented()
             }
         }
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "xcagi/update_installer",
-        ).setMethodCallHandler { call, result ->
-            if (call.method != "startPackageUpdate") {
-                result.notImplemented()
-                return@setMethodCallHandler
+        updateChannel =
+            MethodChannel(
+                flutterEngine.dartExecutor.binaryMessenger,
+                "xcagi/update_installer",
+            ).also { channel ->
+                channel.setMethodCallHandler { call, result ->
+                    if (call.method == "startPackageUpdate") {
+                        val downloadUrl = call.argument<String>("downloadUrl").orEmpty()
+                        val targetVersionCode = call.argument<Number>("targetVersionCode")?.toLong() ?: 0L
+                        startPackageUpdate(downloadUrl, targetVersionCode, result)
+                    } else {
+                        result.notImplemented()
+                    }
+                }
             }
-            val downloadUrl = call.argument<String>("downloadUrl").orEmpty()
-            val targetVersionCode = call.argument<Number>("targetVersionCode")?.toLong() ?: 0L
-            startPackageUpdate(downloadUrl, targetVersionCode, result)
-        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "xcagi/background_work",
@@ -571,7 +577,9 @@ class MainActivity : FlutterFragmentActivity() {
                     DownloadManager.Request(uri)
                         .setTitle("XCAGI")
                         .setMimeType("application/vnd.android.package-archive")
-                        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE),
+                        .setNotificationVisibility(
+                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED,
+                        ),
                 )
             }
         try {
@@ -611,9 +619,23 @@ class MainActivity : FlutterFragmentActivity() {
     private fun awaitDownload(manager: DownloadManager, id: Long) {
         val query = DownloadManager.Query().setFilterById(id)
         val deadline = SystemClock.elapsedRealtime() + 10 * 60_000
+        var lastReportedBytes = -1L
         while (SystemClock.elapsedRealtime() < deadline) {
             manager.query(query).use { cursor ->
                 check(cursor != null && cursor.moveToFirst()) { "下载任务已取消" }
+                val downloadedBytes = cursor.getLong(
+                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR),
+                )
+                val totalBytes = cursor.getLong(
+                    cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES),
+                )
+                if (downloadedBytes != lastReportedBytes) {
+                    lastReportedBytes = downloadedBytes
+                    val payload = mapOf("bytesDownloaded" to downloadedBytes, "totalBytes" to totalBytes)
+                    runOnUiThread {
+                        runCatching { updateChannel?.invokeMethod("onDownloadProgress", payload) }
+                    }
+                }
                 when (cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
                     DownloadManager.STATUS_SUCCESSFUL -> return
                     DownloadManager.STATUS_FAILED -> {
