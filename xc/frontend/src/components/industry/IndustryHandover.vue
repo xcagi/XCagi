@@ -10,14 +10,14 @@
       <label>{{ workflow.receiver }} <input v-model.trim="dispatch.receiver" required maxlength="200" /></label>
       <label>应交量 <input v-model="dispatch.expected" type="text" :inputmode="(modId === 'automotive-sales-service-industry' || modId === 'accessories-packaging-industry' || (modId === 'coating-industry' && dispatch.unit === '桶')) ? 'numeric' : 'decimal'" required /></label>
       <label>单位 <select v-model="dispatch.unit" required><option v-for="unit in workflow.units" :key="unit">{{ unit }}</option></select></label>
-      <button :disabled="busy">登记交接</button>
+      <button class="btn btn-primary" :disabled="busy">登记交接</button>
     </form>
     <h2>交接单</h2>
     <form @submit.prevent="applyFilters">
       <label>{{ workflow.source }}（精确查询） <input v-model.trim="filters.source_ref" name="source_filter" maxlength="200" :disabled="busy" /></label>
       <label>{{ workflow.receiver }}（精确查询） <input v-model.trim="filters.receiver" name="receiver_filter" maxlength="200" :disabled="busy" /></label>
-      <button :disabled="busy">查询交接</button>
-      <button type="button" :disabled="busy" @click="resetFilters">清除条件</button>
+      <button class="btn btn-primary" :disabled="busy">查询交接</button>
+      <button class="btn btn-secondary" type="button" :disabled="busy" @click="resetFilters">清除条件</button>
     </form>
     <section v-if="sourceTotals && !busy && !error">
       <h3>原出货单全部已登记交接汇总（按单位）</h3>
@@ -29,11 +29,11 @@
     </section>
     <p v-if="!busy && !error && records.length === 0" role="status">未找到交接单</p>
     <ul><li v-for="row in records" :key="row.code">
-      <button :disabled="busy" @click="open(row.code)">{{ row.code }} · {{ row.subject }}</button>
+      <button class="handover-link" :disabled="busy" @click="open(row.code)">{{ row.code }} · {{ row.subject }}</button>
       {{ statuses[row.status] }}，待确认 {{ row.outstanding }} {{ row.unit }}
       <span v-if="row.unresolved_receipts">，{{ row.unresolved_receipts }} 笔差异待处置</span>
     </li></ul>
-    <button v-if="next" :disabled="busy" @click="run(s => listing(s, true))">加载更多</button>
+    <button v-if="next" class="btn btn-secondary" :disabled="busy" @click="run(s => listing(s, true))">加载更多</button>
     <article v-if="detail" :key="detail.code">
       <h2>{{ detail.code }} · {{ detail.subject }}</h2>
       <p>{{ workflow.source }} {{ detail.source_ref }}，{{ workflow.receiver }} {{ detail.receiver }}</p>
@@ -58,7 +58,7 @@
           <label>追溯记录编号 <input v-model.trim="receipt.trace" maxlength="100" required /></label>
         </template>
         <label>差异原因 <input v-model.trim="receipt.reason" :required="Number(receipt.rejected)>0" maxlength="300" /></label>
-        <button :disabled="busy">确认回执</button>
+        <button class="btn btn-primary" :disabled="busy">确认回执</button>
       </form>
       <ul><li v-for="entry in detail.receipts" :key="entry.code">
         <strong v-if="fractionalReceipts.has(entry.code)">数量待核对 · </strong>
@@ -73,14 +73,14 @@
           </label>
           <label>处置凭证号 <input name="evidence" required maxlength="200" /></label>
           <label>处置说明 <input name="note" required maxlength="200" /></label>
-          <button :disabled="busy">登记差异处置</button>
+          <button class="btn btn-primary" :disabled="busy">登记差异处置</button>
         </form>
       </li></ul>
     </article>
   </section>
   <div v-else-if="error">
     <p role="alert">{{ error }}</p>
-    <button type="button" :disabled="busy" @click="run(s => listing(s))">重新读取交接单</button>
+    <button class="btn btn-primary" type="button" :disabled="busy" @click="run(s => listing(s))">重新读取交接单</button>
   </div>
   <p v-else-if="busy" role="status">正在读取交接单…</p>
 </template>
@@ -262,10 +262,16 @@ watch([() => props.modId, productReadAccountEpoch], (_, __, cleanup) => {
 </script>
 
 <style scoped>
-.industry-handover { padding: 1.25rem; min-width: 0; }
-form { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; margin: 1rem 0; }
-label { display: grid; gap: .25rem; }
-button, input, select { padding: .45rem .6rem; }
-li { margin: .4rem 0; overflow-wrap: anywhere; }
-article { border-top: 1px solid var(--xc-color-border); margin-top: 1rem; }
+.industry-handover { padding: 20px 24px; max-width: 1180px; color: var(--xc-color-text); }
+.industry-handover h1 { margin-bottom: 6px; font-size: 20px; font-weight: 700; }
+.industry-handover h2 { margin: 20px 0 10px; font-size: 16px; font-weight: 600; }
+.industry-handover h3 { margin: 14px 0 8px; font-size: 14px; font-weight: 600; }
+.industry-handover > p { margin-bottom: 12px; color: var(--xc-color-text-secondary); font-size: 13px; line-height: 1.6; }
+.industry-handover form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 16px; margin: 12px 0; padding: 16px; border: 1px solid var(--xc-color-border); border-radius: var(--xc-radius-lg); background: var(--xc-color-surface); }
+.industry-handover label { display: grid; gap: 6px; font-size: 13px; color: var(--xc-color-text-secondary); }
+.industry-handover input, .industry-handover select { min-height: 36px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+.industry-handover ul { display: grid; gap: 8px; list-style: none; }
+.industry-handover li { margin: 0; padding: 10px 12px; border: 1px solid var(--xc-color-border); border-radius: var(--xc-radius-md); background: var(--xc-color-surface); overflow-wrap: anywhere; }
+.industry-handover article { margin-top: 16px; padding: 16px; border: 1px solid var(--xc-color-border); border-radius: var(--xc-radius-lg); background: var(--xc-color-surface); }
+.industry-handover .handover-link { padding: 0; border: 0; background: none; color: var(--xc-color-primary); font-weight: 600; cursor: pointer; }
 </style>
