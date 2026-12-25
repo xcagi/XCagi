@@ -67,256 +67,28 @@ def anon_client() -> TestClient:
         yield test_client
 
 
-def test_runtime_qualification_requires_login_before_any_model_probe(anon_client):
-    with patch("app.application.agent_runtime.configuration.get_account_runtime_settings") as setup:
-        response = anon_client.post(
-            "/api/desktop/agent-runtime/qualification", json={"retry": True}
-        )
-    assert response.status_code == 401
-    setup.assert_not_called()
+def test_no_qualification_endpoint_even_for_older_clients(client, anon_client):
+    with patch("app.infrastructure.xiaox.qualification.qualify_runtime") as probe:
+        assert client.post("/api/desktop/agent-runtime/qualification", json={"retry": True}).status_code == 404
+        assert client.get("/api/desktop/agent-runtime/qualification").status_code == 404
+        assert anon_client.get("/api/desktop/agent-runtime/model").status_code in {401, 403}
+    probe.assert_not_called()
 
 
-def test_runtime_qualification_status_requires_login_without_preparing(anon_client):
-    with patch("app.application.agent_runtime.configuration.get_account_runtime_settings") as setup:
-        response = anon_client.get("/api/desktop/agent-runtime/qualification")
-    assert response.status_code == 401
-    setup.assert_not_called()
+def test_model_configuration_only_reads_current_account(client, monkeypatch):
+    from types import SimpleNamespace
 
-
-def test_runtime_qualification_status_reads_authenticated_owner_without_model_calls(client):
-    public_status = {
-        "success": True,
-        "runtime": "xiaox",
-        "qualification": "in_progress",
-        "route": {"route_identity": "current-route"},
-        "checks": {},
-        "message": "当前账号正在验收",
-    }
+    monkeypatch.delenv("XCAGI_AGENT_RUNTIME_CONFIG", raising=False)
     with (
-        patch(
-            "app.application.agent_runtime.configuration.get_account_runtime_status",
-            return_value=public_status,
-            create=True,
-        ) as read_status,
+        patch("app.application.agent_runtime.configuration.configured_account_model",
+              return_value=SimpleNamespace(model="current-model")) as read,
         patch("app.infrastructure.xiaox.qualification.qualify_runtime") as probe,
     ):
-        response = client.get("/api/desktop/agent-runtime/qualification?owner=another-account")
-    assert response.status_code == 200
-    assert response.json() == {**public_status, "managed_by": "account"}
+        response = client.get("/api/desktop/agent-runtime/model?owner=another-account")
+    read.assert_called_once_with("1")
+    probe.assert_not_called()
+    assert response.json() == {"managed_by": "account", "route": {"model": "current-model"}}
     assert response.headers["cache-control"] == "no-store"
-    read_status.assert_called_once_with("1")
-    probe.assert_not_called()
-
-
-def test_runtime_qualification_status_preserves_actionable_configuration_failure(client):
-    from app.application.agent_runtime.configuration import RuntimeSetupError
-
-    with patch(
-        "app.application.agent_runtime.configuration.get_account_runtime_status",
-        side_effect=RuntimeSetupError("runtime_configuration_required", "请核对模型设置"),
-        create=True,
-    ):
-        response = client.get("/api/desktop/agent-runtime/qualification")
-    assert response.status_code == 409
-    assert response.json() == {
-        "success": False,
-        "qualification": "blocked",
-        "managed_by": "account",
-        "error_code": "runtime_configuration_required",
-        "message": "请核对模型设置",
-        "checks": {},
-    }
-
-
-def test_runtime_qualification_status_does_not_override_operator_configuration(client, monkeypatch):
-    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_CONFIG", "/operator/runtime.json")
-    settings = object()
-    with (
-        patch("app.infrastructure.xiaox.policy.runtime_settings", return_value=settings),
-        patch(
-            "app.application.agent_runtime.configuration.runtime_qualification_status",
-            return_value={"success": True, "qualification": "required", "checks": {}},
-            create=True,
-        ) as read_status,
-        patch("app.application.agent_runtime.configuration.get_account_runtime_settings") as setup,
-        patch("app.infrastructure.xiaox.qualification.qualify_runtime") as probe,
-    ):
-        response = client.get("/api/desktop/agent-runtime/qualification")
-    assert response.status_code == 200
-    assert response.json()["managed_by"] == "deployment"
-    assert response.json()["qualification"] == "required"
-    read_status.assert_called_once_with(settings)
-    setup.assert_not_called()
-    probe.assert_not_called()
-
-
-def test_runtime_qualification_uses_authenticated_owner_and_safe_result(client):
-    selected = MagicMock()
-    selected.require_qualified.return_value.runtime_identity.return_value = {
-        "route_identity": "public-route-id",
-        "model": "litellm/team-model",
-    }
-    with patch(
-        "app.application.agent_runtime.configuration.get_account_runtime_settings",
-        return_value=selected,
-    ) as setup:
-        response = client.post(
-            "/api/desktop/agent-runtime/qualification", json={"retry": True, "owner": "other-owner"}
-        )
-    assert response.status_code == 200
-    setup.assert_called_once_with("1", retry=True)
-    assert response.json()["qualification"] == "passed"
-    assert response.json()["route"]["route_identity"] == "public-route-id"
-
-
-def test_runtime_qualification_failure_remains_actionable(client):
-    from app.application.agent_runtime.configuration import RuntimeSetupError
-
-    with patch(
-        "app.application.agent_runtime.configuration.get_account_runtime_settings",
-        side_effect=RuntimeSetupError("runtime_configuration_required", "请核对模型设置"),
-    ):
-        response = client.post("/api/desktop/agent-runtime/qualification", json={})
-    assert response.status_code == 409
-    assert response.json() == {
-        "success": False,
-        "error_code": "runtime_configuration_required",
-        "message": "请核对模型设置",
-        "checks": {},
-    }
-
-
-@pytest.mark.parametrize("method", ["get", "post"])
-@pytest.mark.parametrize("kind", ["policy", "known", "unknown"])
-def test_runtime_qualification_errors_expose_only_public_codes_and_checks(client, method, kind):
-    from app.application.agent_runtime.configuration import RuntimeSetupError
-    from app.infrastructure.xiaox.policy import RuntimePolicyError
-
-    private = "/private/runtime/secret.json Bearer sensitive-probe-token"
-    error = (
-        RuntimePolicyError(private)
-        if kind == "policy"
-        else RuntimeSetupError(
-            "runtime_configuration_required" if kind == "known" else private,
-            private,
-            checks={
-                "responses_stream": "PASS",
-                "multi_turn_tools": "FAIL",
-                "business_receipt_verified": private,
-                private: "PASS",
-            },
-        )
-    )
-    operation = "get_account_runtime_status" if method == "get" else "get_account_runtime_settings"
-    with patch(f"app.application.agent_runtime.configuration.{operation}", side_effect=error):
-        response = getattr(client, method)(
-            "/api/desktop/agent-runtime/qualification", **({"json": {}} if method == "post" else {})
-        )
-    assert response.status_code == 409
-    assert private not in response.text and "sensitive-probe-token" not in response.text
-    assert response.json()["error_code"] == (
-        "runtime_configuration_required" if kind == "known" else "runtime_not_qualified"
-    )
-    assert response.json()["checks"] == (
-        {} if kind == "policy" else {"responses_stream": "PASS", "multi_turn_tools": "FAIL"}
-    )
-    if method == "get":
-        assert response.headers["cache-control"] == "no-store"
-        assert response.json()["qualification"] == "blocked"
-
-
-@pytest.mark.parametrize("method", ["GET", "POST"])
-def test_runtime_qualification_keeps_internal_policy_diagnostics_private(
-    client, monkeypatch, method
-):
-    from app.infrastructure.xiaox.policy import RuntimePolicyError
-
-    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_CONFIG", "/fixture/operator-runtime.json")
-    diagnostic = "internal runtime diagnostic: /fixture/private/account-state.json"
-    with patch(
-        "app.infrastructure.xiaox.policy.runtime_settings",
-        side_effect=RuntimePolicyError(diagnostic),
-    ):
-        response = client.request(method, "/api/desktop/agent-runtime/qualification", json={})
-    assert response.status_code == 409
-    assert response.json()["error_code"] == "runtime_not_qualified"
-    assert response.json()["message"] == "运行配置尚未通过核验，请检查模型设置或联系部署管理员。"
-    assert diagnostic not in response.text
-
-
-@pytest.mark.parametrize(
-    "mode", ["qualified", "single_step_receipt", "missing_receipt", "invalid_config"]
-)
-def test_runtime_check_honors_explicit_deployment_without_qualifying_account_default(
-    client,
-    tmp_path,
-    monkeypatch,
-    mode,
-):
-    from app.infrastructure.xiaox.policy import (
-        CODEX_VERSION,
-        QUALIFICATION_CHECKS,
-        ModelRoute,
-        qualification_host_identity,
-    )
-
-    route = ModelRoute(
-        "http://127.0.0.1:9876/v1", "operator-model", "enterprise", "local", 32000, 4000
-    )
-    receipt = tmp_path / "qualification.json"
-    if mode in {"qualified", "single_step_receipt"}:
-        # Synthetic contract fixture; never a production qualification receipt.
-        receipt.write_text(
-            json.dumps(
-                synthetic_qualification(
-                    route,
-                    receipt.parent,
-                    checks=dict.fromkeys(
-                        QUALIFICATION_CHECKS if mode == "qualified" else QUALIFICATION_CHECKS[:-1],
-                        "PASS",
-                    ),
-                )
-            )
-        )
-    config = tmp_path / "runtime.json"
-    config.write_text(
-        "invalid"
-        if mode == "invalid_config"
-        else json.dumps(
-            {
-                "route": {
-                    "base_url": route.base_url,
-                    "model": route.model,
-                    "provider_id": route.provider_id,
-                    "upstream_vendor": route.upstream_vendor,
-                    "context_window": route.context_window,
-                    "max_output_tokens": route.max_output_tokens,
-                },
-                "runtime_root": str(tmp_path),
-                "qualification_file": str(receipt),
-            }
-        )
-    )
-    monkeypatch.setenv("XCAGI_AGENT_RUNTIME_CONFIG", str(config))
-    original = receipt.read_bytes() if receipt.exists() else None
-    with (
-        patch("app.application.agent_runtime.configuration.get_account_runtime_settings") as setup,
-        patch(
-            "app.application.agent_runtime.configuration.get_deployment_runtime_settings"
-        ) as operator,
-        patch("app.infrastructure.xiaox.qualification.qualify_runtime") as producer,
-    ):
-        response = client.post("/api/desktop/agent-runtime/qualification", json={"retry": True})
-    setup.assert_not_called()
-    operator.assert_not_called()
-    producer.assert_not_called()
-    assert (receipt.read_bytes() if receipt.exists() else None) == original
-    assert not receipt.with_name("setup-attempt.json").exists()
-    assert response.status_code == (200 if mode == "qualified" else 409)
-    if mode == "qualified":
-        assert response.json()["route"]["model"] == "operator-model"
-    else:
-        assert response.json()["success"] is False
 
 
 class TestDesktopStatus:
@@ -610,7 +382,7 @@ class TestDesktopDeploymentModes:
 
         monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
         monkeypatch.setenv("XCAGI_DESKTOP_MODE", "1")
-        url = "postgresql+psycopg://u:private@db/company"
+        url = "postgresql+psycopg://u:sensitive-fixture-password@db/company"
         path, _ = save_profile(
             tmp_path, {"mode": "remote", "remote": {"enabled": True, "database_url": url}}
         )
@@ -619,7 +391,7 @@ class TestDesktopDeploymentModes:
         assert response.status_code == 200
         assert path.read_bytes() == original
         assert response.json()["database"]["storageMode"] == "remote_postgresql"
-        assert "private" not in response.text
+        assert "sensitive-fixture-password" not in response.text
 
     def test_performance_mode_keeps_local_database(
         self, client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

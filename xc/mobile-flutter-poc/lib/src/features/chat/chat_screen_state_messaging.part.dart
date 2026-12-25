@@ -361,7 +361,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     required String outgoing,
     required List<ChatMessage> recentMessages,
     List<MobileChatAttachment> attachments = const [],
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
   }) async {

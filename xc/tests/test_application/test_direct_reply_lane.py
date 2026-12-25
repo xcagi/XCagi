@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.application.ai_chat.compat import direct_reply as lane
+from app.application.ai_chat.compat.direct_reply_analysis import _deterministic_read_answer
 from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_chat.compat.streaming import CompatStream
 
@@ -663,7 +664,7 @@ async def test_direct_market_ratio_uses_requested_denominator(monkeypatch, quest
 def test_metric_operands_or_defer_to_analysis(question, expected):
     rows = {"tasks": {"checked": 8, "verified": 3, "failed": [{}, {}]},
             "market": {"counts": {"total": 200, "listed": 30, "pending": 50}}}
-    answer = lane._deterministic_read_answer(question, rows)
+    answer = _deterministic_read_answer(question, rows)
     assert expected in answer if expected else not answer
 
 
@@ -798,7 +799,7 @@ def test_capability_summary_projects_authorized_tools_and_business_db_entities(m
     ],
 )
 def test_deterministic_read_answer_covers_comparison_and_ratio_edge_cases(message, rows, expected):
-    assert lane._deterministic_read_answer(message, rows) == expected
+    assert _deterministic_read_answer(message, rows) == expected
 
 
 

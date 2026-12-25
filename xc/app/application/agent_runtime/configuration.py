@@ -566,27 +566,33 @@ def _account_runtime_inputs(
     return settings, scope, prepared, preference is not None
 
 
+def configured_account_model(owner: str) -> ModelRoute:
+    settings, _, _, _ = _account_runtime_inputs(owner, allow_unqualified_forced=True)
+    assert settings.route is not None
+    return settings.route
+
+
 def get_account_runtime_settings(
     owner: str,
     *,
     previous: dict[str, Any] | None = None,
     retry: bool = False,
-    qualify: bool = True,
+    qualify: bool = False,
     task_routing: bool = False,
     routing_request: RoutingRequest | None = None,
     routing_scope: RoutingScope | None = None,
     initial_queue_claim: bool = False,
     qualification_only: bool = False,
 ) -> RuntimeSettings:
-    """Called only after the gateway verifies the actor and any existing task owner."""
+    """Resolve authorized routes. Only explicit diagnostic probes opt into qualification."""
     settings, scope, prepared, pinned = _account_runtime_inputs(
-        owner, previous, allow_unqualified_forced=qualification_only
+        owner, previous, allow_unqualified_forced=qualification_only or not qualify
     )
     if task_routing and not pinned:
         from app.application.agent_runtime.model_feedback import account_task_routes
 
         selected = account_task_routes(
-            owner, settings, prepared, previous, routing_request, routing_scope
+            owner, settings, prepared, previous, routing_request, routing_scope, diagnostic=qualify
         )
         if selected.route != settings.route:
             assert selected.route is not None
@@ -615,17 +621,10 @@ def get_account_runtime_settings(
             "verification_budget_insufficient", "任务费用不足以同时执行和独立核验。"
         )
     _private_directory(root.parent)
-    _validate_storage(settings, create=True)
     if not qualify:
-        if task_routing and previous is None:
-            from app.application.agent_runtime.model_feedback import _route_setup_unavailable
-
-            attempt = read_qualification_attempt(
-                destination.with_name("setup-attempt.json"), destination
-            )
-            if _route_setup_unavailable(settings, attempt):
-                raise _qualification_failure(attempt)
-        return settings  # Staging freezes the route without paid model calls.
+        _validate_storage(replace(settings, qualification_file=None), create=True)
+        return settings
+    _validate_storage(settings, create=True)
     try:
         settings, fresh = _qualified_settings(
             settings,
@@ -651,12 +650,12 @@ def get_account_runtime_settings(
         primary, _, default, fixed = _account_runtime_inputs(owner)
         if fixed or primary.route is None or primary.route.identity != route.identity:
             raise
-        alternate = account_task_routes(owner, primary, default, None, routing_request, routing_scope)
+        alternate = account_task_routes(owner, primary, default, None, routing_request, routing_scope, diagnostic=True)
         if alternate.route is None or alternate.route.identity == route.identity:
             raise
         replace(primary, authorized_fallbacks=(replace(alternate, authorized_fallbacks=()),))
         return get_account_runtime_settings(
-            owner, previous=alternate.route.runtime_identity(), task_routing=True,
+            owner, previous=alternate.route.runtime_identity(), task_routing=True, qualify=True,
             routing_request=routing_request, routing_scope=routing_scope,
         )
     if fresh:
@@ -854,5 +853,5 @@ def get_account_runtime_status(
     if for_task and not pinned:
         from app.application.agent_runtime.model_feedback import account_task_routes
 
-        settings = account_task_routes(owner, settings, prepared, None)
+        settings = account_task_routes(owner, settings, prepared, None, diagnostic=True)
     return runtime_qualification_status(settings)

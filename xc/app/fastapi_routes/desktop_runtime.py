@@ -67,95 +67,29 @@ class DeploymentSettingsUpdate(BaseModel):
     postgres_url: str | None = None
 
 
-class RuntimeQualificationRequest(BaseModel):
-    retry: bool = False
-
-
-@router.get("/agent-runtime/qualification")
-async def account_runtime_qualification_status(request: Request, user=Depends(get_logged_in_user)):
-    """Read the current account/route receipt without starting a model attempt."""
+@router.get("/agent-runtime/model")
+async def account_runtime_model(request: Request, user=Depends(get_logged_in_user)):
+    """Return only the configured model. Never run inference from settings."""
     from app.application.agent_runtime.configuration import (
-        get_account_runtime_status,
+        configured_account_model,
         public_runtime_failure,
-        runtime_qualification_status,
     )
     from app.application.modstore_conversation_app import request_model_scope
     from app.infrastructure.xiaox.policy import RuntimePolicyError, runtime_settings
 
-    managed_by = (
-        "deployment" if os.environ.get("XCAGI_AGENT_RUNTIME_CONFIG", "").strip() else "account"
-    )
+    deployment = bool(os.environ.get("XCAGI_AGENT_RUNTIME_CONFIG", "").strip())
+    payload = {"managed_by": "deployment" if deployment else "account"}
     try:
-        if managed_by == "deployment":
-            status = await asyncio.to_thread(runtime_qualification_status, runtime_settings())
+        if deployment:
+            route = runtime_settings().route
         else:
             with request_model_scope(request):
-                status = await asyncio.to_thread(
-                    get_account_runtime_status,
-                    str(user.id),
-                    for_task=True,
-                    include_unqualified_forced=True,
-                )
-        return JSONResponse(
-            {**status, "managed_by": managed_by}, headers={"Cache-Control": "no-store"}
-        )
+                route = await asyncio.to_thread(configured_account_model, str(user.id))
+        model = route.model if route else None
+        return JSONResponse({**payload, "route": {"model": model}}, headers={"Cache-Control": "no-store"})
     except RuntimePolicyError as exc:
-        return JSONResponse(
-            {
-                "success": False,
-                "qualification": "blocked",
-                "managed_by": managed_by,
-                **public_runtime_failure(exc),
-            },
-            status_code=409,
-            headers={"Cache-Control": "no-store"},
-        )
-
-
-@router.post("/agent-runtime/qualification")
-async def qualify_account_runtime(
-    body: RuntimeQualificationRequest, request: Request, user=Depends(get_logged_in_user)
-):
-    """Run or explicitly retry only this authenticated account's exact model route."""
-    from app.application.agent_runtime.configuration import (
-        get_account_runtime_settings,
-        public_runtime_failure,
-    )
-    from app.application.modstore_conversation_app import request_model_scope
-    from app.infrastructure.xiaox.policy import CODEX_VERSION, RuntimePolicyError, runtime_settings
-
-    try:
-        if os.environ.get("XCAGI_AGENT_RUNTIME_CONFIG", "").strip():
-            # Report the same explicit deployment used by actual tasks. An
-            # account button cannot write a shared operator qualification path.
-            settings = runtime_settings()
-            settings.require_qualified().token()
-            if settings.runtime_root is None:
-                raise RuntimePolicyError("Xiaox private runtime_root is required")
-        else:
-            with request_model_scope(request):
-                settings = await asyncio.to_thread(
-                    get_account_runtime_settings,
-                    str(user.id),
-                    retry=body.retry,
-                    task_routing=True,
-                    qualification_only=True,
-                )
-        return {
-            "success": True,
-            "runtime": "xiaox",
-            "codex_version": CODEX_VERSION,
-            "qualification": "passed",
-            "route": settings.require_qualified().runtime_identity(),
-        }
-    except RuntimePolicyError as exc:
-        return JSONResponse(
-            {
-                "success": False,
-                **public_runtime_failure(exc),
-            },
-            status_code=409,
-        )
+        return JSONResponse({**payload, **public_runtime_failure(exc)}, status_code=409,
+                            headers={"Cache-Control": "no-store"})
 
 
 class UpdateInstallationReceiptReport(BaseModel):

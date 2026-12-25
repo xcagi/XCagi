@@ -55,7 +55,7 @@ part 'chat_screen_employee_tools.part.dart';
 // infer the identity from a display name or from a developer employee type.
 bool _isCoreAssistantChat(ConversationItem conversation) =>
     conversation.type == ConversationType.pinnedAssistant &&
-    conversation.id == PinnedIds.assistant;
+    conversation.id.trim().isNotEmpty;
 
 String _newSessionId() =>
     'mobile-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
@@ -341,7 +341,7 @@ class _ChatScreenState extends _ChatStateActions
       }
       if (scope != await _currentToolScope() || !selectionIsCurrent()) return;
       if (base != await client.resolveSessionBaseUrl() || !selectionIsCurrent()) return;
-      setState(() => _nextApproval = mode == 'manual' ? null : (mode: mode, generation: generation, base: base));
+      setState(() => _nextApproval = mode == 'manual' ? null : (mode: mode, generation: generation, base: base, sessionId: conversationId));
     } catch (_) {
       if (selectionIsCurrent()) _showMessage('未确认当前连接，审批方式未改变');
     }

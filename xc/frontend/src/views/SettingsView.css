@@ -1137,9 +1137,6 @@ select.settings-item__control,
   color: #111827;
 }
 
-.settings-model-runtime { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.enterprise-model + .settings-model-runtime { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--settings-divider); }
-.settings-model-runtime p { margin: 0; }
 .settings-model-billing { border-top: 1px solid var(--settings-divider); }
 .settings-model-billing > summary { padding: 12px 16px; cursor: pointer; font-weight: 600; }
 

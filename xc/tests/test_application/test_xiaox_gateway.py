@@ -158,6 +158,7 @@ def test_account_configuration_is_resolved_only_after_trusted_identity(setup_gat
     configure.assert_called_once_with(
         str(state.actor.user_id),
         previous=None,
+        qualify=False,
         task_routing=True,
         routing_request=RoutingRequest(message="请解释库存含义"),
         routing_scope=RoutingScope(state.repository, str(state.context.get("tenant_id") or ""), ""),
@@ -194,6 +195,7 @@ def test_account_resume_refreshes_only_the_original_public_route(setup_gateway, 
     configure.assert_called_once_with(
         str(state.actor.user_id),
         previous=state.settings.route.runtime_identity(),
+        qualify=False,
         task_routing=True,
         routing_request=RoutingRequest(message="请解释库存含义"),
         routing_scope=RoutingScope(state.repository, str(state.context.get("tenant_id") or ""), ""),
@@ -448,13 +450,12 @@ def test_replay_and_conflict_do_not_load_configuration_when_qualification_is_mis
     assert len(state.calls) == 1
 
 
-def test_paused_account_task_defers_qualification_until_original_task_runs(
+def test_paused_account_task_resumes_without_qualification(
     setup_gateway, monkeypatch
 ):
     from app.infrastructure.xiaox.binding import XiaoxBindingStore, prepare_xiaox_resume
 
     state = setup_gateway
-    qualification = state.settings.qualification_file.read_text()
     state.settings.qualification_file.unlink()
     monkeypatch.delenv("XCAGI_AGENT_RUNTIME_CONFIG", raising=False)
     monkeypatch.setattr(gateway, "runtime_settings", RuntimeSettings)
@@ -495,29 +496,12 @@ def test_paused_account_task_defers_qualification_until_original_task_runs(
     configure.assert_called_with(
         str(state.actor.user_id),
         previous=original,
+        qualify=False,
         task_routing=True,
         routing_request=RoutingRequest(message="请解释库存含义"),
         routing_scope=RoutingScope(state.repository, str(state.context.get("tenant_id") or ""), ""),
     )
-    assert resumed["error_code"] == "runtime_policy_blocked"
-    assert resumed["run_id"] == parent.run_id
-    assert state.calls == state.servers == []  # Missing qualification still blocks execution.
-    state.settings.qualification_file.write_text(qualification)
-    started = asyncio.run(
-        state.invoke(
-            settings=None,
-            run_id=parent.run_id,
-            runtime_context={**state.context, "turn_id": "start-after-qualified"},
-        )
-    )
-    configure.assert_called_with(
-        str(state.actor.user_id),
-        previous=original,
-        task_routing=True,
-        routing_request=RoutingRequest(message="请解释库存含义"),
-        routing_scope=RoutingScope(state.repository, str(state.context.get("tenant_id") or ""), ""),
-    )
-    assert started["run_id"] == parent.run_id and len(state.calls) == 1
+    assert resumed["run_id"] == parent.run_id and len(state.calls) == 1
     assert state.calls[0]["runtime_config"]["route_identity"] == original["route_identity"]
 
 

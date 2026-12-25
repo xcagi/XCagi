@@ -2,7 +2,6 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, readonly, ref,
 import { useRoute, useRouter } from 'vue-router'
 import { useModsStore } from '@/stores/mods'
 import { useAccountProfileStore } from '@/stores/accountProfile'
-import { useAccountRuntimeStore } from '@/stores/accountRuntime'
 import { useWorkflowAiEmployeesStore } from '@/stores/workflowAiEmployees'
 import { isAdminConsoleSpa } from '@/utils/adminConsoleUrl'
 import { useStartupAuth } from '@/composables/useStartupAuth'
@@ -23,7 +22,6 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   const router = useRouter()
   const modsStore = useModsStore()
   const account = useAccountProfileStore()
-  const accountRuntime = useAccountRuntimeStore()
   const hideChrome = computed(() => route.meta?.hideChrome === true)
   const publicEntry = computed(() => route.meta?.publicAccess === true || hideChrome.value ||
     ['login', 'lan-gate', 'product-onboarding'].includes(String(route.name || '')))
@@ -133,7 +131,6 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
           forceFromEntitlements: auth.entitledModIds.length > 0,
           accountUsername: auth.accountUsername,
         }).catch(error => { if (current()) console.warn('[startup] admin Mod catalog unavailable', error) })
-        void accountRuntime.start()
         await nextTick()
         return
       }
@@ -166,16 +163,12 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
         catch (error) { if (pagePreparations.has(prepare)) throw error }
       }
       if (!await waitForWorkspace(current, signal) || !current()) return
-      // Automatically prepare the configured account route behind the usable
-      // workspace. The server owns qualification, budget and receipt checks.
-      void accountRuntime.start()
       await nextTick()
     }, isAdminConsoleSpa() ? ADMIN_STARTUP_TIMEOUT_MS : undefined)
   }
 
   async function cancelStartup() {
     splash.cancelStartup()
-    accountRuntime.stop()
     const target = buildLoginLocation(window.location, import.meta.env.BASE_URL)
     try {
       await router.replace({ ...target, query: { ...target.query, error: '工作台准备已取消，请重新登录' } })
@@ -190,7 +183,6 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   watch([getAuthSessionEpoch, publicEntry], () => {
     if (publicEntry.value) {
       splash.dismissStartupSplashImmediate()
-      accountRuntime.stop()
       xcmaxSync.stop()
     } else {
       xcmaxSync.start()
@@ -210,7 +202,6 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
   const onVisibility = () => {
     if (document.visibilityState !== 'visible' || !splash.appReady.value || publicEntry.value) return
     if (!modsStore.isLoaded) void modsStore.initialize()
-    void accountRuntime.start()
   }
   const onPageShow = (event: PageTransitionEvent) => {
     if (event.persisted && !publicEntry.value) retryStartup()
@@ -232,7 +223,6 @@ export function useAppBoot(viewPending: Ref<boolean> = ref(false)) {
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pageshow', onPageShow)
     shellBridge.uninstall()
-    accountRuntime.stop()
     xcmaxSync.stop()
     splash.teardownOnUnmount()
   })

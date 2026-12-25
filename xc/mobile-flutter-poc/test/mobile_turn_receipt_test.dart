@@ -110,35 +110,37 @@ void main() {
     expect(methods, ['POST', 'GET']);
   });
 
+  for (final id in ['pinned:assistant', 'mobile-42']) {
   for (final mode in ['auto', 'full']) {
-    test('canonical assistant forwards $mode only on a new turn', () async {
-      expectedReadPath = '/api/conversations/pinned%3Aassistant';
+    test('$id forwards $mode only on a new turn', () async {
+      expectedReadPath = '/api/conversations/${Uri.encodeComponent(id)}';
       final base = await api.resolveSessionBaseUrl();
-      final approval = (mode: mode, generation: api.authGeneration, base: base);
+      final approval = (mode: mode, generation: api.authGeneration, base: base, sessionId: id);
       // HttpServer URI path may decode the colon; the expected path uses the
       // same Uri parser as the request.
       expectedReadPath = Uri.parse(expectedReadPath).path;
-      expect(await api.streamChat('执行任务', sessionId: 'pinned:assistant',
+      expect(await api.streamChat('执行任务', sessionId: id,
           idempotencyKey: 'original-turn', approval: approval), '已核对原结果');
       expect(approvalModes, [mode]);
       expect(methods, ['POST', 'GET']);
       methods.clear();
       approvalModes.clear();
-      expect(await api.streamChat('', sessionId: 'pinned:assistant',
+      expect(await api.streamChat('', sessionId: id,
           idempotencyKey: 'original-turn', resumeOnly: true, approval: approval), '已核对原结果');
       expect(methods, ['GET']);
       expect(approvalModes, isEmpty);
     });
   }
 
+  }
   test('approval selection cannot cross connection or conversation', () async {
     final base = await api.resolveSessionBaseUrl();
-    final approval = (mode: 'auto', generation: api.authGeneration, base: base);
+    final approval = (mode: 'auto', generation: api.authGeneration, base: base, sessionId: 'pinned:assistant');
     await expectLater(api.streamChat('执行', sessionId: 'session-1',
         idempotencyKey: 'original-turn', approval: approval), throwsA(isA<MobileApiException>()));
     await expectLater(api.streamChat('执行', sessionId: 'pinned:assistant',
         idempotencyKey: 'original-turn',
-        approval: (mode: 'auto', generation: api.authGeneration - 1, base: base)),
+        approval: (mode: 'auto', generation: api.authGeneration - 1, base: base, sessionId: 'pinned:assistant')),
         throwsA(isA<MobileApiException>()));
     expect(methods, isEmpty);
   });

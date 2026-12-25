@@ -67,7 +67,7 @@ class _Repository extends MobileRepository {
   int? initialReadStatus;
   @override
   Future<String> streamMessage({
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     required ConversationItem conversation,
@@ -90,7 +90,7 @@ class _Repository extends MobileRepository {
 
   @override
   Future<String> streamAttachedMessage({
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     bool resumeOnly = false,
     required ConversationItem conversation,
     required String body,

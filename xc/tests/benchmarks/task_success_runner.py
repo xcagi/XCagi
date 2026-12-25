@@ -375,7 +375,7 @@ def _bind_account(request, owner: str, login: dict[str, str], *, preflight: bool
         raise _SetupError("验收账号未绑定到当前任务用户，任务未启动")
     if preflight:
         try:
-            route = get_account_runtime_settings(owner).require_qualified()
+            route = get_account_runtime_settings(owner, qualify=True).require_qualified()
         except RuntimeSetupError as exc:
             raise _SetupError(f"平台模型预检未通过 ({exc.code})") from None
         except _TRIAL_BOUNDARY_ERRORS:

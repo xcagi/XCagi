@@ -516,12 +516,13 @@ describe('ChatMessageList', () => {
     expect(wrapper.find('[data-testid="chat-unknown-recovery"]').exists()).toBe(false)
   })
 
-  it('renders the fixed runtime CLI hint in a fenced code block', () => {
+  it('does not recommend the retired account probe for historical failures', () => {
     const wrapper = mount(ChatMessageList, { props: { ...defaultProps, messages: [{
       role: 'ai', time: '12:00', workflowAction: 'blocked',
       content: '当前模型尚未通过独立运行验收。修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。',
     }] } })
-    expect(wrapper.get('.message-html pre code').text()).toContain('xcagi-brain --timeout 600 runtime-check --retry')
+    expect(wrapper.text()).not.toContain('runtime-check')
+    expect(wrapper.text()).toContain('历史记录')
   })
 
   it('does not show an expansion control for a placeholder-only process record', () => {

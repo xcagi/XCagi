@@ -111,7 +111,7 @@ export async function installE2eShellMocks(page: Page): Promise<void> {
     '/api/system/workflow-employee-catalog': { success: true, data: { catalog: [], static_catalog: [], scope: 'tenant' } },
     '/api/platform-shell/employee-directory': { success: true, data: { employees: [], count: 0, scope: 'tenant' } },
     // Shell readiness never grants a synthetic model route or execution qualification.
-    '/api/desktop/agent-runtime/qualification': { success: true, qualification: 'required', managed_by: 'account', checks: {} },
+    '/api/desktop/agent-runtime/model': { managed_by: 'account', route: { model: 'fixture-model' } },
     '/api/conversations/active': { success: true, conversation_id: '' },
     '/api/conversations/sessions': { success: true, sessions: [], has_more: false },
     '/api/agent/tasks': { success: true, data: [], count: 0 },

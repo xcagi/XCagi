@@ -28,7 +28,7 @@ def routing_config(monkeypatch):
     reset_model_router()
 
 
-def test_task_routing_binds_qualified_alternates_only_and_resumes_same_order(account, monkeypatch):
+def test_task_routing_binds_authorized_alternates_and_resumes_same_order(account, monkeypatch):
     routes = [
         ("litellm", "team-model"),
         ("litellm", "qualified-alternate"),
@@ -41,25 +41,22 @@ def test_task_routing_binds_qualified_alternates_only_and_resumes_same_order(acc
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "qualified-alternate", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41")
+    alternate = configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41")
+    primary = configuration.get_account_runtime_settings("41", qualify=True)
     staged = configuration.get_account_runtime_settings("41", qualify=False, task_routing=True)
     assert staged.route.identity == primary.route.identity
-    assert staged.authorized_route_identities() == [
-        primary.route.identity,
-        alternate.route.identity,
-    ]
+    assert [r.model for r in staged.execution_routes()] == [primary.route.model, alternate.route.model, "litellm/unqualified"]
     assert len(account.attempts) == 2
     previous = {
         **staged.route.runtime_identity(),
-        "fallback_routes": [alternate.route.runtime_identity()],
+        "fallback_routes": [item.route.runtime_identity() for item in staged.authorized_fallbacks],
     }
     discovery.reset_mock(side_effect=True)
     discovery.side_effect = AssertionError("continuation must not discover replacement models")
-    resumed = configuration.get_account_runtime_settings("41", previous=previous, task_routing=True)
+    resumed = configuration.get_account_runtime_settings("41", qualify=False, previous=previous, task_routing=True)
     assert [
-        route.identity for route in resumed.qualified_routes()
+        route.identity for route in resumed.execution_routes()
     ] == staged.authorized_route_identities()
 
 
@@ -79,9 +76,9 @@ def qualified_routes(account, monkeypatch):
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "large-qualified", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41")
+    alternate = configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41")
+    primary = configuration.get_account_runtime_settings("41", qualify=True)
     discovery = Mock(return_value=[("litellm", "team-model"), ("litellm", "large-qualified")])
     monkeypatch.setattr(routing.FailoverDiscovery, "candidates", discovery)
     return primary, alternate, discovery
@@ -252,7 +249,7 @@ def test_actual_model_capability_denial_precedes_io_and_billing(gateway, body, r
 def test_default_auto_routing_selects_only_qualified_capacity(account, monkeypatch, message, large):
     primary, alternate, discovery = qualified_routes(account, monkeypatch)
     selected = configuration.get_account_runtime_settings(
-        "41", task_routing=True, routing_request=RoutingRequest(message)
+        "41", qualify=True, task_routing=True, routing_request=RoutingRequest(message)
     )
     assert selected.route.identity == (alternate if large else primary).route.identity
     assert len(account.attempts) == 2
@@ -284,9 +281,9 @@ def test_task_feedback_only_breaks_qualified_capacity_ties_in_trusted_scope(
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "quality-qualified", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41")
+    alternate = configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41")
+    primary = configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(
         routing.FailoverDiscovery,
         "candidates",
@@ -309,7 +306,7 @@ def test_task_feedback_only_breaks_qualified_capacity_ties_in_trusted_scope(
     repository = Mock(spec=AgentRunRepository)
     scope = routing.RoutingScope(repository, "trusted-tenant", "trusted-mod")
     selected = configuration.get_account_runtime_settings(
-        "41", task_routing=True, routing_request=RoutingRequest("你好"), routing_scope=scope
+        "41", qualify=True, task_routing=True, routing_request=RoutingRequest("你好"), routing_scope=scope
     )
     assert selected.route.identity == (alternate if expected_alternate else primary).route.identity
     assert set(selected.authorized_route_identities()) == {
@@ -332,7 +329,7 @@ def test_task_feedback_only_breaks_qualified_capacity_ties_in_trusted_scope(
         ],
     }
     resumed = configuration.get_account_runtime_settings(
-        "41",
+        "41", qualify=True,
         previous=previous,
         task_routing=True,
         routing_request=RoutingRequest("请分析"),
@@ -352,10 +349,10 @@ def test_explicit_disable_stops_new_discovery_but_keeps_frozen_recovery(account,
     monkeypatch.setenv("FHD_MODEL_ROUTING_ENABLED", "0")
     reset_model_router()
     discovery.side_effect = AssertionError("No new route discovery is authorized")
-    selected = configuration.get_account_runtime_settings("41", task_routing=True)
+    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert selected.route.identity == primary.route.identity
     assert selected.authorized_fallbacks == ()
-    resumed = configuration.get_account_runtime_settings("41", previous=previous, task_routing=True)
+    resumed = configuration.get_account_runtime_settings("41", qualify=True, previous=previous, task_routing=True)
     assert resumed.authorized_route_identities() == [
         primary.route.identity,
         alternate.route.identity,
@@ -369,7 +366,7 @@ def test_explicit_model_preference_is_not_replaced_by_automatic_routing(account,
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lookup)
     discovery.side_effect = AssertionError("Explicit model choice is exact")
     selected = configuration.get_account_runtime_settings(
-        "41", task_routing=True, routing_request=RoutingRequest("你好")
+        "41", qualify=True, task_routing=True, routing_request=RoutingRequest("你好")
     )
     lookup.assert_called_once_with("41")
     assert selected.route.identity == alternate.route.identity
@@ -381,7 +378,7 @@ def test_account_qualification_is_never_borrowed_or_automatically_probed(account
     primary, _, _ = qualified_routes(account, monkeypatch)
     selected = configuration.get_account_runtime_settings("42", qualify=False, task_routing=True)
     assert selected.runtime_root != primary.runtime_root
-    assert selected.authorized_fallbacks == ()
+    assert all(item.runtime_root == selected.runtime_root for item in selected.authorized_fallbacks)
     assert len(account.attempts) == 2
 
 
@@ -399,7 +396,7 @@ def _refuse_new_primary_revision(account, monkeypatch, error_code="runtime_model
     account.succeeds = False
     account.error_code = error_code
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     return configuration.get_account_runtime_settings("41", qualify=False)
 
 
@@ -411,11 +408,11 @@ def test_new_task_can_use_qualified_backup_after_confirmed_provider_refusal(
 ):
     _, alternate, _ = qualified_routes(account, monkeypatch)
     original_request = _refuse_new_primary_revision(account, monkeypatch, error_code)
-    selected = configuration.get_account_runtime_settings("41", task_routing=True)
+    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert selected.route.identity == alternate.route.identity
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings(
-            "41", previous=original_request.route.runtime_identity(), task_routing=True
+            "41", qualify=True, previous=original_request.route.runtime_identity(), task_routing=True
         )
     assert len(account.attempts) == 3
 
@@ -429,7 +426,7 @@ def _pending_primary(account, monkeypatch):
 
 
 @pytest.mark.parametrize("expired", [False, True])
-def test_independent_new_task_avoids_unsettled_primary_and_preserves_original(
+def test_independent_new_task_ignores_old_probe_and_preserves_original(
     account, monkeypatch, expired
 ):
     _, alternate, discovery = qualified_routes(account, monkeypatch)
@@ -445,19 +442,19 @@ def test_independent_new_task_avoids_unsettled_primary_and_preserves_original(
     staged = configuration.get_account_runtime_settings(
         "41", qualify=False, task_routing=True, routing_request=request
     )
-    assert staged.authorized_route_identities() == [alternate.route.identity]
-    frozen = staged.route.runtime_identity()
+    assert set(staged.authorized_route_identities()) == {failed.route.identity, alternate.route.identity}
+    frozen = {**staged.route.runtime_identity(), "fallback_routes": [r.route.runtime_identity() for r in staged.authorized_fallbacks]}
     discovery.side_effect = AssertionError("A frozen task must not rediscover models")
     resumed = configuration.get_account_runtime_settings(
-        "41", previous=frozen, task_routing=True, routing_request=request
+        "41", qualify=False, previous=frozen, task_routing=True, routing_request=request
     )
-    assert resumed.authorized_route_identities() == [alternate.route.identity]
+    assert resumed.authorized_route_identities() == staged.authorized_route_identities()
     assert len(account.attempts) == 3
     assert journal.read_bytes() == original
     assert not any("/chat/requests/" in call.url.path for call in account.calls[calls:])
     with pytest.raises(configuration.RuntimeSetupError) as blocked:
         configuration.get_account_runtime_settings(
-            "41", previous=failed.route.runtime_identity(), task_routing=True
+            "41", qualify=True, previous=failed.route.runtime_identity(), task_routing=True
         )
     assert blocked.value.code == (
         "runtime_qualification_receipt_unknown"
@@ -487,7 +484,7 @@ def test_unsettled_primary_does_not_relax_new_task_authorization(account, monkey
         expire_qualification(alternate)
     with pytest.raises(configuration.RuntimeSetupError) as blocked:
         configuration.get_account_runtime_settings(
-            "41", task_routing=True, routing_request=RoutingRequest("你好")
+            "41", qualify=True, task_routing=True, routing_request=RoutingRequest("你好")
         )
     assert blocked.value.code == "runtime_qualification_receipt_pending"
     assert journal.read_bytes() == original
@@ -495,7 +492,7 @@ def test_unsettled_primary_does_not_relax_new_task_authorization(account, monkey
 
 
 @pytest.mark.parametrize("blocked_primary", [False, True])
-def test_old_pass_cannot_put_unsettled_route_back_into_new_pool(
+def test_old_probe_cannot_change_new_pool(
     account, monkeypatch, blocked_primary
 ):
     primary, alternate, _ = qualified_routes(account, monkeypatch)
@@ -514,7 +511,7 @@ def test_old_pass_cannot_put_unsettled_route_back_into_new_pool(
     staged = configuration.get_account_runtime_settings(
         "41", qualify=False, task_routing=True, routing_request=RoutingRequest("你好")
     )
-    assert staged.authorized_route_identities() == [healthy.route.identity]
+    assert set(staged.authorized_route_identities()) == {healthy.route.identity, failed.route.identity}
     assert journal.read_bytes() == original
     assert len(account.attempts) == 2
 
@@ -551,11 +548,17 @@ def test_unsettled_primary_without_eligible_backup_blocks_new_task(
     }
     calls = len(account.calls)
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
-    with pytest.raises(configuration.RuntimeSetupError) as blocked:
-        configuration.get_account_runtime_settings(
+    def resolve():
+        return configuration.get_account_runtime_settings(
             "41", qualify=qualify, task_routing=True, routing_request=RoutingRequest("你好")
         )
-    assert blocked.value.code == "runtime_qualification_receipt_pending"
+
+    if qualify:
+        with pytest.raises(configuration.RuntimeSetupError) as blocked:
+            resolve()
+        assert blocked.value.code == "runtime_qualification_receipt_pending"
+    else:
+        assert resolve().execution_routes()
     assert {path: path.read_bytes() for path in originals} == originals
     assert len(account.attempts) == 2
     assert all(call.method == "GET" for call in account.calls[calls:])
@@ -572,7 +575,7 @@ def test_unsettled_primary_does_not_authorize_an_unaffordable_backup(account, mo
     original = journal.read_bytes()
     with pytest.raises(RuntimePolicyError, match="budget"):
         configuration.get_account_runtime_settings(
-            "41",
+            "41", qualify=True,
             task_routing=True,
             routing_request=RoutingRequest("你好", cost_budget_units=0),
         )
@@ -590,7 +593,7 @@ def test_quota_fallback_selects_only_capable_routes_and_preserves_original_on_re
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "second-alternate", "platform"),
     )
-    second_alternate = configuration.get_account_runtime_settings("41")
+    second_alternate = configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
     discovery.return_value = [
         ("litellm", name) for name in ("team-model", "large-qualified", "second-alternate")
@@ -609,21 +612,21 @@ def test_quota_fallback_selects_only_capable_routes_and_preserves_original_on_re
     request = RoutingRequest("read this image", required_capabilities=("vision",))
     if capable:
         selected = configuration.get_account_runtime_settings(
-            "41", task_routing=True, routing_request=request
+            "41", qualify=True, task_routing=True, routing_request=request
         )
         assert selected.authorized_route_identities() == [second_alternate.route.identity]
         selected.require_capabilities(("vision",))
     else:
         with pytest.raises((configuration.RuntimeSetupError, RuntimePolicyError)):
             configuration.get_account_runtime_settings(
-                "41", task_routing=True, routing_request=request
+                "41", qualify=True, task_routing=True, routing_request=request
             )
     discovery.side_effect = AssertionError(
         "an existing task must retain its failed original binding"
     )
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings(
-            "41",
+            "41", qualify=True,
             previous=failed_primary.route.runtime_identity(),
             task_routing=True,
             routing_request=request,
@@ -675,11 +678,11 @@ def test_expired_qualification_refreshes_once_for_new_task_and_never_on_resume(
     assert status["refresh_due"] is True and status["automatic_refresh"] is True
     assert len(account.attempts) == before
     configuration.get_account_runtime_settings(
-        "41", previous=primary.route.runtime_identity(), task_routing=True
+        "41", qualify=True, previous=primary.route.runtime_identity(), task_routing=True
     )
     assert len(account.attempts) == before
-    configuration.get_account_runtime_settings("41", task_routing=True)
-    configuration.get_account_runtime_settings("41", task_routing=True)
+    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert len(account.attempts) == before + 1
     assert configuration.get_account_runtime_status("41")["qualification"] == "passed"
 
@@ -691,7 +694,7 @@ def test_failed_automatic_refresh_does_not_repeat_paid_probe(account, monkeypatc
     account.succeeds = False
     for _ in range(2):
         with pytest.raises(configuration.RuntimeSetupError):
-            configuration.get_account_runtime_settings("41", task_routing=True)
+            configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert len(account.attempts) == before + 1
     assert configuration.get_account_runtime_status("41")["qualification"] == "failed"
 
@@ -701,7 +704,7 @@ def test_explicit_freshness_opt_out_prevents_automatic_paid_revalidation(account
     expire_qualification(primary)
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     before = len(account.attempts)
-    configuration.get_account_runtime_settings("41", task_routing=True)
+    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert len(account.attempts) == before
 
 
@@ -710,7 +713,7 @@ def test_unqualified_named_model_does_not_override_account_candidates(account, m
     monkeypatch.setenv("FHD_MODEL_SMALL", "unqualified-private-model")
     reset_model_router()
     selected = configuration.get_account_runtime_settings(
-        "41", task_routing=True, routing_request=RoutingRequest("hello")
+        "41", qualify=True, task_routing=True, routing_request=RoutingRequest("hello")
     )
     assert selected.route.identity == primary.route.identity
     assert len(account.attempts) == 2
@@ -719,7 +722,7 @@ def test_unqualified_named_model_does_not_override_account_candidates(account, m
 def test_stale_standby_is_not_frozen_as_fresh_authorization(account, monkeypatch):
     primary, alternate, _ = qualified_routes(account, monkeypatch)
     expire_qualification(alternate)
-    selected = configuration.get_account_runtime_settings("41", task_routing=True)
+    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert selected.route.identity == primary.route.identity
     assert selected.authorized_fallbacks == ()
     assert len(account.attempts) == 2
@@ -742,7 +745,7 @@ def test_auto_routing_respects_original_cost_ceiling(account, monkeypatch):
     # primary, but the task cannot freeze an unaffordable larger standby.
     account.snapshot["model"] = "large-qualified"
     selected = configuration.get_account_runtime_settings(
-        "41", task_routing=True, routing_request=request
+        "41", qualify=True, task_routing=True, routing_request=request
     )
     assert selected.authorized_route_identities() == [small.route.identity]
     assert len(account.attempts) == 2
@@ -756,7 +759,7 @@ def test_unaffordable_pinned_model_refuses_before_paid_qualification(account, mo
     )
     with pytest.raises(configuration.RuntimeSetupError, match="费用不足"):
         configuration.get_account_runtime_settings(
-            "41", task_routing=True, routing_request=RoutingRequest("hello", cost_budget_units=0)
+            "41", qualify=True, task_routing=True, routing_request=RoutingRequest("hello", cost_budget_units=0)
         )
     assert not account.attempts
 
@@ -809,11 +812,17 @@ def test_unsettled_old_pass_cannot_freeze_when_no_backup_is_authorized(
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", max_age)
     original = journal.read_bytes()
     calls = len(account.calls)
-    with pytest.raises(configuration.RuntimeSetupError) as blocked:
-        configuration.get_account_runtime_settings(
+    def resolve():
+        return configuration.get_account_runtime_settings(
             "41", qualify=qualify, task_routing=True, routing_request=RoutingRequest("你好")
         )
-    assert blocked.value.code == code
+
+    if qualify:
+        with pytest.raises(configuration.RuntimeSetupError) as blocked:
+            resolve()
+        assert blocked.value.code == code
+    else:
+        assert resolve().execution_routes()
     assert journal.read_bytes() == original
     assert len(account.attempts) == 2
     assert all(call.method == "GET" for call in account.calls[calls:])
@@ -834,7 +843,7 @@ def test_frozen_old_pass_still_checks_its_original_unsettled_receipt(
     calls = len(account.calls)
     with pytest.raises(configuration.RuntimeSetupError) as blocked:
         configuration.get_account_runtime_settings(
-            "41", previous=primary.route.runtime_identity(), task_routing=True
+            "41", qualify=True, previous=primary.route.runtime_identity(), task_routing=True
         )
     assert blocked.value.code == code
     assert journal.read_bytes() == original
@@ -866,13 +875,13 @@ def test_current_failed_setup_cannot_reuse_old_pass_but_explicit_retry_can_requa
     original = journal.read_bytes()
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     if retry:
-        settings = configuration.get_account_runtime_settings("41", task_routing=True, retry=True)
+        settings = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True, retry=True)
         assert settings.require_qualified() == settings.route
         assert len(account.attempts) == 3
         assert json.loads(journal.read_text())["state"] == "passed"
     else:
         with pytest.raises(configuration.RuntimeSetupError) as blocked:
-            configuration.get_account_runtime_settings("41", task_routing=True)
+            configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
         assert blocked.value.code == (
             code if code == "runtime_model_quota_exhausted" else "runtime_qualification_required"
         )
@@ -916,7 +925,7 @@ def test_unidentified_pending_setup_does_not_allow_old_certificate_to_run(
     original = journal.read_bytes()
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     with pytest.raises(configuration.RuntimeSetupError) as blocked:
-        configuration.get_account_runtime_settings("41", task_routing=True)
+        configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
     assert blocked.value.code == code
     assert journal.read_bytes() == original
     assert len(account.attempts) == 2

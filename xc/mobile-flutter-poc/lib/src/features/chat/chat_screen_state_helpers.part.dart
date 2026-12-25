@@ -15,7 +15,7 @@ abstract class _ChatStateHelpers extends State<ChatScreen> {
   var _showToolPanel = false;
   var _voiceMode = false;
   var _sending = false;
-  ({String mode, int generation, String base})? _nextApproval;
+  ({String mode, int generation, String base, String sessionId})? _nextApproval;
   var _uploading = false;
   String? _attachmentScope;
   StreamSubscription<MobileSessionData>? _attachmentSessionSubscription;

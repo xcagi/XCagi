@@ -13,7 +13,7 @@ import 'package:xcagi_flutter_poc/src/theme/app_theme.dart';
 
 const _base = 'https://example.invalid/';
 const _conversation = ConversationItem(
-  id: 'pinned:assistant',
+  id: 'mobile-42',
   type: ConversationType.pinnedAssistant,
   title: '小C',
   subtitle: '',
@@ -52,7 +52,7 @@ class _Api extends MobileApiClient {
     int userId = 0,
     String idempotencyKey = '',
     bool resumeOnly = false,
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     List<Map<String, String>> recentMessages = const [],
     void Function(String token)? onToken,
   }) async {

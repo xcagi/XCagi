@@ -267,7 +267,7 @@ def test_wakeup_failure_preserves_committed_queue_receipt(runtime_entry, monkeyp
 
 
 @pytest.mark.parametrize("qualified_at_execution", [False, True])
-def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
+def test_queue_and_worker_do_not_depend_on_qualification(
     runtime_entry, qualified_at_execution
 ):
     state = runtime_entry
@@ -291,13 +291,8 @@ def test_queue_admission_needs_no_qualification_but_worker_still_requires_it(
     assert receipts[0].data["harness"]["turn_id"] == "queued-request"
     assert not any(e.event_type in {"runtime.model.started", "runtime.goal.bound"}
                    for e in events[:events.index(receipts[0])])
-    if qualified_at_execution:
-        assert len(state.calls) == 1 and state.calls[0]["run_id"] == run_id
-        assert state.queue.get(run_id).state == "succeeded"
-    else:
-        assert state.calls == state.servers == []
-        assert state.queue.get(run_id).last_error_code == "runtime_policy_blocked"
-        assert state.repository.get(run_id).final_output["xiaox_result"]["run_id"] == run_id
+    assert len(state.calls) == 1 and state.calls[0]["run_id"] == run_id
+    assert state.queue.get(run_id).state == "succeeded"
 
 
 @pytest.mark.parametrize("programming_error", [False, True])

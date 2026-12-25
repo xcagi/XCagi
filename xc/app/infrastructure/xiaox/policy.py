@@ -504,6 +504,16 @@ class RuntimeSettings:
             identities.append(settings.route.identity)
         return identities
 
+    def execution_routes(self) -> tuple[ModelRoute, ...]:
+        """Validate credentials for this account's frozen routes without probe calls."""
+        routes = []
+        for candidate in (self, *self.authorized_fallbacks):
+            if candidate.route is None:
+                raise RuntimePolicyError("Xiaox model route is required")
+            candidate.route.token()
+            routes.append(candidate.route)
+        return tuple(routes)
+
     def qualified_routes(self) -> tuple[ModelRoute, ...]:
         routes = []
         for settings in (self, *self.authorized_fallbacks):

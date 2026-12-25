@@ -30,17 +30,11 @@ from tests.fixtures.xiaox_runtime import (
 from tests.test_application.test_xiaox_account_configuration import account as account
 
 
-def test_unqualified_or_changed_route_never_starts_runtime(setup_gateway):
+def test_missing_receipt_allows_start_but_changed_route_still_denied(setup_gateway):
     state = setup_gateway
-    rejected = asyncio.run(state.invoke(settings=replace(state.settings, qualification_file=None)))
-    assert rejected["error_code"] == "runtime_policy_blocked" and state.calls == []
-    first = asyncio.run(state.invoke())
+    first = asyncio.run(state.invoke(settings=replace(state.settings, qualification_file=None)))
+    assert len(state.calls) == 1
     changed_route = replace(state.settings.route, model="other-model")
-    # A changed route must carry its own complete evidence binding.
-    # Rewriting just route_identity would rightfully fail the qualification gate.
-    state.settings.qualification_file.write_text(
-        json.dumps(synthetic_qualification(changed_route, state.settings.qualification_file.parent))
-    )
     result = asyncio.run(
         state.invoke(
             run_id=first["run_id"],
@@ -154,13 +148,12 @@ def test_legacy_task_only_migrates_its_original_single_route(setup_gateway, add_
         assert binding.metadata["runtime_config"]["authorized_model_routes"] == expected
 
 
-def test_every_fallback_must_qualify_before_starting_the_runtime(setup_gateway):
+def test_authorized_fallback_needs_no_receipt(setup_gateway):
     state = setup_gateway
     fallback = replace(_fallback_settings(state), qualification_file=None)
     state.settings = replace(state.settings, authorized_fallbacks=(fallback,))
-    denied = asyncio.run(state.invoke())
-    assert denied["error_code"] == "runtime_policy_blocked"
-    assert state.calls == state.servers == []
+    asyncio.run(state.invoke())
+    assert len(state.calls) == 1
 
 
 def test_staging_freezes_routes_without_qualifying_or_disclosing_credentials(setup_gateway):
@@ -222,7 +215,7 @@ def test_first_setup_can_qualify_same_account_backup_on_refusal(account, monkeyp
 
     monkeypatch.setattr(qualification, "qualify_runtime", probe)
     selected = configuration.get_account_runtime_settings(
-        "41", previous=primary.route.runtime_identity() if queued else None,
+        "41", qualify=True, previous=primary.route.runtime_identity() if queued else None,
         initial_queue_claim=queued, task_routing=True,
     )
     assert selected.require_qualified().model == "litellm/backup"
