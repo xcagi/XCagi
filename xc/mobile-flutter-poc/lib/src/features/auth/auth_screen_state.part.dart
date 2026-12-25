@@ -7,6 +7,7 @@ class _AuthScreenState extends State<AuthScreen> {
   late final ExternalUrlLauncher _openExternalUrl;
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
+  var _passwordPage = false;
   var _passwordVisible = false;
   late bool _agreed = widget.legalConsentAlreadyRecorded;
   var _adminMode = false;
@@ -35,177 +36,236 @@ class _AuthScreenState extends State<AuthScreen> {
     super.dispose();
   }
 
+  void _showPassword(bool show) {
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _passwordPage = show;
+      _passwordVisible = false;
+      _error = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
-    final canLogin = _canLogin;
     final colors = AppTheme.colors(context);
-    return Scaffold(
-      backgroundColor: colors.surface,
-      body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 24, 24, 24),
-                    child: ConstrainedBox(
-                      constraints: BoxConstraints(
-                        minHeight: (constraints.maxHeight - 48).clamp(
-                          0,
-                          double.infinity,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Center(child: appBrandLogo(context, size: 104)),
-                          const SizedBox(height: 16),
-                          Text(
-                            'XCAGI',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: colors.textPrimary,
-                              fontSize: 22,
-                              height: 1.27,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0,
-                            ),
-                          ),
-                          const SizedBox(height: 28),
-                          Text(
-                            '密码登录',
-                            style: TextStyle(
-                              color: colors.textPrimary,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _AuthTextField(
-                            controller: _usernameController,
-                            hintText: _adminMode ? '管理员账号' : '账号或邮箱',
-                            onChanged: (_) => setState(() {}),
-                          ),
-                          const SizedBox(height: 14),
-                          _AuthTextField(
-                            controller: _passwordController,
-                            hintText: '密码',
-                            obscureText: !_passwordVisible,
-                            onChanged: (_) => setState(() {}),
-                            suffix: IconButton(
-                              onPressed: () => setState(
-                                  () => _passwordVisible = !_passwordVisible),
-                              constraints: const BoxConstraints.tightFor(
-                                width: 40,
-                                height: 40,
-                              ),
-                              padding: EdgeInsets.zero,
-                              icon: Icon(
-                                _passwordVisible
-                                    ? Icons.visibility_off
-                                    : Icons.visibility,
-                                size: 22,
-                              ),
-                              tooltip: _passwordVisible ? '隐藏密码' : '显示密码',
-                            ),
-                          ),
-                          const SizedBox(height: 18),
-                          if (_error != null) ...[
-                            Text(
-                              _error!,
-                              style: TextStyle(
-                                color: colors.danger,
-                                fontSize: 13,
-                                height: 1.31,
-                                letterSpacing: 0,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                          ],
-                          SizedBox(
-                            height: 48,
-                            child: FilledButton(
-                              onPressed: canLogin ? _login : null,
-                              style: FilledButton.styleFrom(
-                                backgroundColor: colors.brand,
-                                foregroundColor: Colors.white,
-                                disabledBackgroundColor: colors.divider,
-                                disabledForegroundColor: colors.textSecondary,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(24),
-                                ),
-                                textStyle: const TextStyle(
-                                  fontSize: 16,
-                                  height: 1.38,
-                                  fontWeight: FontWeight.w500,
-                                  letterSpacing: 0,
-                                ),
-                              ),
-                              child: Text(_loginButtonText),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          _ScanButton(onTap: _openScan),
-                          const SizedBox(height: 10),
-                          _RegisterLink(onTap: _openRegister),
-                          const SizedBox(height: 10),
-                          Row(
-                            mainAxisAlignment: MainAxisAlignment.end,
+    return PopScope(
+      canPop: !_passwordPage,
+      onPopInvokedWithResult: (popped, _) {
+        if (!popped && !_loggingIn) _showPassword(false);
+      },
+      child: Scaffold(
+        backgroundColor: colors.surface,
+        body: SafeArea(
+          child: LayoutBuilder(builder: (context, constraints) {
+            final compact = constraints.maxHeight < 630;
+            return SingleChildScrollView(
+              key: ValueKey(_passwordPage),
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxWidth: 420,
+                      minHeight: (constraints.maxHeight - 16)
+                          .clamp(0, double.infinity)),
+                  child: Column(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Stack(alignment: Alignment.center, children: [
+                          if (_passwordPage)
+                            Align(
+                                alignment: Alignment.centerLeft,
+                                child: BackButton(
+                                    onPressed: _loggingIn
+                                        ? null
+                                        : () => _showPassword(false))),
+                          Center(
+                              child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                appBrandLogo(context, size: 34),
+                                const SizedBox(width: 7),
+                                Text('XCAGI',
+                                    style: TextStyle(
+                                        color: colors.textPrimary,
+                                        fontSize: 21,
+                                        letterSpacing: .6,
+                                        fontWeight: FontWeight.w600)),
+                              ])),
+                        ]),
+                        if (_passwordPage)
+                          _form(colors)
+                        else
+                          _welcome(colors, compact),
+                        Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              _LoginCheckbox(
-                                checked: _rememberPass,
-                                label: '记住密码',
-                                onTap: () => setState(
-                                    () => _rememberPass = !_rememberPass),
+                              if (!_passwordPage) ..._actions(colors),
+                              const SizedBox(height: 10),
+                              _AgreementRow(
+                                agreed: _agreed,
+                                onToggle: () =>
+                                    setState(() => _agreed = !_agreed),
+                                openExternalUrl: _openExternalUrl,
                               ),
-                              const SizedBox(width: 20),
-                              _LoginCheckbox(
-                                checked: _autoLogin,
-                                label: '免登录',
-                                onTap: () =>
-                                    setState(() => _autoLogin = !_autoLogin),
+                              GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _handleVersionTap,
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 6),
+                                  child: Text(MobileBuildConfig.displayVersion,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                          color: colors.textTertiary,
+                                          fontSize: 11)),
+                                ),
                               ),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          _AgreementRow(
-                            agreed: _agreed,
-                            onToggle: () => setState(() => _agreed = !_agreed),
-                            openExternalUrl: _openExternalUrl,
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _handleVersionTap,
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
-                alignment: Alignment.center,
-                child: Text(
-                  MobileBuildConfig.displayVersion,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: colors.textTertiary,
-                    fontSize: 11,
-                    height: 1.27,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 0,
-                  ),
+                            ]),
+                      ]),
                 ),
               ),
+            );
+          }),
+        ),
+      ),
+    );
+  }
+
+  Widget _welcome(XcagiThemeColors colors, bool compact) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 20),
+      child: Column(children: [
+        Image.asset('assets/brand/login-lake.png',
+            width: compact ? 220 : 344,
+            height: compact ? 146 : 229,
+            fit: BoxFit.contain,
+            excludeFromSemantics: true),
+        SizedBox(height: compact ? 16 : 26),
+        Text('让 AI 成为你的工作搭档',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+                color: colors.textPrimary,
+                fontSize: compact ? 22 : 26,
+                height: 1.35,
+                fontWeight: FontWeight.w700)),
+      ]),
+    );
+  }
+
+  ButtonStyle _buttonStyle(XcagiThemeColors colors) => FilledButton.styleFrom(
+        minimumSize: const Size.fromHeight(50),
+        foregroundColor: colors.surface,
+        backgroundColor: colors.textPrimary,
+        disabledBackgroundColor: colors.surfaceHigh,
+        disabledForegroundColor: colors.textSecondary,
+        shape: const StadiumBorder(),
+        textStyle: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+      );
+
+  List<Widget> _actions(XcagiThemeColors colors) {
+    final primary = _buttonStyle(colors);
+    return [
+      if (_error != null)
+        Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(_error!, style: TextStyle(color: colors.danger))),
+      FilledButton.icon(
+          onPressed: () => _showPassword(true),
+          style: primary,
+          icon: const Icon(Icons.person_outline_rounded, size: 21),
+          label: const Text('密码登录')),
+      const SizedBox(height: 9),
+      FilledButton.icon(
+          onPressed: _openScan,
+          style: primary,
+          icon: const Icon(Icons.qr_code_scanner_rounded, size: 20),
+          label: const Text('扫码绑定/登录')),
+      const SizedBox(height: 9),
+      OutlinedButton(
+        key: const ValueKey('android-register-link'),
+        onPressed: _openRegister,
+        style: OutlinedButton.styleFrom(
+            minimumSize: const Size.fromHeight(50),
+            foregroundColor: colors.textStrongSecondary,
+            backgroundColor: colors.surfaceHigh,
+            shape: const StadiumBorder(),
+            side: BorderSide(color: colors.textPrimary.withValues(alpha: .12))),
+        child: const Text('账号注册', style: TextStyle(fontSize: 15)),
+      ),
+    ];
+  }
+
+  Widget _form(XcagiThemeColors colors) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('密码登录',
+                style: TextStyle(
+                    color: colors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 23)),
+            TextButton(
+              key: const ValueKey('android-register-link'),
+              onPressed: _openRegister,
+              style: TextButton.styleFrom(
+                  foregroundColor: colors.brand,
+                  padding: const EdgeInsets.symmetric(horizontal: 4)),
+              child: const Text('账号注册'),
             ),
           ],
         ),
-      ),
+        const SizedBox(height: 14),
+        _AuthTextField(
+          controller: _usernameController,
+          icon: Icons.person_outline_rounded,
+          hintText: _adminMode ? '管理员账号' : '账号或邮箱',
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 14),
+        _AuthTextField(
+          controller: _passwordController,
+          icon: Icons.lock_outline_rounded,
+          hintText: '密码',
+          obscureText: !_passwordVisible,
+          onChanged: (_) => setState(() {}),
+          suffix: IconButton(
+            onPressed: () =>
+                setState(() => _passwordVisible = !_passwordVisible),
+            icon: Icon(
+                _passwordVisible
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+                size: 21),
+            tooltip: _passwordVisible ? '隐藏密码' : '显示密码',
+          ),
+        ),
+        const SizedBox(height: 4),
+        Wrap(spacing: 24, children: [
+          _LoginCheckbox(
+            checked: _rememberPass,
+            label: '记住密码',
+            onTap: () => setState(() => _rememberPass = !_rememberPass),
+          ),
+          _LoginCheckbox(
+            checked: _autoLogin,
+            label: '免登录',
+            onTap: () => setState(() => _autoLogin = !_autoLogin),
+          ),
+        ]),
+        if (_error != null)
+          Text(_error!, style: TextStyle(color: colors.danger, fontSize: 13)),
+        const SizedBox(height: 16),
+        FilledButton(
+          onPressed: _canLogin ? _login : null,
+          style: _buttonStyle(colors),
+          child: Text(_loginButtonText),
+        ),
+      ]),
     );
   }
 
@@ -219,7 +279,10 @@ class _AuthScreenState extends State<AuthScreen> {
     _modeTapCount += 1;
     if (_modeTapCount < 5) return;
     _modeTapCount = 0;
-    setState(() => _adminMode = !_adminMode);
+    setState(() {
+      _adminMode = !_adminMode;
+      _passwordPage = true;
+    });
   }
 
   bool get _canLogin =>

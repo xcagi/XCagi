@@ -2650,8 +2650,6 @@ void main() {
     expect(find.text('服务器后台'), findsNothing);
     expect(find.text(MobileBuildConfig.displayVersion), findsOneWidget);
     expect(find.text('扫码绑定/登录'), findsOneWidget);
-    expect(find.text('记住密码'), findsOneWidget);
-    expect(find.text('免登录'), findsOneWidget);
     expect(find.text('账号注册'), findsOneWidget);
     expect(find.byKey(const ValueKey('android-register-link')), findsOneWidget);
     final registerRect = tester.getRect(
@@ -2676,7 +2674,15 @@ void main() {
     expect(find.text('请输入手机号'), findsNothing);
     expect(find.text('验证码'), findsNothing);
     expect(find.text('获取验证码'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.text('密码登录'));
+    await tester.pumpAndSettle();
+    expect(find.text('记住密码'), findsOneWidget);
+    expect(find.text('免登录'), findsOneWidget);
     expect(find.byType(TextField), findsNWidgets(2));
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('扫码绑定/登录'), findsOneWidget);
   });
 
   testWidgets('auth page follows Flutter dark theme tokens', (
@@ -2695,7 +2701,10 @@ void main() {
     final colors = AppTheme.colors(tester.element(find.byType(AuthScreen)));
     final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
     final title = tester.widget<Text>(find.text('XCAGI'));
-    final selectedTab = tester.widget<Text>(find.text('密码登录'));
+    final passwordButton = tester.widget<FilledButton>(find.ancestor(
+      of: find.text('密码登录'),
+      matching: find.byWidgetPredicate((w) => w is FilledButton),
+    ));
     await tester.drag(
       find.byType(SingleChildScrollView),
       const Offset(0, -500),
@@ -2705,7 +2714,8 @@ void main() {
 
     expect(scaffold.backgroundColor, colors.surface);
     expect(title.style?.color, colors.textPrimary);
-    expect(selectedTab.style?.color, colors.textPrimary);
+    expect(passwordButton.style?.backgroundColor?.resolve({}),
+        colors.textPrimary);
     expect(agreement.style?.color, colors.textSecondary);
   });
 
@@ -2733,6 +2743,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('密码登录'));
+    await tester.pumpAndSettle();
     expect(find.text('remembered-admin'), findsOneWidget);
     expect(find.text('记住密码'), findsOneWidget);
     expect(find.text('免登录'), findsOneWidget);
@@ -2788,6 +2800,8 @@ void main() {
       home: AuthScreen(
           repository: _FakeAuthRepository(api), onDone: () => completed = true),
     ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('密码登录'));
     await tester.pumpAndSettle();
     expect(
       tester

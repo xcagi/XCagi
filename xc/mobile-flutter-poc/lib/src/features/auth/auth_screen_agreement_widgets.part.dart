@@ -1,80 +1,6 @@
-// part 文件：协议勾选与扫码入口组件。
+// part 文件：登录选项与协议勾选组件。
 
 part of 'auth_screen.dart';
-
-class _ScanButton extends StatelessWidget {
-  const _ScanButton({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(22),
-      child: Container(
-        height: 44,
-        decoration: BoxDecoration(
-          color: colors.brand.withValues(alpha: 0.06),
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(
-            color: colors.brand.withValues(alpha: 0.35),
-            width: 0.5,
-          ),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.qr_code_scanner, size: 18, color: colors.brand),
-            const SizedBox(width: 8),
-            Text(
-              '扫码绑定/登录',
-              style: TextStyle(
-                color: colors.brand,
-                fontSize: 15,
-                height: 1.4,
-                fontWeight: FontWeight.w500,
-                letterSpacing: 0,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _RegisterLink extends StatelessWidget {
-  const _RegisterLink({required this.onTap});
-
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = AppTheme.colors(context);
-    return Center(
-      child: InkWell(
-        key: const ValueKey('android-register-link'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(4),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-          child: Text(
-            '账号注册',
-            style: TextStyle(
-              color: colors.brand,
-              fontSize: 13,
-              height: 1.31,
-              fontWeight: FontWeight.w500,
-              letterSpacing: 0,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 class _LoginCheckbox extends StatelessWidget {
   const _LoginCheckbox({
@@ -93,22 +19,24 @@ class _LoginCheckbox extends StatelessWidget {
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(8),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          _CheckBoxMark(checked: checked, size: 18, radius: 3),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              color: colors.textSecondary,
-              fontSize: 13,
-              height: 1.31,
-              letterSpacing: 0,
-            ),
-          ),
-        ],
-      ),
+      child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _CheckBoxMark(checked: checked, radius: 5),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: TextStyle(
+                  color: colors.textSecondary,
+                  fontSize: 13,
+                  height: 1.31,
+                  letterSpacing: 0,
+                ),
+              ),
+            ],
+          )),
     );
   }
 }
@@ -129,20 +57,23 @@ class _AgreementRow extends StatelessWidget {
     final colors = AppTheme.colors(context);
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      child: Row(
+      child: Wrap(
+        alignment: WrapAlignment.center,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           GestureDetector(
             behavior: HitTestBehavior.opaque,
             key: const ValueKey('auth-legal-consent-checkbox'),
             onTap: onToggle,
-            child: _CheckBoxMark(checked: agreed, size: 20, radius: 4),
+            child: Padding(
+                padding: const EdgeInsets.all(8),
+                child: _CheckBoxMark(checked: agreed, radius: 8.5)),
           ),
-          const SizedBox(width: 8),
           Text(
             '已阅读并同意 ',
             style: TextStyle(
               color: colors.textSecondary,
-              fontSize: 11,
+              fontSize: 12,
               height: 1.27,
               letterSpacing: 0,
             ),
@@ -156,7 +87,7 @@ class _AgreementRow extends StatelessWidget {
             ' 和 ',
             style: TextStyle(
               color: colors.textSecondary,
-              fontSize: 11,
+              fontSize: 12,
               height: 1.27,
               letterSpacing: 0,
             ),
@@ -175,28 +106,28 @@ class _AgreementRow extends StatelessWidget {
 class _CheckBoxMark extends StatelessWidget {
   const _CheckBoxMark({
     required this.checked,
-    required this.size,
     required this.radius,
   });
 
   final bool checked;
-  final double size;
   final double radius;
 
   @override
   Widget build(BuildContext context) {
     final colors = AppTheme.colors(context);
     return Container(
-      width: size,
-      height: size,
+      width: 17,
+      height: 17,
       decoration: BoxDecoration(
-        color: checked ? colors.brand : colors.divider,
+        color: checked ? AppTheme.brand : Colors.transparent,
         borderRadius: BorderRadius.circular(radius),
-        border: checked ? null : Border.all(color: colors.divider, width: 0.5),
+        border: checked
+            ? null
+            : Border.all(color: colors.textSecondary, width: 1.2),
       ),
       alignment: Alignment.center,
       child: checked
-          ? Icon(Icons.check, size: size == 20 ? 13 : 12, color: Colors.white)
+          ? const Icon(Icons.check, size: 12, color: Colors.white)
           : null,
     );
   }
@@ -229,7 +160,7 @@ class _AgreementLink extends StatelessWidget {
         label,
         style: TextStyle(
           color: colors.brand,
-          fontSize: 11,
+          fontSize: 12,
           height: 1.27,
           fontWeight: FontWeight.w500,
           letterSpacing: 0,

@@ -165,7 +165,14 @@ class _MobileStartupAppState extends _MobileStartupStateBase with WidgetsBinding
         scaffoldMessengerKey: _scaffoldMessengerKey,
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),
-        themeMode: mobileThemeModeFromSession(_session.themeMode),
+        themeMode: switch (_route) {
+          null ||
+          MobileStartupRoute.legal ||
+          MobileStartupRoute.auth ||
+          MobileStartupRoute.authAutoLogin =>
+            ThemeMode.light,
+          _ => mobileThemeModeFromSession(_session.themeMode),
+        },
         builder: (context, child) {
           if (!_needsDeviceUnlock) return child!;
           return _BiometricLockScreen(

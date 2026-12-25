@@ -482,6 +482,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('密码登录'), findsOneWidget);
+    expect(Theme.of(tester.element(find.text('密码登录'))).brightness, Brightness.light);
     expect(find.text('扫码绑定/登录'), findsOneWidget);
     expect(find.text('账号注册'), findsOneWidget);
     expect(find.text('正在自动登录'), findsNothing);
