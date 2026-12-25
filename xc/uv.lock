@@ -9090,7 +9090,7 @@ wheels = [
 
 [[package]]
 name = "xcagi"
-version = "1.0.2.2"
+version = "1.0.2.3"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },
