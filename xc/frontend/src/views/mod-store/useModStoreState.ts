@@ -23,6 +23,7 @@ export interface ModStoreState {
   filterInstalled: Ref<boolean>
   sortBy: Ref<string>
   marketType: Ref<MarketType>
+  moduleCategory: Ref<string>
   currentTab: Ref<string>
   loading: Ref<boolean>
   refreshing: Ref<boolean>
@@ -49,6 +50,7 @@ export function useModStoreState(): ModStoreState {
   const filterInstalled = ref(false)
   const sortBy = ref('name')
   const marketType = ref<MarketType>('employee')
+  const moduleCategory = ref('')
   const currentTab = ref('all')
   const loading = ref(false)
   const refreshing = ref(false)
@@ -97,6 +99,7 @@ export function useModStoreState(): ModStoreState {
     filterInstalled,
     sortBy,
     marketType,
+    moduleCategory,
     currentTab,
     loading,
     refreshing,

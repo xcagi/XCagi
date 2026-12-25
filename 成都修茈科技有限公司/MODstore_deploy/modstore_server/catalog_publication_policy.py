@@ -89,3 +89,78 @@ def require_public_commerce_alignment(manifest: dict[str, Any], metadata: dict[s
         matches = False
     if not matches:
         raise ValueError("metadata.commerce 与包内 manifest.commerce 不一致")
+
+
+MOD_CATEGORY_LABELS = {
+    "system": "系统mod",
+    "industry": "行业mod",
+    "base": "基础mod",
+    "custom": "定制mod",
+}
+_MOD_CATEGORY_ALIASES = {
+    "system": "system",
+    "系统": "system",
+    "系统mod": "system",
+    "industry": "industry",
+    "行业": "industry",
+    "行业mod": "industry",
+    "base": "base",
+    "基础": "base",
+    "基础mod": "base",
+    "custom": "custom",
+    "定制": "custom",
+    "定制mod": "custom",
+}
+_SYSTEM_MOD_IDS = frozenset(
+    {
+        "attendance-industry",
+        "xcagi-bi",
+        "xcagi-crm",
+        "xcagi-crm-after-sales",
+        "xcagi-crm-sales-planning",
+        "xcagi-fms",
+        "xcagi-hrm",
+        "xcagi-mes",
+        "xcagi-oa",
+        "xcagi-pms",
+        "xcagi-qms",
+        "xcagi-scm",
+        "xcagi-tms",
+        "xcagi-wms",
+    }
+)
+_BASE_MOD_IDS = frozenset(
+    {
+        "kellai",
+        "x-live-studio",
+        "xcagi-data-key-audit",
+        "xcagi-employee-maker",
+        "xcagi-long-recorder",
+        "xcagi-module-maker",
+        "xcagi-planner-excel-tools",
+    }
+)
+_CUSTOM_MOD_IDS = frozenset({"sunbird-attendance-custom", "sz-qsm-pro", "taiyangniao-pro"})
+
+
+def normalize_mod_category(value: Any) -> str:
+    return _MOD_CATEGORY_ALIASES.get(str(value or "").strip().lower(), "")
+
+
+def derive_mod_category(pkg_id: Any, *, explicit: Any = "", artifact: Any = "mod") -> str:
+    """Classify a module as system/industry/base/custom without trusting free text."""
+    normalized = normalize_mod_category(explicit)
+    if normalized:
+        return normalized
+    if str(artifact or "mod").strip().lower() != "mod":
+        return ""
+    pid = str(pkg_id or "").strip().lower()
+    if pid in _SYSTEM_MOD_IDS:
+        return "system"
+    if pid in _CUSTOM_MOD_IDS or "-custom" in pid or pid.endswith("-pro"):
+        return "custom"
+    if pid in _BASE_MOD_IDS or pid.endswith("-bridge") or pid.endswith(("-tool", "-tools")):
+        return "base"
+    if pid.endswith("-industry"):
+        return "industry"
+    return "system"

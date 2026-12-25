@@ -20,6 +20,8 @@ export interface ModCatalogItem {
   dependencies?: Record<string, string>
   artifact?: string
   material_category?: string
+  mod_category?: string
+  mod_category_label?: string
   store_collection?: string
   sha256?: string
 }

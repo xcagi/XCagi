@@ -1,6 +1,7 @@
 {
   "id": "coating-industry",
   "name": "涂料行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "XCAGI",
   "description": "涂料化工行业通用包：配方词汇、批次与出货门面；客户/产品与 AI 员工见账号定制 Mod。",

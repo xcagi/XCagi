@@ -1,6 +1,7 @@
 {
   "id": "machinery-equipment-industry",
   "name": "机械与设备制造行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "dependencies": {

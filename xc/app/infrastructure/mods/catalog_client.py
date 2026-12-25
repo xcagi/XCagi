@@ -172,6 +172,8 @@ def _market_item_to_package_row(item: dict[str, Any]) -> dict[str, Any] | None:
         },
         "license": item.get("license"),
         "material_category": item.get("material_category"),
+        "mod_category": item.get("mod_category"),
+        "mod_category_label": item.get("mod_category_label"),
         "industry": item.get("industry"),
     }
 

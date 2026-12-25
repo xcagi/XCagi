@@ -1,6 +1,7 @@
 {
   "id": "logistics-transport-industry",
   "name": "物流运输行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "运单交付签收支持分批确认、差异登记与回执查询。 支持按托运单分站点、货物和单位核对原凭证及重复编号。",

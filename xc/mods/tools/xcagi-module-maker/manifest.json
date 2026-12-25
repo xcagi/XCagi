@@ -1,6 +1,7 @@
 {
   "id": "xcagi-module-maker",
   "name": "模块制作",
+  "mod_category": "base",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "在宿主中制作业务模块：新建、导入、AI 脚手架生成模块，编辑清单与文件并注册工作流员工。",

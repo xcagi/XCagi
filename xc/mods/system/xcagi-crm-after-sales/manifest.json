@@ -1,6 +1,7 @@
 {
   "id": "xcagi-crm-after-sales",
   "name": "CRM 售后工单",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "需安装 CRM 客户工作台并取得两项模块权益。关联企业客户，登记、受理、解决售后问题，回访时记录满意度、结单或退回处理。",

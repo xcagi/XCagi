@@ -126,6 +126,8 @@ def remote_to_mod_info(
         "created_at": d.get("created_at") or d.get("updated_at"),
         "dependencies": d.get("dependencies") if isinstance(d.get("dependencies"), dict) else {},
         "artifact": d.get("artifact") or "mod",
+        "mod_category": str(d.get("mod_category") or "").strip(),
+        "mod_category_label": str(d.get("mod_category_label") or "").strip(),
         "sha256": d.get("sha256"),
         "commerce": commerce,
         "license": d.get("license"),

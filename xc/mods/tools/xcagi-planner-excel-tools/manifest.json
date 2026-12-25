@@ -1,6 +1,7 @@
 {
   "id": "xcagi-planner-excel-tools",
   "name": "Planner Excel 原生工具 Mod",
+  "mod_category": "base",
   "version": "1.0.0.1",
   "author": "成都修茈科技有限公司",
   "description": "Excel 分析、导入和文档生成使用宿主统一能力契约及审批执行链。",

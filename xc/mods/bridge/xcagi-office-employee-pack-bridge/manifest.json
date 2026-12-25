@@ -1,6 +1,7 @@
 {
   "id": "xcagi-office-employee-pack-bridge",
   "name": "办公 employee_pack 桥接 Mod",
+  "mod_category": "base",
   "version": "1.0.0.0",
   "author": "成都修茈科技有限公司",
   "description": "里程碑 3b：办公 CSV/Excel/PDF/PPT/Word 员工包目录与已安装清单。家具由 MODstore seed 生成，安装于 mods/_employees/<pack_id>/。",

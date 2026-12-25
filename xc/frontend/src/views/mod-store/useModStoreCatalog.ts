@@ -1,4 +1,5 @@
 import { MARKET_DEFAULT_EMPLOYEE_TAB, MARKET_NAV_TABS } from '@/constants/modStoreNavigation'
+import { MOD_CATEGORY_LABELS, resolveModCategory, type ModCategory } from '@/constants/marketCatalogClassification'
 import { computed } from 'vue'
 import type { ComputedRef } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
@@ -47,6 +48,7 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     filterInstalled,
     sortBy,
     marketType,
+    moduleCategory,
     currentTab,
     loading,
     refreshing,
@@ -80,7 +82,11 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
   const isMarketCollectionTab = (tab: string): boolean => Boolean(MARKET_TAB_QUERY[tab])
 
   const mainListTitle = computed(() => {
-    if (marketType.value === 'module') return currentTab.value === 'installed' ? '已安装模块' : '业务模块'
+    if (marketType.value === 'module') {
+      if (currentTab.value === 'installed') return '已安装模块'
+      const category = moduleCategory.value as ModCategory
+      return MOD_CATEGORY_LABELS[category] || '业务模块'
+    }
     if (currentTab.value === 'host_foundation') return '宿主基础能力（预装员工）'
     if (currentTab.value === 'office') return '办公员工包'
     if (currentTab.value === 'office_aux') return '办公员工附属包1'
@@ -141,6 +147,10 @@ export function useModStoreCatalog(state: ModStoreState): ModStoreCatalog {
     }
 
     mods = filterByCollectionTab(mods)
+
+    if (marketType.value === 'module' && moduleCategory.value) {
+      mods = mods.filter((mod) => resolveModCategory(mod) === moduleCategory.value)
+    }
 
     if (sortBy.value === 'downloads') {
       mods.sort((a, b) => (b.total_downloads || b.download_count || 0) - (a.total_downloads || a.download_count || 0))

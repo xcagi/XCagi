@@ -98,6 +98,9 @@ def _metadata(
         raise PublishError(
             "manifest.industry must be a string or an object with an id/name up to 64 characters"
         )
+    mod_category = str(manifest.get("mod_category") or "").strip().lower()
+    if mod_category and mod_category not in {"system", "industry", "base", "custom"}:
+        raise PublishError(f"unsupported mod_category: {mod_category}")
     record: dict[str, Any] = {
         "id": pkg_id,
         "version": version,
@@ -107,6 +110,7 @@ def _metadata(
         "artifact": artifact,
         "tags": manifest.get("tags") if isinstance(manifest.get("tags"), list) else [],
         "industry": industry,
+        "mod_category": mod_category,
         "commerce": manifest.get("commerce")
         if isinstance(manifest.get("commerce"), dict)
         else {"mode": "free", "product_id": None, "sku": None},

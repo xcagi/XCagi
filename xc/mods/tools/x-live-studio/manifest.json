@@ -1,6 +1,7 @@
 {
   "id": "x-live-studio",
   "name": "小X直播",
+  "mod_category": "base",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "检查 macOS 抖音直播伴侣，在本机确认后发起直播。",

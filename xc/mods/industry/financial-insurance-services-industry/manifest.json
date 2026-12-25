@@ -1,6 +1,7 @@
 {
   "id": "financial-insurance-services-industry",
   "name": "金融与保险服务行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "金融保险服务受理、申请材料核对、机构回执交接。",

@@ -1,6 +1,7 @@
 {
   "id": "xcagi-fms",
   "name": "FMS 财务管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "企业财务看板、应收凭证与采购应付查询、按币种的收付款汇总及财务凭证登记。",

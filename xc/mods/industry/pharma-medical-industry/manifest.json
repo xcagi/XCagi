@@ -1,6 +1,7 @@
 {
   "id": "pharma-medical-industry",
   "name": "医药与医疗器械行业包",
+  "mod_category": "industry",
   "version": "0.1.1",
   "author": "XCAGI",
   "description": "批次证据、效期优先候选和质量合规资料缺项核对。只读证据与业务规划初版，未提供审核放行或生产过账。",

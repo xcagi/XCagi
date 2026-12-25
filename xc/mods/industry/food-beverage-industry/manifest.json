@@ -1,6 +1,7 @@
 {
   "id": "food-beverage-industry",
   "name": "食品饮料制造行业包",
+  "mod_category": "industry",
   "version": "0.1.1",
   "author": "XCAGI",
   "description": "配方用料计算、批次证据、效期优先候选和追溯缺项。只读证据与业务规划初版，未提供审核放行或生产过账。 新增冷链批次到仓日期、温度与破损差异点收。",

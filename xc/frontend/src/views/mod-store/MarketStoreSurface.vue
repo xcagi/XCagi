@@ -30,7 +30,7 @@
 
     <slot name="banner" />
     <slot name="toolbar" />
-    <nav class="store-tabs" :aria-label="marketType === 'module' ? '模块场景快捷搜索' : '员工分类'">
+    <nav class="store-tabs" :aria-label="marketType === 'module' ? '模块分类' : '员工分类'">
       <button
         v-for="tab in navigationTabs"
         :key="tab.id"
@@ -47,10 +47,10 @@
     </nav>
 
     <div class="store-hero-grid">
-      <section class="store-cats" :aria-label="marketType === 'module' ? '模块场景导航' : '员工分类导航'">
+      <section class="store-cats" :aria-label="marketType === 'module' ? '模块分类导航' : '员工分类导航'">
         <header class="store-cats__head">
-          <h2>{{ marketType === 'module' ? '业务场景' : '员工分类' }}</h2>
-          <span>{{ marketType === 'module' ? '按场景快速搜索' : '按岗位快速筛选' }}</span>
+          <h2>{{ marketType === 'module' ? '模块分类' : '员工分类' }}</h2>
+          <span>{{ marketType === 'module' ? '按类型筛选模块' : '按岗位快速筛选' }}</span>
         </header>
         <div class="store-cats__grid">
           <button
@@ -68,7 +68,7 @@
         </div>
       </section>
 
-      <section v-if="featuredEntries.length" class="store-featured" :aria-label="marketType === 'module' ? '常用业务场景' : '员工包'">
+      <section v-if="featuredEntries.length" class="store-featured" :aria-label="marketType === 'module' ? '模块分类' : '员工包'">
         <button
           v-for="(pack, index) in featuredEntries"
           :key="pack.tab"
@@ -77,14 +77,14 @@
           :class="`store-feature--${index + 1}`"
           @click="selectNavigation(pack.tab)"
         >
-          <span class="store-feature__tag">{{ marketType === 'module' ? '业务场景' : '员工包' }}</span>
+          <span class="store-feature__tag">{{ marketType === 'module' ? '模块分类' : '员工包' }}</span>
           <span class="store-feature__icon store-feature__icon--glyph">
             <i :class="['fa', pack.icon]" aria-hidden="true"></i>
           </span>
           <strong class="store-feature__name">{{ pack.label }}</strong>
           <span class="store-feature__desc">{{ pack.description }}</span>
           <span class="store-feature__meta">
-            <template v-if="marketType === 'module'">搜索相关模块</template>
+            <template v-if="marketType === 'module'">查看该分类</template>
             <template v-else><template v-if="pack.total !== undefined">{{ pack.total }} 个员工</template><template v-if="pack.installed"> · 已装 {{ pack.installed }}</template></template>
           </span>
         </button>
@@ -170,9 +170,11 @@
               </header>
               <p class="card-desc" @click="onCardOpen(mod)">{{ mod.description || '暂无描述' }}</p>
               <div class="card-badges">
-                <span v-if="isEmployeePackItem(mod)" class="tag tag-employee-pack">AI 员工</span>
-                <span v-else class="tag">模块</span>
-                <span v-if="collectionLabel(mod)" class="tag tag-industry">{{ collectionLabel(mod) }}</span>
+                <template v-if="isEmployeePackItem(mod)">
+                  <span class="tag tag-employee-pack">AI 员工</span>
+                  <span v-if="collectionLabel(mod)" class="tag tag-industry">{{ collectionLabel(mod) }}</span>
+                </template>
+                <span v-else class="tag">{{ moduleCategoryLabel(mod) || '模块' }}</span>
                 <slot name="price" :item="mod"><span class="tag tag-free">免费</span></slot>
                 <slot name="badges" :item="mod" />
               </div>
@@ -196,29 +198,20 @@ import { ElSegmented } from 'element-plus'
 import 'element-plus/theme-chalk/base.css'
 import 'element-plus/theme-chalk/el-segmented.css'
 import { MOD_STORE_MARKET_TYPES, MARKET_HOT_KEYWORDS, type MarketNavTab, type MarketFeaturedPack } from '../../constants/modStoreNavigation'
-import type { MarketType } from '../../constants/marketCatalogClassification'
+import { MOD_CATEGORY_TABS, type MarketType } from '../../constants/marketCatalogClassification'
 
 const marketTypes = [...MOD_STORE_MARKET_TYPES]
-// Scenario shortcuts are searches, not new catalog categories or claims of published inventory.
-const moduleNavTabs: MarketNavTab[] = [
-  { id: '', label: '全部模块', icon: 'fa-th-large' },
-  { id: '库存', label: '库存管理', icon: 'fa-cubes' },
-  { id: '生产', label: '生产制造', icon: 'fa-industry' },
-  { id: '采购', label: '采购供应', icon: 'fa-truck' },
-  { id: '销售', label: '销售管理', icon: 'fa-shopping-cart' },
-  { id: '财务', label: '财务管理', icon: 'fa-calculator' },
-  { id: '考勤', label: '人事考勤', icon: 'fa-users' },
-  { id: '质量', label: '质量管理', icon: 'fa-check-circle' },
-]
+const moduleNavTabs: MarketNavTab[] = MOD_CATEGORY_TABS.map((tab) => ({ ...tab }))
 const moduleFeatured: MarketFeaturedPack[] = [
-  { tab: '库存', label: '库存与出入库', description: '搜索库存、仓库及出入库相关模块', icon: 'fa-cubes' },
-  { tab: '生产', label: '生产制造', description: '搜索生产计划及车间业务相关模块', icon: 'fa-industry' },
-  { tab: '财务', label: '财务与经营', description: '搜索对账、财务及经营相关模块', icon: 'fa-calculator' },
-  { tab: '考勤', label: '人事与考勤', description: '搜索排班、工时及考勤相关模块', icon: 'fa-users' },
+  { tab: 'system', label: '系统mod', description: 'ERP、CRM、MES、财务等核心业务模块', icon: 'fa-cubes' },
+  { tab: 'industry', label: '行业mod', description: '面向具体行业的业务包', icon: 'fa-industry' },
+  { tab: 'base', label: '基础mod', description: '工具与基础能力模块', icon: 'fa-puzzle-piece' },
+  { tab: 'custom', label: '定制mod', description: '客户定制模块', icon: 'fa-wrench' },
 ]
 const moduleHotKeywords = ['进销存', 'ERP', '出货单', '库存', '生产', '财务', '考勤', '质量']
 const props = defineProps<{
   marketType: MarketType
+  moduleCategory?: string
   currentTab: string
   searchQuery: string
   sortBy: string
@@ -236,6 +229,7 @@ const props = defineProps<{
   modIconClass: (item: T) => string
   isEmployeePackItem: (item: T) => boolean
   collectionLabel: (item: T) => string
+  moduleCategoryLabel: (item: T) => string
   avatarFor: (item: T) => string
 }>()
 const hotKeywords = computed(() => props.marketType === 'module' ? moduleHotKeywords : MARKET_HOT_KEYWORDS)
@@ -244,6 +238,7 @@ const featuredEntries = computed(() => props.marketType === 'module' ? moduleFea
 const emit = defineEmits<{
   'select-type': [type: MarketType]
   'select-tab': [tab: string]
+  'select-module-category': [category: string]
   'update:searchQuery': [query: string]
   'update:sortBy': [sort: string]
   'search': []
@@ -265,10 +260,10 @@ defineSlots<{
   after?: () => unknown
 }>()
 function isActiveTab(id: string) {
-  return props.marketType === 'module' ? props.searchQuery.trim() === id : props.currentTab === id
+  return props.marketType === 'module' ? (props.moduleCategory || '') === id : props.currentTab === id
 }
 function selectNavigation(id: string) {
-  if (props.marketType === 'module') emit('quick-search', id)
+  if (props.marketType === 'module') emit('select-module-category', id)
   else emit('select-tab', id)
 }
 function changeType(value: unknown) {

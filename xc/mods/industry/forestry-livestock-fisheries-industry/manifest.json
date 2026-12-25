@@ -1,6 +1,7 @@
 {
   "id": "forestry-livestock-fisheries-industry",
   "name": "林业、牧业与渔业行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "产出批次收储核对支持分批确认、跨批次结案核对、差异处置与凭证查询。",

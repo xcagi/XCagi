@@ -1,6 +1,7 @@
 {
   "id": "attendance-industry",
   "name": "通用考勤模块",
+  "mod_category": "system",
   "version": "1.0.8",
   "elt_target_contract": 2,
   "public_listing": true,

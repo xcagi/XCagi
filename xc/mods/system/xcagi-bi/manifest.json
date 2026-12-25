@@ -1,6 +1,7 @@
 {
   "id": "xcagi-bi",
   "name": "BI 商业智能分析",
+  "mod_category": "system",
   "version": "1.0.0",
   "artifact": "mod",
   "scope": "global",

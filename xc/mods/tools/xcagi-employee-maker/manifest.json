@@ -1,6 +1,7 @@
 {
   "id": "xcagi-employee-maker",
   "name": "AI 员工制作",
+  "mod_category": "base",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "在宿主中制作 AI 员工：描述岗位需求、上传参考资料、生成员工草稿并进入调试与上架流程。",
