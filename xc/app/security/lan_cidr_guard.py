@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 
+from starlette.datastructures import Headers
 from starlette.requests import Request
 from starlette.types import ASGIApp, Receive, Scope, Send
 
@@ -31,42 +32,22 @@ logger = logging.getLogger(__name__)
 def _scope_host(scope: Scope) -> str:
     """Return a normalized HTTP host without trusting forwarded headers."""
 
-    for raw_name, raw_value in scope.get("headers") or []:
-        try:
-            name = raw_name.decode("latin-1") if isinstance(raw_name, bytes) else str(raw_name)
-        except RECOVERABLE_ERRORS:
-            continue
-        if name.lower() != "host":
-            continue
-        try:
-            value = raw_value.decode("latin-1") if isinstance(raw_value, bytes) else str(raw_value)
-        except RECOVERABLE_ERRORS:
-            return ""
-        value = value.strip().lower()
-        if value.startswith("["):
-            return value.split("]", 1)[0].lstrip("[")
-        return value.split(":", 1)[0]
-    return ""
+    value = Headers(scope=scope).get("host", "").strip().lower()
+    if value.startswith("["):
+        return value.split("]", 1)[0].lstrip("[")
+    return value.split(":", 1)[0]
 
 
 def _authenticated_public_admin(scope: Scope, cfg) -> bool:
-    """Fail closed unless this is a live market-admin session on an allowlisted host.
-
-    The public management console deliberately shares the FHD API process with
-    LAN-only ERP routes.  A valid administrator session may cross only this
-    network gate; every route's normal authentication/authorization still runs
-    afterwards.
-    """
-
+    """Only a live market admin on a configured host can cross the API network gate."""
     host = _scope_host(scope)
-    allowed_hosts = {str(item).strip().lower() for item in cfg.public_admin_hosts if item}
-    if not host or host not in allowed_hosts:
+    if not host or host not in cfg.public_admin_hosts:
         return False
 
     path = str(scope.get("path") or "/")
     if path.startswith("/fhd-api/"):
-        path = path.removeprefix("/fhd-api") or "/"
-    if not (path.startswith("/api/") or path.startswith("/ws/")):
+        path = path.removeprefix("/fhd-api")
+    if not path.startswith(("/api/", "/ws/")):
         return False
 
     try:
@@ -95,29 +76,20 @@ def _authenticated_public_admin(scope: Scope, cfg) -> bool:
         return False
 
 
-def _public_market_path_bypassed(path: str) -> bool:
-    normalized = normalize_lan_guard_path(path)
-    candidates = [normalized]
-    if normalized.startswith("/fhd-api/"):
-        candidates.append(normalized.removeprefix("/fhd-api") or "/")
-    for candidate in candidates:
-        for prefix in PUBLIC_MARKET_SESSION_PREFIXES:
-            if candidate == prefix or candidate.startswith(prefix + "/"):
-                return True
-    return False
-
-
 def _is_public_market_request(scope: Scope, cfg) -> bool:
-    """允许配置的公网市场站点访问宿主前端所需的普通产品 API。
-
-    财务/ERP 等 LAN-only 路由不在 PUBLIC_MARKET_SESSION_PREFIXES 内，仍由网段
-    白名单或管理员会话门禁保护。
-    """
     host = _scope_host(scope)
-    allowed_hosts = {str(item).strip().lower() for item in cfg.public_market_hosts if item}
-    if not host or host not in allowed_hosts:
+    if not host or host not in cfg.public_market_hosts:
         return False
-    return _public_market_path_bypassed(str(scope.get("path") or "/"))
+    path = normalize_lan_guard_path(scope.get("path") or "/")
+    if path.startswith("/fhd-api/"):
+        path = path.removeprefix("/fhd-api")
+    if path.startswith("/mod/") and scope.get("method") in ("GET", "HEAD"):
+        # Only the Vue page. API permissions and LAN administrator status are independent.
+        from app.infrastructure.auth.dependencies import resolve_session_user
+
+        user = resolve_session_user(Request(scope))
+        return user is not None and bool(getattr(user, "is_active", True))
+    return any(path == p or path.startswith(p + "/") for p in PUBLIC_MARKET_SESSION_PREFIXES)
 
 
 async def _send_json(send: Send, status: int, body: dict) -> None:
@@ -159,8 +131,7 @@ class LanCidrGuard:
             return
 
         if _is_public_market_request(scope, cfg):
-            scope.setdefault("state", {})
-            scope["state"]["lan_public_market_bypass"] = True
+            scope.setdefault("state", {})["lan_public_market_bypass"] = True
             await self.app(scope, receive, send)
             return
 
@@ -171,11 +142,7 @@ class LanCidrGuard:
 
         client_ip = get_client_ip(scope, cfg.trusted_proxies)
         if _ip_in_cidrs(client_ip or "", cidrs) or is_ip_explicitly_allowed(client_ip or ""):
-            scope.setdefault("state", {})
-            try:
-                scope["state"]["lan_client_ip"] = client_ip
-            except RECOVERABLE_ERRORS:
-                pass
+            scope.setdefault("state", {})["lan_client_ip"] = client_ip
             try:
                 touch_allowed_client(client_ip or "")
             except RECOVERABLE_ERRORS:
@@ -184,13 +151,9 @@ class LanCidrGuard:
             return
 
         if _authenticated_public_admin(scope, cfg):
-            scope.setdefault("state", {})
-            try:
-                scope["state"]["lan_public_admin_session"] = True
-                scope["state"]["lan_is_admin"] = True
-                scope["state"]["lan_client_ip"] = client_ip
-            except RECOVERABLE_ERRORS:
-                pass
+            scope.setdefault("state", {}).update(
+                lan_public_admin_session=True, lan_is_admin=True, lan_client_ip=client_ip
+            )
             await self.app(scope, receive, send)
             return
 

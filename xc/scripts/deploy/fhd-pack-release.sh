@@ -191,7 +191,10 @@ fi
   --output "$STAGING/resources/models/fastembed"
 rm -rf "$STAGING/.memory-build-venv"
 
+(cd "$FHD_ROOT/frontend" && VITE_XCAGI_GIT_SHA="$GIT_SHA" npm run build)
+grep -Fq "name=\"xcmax-release-git-sha\" content=\"$GIT_SHA\"" "$FHD_ROOT/templates/vue-dist/index.html"
 mkdir -p "$STAGING/templates/admin-vue-dist"
+rsync -a "$FHD_ROOT/templates/vue-dist" "$STAGING/templates/"
 rsync -a --delete "$ADMIN_DIST/" "$STAGING/templates/admin-vue-dist/"
 
 # 服务器端拉取式部署脚本（随制品一并下发，避免生产机 git pull）

@@ -704,6 +704,10 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci --prefix frontend --no-audit --no-fund
       - name: Reuse exact management build in the established FHD release package
         env:
           ADMIN_ID: ${{ steps.source.outputs.id }}
