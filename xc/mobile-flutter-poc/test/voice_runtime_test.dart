@@ -101,29 +101,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
   }
 
-  Future<void> openInput(
-    WidgetTester tester, {
-    required ValueChanged<String> onResult,
-  }) async {
-    await tester.pumpWidget(MaterialApp(
-      theme: AppTheme.light(),
-      home: Scaffold(body: Builder(builder: (context) {
-        return TextButton(
-          onPressed: () => showModalBottomSheet<void>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => VoiceInputSheet(
-              onResult: onResult,
-              speech: SpeechToText.withMethodChannel(),
-            ),
-          ),
-          child: const Text('文字输入'),
-        );
-      })),
-    ));
-    await tester.tap(find.text('文字输入'));
+  Future<TestGesture> hold(WidgetTester tester, List<String> sent) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: VoiceInputBar(
+      onKeyboard: () {}, onResult: sent.add, speech: SpeechToText.withMethodChannel(),
+    ))));
+    final finger = await tester.startGesture(tester.getCenter(find.text('按住说话')));
+    await tester.pump(const Duration(milliseconds: 600));
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    return finger;
   }
 
   testWidgets('voice option starts a call on demand', (tester) async {
@@ -169,24 +154,35 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('dictation inserts the registered recognizer result',
-      (tester) async {
-    var result = '';
-    await openInput(tester, onResult: (text) => result = text);
-    expect(
-        channels.speechCalls, containsAllInOrder(['initialize', 'listen']));
-    final words = SpeechRecognitionResult.init(
-      [const SpeechRecognitionWords('请查看今日订单', null, 1.0)],
-      ResultType.finalResult,
-    );
-    await channels.emit('textRecognition', jsonEncode(words.toJson()));
-    await tester.pump();
-    await tester.tap(find.text('插入'));
-    await tester.pumpAndSettle();
-    expect(result, '请查看今日订单');
-    expect(find.byType(VoiceInputSheet), findsNothing);
-    expect(tester.takeException(), isNull);
-  });
+  for (final mode in ['release', 'cancel', 'late', 'interrupt']) {
+    testWidgets('hold to speak: $mode', (tester) async {
+      final sent = <String>[];
+      final finger = await hold(tester, sent);
+      expect(find.text('松开发送 · 上滑取消'), findsOneWidget);
+      final words = SpeechRecognitionResult.init(
+        [const SpeechRecognitionWords('请查看今日订单', null, 1.0)],
+        ResultType.finalResult,
+      );
+      Future<void> result() => channels.emit('textRecognition', jsonEncode(words.toJson()));
+      if (mode != 'late') await result();
+      expect(sent, isEmpty);
+      if (mode == 'cancel') {
+        await finger.moveBy(const Offset(0, -90));
+        await tester.pump();
+        expect(find.text('松开取消'), findsOneWidget);
+      }
+      if (mode == 'interrupt') {
+        await finger.cancel();
+      } else {
+        await finger.up();
+      }
+      await tester.pump();
+      if (mode == 'late') await result();
+      await tester.pumpAndSettle();
+      expect(sent, mode == 'cancel' || mode == 'interrupt' ? isEmpty : ['请查看今日订单']);
+      expect(find.text('按住说话'), findsOneWidget);
+    });
+  }
 
   testWidgets('recognition completing after hangup never starts listening',
       (tester) async {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -65,6 +66,8 @@ async def test_generate_draft_persists_only_derived_output_and_audits(
     )
 
     assert draft["status"] == "pending_approval"
+    assert draft["created_at"].endswith("+00:00")
+    assert datetime.fromisoformat(draft["created_at"]).tzinfo == UTC
     assert draft["risk_level"] == "high"
     assert draft["model"] == "test-model"
     persisted = isolated_store.read_text(encoding="utf-8")

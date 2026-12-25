@@ -82,10 +82,7 @@ class ConnectScreen extends StatelessWidget {
                                 ),
                               ],
                             ),
-                            child: Image.asset(
-                              appLauncherForegroundAsset,
-                              fit: BoxFit.contain,
-                            ),
+                            child: appBrandLogo(context),
                           ),
                         ),
                         const SizedBox(height: 20),

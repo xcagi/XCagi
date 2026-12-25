@@ -16,10 +16,10 @@ import '../workspace/native_workspace_session.dart';
 class NativeTaskWorkspaceScreen extends StatefulWidget {
   const NativeTaskWorkspaceScreen(
       {super.key,
-      required this.taskId,
+      required this.taskId, this.initialTitle = '',
       required this.repository,
       this.activeModId = ''});
-  final String taskId;
+  final String taskId, initialTitle;
   final String activeModId;
   final MobileRepository repository;
   @override
@@ -574,6 +574,8 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                       padding: const EdgeInsets.all(20),
                       physics: const AlwaysScrollableScrollPhysics(),
                       children: [
+                        if (_loading && task == null && _session.active)
+                          Text('${widget.initialTitle}\n正在读取最新任务回执…'),
                         if (_error != null)
                           Padding(
                               padding: const EdgeInsets.only(bottom: 16),
@@ -648,20 +650,12 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
         if ('${run['error'] ?? ''}'.isNotEmpty)
           Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
-              child: Text('执行说明：${run['error']}')),
+              child: Text(run['status'] == 'unknown' && '${run['error']}'.startsWith('Agent 执行失败')
+                  ? '执行结果待核对，请先查看原任务回执，避免重复执行。' : '执行说明：${run['error']}')),
         if (_map(run['context_capacity'])['request_id'] is String && _map(run['context_capacity'])['request_id'] != '')
           _contextCapacity(_map(run['context_capacity'])),
         if (_map(run['final_output']).isNotEmpty)
-          Card(
-              child: Padding(
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Text('处理结果'),
-                        const SizedBox(height: 8),
-                        ..._values(_map(run['final_output']))
-                      ]))),
+          _resultCard(_map(run['final_output'])),
         for (final step in _maps(run['steps']))
           Card(
               child: ExpansionTile(
@@ -699,6 +693,17 @@ class _NativeTaskWorkspaceScreenState extends State<NativeTaskWorkspaceScreen>
                   subtitle: Text('${event['created_at'] ?? ''}'))
           ]),
       ];
+  Widget _resultCard(Map<String, Object?> output) {
+    final nested = _map(output['xiaox_result']);
+    final text = [nested['output'], output['summary'], output['message'], output['response'], output['result'], output['output']]
+        .whereType<String>().map((s) => s.trim()).where((s) => s.isNotEmpty).firstOrNull;
+    return Card(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (text != null) Padding(padding: const EdgeInsets.all(16), child: SelectableText(text)),
+      ExpansionTile(title: const Text('处理结果详情'), childrenPadding: const EdgeInsets.all(12),
+          expandedCrossAxisAlignment: CrossAxisAlignment.start, children: _values(output)),
+    ]));
+  }
+
   List<Widget> _values(Map<String, Object?> values) => [
         for (final entry in values.entries)
           if (!entry.key.startsWith('_'))

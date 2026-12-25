@@ -304,3 +304,22 @@ def test_withdrawal_exposes_new_revision_in_history_and_every_cursor_page(storag
         store.get_conversation(session_id="revision", user_id=42, after_id=0)["session"]["revision"]
         == 1
     )
+
+
+def test_builtin_shortcut_never_claims_unclassified_history(storage):
+    from app.application.task_conversation_store import TaskConversationStore
+
+    svc, factory, _ = storage
+    key = "pinned:assistant"
+    with factory.begin() as db:
+        db.add(AIConversationSession(session_id=key, user_id=None))
+        db.flush()
+        db.add(AIConversation(session_id=key, role="user", content="private"))
+    assert TaskConversationStore().prepare_revision(session_id=key, user_id=42) == 0
+    svc.save_message(key, "42", "user", "new")
+    with factory() as db:
+        scoped = db.query(AIConversationSession).filter_by(public_session_id=key).one()
+        assert scoped.user_id == 42 and scoped.session_id != key
+        assert db.query(AIConversationSession).filter_by(session_id=key).one().user_id is None
+        assert db.query(AIConversation).filter_by(session_id=key).one().content == "private"
+        assert db.query(AIConversation).filter_by(session_id=scoped.session_id).one().content == "new"

@@ -203,7 +203,7 @@ def _renew_file_stage(runtime_context: dict[str, Any], stage: str) -> None:
 
 
 def _linked_preview_cap(runtime_context: dict[str, Any]) -> float:
-    from app.application.agent_orchestrator.tool_timeouts import ELT_LINKED_PREVIEW_TIMEOUT_SECONDS
+    from app.domain.task_lifecycle.tool_timeouts import ELT_LINKED_PREVIEW_TIMEOUT_SECONDS
 
     if runtime_context.get("_elt_linked_preview_used") is not True:
         _renew_file_stage(runtime_context, "linked_preview")

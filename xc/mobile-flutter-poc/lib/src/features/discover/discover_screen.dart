@@ -547,9 +547,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     return menu.any((entry) => entry.path == facade) ? facade : path;
   }
 
-  ChatScreen _assistant() => ChatScreen(
-    repository: _repository, initialMessages: const [],
-    conversation: ConversationItem(
+  Widget _assistant() => AssistantEntry(_repository, ConversationItem(
       id: PinnedIds.assistant, type: ConversationType.pinnedAssistant,
       title: widget.assistantName, subtitle: '', timestampText: '',
     ),

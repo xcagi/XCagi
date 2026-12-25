@@ -7,7 +7,7 @@ import asyncio
 import httpx
 import pytest
 
-from app.application import employee_circle_sync as sync
+from app.domain.app_pure import employee_circle_sync as sync
 
 
 @pytest.fixture(autouse=True)
@@ -35,6 +35,7 @@ def _install(monkeypatch, *, threads, messages_by_tid, upsert_returns=_NEW):
             return len(calls)  # truthy new id
         return upsert_returns
 
+    monkeypatch.setattr(sync.ai_circle_service, "existing_employee_reports", lambda refs: set())
     monkeypatch.setattr(sync, "modstore_get", fake_get)
     monkeypatch.setattr("app.application.ai_circle_service.upsert_employee_post", fake_upsert)
     return calls
@@ -97,3 +98,15 @@ def test_threads_unreachable_degrades(monkeypatch):
     monkeypatch.setattr(sync, "modstore_get", boom)
     out = asyncio.run(sync.sync_modstore_reports(force=True))
     assert out["ok"] is False and out["synced"] == 0
+
+
+def test_known_reports_skip_individual_db_writes(monkeypatch):
+    calls = _install(
+        monkeypatch,
+        threads=[{"id": 3, "title": "[员工交流圈] 运营"}],
+        messages_by_tid={3: [{"id": i, "sender_employee_id": "ops", "content": "汇报"} for i in (1, 2)]},
+    )
+    monkeypatch.setattr(sync.ai_circle_service, "existing_employee_reports", lambda refs: {refs[0]})
+    out = asyncio.run(sync.sync_modstore_reports(force=True))
+    assert out["synced"] == 1 and out["scanned"] == 2
+    assert [row["source_ref"] for row in calls] == ["modstore-collab:2"]

@@ -20,7 +20,6 @@ from sqlalchemy.exc import OperationalError
 from app.application.elt import (
     mapping_assist,
     parser_shipment_history,
-    product_identity,
     shipment_compat_parser,
     shipment_template_extractor,
     target_detection,
@@ -29,6 +28,7 @@ from app.application.elt import (
 from app.application.elt.errors import EltError
 from app.application.elt.parser_types import ParsedDataset, ParsedRow
 from app.application.elt.targets import TargetAdapter, TargetField
+from app.domain.product import product_identity
 from app.utils.excel.excel_utils import neutralize_spreadsheet_formula
 
 

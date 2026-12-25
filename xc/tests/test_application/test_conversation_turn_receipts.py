@@ -238,9 +238,10 @@ def test_history_refreshes_only_original_owned_run(
     assert len(repository.list_recent(user_id=None)) == (1 if mismatch == "missing" else 2)
 
 
+@pytest.mark.parametrize("reply_only", [True, False])
 @pytest.mark.parametrize("output", ["甲店 123\n乙店 456", "甲店 000\n乙店 456", "甲店 123", ""])
 def test_history_rechecks_completed_xiaox_reply(
-    store, turn_history, dialogue_db, monkeypatch, output
+    store, turn_history, dialogue_db, monkeypatch, output, reply_only
 ):
     from app.application.agent_orchestrator.run_models import AgentRun
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
@@ -258,10 +259,16 @@ def test_history_rechecks_completed_xiaox_reply(
         "execution_state": "completed",
         "runtime_status": "completed",
         "ok": True,
-        "business_completed": True,
+        "business_completed": not reply_only,
+        "reply_completed": reply_only,
         "goal_response": expected,
         "output": output,
     }
+    if reply_only:
+        run.final_output["business_result"] = {
+            "protocol": "xcagi.business-harness.v1", "status": "reply_completed",
+            "reply_completed": True, "success": False,
+        }
     SQLAlchemyAgentRunRepository(session_factory=dialogue_db).save(run)
     monkeypatch.setattr(
         "app.application.agent_orchestrator.run_repository.get_agent_run_repository",
@@ -270,7 +277,9 @@ def test_history_rechecks_completed_xiaox_reply(
     memory.settle_chat_turn(task, turn_history, {"run_id": run.run_id}, "running")
     with tenant_scope(12):
         receipt = _original_turn(store)["turn_receipt"]
-    if output == expected:
+    if reply_only and not output:
+        assert receipt["status"] == "failed" and "甲店" not in receipt["message"]
+    elif output == expected:
         assert receipt["status"] == "completed" and receipt["message"] == expected
     else:
         assert receipt["status"] == "unknown" and receipt["requires_reconciliation"] is True

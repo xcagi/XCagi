@@ -25,9 +25,6 @@ from app.domain.shared_services.kellai_copilot_llm import (
     conversation_input as _conversation_input,
 )
 from app.domain.shared_services.kellai_copilot_llm import (
-    now_iso as _now_iso,
-)
-from app.domain.shared_services.kellai_copilot_llm import (
     parse_json_content as _parse_json_content,
 )
 from app.domain.shared_services.kellai_copilot_store import (
@@ -35,6 +32,7 @@ from app.domain.shared_services.kellai_copilot_store import (
     write_store,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.time import utc_now_iso as _now_iso
 
 _LOCK = threading.Lock()
 _MAX_STORED_DRAFTS = 200

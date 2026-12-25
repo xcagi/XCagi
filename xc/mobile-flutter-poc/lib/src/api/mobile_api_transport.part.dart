@@ -310,7 +310,9 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
         request.add(bytes);
       }
       final response =
-          await _readJsonResponse(request, expectedStatus: expectedStatus);
+          await _readJsonResponse(request, expectedStatus: expectedStatus,
+              // Circle reads include a throttled upstream department sync.
+              waitForSync: method == 'GET' && path == XcagiMobileEndpoints.circlePosts);
       final responseBase =
           expectedConnectionBase == null ? null : await resolveSessionBaseUrl();
       if (generation != _authGeneration ||
@@ -511,8 +513,9 @@ abstract class _ApiTransportBase extends _ApiSessionCoreBase {
   Future<Map<String, Object?>> _readJsonResponse(
     HttpClientRequest request, {
     int? expectedStatus,
+    bool waitForSync = false,
   }) async {
-    final response = await request.close().timeout(_config.timeout);
+    final response = await request.close().timeout(waitForSync ? _config.timeout * 2 : _config.timeout);
     final text = await utf8.decodeStream(response).timeout(_config.timeout);
     final status = response.statusCode;
     Object? decoded;

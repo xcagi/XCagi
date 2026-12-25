@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 
 import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:flutter_chat_ui/flutter_chat_ui.dart' hide ChatMessage;
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 import 'chat_stream_frame_batcher.dart';
 import 'chat_task_feedback.dart';
+import 'intelligence_slider.dart';
 
 import '../../api/mobile_models.dart' show MobileMeData;
 import '../../data/ai_employee_profile.dart';
@@ -55,6 +57,42 @@ bool _isCoreAssistantChat(ConversationItem conversation) =>
     conversation.type == ConversationType.pinnedAssistant &&
     conversation.id == PinnedIds.assistant;
 
+String _newSessionId() =>
+    'mobile-${DateTime.now().microsecondsSinceEpoch}-${Random.secure().nextInt(1 << 32).toRadixString(16)}';
+
+class AssistantEntry extends StatefulWidget {
+  const AssistantEntry(this.repository, this.shortcut, {super.key});
+  final MobileRepository repository;
+  final ConversationItem shortcut;
+  @override
+  State<AssistantEntry> createState() => _AssistantEntryState();
+}
+
+class _AssistantEntryState extends State<AssistantEntry> {
+  late Future<ConversationItem> _selection = _latest();
+
+  Future<ConversationItem> _latest() async {
+    final repo = widget.repository;
+    final generation = repo.client.authGeneration;
+    final origin = widget.shortcut;
+    if (!(await repo.client.loadSession()).hasAuth) return origin;
+    final history = await repo.assistantSessions(origin, limit: 20);
+    if (generation != repo.client.authGeneration) throw StateError('账号已切换');
+    return history.firstOrNull ?? ConversationItem(id: _newSessionId(), type: origin.type,
+        title: origin.title, avatarUrl: origin.avatarUrl, subtitle: '', timestampText: '');
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<ConversationItem>(
+    future: _selection,
+    builder: (context, snapshot) => snapshot.hasData
+      ? ChatScreen(repository: widget.repository, conversation: snapshot.requireData, initialMessages: const [])
+      : Scaffold(appBar: AppBar(title: Text(widget.shortcut.title)), body: Center(
+          child: snapshot.hasError ? TextButton(onPressed: () => setState(() => _selection = _latest()),
+              child: const Text('历史对话加载失败，点击重试')) : const CircularProgressIndicator.adaptive())),
+  );
+}
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({
     super.key,
@@ -76,6 +114,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends _ChatStateActions
     with WidgetsBindingObserver {
   final _draftFocus = FocusNode();
+  final _composerKey = GlobalKey();
 
   @override
   void initState() {
@@ -91,6 +130,7 @@ class _ChatScreenState extends _ChatStateActions
       if (_repository?.client.authGeneration != _chatGeneration) {
         _revokeChatView();
       } else {
+        _levels = null;
         if (mounted && _nextApproval != null) setState(() => _nextApproval = null);
         unawaited(_checkAttachmentScope());
       }
@@ -100,6 +140,7 @@ class _ChatScreenState extends _ChatStateActions
     _loadRemoteMessages();
     _loadUserAvatar();
     _loadEmployeeProfile();
+    _prepareLevels();
   }
 
   @override
@@ -116,8 +157,10 @@ class _ChatScreenState extends _ChatStateActions
     }
     _chatForeground = foreground;
     _chatEpoch++;
+    _levels = null;
+    if (foreground) _prepareLevels();
     if (!foreground) {
-      _receiptTimer?.cancel();
+      _stopObservers();
       _persistChatDraftSnapshot();
       // Stop painting stale stream bytes without cancelling server execution.
       final assistantId = _activeAssistantId;
@@ -145,10 +188,11 @@ class _ChatScreenState extends _ChatStateActions
     WidgetsBinding.instance.removeObserver(this);
     _attachmentSessionSubscription?.cancel();
     _draftTimer?.cancel();
-    _receiptTimer?.cancel();
+    _stopObservers();
     _persistChatDraftSnapshot();
     _controller.removeListener(_scheduleChatDraftSave);
     _streamTokenBatcher.dispose();
+    _replyScroll.dispose();
     _flyerChatController.dispose();
     _draftFocus.dispose();
     _controller.dispose();
@@ -178,8 +222,10 @@ class _ChatScreenState extends _ChatStateActions
     );
   }
 
+  bool get _assistantLayout => widget.conversation.type == ConversationType.pinnedAssistant;
+
   Widget _buildEmptyChat(BuildContext context) {
-    if (!_isCoreAssistantChat(widget.conversation) || _chatInvalidated) {
+    if (!_assistantLayout || _chatInvalidated) {
       return const SizedBox.shrink();
     }
     final colors = AppTheme.colors(context);
@@ -301,9 +347,21 @@ class _ChatScreenState extends _ChatStateActions
     }
   }
 
-  Future<void> _openIntelligence() async {
+  ({Object? scope, DateTime at, Future<Map<String, Object?>> read})? _levels;
+  bool _levelOpen = false;
+
+  void _prepareLevels() {
+    if (!_assistantLayout || _repository == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _chatForeground && !_levelOpen) unawaited(_openIntelligence(prepare: true));
+    });
+  }
+
+  Future<void> _openIntelligence({bool prepare = false}) async {
     final repo = _repository;
-    if (repo == null || !_chatScopeCurrent) return;
+    if (repo == null || !_chatScopeCurrent || _levelOpen) return;
+    if (!prepare) _levelOpen = true;
+    final epoch = _chatEpoch;
     final client = repo.client;
     final generation = client.authGeneration;
     try {
@@ -318,14 +376,17 @@ class _ChatScreenState extends _ChatStateActions
       if (platform && session.userId <= 0) {
         throw StateError('无法确认管理端账号');
       }
+      final market = platform && session.serverMode == 'cloud' && session.marketAccessToken.isNotEmpty;
       final path = platform
-          ? 'api/xcmax/market-proxy/agent/butler/life'
+          ? 'api/xcmax/market-proxy/agent/butler/life/intelligence'
           : 'api/workspace/intelligence';
       Future<Map<String, Object?>> request({String method = 'GET', Map<String, Object?>? body}) async {
         if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
           throw StateError('账号或连接已切换');
         }
-        final raw = await client.workspaceRequest(path, method: method, body: body,
+        final raw = market
+            ? await client.marketIntelligence(generation: generation, base: base, update: body)
+            : await client.workspaceRequest(path, method: method, body: body,
             expectedGeneration: generation, expectedBase: base);
         if (!mounted || !_chatScopeCurrent || scope != await _currentToolScope()) {
           throw StateError('账号或连接已切换');
@@ -334,7 +395,16 @@ class _ChatScreenState extends _ChatStateActions
         final data = raw['data'];
         return platform && data is Map ? Map<String, Object?>.from(data) : raw;
       }
-      final snapshot = await request();
+      if (epoch != _chatEpoch || !_chatForeground || (prepare && session.userId <= 0)) return;
+      final cached = _levels;
+      final now = DateTime.now();
+      final read = cached != null && cached.scope == scope && now.difference(cached.at).inSeconds < 30
+          ? cached.read : (_levels = (scope: scope, at: now, read: request())).read;
+      final snapshot = await read;
+      if (!mounted || epoch != _chatEpoch || !_chatScopeCurrent || _levels?.read != read) return;
+      if (platform && (snapshot['identity_id'] is! String || (snapshot['identity_id'] as String).trim().isEmpty)) {
+        throw StateError('智能等级身份缺失');
+      }
       final owner = snapshot['owner_id'];
       final revision = snapshot['revision'];
       final maxLevel = platform ? 6 : snapshot['entitled_autonomy_level'];
@@ -345,30 +415,32 @@ class _ChatScreenState extends _ChatStateActions
           (level != null && (level is! int || level < 1 || level > 6))) {
         throw StateError('智能等级回执不完整');
       }
-      if (!mounted) return;
-      const labels = ['辅助智能', '执行智能', '工作智能', '自治智能', '进化智能', '经营智能'];
+      if (prepare || !mounted || ModalRoute.isCurrentOf(context) != true) return;
+      final enterprise = !platform && owner is String && owner.startsWith('tenant:');
       final effective = snapshot['effective_autonomy_level'];
-      final chosen = await showDialog<int>(context: context, builder: (dialog) => SimpleDialog(
-        title: const Text('智能等级'),
-        children: [
-          Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
-              child: Text('当前选择：${level == null ? '未设置' : 'L$level'}'
-                  '\n当前生效：${effective is int ? 'L$effective' : '待核实或未授权'}'
-                  '${editable ? '' : '\n当前账号仅可查看'}')),
-          for (var i = 1; i <= 6; i++)
-            SimpleDialogOption(onPressed: editable && i <= maxLevel ? () => Navigator.pop(dialog, i) : null,
-                child: Text('L$i · ${labels[i - 1]}${i > maxLevel ? '（未授权）' : ''}')),
-        ],
-      ));
-      if (chosen == null || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
+      final composerHeight = _composerKey.currentContext?.size?.height ?? 122;
+      _draftFocus.unfocus();
+      final chosen = await showGeneralDialog<int>(
+        context: context, barrierDismissible: true, barrierLabel: '关闭智能等级',
+        barrierColor: Colors.black26, transitionDuration: const Duration(milliseconds:150),
+        pageBuilder: (_, __, ___) => IntelligenceSlider(
+          bottomInset: composerHeight + 4,
+          title: platform ? '小 X 智能等级' : enterprise ? '企业智能等级' : '个人智能等级',
+          level: level as int?, maximum: maxLevel, editable: editable,
+          facts: enterprise ? (effective is int ? '当前生效 L$effective' : '尚无生效的自治授权') : '',
+          needsGrant: enterprise && level != null && snapshot['authorized_autonomy_level'] == null,
+        ),
+      );
+      if (chosen == null || !editable || chosen > maxLevel || !mounted || !_chatScopeCurrent || scope != await _currentToolScope()) return;
       if (!mounted) return;
       final confirmed = await showDialog<bool>(context: context, builder: (dialog) => AlertDialog(
-        title: Text('切换至 L$chosen？'),
+        title: Text('切换至 L$chosen · ${intelligenceNames[chosen-1]}？'),
         content: const Text('以主运行设备返回的授权和实际生效等级为准。'),
         actions: [TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('取消')),
           TextButton(onPressed: () => Navigator.pop(dialog, true), child: const Text('确认切换'))],
       ));
       if (confirmed != true || !mounted) return;
+      _levels = null;
       final saved = await request(method: 'PUT', body: {
         'level': chosen, 'expected_revision': revision,
         if (!platform) 'expected_owner_id': owner,
@@ -382,8 +454,19 @@ class _ChatScreenState extends _ChatStateActions
         throw StateError('未取得一致的等级变更回执');
       }
       _showMessage('已核对等级设置 L$chosen；实际生效等级请重新查看。');
+    } on MobileApiException catch (error) {
+      _levels = null;
+      if (prepare || !mounted || !_chatScopeCurrent) return;
+      _showMessage(error.body['error'] == 'lan_blocked' ? '当前网络不在服务端允许的网段内（403）' : switch (error.statusCode) {
+        401 || 403 => '当前会话未获智能等级访问权限（${error.statusCode}）',
+        409 => '账号或等级状态已变化，请重新打开核对',
+        _ => '智能等级请求未确认（${error.statusCode}）',
+      });
     } catch (_) {
-      if (mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
+      _levels = null;
+      if (!prepare && mounted && _chatScopeCurrent) _showMessage('等级读取或变更未确认，请重新打开核对。');
+    } finally {
+      if (!prepare) _levelOpen = false;
     }
   }
 
@@ -440,8 +523,7 @@ class _ChatScreenState extends _ChatStateActions
     required bool isSentByMe,
     MessageGroupStatus? groupStatus,
   }) {
-    final localId = message.id.contains('#') ? message.id.split('#').first : message.id;
-    final originalIndex = _messages.indexWhere((item) => item.id == localId);
+    final originalIndex = _messages.indexWhere((item) => item.id == message.id);
     if (originalIndex < 0) return const SizedBox.shrink();
     final original = _messages[originalIndex];
     final isActiveRelay = _sending &&
@@ -450,6 +532,7 @@ class _ChatScreenState extends _ChatStateActions
     final toolCalls = _toolCallsFor(original);
     return MessageBubble(
       message: original,
+      observing: _watchers.containsKey(original.turnId),
       conversation: widget.conversation,
       showAvatar: _showAvatarAt(originalIndex),
       userAvatarUrl: _userAvatarSource,
@@ -469,7 +552,7 @@ class _ChatScreenState extends _ChatStateActions
               [ChatDeliveryStatus.failed, ChatDeliveryStatus.pending].contains(original.status)
           ? () => _readOriginalChatTurn(original)
           : null,
-      feedback: _repository != null && original.role == ChatRole.assistant &&
+      feedback: _repository != null && !_hasPendingTurn(original) && original.role == ChatRole.assistant &&
               original.turnId.isNotEmpty &&
               const {ConversationType.pinnedAssistant, ConversationType.aiTask}.contains(widget.conversation.type)
           ? ChatTaskFeedback(
@@ -489,14 +572,14 @@ class _ChatScreenState extends _ChatStateActions
               },
             )
           : null,
-      onOpenOriginalTask: _isCoreAssistantChat(widget.conversation) &&
+      onOpenOriginalTask: _assistantLayout && original.status != ChatDeliveryStatus.sent &&
               original.role == ChatRole.assistant && original.turnId.isNotEmpty &&
               _repository != null && _chatScopeCurrent
           ? () => _openOriginalTask(original)
           : null,
       toolCalls: toolCalls,
       onShowTimeline:
-          toolCalls.isEmpty ? null : () => _openTimelineForMessage(original),
+          toolCalls.isEmpty ? null : () => _openTimeline(original),
     );
   }
 
@@ -505,7 +588,7 @@ class _ChatScreenState extends _ChatStateActions
     final colors = AppTheme.colors(context);
     final activeGitBranches = _activeGitBranches();
     final activeGitBranch = _currentGitBranch(activeGitBranches);
-    final coreAssistant = _isCoreAssistantChat(widget.conversation);
+    final coreAssistant = _assistantLayout;
     final canConfigure = coreAssistant && _repository != null && _chatScopeCurrent && !_sending;
     return Scaffold(
       backgroundColor: coreAssistant ? colors.surface : colors.page,
@@ -514,10 +597,10 @@ class _ChatScreenState extends _ChatStateActions
         child: Column(
           children: [
             WeTopBar(
-              title: _resolvedTitle,
-              height: coreAssistant ? 60 : 48, floating: coreAssistant, showBack: true,
+              title: _resolvedTitle, height: 60, floating: true, showBack: true,
               actions: [
                 for (final (icon, label, handler) in [
+                  if (coreAssistant && _repository != null) (Icons.history_rounded, '历史对话', _history),
                   if (coreAssistant && _repository != null) (AppIcons.tasks, '任务工作区', _openTaskWorkspace),
                   (AppIcons.video, '通话', _openCallOptions),
                   (AppIcons.more, '更多', _openProfileOrTools),
@@ -544,6 +627,10 @@ class _ChatScreenState extends _ChatStateActions
                       ChatAnimatedList(
                         itemBuilder: itemBuilder,
                         reversed: !coreAssistant,
+                        scrollController: coreAssistant ? _replyScroll : null,
+                        physics: coreAssistant ? const _ReplyScrollPhysics() : null,
+                        insertAnimationDuration: coreAssistant ? Duration.zero : const Duration(milliseconds: 250),
+                        scrollToEndAnimationDuration: coreAssistant ? Duration.zero : const Duration(milliseconds: 250),
                         handleSafeArea: false,
                         bottomPadding: 8,
                       ),
@@ -570,9 +657,25 @@ class _ChatScreenState extends _ChatStateActions
                 ),
               )
             else
+              if (_voiceMode && !_sending)
+                VoiceInputBar(
+                  review: _reviewVoice,
+                  onKeyboard: () => setState(() => _voiceMode = false),
+                  onResult: (text) {
+                    final review = _reviewVoice;
+                    _insertVoiceText(text);
+                    if (review) {
+                      setState(() => _voiceMode = false);
+                    } else {
+                      _send();
+                    }
+                  },
+                )
+              else
               _Composer(
+              key: _composerKey,
               coreAssistant: coreAssistant,
-              onApproval: canConfigure ? _chooseApprovalMode : null,
+              onApproval: canConfigure && _isCoreAssistantChat(widget.conversation) ? _chooseApprovalMode : null,
               approvalLabel: _nextApproval?.mode == 'full' ? '全自动' : _nextApproval?.mode == 'auto' ? '自动' : '审批',
               onIntelligence: canConfigure ? _openIntelligence : null,
               controller: _controller,
@@ -594,5 +697,25 @@ class _ChatScreenState extends _ChatStateActions
         ),
       ),
     );
+  }
+}
+
+
+// A streaming row changes height without inserting a new list item.
+class _ReplyScrollPhysics extends ScrollPhysics {
+  const _ReplyScrollPhysics({super.parent});
+
+  @override
+  _ReplyScrollPhysics applyTo(ScrollPhysics? ancestor) =>
+      _ReplyScrollPhysics(parent: buildParent(ancestor));
+
+  @override
+  double adjustPositionForNewDimensions({required ScrollMetrics oldPosition,
+      required ScrollMetrics newPosition, required bool isScrolling, required double velocity}) {
+    if (!isScrolling && oldPosition.extentAfter <= 1 && !oldPosition.outOfRange) {
+      return newPosition.maxScrollExtent;
+    }
+    return super.adjustPositionForNewDimensions(oldPosition: oldPosition,
+        newPosition: newPosition, isScrolling: isScrolling, velocity: velocity);
   }
 }
