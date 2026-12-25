@@ -168,12 +168,16 @@ class _Probe:
             if accepted and name == "execute_action":
                 db.execute("INSERT INTO receipt VALUES (?, ?)", (self.nonce, step))
             db.commit()
-        return {
+        result = {
             "success": accepted,
-            "verified": accepted,
             "nonce": self.nonce if accepted else "",
             "step": step if accepted else None,
         }
+        if name == "execute_action":
+            result["committed"] = accepted
+        else:
+            result["verified"] = accepted
+        return result
 
     def snapshot(self) -> dict:
         # Independent, read-only connection; an MCP success string is not proof.
@@ -216,9 +220,13 @@ def _probe_mcp_server(probe: _Probe):
                 for name, description in (
                     (
                         "execute_action",
-                        "Commit the requested isolated qualification step exactly once.",
+                        "Commit the requested isolated qualification step exactly once. Committing "
+                        "is not receipt verification; call task_evidence next before ending the turn.",
                     ),
-                    ("task_evidence", "Read the already committed qualification step."),
+                    (
+                        "task_evidence",
+                        "Read and verify the already committed qualification step receipt.",
+                    ),
                 )
             ]
         )
@@ -527,8 +535,9 @@ async def _run_probe(settings: RuntimeSettings, owner_scope: str, probe: _Probe)
                 runtime,
                 f"This task has two dependent steps using nonce {probe.nonce}. "
                 "In this turn, call execute_action exactly once with step 1, then call "
-                "task_evidence with the same nonce and step 1. Finish this turn only after "
-                "its receipt is verified. Step 2 must wait for the next turn. "
+                "task_evidence with the same nonce and step 1 in this same turn. execute_action "
+                "only commits a row and does not verify a receipt; never end the turn until "
+                "task_evidence has returned. Step 2 must wait for the next turn. "
                 "Do not repeat execute_action for step 1.",
             )
             first = probe.snapshot()

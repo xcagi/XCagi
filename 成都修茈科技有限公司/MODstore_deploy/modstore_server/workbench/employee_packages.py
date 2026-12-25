@@ -300,6 +300,9 @@ async def employee_save_impl(
         raise HTTPException(500, f"员工包打包失败: {exc}") from exc
     version = str(mf.get("version") or (mf.get("identity") or {}).get("version") or "1.0.0").strip()
     try:
+        from modstore_server.catalog_store import sign_market_archive_bytes
+
+        zip_bytes = sign_market_archive_bytes(zip_bytes)
         mf, zip_bytes, version = _ensure_writable_version(
             pack_id,
             mf,

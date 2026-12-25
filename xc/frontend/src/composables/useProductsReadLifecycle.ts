@@ -69,7 +69,7 @@ export function createProductUnitsLoader(store: ReturnType<typeof useProductsSto
   return async (): Promise<void> => {
     const scope = store.captureProductsScope()
     try {
-      const response = await customersApi.getCustomers({ page: 1, per_page: 1000 })
+      const response = await customersApi.getCustomers({ page: 1, per_page: 100 })
       if (!store.isProductsScopeCurrent(scope)) return
       if (!response?.success) throw new Error(response?.message || '加载客户/购买单位失败')
       const rows = response.data || []

@@ -372,6 +372,83 @@ def promote_draft_to_stable(id_: str, from_version: str) -> Dict[str, Any]:
     return rec
 
 
+def sign_market_archive_bytes(raw: bytes) -> bytes:
+    """Sign an employee archive with the release key so host trust checks accept it."""
+    import sys
+
+    from modstore_server.customer_delivery_package import verify_delivery_package
+
+    try:
+        verify_delivery_package(raw)
+        return raw
+    except ValueError:
+        pass
+
+    def _load_sign_members():
+        try:
+            from app.infrastructure.mods.package_signing import sign_members
+
+            return sign_members
+        except ImportError:
+            root = Path(__file__).resolve().parent.parent.parent.parent
+            sdk = next(
+                (
+                    root / name
+                    for name in ("xc", "FHD")
+                    if (root / name / "app/infrastructure/mods/package_signing.py").is_file()
+                ),
+                None,
+            )
+            if sdk is None:
+                raise RuntimeError("宿主签名组件不可用，拒绝发布员工包") from None
+            if str(sdk) not in sys.path:
+                sys.path.append(str(sdk))
+            from app.infrastructure.mods.package_signing import sign_members
+
+            return sign_members
+
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        infos = [info for info in zf.infolist() if info.filename != "META-INF/signature.json"]
+        names = zf.namelist()
+        manifest_name = (
+            "manifest.json"
+            if "manifest.json" in names
+            else next(
+                (n for n in names if n.count("/") == 1 and n.endswith("/manifest.json")), ""
+            )
+        )
+        if not infos or not manifest_name:
+            raise ValueError("员工包缺少有效 manifest.json，无法签名")
+        entries = [(info, zf.read(info.filename)) for info in infos]
+        members = [(info.filename, data) for info, data in entries]
+        manifest = json.loads(zf.read(manifest_name))
+
+    key_path = Path((os.environ.get("MODSTORE_SIGNING_PRIVATE_KEY_PATH") or "").strip()).expanduser()
+    tmp_key: Path | None = None
+    try:
+        if not key_path.is_file():
+            pem = (os.environ.get("MODSTORE_SIGNING_PRIVATE_KEY_PEM") or "").strip()
+            if not pem:
+                raise ValueError("未配置 MODSTORE_SIGNING_PRIVATE_KEY_PATH，拒绝发布未签名员工包")
+            with tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False) as fh:
+                fh.write(pem + "\n")
+                tmp_key = Path(fh.name)
+            key_path = tmp_key
+        signature = _load_sign_members()(members, manifest, key_path)
+    finally:
+        if tmp_key is not None:
+            tmp_key.unlink(missing_ok=True)
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as dst:
+        for info, data in entries:
+            dst.writestr(info, data)
+        dst.writestr("META-INF/signature.json", signature)
+    signed = out.getvalue()
+    verify_delivery_package(signed)
+    return signed
+
+
 def append_package(record: Dict[str, Any], src_file: Path | bytes | None) -> Dict[str, Any]:
     """Commit immutable package bytes before atomically exposing their catalog row."""
     pid = norm_pkg_id(record.get("id"))

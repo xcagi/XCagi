@@ -588,8 +588,14 @@ def _publish_pack(
     try:
         import hashlib
 
-        from modstore_server.catalog_store import get_package, list_versions, norm_version
+        from modstore_server.catalog_store import (
+            get_package,
+            list_versions,
+            norm_version,
+            sign_market_archive_bytes,
+        )
 
+        zip_bytes = sign_market_archive_bytes(zip_bytes)
         existing = get_package(pkg_id, version)
         if (
             existing is not None
