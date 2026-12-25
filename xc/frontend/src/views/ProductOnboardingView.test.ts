@@ -135,6 +135,9 @@ describe('ProductOnboardingView.vue', () => {
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-theme')).toBe('midnight')
     const entity = wrapper.get('.studio-entity').element
     await wrapper.get('.studio-intro-actions button').trigger('click')
+    expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('2')
+    expect(wrapper.text()).toContain('我是你的员工')
+    await wrapper.get('.studio-intro-actions button').trigger('click')
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('3')
     expect(wrapper.get('.studio-entity').element).toBe(entity)
     expect(wrapper.get('#onboarding-company').isVisible()).toBe(true)
@@ -152,6 +155,27 @@ describe('ProductOnboardingView.vue', () => {
     expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('4')
     expect(wrapper.get('.studio-entity').element).toBe(entity)
     wrapper.unmount()
+  })
+
+  it('waits for user clicks instead of auto-advancing the welcome intro', async () => {
+    vi.useFakeTimers()
+    try {
+      const router = makeRouter()
+      await router.push({ path: '/onboarding', query: { step: 'welcome', from: 'tutorial' } })
+      await router.isReady()
+      const wrapper = mount(ProductOnboardingView, {
+        global: { plugins: [router], stubs: { RouterLink: true } },
+      })
+      expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('1')
+      await vi.advanceTimersByTimeAsync(10_000)
+      await flushPromises()
+      expect(wrapper.get('.studio-onboarding').attributes('data-studio-act')).toBe('1')
+      expect(wrapper.text()).not.toContain('我是你的员工')
+      expect(wrapper.get('.step-panel').attributes('style')).toContain('display: none')
+      wrapper.unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('seeds demo data before presenting the first AI order', async () => {

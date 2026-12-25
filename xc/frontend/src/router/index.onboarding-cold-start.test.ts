@@ -66,8 +66,11 @@ async function selectFromWelcome() {
   await router.replace({ path: '/onboarding', query: { redirect: returnPath } })
   wrapper = mount(RouterView, { global: { plugins: [router] } })
   await flushPromises()
-  const skip = wrapper.find('.studio-intro-actions button')
-  if (skip.exists()) await skip.trigger('click')
+  const introBtn = wrapper.find('.studio-intro-actions button')
+  if (introBtn.exists()) {
+    await introBtn.trigger('click')
+    await wrapper.get('.studio-intro-actions button').trigger('click')
+  }
   expect(wrapper.text()).toContain('您的企业名称是')
   await wrapper.get('#onboarding-company').setValue('蓝色公司 & 团队')
   await button('让 XC 认识我的公司').trigger('click')
