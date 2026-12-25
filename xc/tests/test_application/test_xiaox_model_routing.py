@@ -14,6 +14,7 @@ from app.application.agent_runtime import model_feedback as routing
 from app.infrastructure.llm.model_router import RoutingRequest, get_model_router, reset_model_router
 from app.infrastructure.xiaox.policy import RuntimePolicyError
 from tests.test_application.test_xiaox_account_configuration import account as account
+from tests.test_application.test_xiaox_account_configuration import qualify_account
 from tests.test_application.test_xiaox_model_gateway import gateway as gateway
 from tests.test_application.test_xiaox_model_gateway import post
 
@@ -41,9 +42,9 @@ def test_task_routing_binds_authorized_alternates_and_resumes_same_order(account
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "qualified-alternate", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41", qualify=True)
+    alternate = qualify_account()
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41", qualify=True)
+    primary = qualify_account()
     staged = configuration.get_account_runtime_settings("41", qualify=False, task_routing=True)
     assert staged.route.identity == primary.route.identity
     assert [r.model for r in staged.execution_routes()] == [primary.route.model, alternate.route.model, "litellm/unqualified"]
@@ -76,9 +77,9 @@ def qualified_routes(account, monkeypatch):
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "large-qualified", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41", qualify=True)
+    alternate = qualify_account()
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41", qualify=True)
+    primary = qualify_account()
     discovery = Mock(return_value=[("litellm", "team-model"), ("litellm", "large-qualified")])
     monkeypatch.setattr(routing.FailoverDiscovery, "candidates", discovery)
     return primary, alternate, discovery
@@ -281,9 +282,9 @@ def test_task_feedback_only_breaks_qualified_capacity_ties_in_trusted_scope(
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "quality-qualified", "platform"),
     )
-    alternate = configuration.get_account_runtime_settings("41", qualify=True)
+    alternate = qualify_account()
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
-    primary = configuration.get_account_runtime_settings("41", qualify=True)
+    primary = qualify_account()
     monkeypatch.setattr(
         routing.FailoverDiscovery,
         "candidates",
@@ -349,10 +350,10 @@ def test_explicit_disable_stops_new_discovery_but_keeps_frozen_recovery(account,
     monkeypatch.setenv("FHD_MODEL_ROUTING_ENABLED", "0")
     reset_model_router()
     discovery.side_effect = AssertionError("No new route discovery is authorized")
-    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    selected = qualify_account(task_routing=True)
     assert selected.route.identity == primary.route.identity
     assert selected.authorized_fallbacks == ()
-    resumed = configuration.get_account_runtime_settings("41", qualify=True, previous=previous, task_routing=True)
+    resumed = qualify_account(previous=previous, task_routing=True)
     assert resumed.authorized_route_identities() == [
         primary.route.identity,
         alternate.route.identity,
@@ -396,7 +397,7 @@ def _refuse_new_primary_revision(account, monkeypatch, error_code="runtime_model
     account.succeeds = False
     account.error_code = error_code
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41", qualify=True)
+        qualify_account()
     return configuration.get_account_runtime_settings("41", qualify=False)
 
 
@@ -408,7 +409,7 @@ def test_new_task_can_use_qualified_backup_after_confirmed_provider_refusal(
 ):
     _, alternate, _ = qualified_routes(account, monkeypatch)
     original_request = _refuse_new_primary_revision(account, monkeypatch, error_code)
-    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    selected = qualify_account(task_routing=True)
     assert selected.route.identity == alternate.route.identity
     with pytest.raises(configuration.RuntimeSetupError):
         configuration.get_account_runtime_settings(
@@ -593,7 +594,7 @@ def test_quota_fallback_selects_only_capable_routes_and_preserves_original_on_re
         "enterprise_model_for_actor",
         lambda _owner: ("litellm", "second-alternate", "platform"),
     )
-    second_alternate = configuration.get_account_runtime_settings("41", qualify=True)
+    second_alternate = qualify_account()
     monkeypatch.setattr(configuration, "enterprise_model_for_actor", lambda _owner: None)
     discovery.return_value = [
         ("litellm", name) for name in ("team-model", "large-qualified", "second-alternate")
@@ -681,8 +682,8 @@ def test_expired_qualification_refreshes_once_for_new_task_and_never_on_resume(
         "41", qualify=True, previous=primary.route.runtime_identity(), task_routing=True
     )
     assert len(account.attempts) == before
-    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
-    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    qualify_account(task_routing=True)
+    qualify_account(task_routing=True)
     assert len(account.attempts) == before + 1
     assert configuration.get_account_runtime_status("41")["qualification"] == "passed"
 
@@ -694,7 +695,7 @@ def test_failed_automatic_refresh_does_not_repeat_paid_probe(account, monkeypatc
     account.succeeds = False
     for _ in range(2):
         with pytest.raises(configuration.RuntimeSetupError):
-            configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+            qualify_account(task_routing=True)
     assert len(account.attempts) == before + 1
     assert configuration.get_account_runtime_status("41")["qualification"] == "failed"
 
@@ -704,7 +705,7 @@ def test_explicit_freshness_opt_out_prevents_automatic_paid_revalidation(account
     expire_qualification(primary)
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     before = len(account.attempts)
-    configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    qualify_account(task_routing=True)
     assert len(account.attempts) == before
 
 
@@ -722,7 +723,7 @@ def test_unqualified_named_model_does_not_override_account_candidates(account, m
 def test_stale_standby_is_not_frozen_as_fresh_authorization(account, monkeypatch):
     primary, alternate, _ = qualified_routes(account, monkeypatch)
     expire_qualification(alternate)
-    selected = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+    selected = qualify_account(task_routing=True)
     assert selected.route.identity == primary.route.identity
     assert selected.authorized_fallbacks == ()
     assert len(account.attempts) == 2
@@ -875,13 +876,13 @@ def test_current_failed_setup_cannot_reuse_old_pass_but_explicit_retry_can_requa
     original = journal.read_bytes()
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     if retry:
-        settings = configuration.get_account_runtime_settings("41", qualify=True, task_routing=True, retry=True)
+        settings = qualify_account(task_routing=True, retry=True)
         assert settings.require_qualified() == settings.route
         assert len(account.attempts) == 3
         assert json.loads(journal.read_text())["state"] == "passed"
     else:
         with pytest.raises(configuration.RuntimeSetupError) as blocked:
-            configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+            qualify_account(task_routing=True)
         assert blocked.value.code == (
             code if code == "runtime_model_quota_exhausted" else "runtime_qualification_required"
         )
@@ -925,7 +926,7 @@ def test_unidentified_pending_setup_does_not_allow_old_certificate_to_run(
     original = journal.read_bytes()
     monkeypatch.setenv("XCAGI_RUNTIME_QUALIFICATION_MAX_AGE_SEC", "0")
     with pytest.raises(configuration.RuntimeSetupError) as blocked:
-        configuration.get_account_runtime_settings("41", qualify=True, task_routing=True)
+        qualify_account(task_routing=True)
     assert blocked.value.code == code
     assert journal.read_bytes() == original
     assert len(account.attempts) == 2
