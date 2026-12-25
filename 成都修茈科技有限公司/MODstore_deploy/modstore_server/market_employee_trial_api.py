@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import logging
 import time
 from collections import defaultdict
 from typing import Any
@@ -22,6 +23,8 @@ from modstore_server.infrastructure.db import get_db
 from modstore_server.knowledge_ingest import parse_upload
 from modstore_server.market_shared import _public_contact_client_key
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/api/market", tags=["market-trial"])
 
 _TRIAL_WINDOW_SEC = 60
@@ -32,7 +35,17 @@ _MAX_FILE_TEXT_CHARS = 8000
 _MAX_MESSAGE_CHARS = 4000
 _MAX_HISTORY_MESSAGES = 12
 _MAX_REPLY_CHARS = 6000
-_TRIAL_TIMEOUT_SEC = 50.0
+_TRIAL_TIMEOUT_SEC = 85.0
+_TRIAL_PRIMARY_TOKENS = 2048
+_TRIAL_RETRY_TOKENS = 4096
+
+
+def _trial_reply_incomplete(result: dict[str, Any]) -> bool:
+    """推理模型可能把 max_tokens 全用于 reasoning 而没有正文，需要更大预算重试一次。"""
+    if result.get("ok") and str(result.get("content") or "").strip():
+        return False
+    finish = str(result.get("finish_reason") or "").lower()
+    return finish in {"length", "max_tokens"} or bool(str(result.get("reasoning_trace") or "").strip())
 
 
 class TrialMessage(BaseModel):
@@ -186,17 +199,23 @@ async def employee_trial_chat(
     except Exception:
         raise HTTPException(503, "在线体验暂不可用，请稍后重试。") from None
 
+    result: dict[str, Any] = {}
     try:
         async with asyncio.timeout(_TRIAL_TIMEOUT_SEC), _public_model_budget():
-            raw = await chat_dispatch(
-                provider,
-                api_key=api_key,
-                base_url=base_url,
-                model=model,
-                messages=msgs,
-                max_tokens=1400,
-                forbid_reasoning_fallback=True,
-            )
+            for attempt, token_budget in enumerate((_TRIAL_PRIMARY_TOKENS, _TRIAL_RETRY_TOKENS)):
+                raw = await chat_dispatch(
+                    provider,
+                    api_key=api_key,
+                    base_url=base_url,
+                    model=model,
+                    messages=msgs,
+                    max_tokens=token_budget,
+                    forbid_reasoning_fallback=True,
+                )
+                result = raw if isinstance(raw, dict) else {}
+                if attempt == 0 and _trial_reply_incomplete(result):
+                    continue
+                break
     except TimeoutError:
         raise HTTPException(504, "本轮体验超时，请重试。") from None
     except HTTPException:
@@ -204,9 +223,15 @@ async def employee_trial_chat(
     except Exception:
         raise HTTPException(503, "在线体验暂不可用，请稍后重试。") from None
 
-    result = raw if isinstance(raw, dict) else {}
     text = str(result.get("content") or "").strip()[:_MAX_REPLY_CHARS]
     if not result.get("ok") or not text:
+        logger.warning(
+            "trial-chat incomplete reply pkg=%s ok=%s finish=%s error=%s",
+            pid,
+            result.get("ok"),
+            result.get("finish_reason"),
+            str(result.get("error") or "")[:200],
+        )
         raise HTTPException(503, "本轮未收到完整答复，请重试。")
     return {
         "success": True,
