@@ -514,8 +514,7 @@ class _ChatScreenState extends _ChatStateActions
         child: Column(
           children: [
             WeTopBar(
-              title: _resolvedTitle,
-              height: coreAssistant ? 60 : 48, floating: coreAssistant, showBack: true,
+              title: _resolvedTitle, height: 60, floating: true, showBack: true,
               actions: [
                 for (final (icon, label, handler) in [
                   if (coreAssistant && _repository != null) (AppIcons.tasks, '任务工作区', _openTaskWorkspace),

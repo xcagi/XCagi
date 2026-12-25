@@ -1126,14 +1126,14 @@ void main() {
     expect(buttonStyle?.height, textTheme.bodyLarge?.height);
   });
 
-  testWidgets('floating assistant and compact employee bars retain 48dp targets', (tester) async {
-    for (final (chat, height) in [(demoConversations.first, 60.0), (_fakeUnreadConversation, 48.0)]) {
+  testWidgets('assistant and employee bars share floating controls with 48dp targets', (tester) async {
+    for (final chat in [demoConversations.first, demoConversations[1], _fakeUnreadConversation]) {
       await tester.pumpWidget(MaterialApp(
         key: ValueKey(chat.id), theme: AppTheme.light(),
         home: ChatScreen(conversation: chat, initialMessages: const []),
       ));
-      final bar = find.byKey(ValueKey('we_top_bar_surface_${chat.title}'));
-      expect(tester.getSize(bar), Size(800, height));
+      final bar = tester.widget<WeTopBar>(find.byType(WeTopBar));
+      expect((bar.height, bar.floating), (60.0, true));
       for (final label in ['返回', '通话', '更多']) {
         final button = find.ancestor(of: find.byTooltip(label), matching: find.byType(IconButton));
         expect(tester.getSize(button), const Size.square(48));
