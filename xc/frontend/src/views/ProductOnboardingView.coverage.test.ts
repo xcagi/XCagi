@@ -393,7 +393,7 @@ describe('ProductOnboardingView three-step configuration contracts', () => {
   it('has exactly three setup steps and requires a company name before continuing', async () => {
     const { wrapper, router } = await mountComponent()
     expect(wrapper.findAll('.step-label').map((node) => node.text())).toEqual(['公司', '行业', '配置'])
-    expect(wrapper.get('.btn.primary').attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.step-panel .btn.primary').attributes('disabled')).toBeDefined()
     expect(wrapper.text()).not.toContain('价格预期')
     expect(wrapper.text()).not.toContain('Mod')
     await wrapper.get('#onboarding-company').setValue('蓝色科技 & 团队')
