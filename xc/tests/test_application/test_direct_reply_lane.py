@@ -375,6 +375,7 @@ async def test_direct_reply_rejects_broken_protocol(monkeypatch, content):
         ('prefix {"action":"reply","reply":"yes"} suffix', "yes"),
         ('{"action":"reply","reply":"yes"} suffix', "yes"),
         ('```json\n{"action":"reply","reply":"yes"}\n```', "yes"),
+        ('703</think>你好', '你好'),
         ('<think>先想想</think>```\n{"action":"reply","reply":"yes"}\n```', "yes"),
         ('{"reply":"yes"}', "yes"),
         ('{"content":"yes"}', "yes"),
@@ -857,7 +858,7 @@ def _bound_turn(source, message, **updates):
 @pytest.mark.parametrize("source", ["normal", "pro"])
 async def test_stream_bound_turn_uses_only_owner_history(monkeypatch, source):
     call = _patch_answer(monkeypatch, '{"action":"reply","reply":"你好！"}')
-    read = Mock(return_value=[{"role": "user", "content": "OWNED"}])
+    read = Mock(return_value=[{"role": "user", "content": "OWNED"}, {"role": "assistant", "content": "703"}])
     monkeypatch.setattr("app.application.ai_chat.dialogue_memory.recent_conversation_messages", read)
     stream, backend = _stream(None)
     body = _bound_turn(source, "你好")
@@ -866,7 +867,10 @@ async def test_stream_bound_turn_uses_only_owner_history(monkeypatch, source):
     scope = read.call_args.args[0]
     assert (scope["local_user_id"], scope["tenant_id"], scope["_conversation_revision"]) == (41, 7, 3)
     assert "recent_messages" not in scope
-    assert "OWNED" in str(call.call_args) and "FORGED" not in str(call.call_args)
+    system, current = call.call_args.args[0]
+    turn = json.loads(current["content"])
+    assert current["role"] == "user" and turn["request"] == "你好" and turn["history"] == read.return_value
+    assert "FORGED" not in str(call.call_args) and "703" not in system["content"]
     assert body.context.get("idempotency_key", "turn-1") == body.context["turn_id"]
 
 
