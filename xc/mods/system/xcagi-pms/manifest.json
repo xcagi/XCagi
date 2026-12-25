@@ -1,6 +1,7 @@
 {
   "id": "xcagi-pms",
   "name": "PMS 项目管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "跨行业项目管理。登记项目、计划起止日期和负责人，按里程碑分派任务，记录交付凭证并逐级验收结项。",

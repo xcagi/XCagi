@@ -8,8 +8,56 @@ export interface MarketCatalogRow {
   artifact?: string
   product_type?: MarketType | null
   material_category?: string
+  mod_category?: string
+  mod_category_label?: string
   store_collection?: string
   config?: { host_foundation_pack?: boolean }
+}
+
+export type ModCategory = 'system' | 'industry' | 'base' | 'custom'
+export const MOD_CATEGORY_LABELS: Record<ModCategory, string> = {
+  system: '系统mod',
+  industry: '行业mod',
+  base: '基础mod',
+  custom: '定制mod',
+}
+export const MOD_CATEGORY_TABS: Array<{ id: '' | ModCategory; label: string; icon: string }> = [
+  { id: '', label: '全部模块', icon: 'fa-th-large' },
+  { id: 'system', label: '系统mod', icon: 'fa-cubes' },
+  { id: 'industry', label: '行业mod', icon: 'fa-industry' },
+  { id: 'base', label: '基础mod', icon: 'fa-puzzle-piece' },
+  { id: 'custom', label: '定制mod', icon: 'fa-wrench' },
+]
+const SYSTEM_MOD_IDS = new Set([
+  'attendance-industry', 'xcagi-bi', 'xcagi-crm', 'xcagi-crm-after-sales',
+  'xcagi-crm-sales-planning', 'xcagi-fms', 'xcagi-hrm', 'xcagi-mes',
+  'xcagi-oa', 'xcagi-pms', 'xcagi-qms', 'xcagi-scm', 'xcagi-tms', 'xcagi-wms',
+])
+const BASE_MOD_IDS = new Set([
+  'kellai', 'x-live-studio', 'xcagi-data-key-audit', 'xcagi-employee-maker',
+  'xcagi-long-recorder', 'xcagi-module-maker', 'xcagi-planner-excel-tools',
+])
+const CUSTOM_MOD_IDS = new Set(['sunbird-attendance-custom', 'sz-qsm-pro', 'taiyangniao-pro'])
+
+/** Resolve the four module categories; explicit API value wins over legacy package-id rules. */
+export function resolveModCategory(row?: MarketCatalogRow | null): ModCategory | '' {
+  if (!row) return ''
+  const explicit = String(row.mod_category || '').trim().toLowerCase()
+  if (explicit in MOD_CATEGORY_LABELS) return explicit as ModCategory
+  const artifact = String(row.artifact || 'mod').trim().toLowerCase()
+  if (artifact !== 'mod') return ''
+  const id = packageId(row).toLowerCase()
+  if (!id) return ''
+  if (SYSTEM_MOD_IDS.has(id)) return 'system'
+  if (CUSTOM_MOD_IDS.has(id) || id.includes('-custom') || id.endsWith('-pro')) return 'custom'
+  if (BASE_MOD_IDS.has(id) || id.endsWith('-bridge') || id.endsWith('-tool') || id.endsWith('-tools')) return 'base'
+  if (id.endsWith('-industry')) return 'industry'
+  return 'system'
+}
+
+export function modCategoryLabel(row?: MarketCatalogRow | null): string {
+  const category = resolveModCategory(row)
+  return category ? MOD_CATEGORY_LABELS[category] : ''
 }
 
 export const HOST_FOUNDATION_EMPLOYEE_PACK_ID = 'xcagi-host-foundation-employee'

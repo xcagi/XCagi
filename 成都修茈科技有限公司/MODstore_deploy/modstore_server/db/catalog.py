@@ -48,6 +48,7 @@ class CatalogItem(Base):
     install_count = Column(Integer, default=0)
     graph_snapshot = Column(Text, default="")
     material_category: Mapped[str | None] = mapped_column(String(64), default="", nullable=True)
+    mod_category = Column(String(32), default="")
     license_scope = Column(String(32), default="personal")
     origin_type = Column(String(32), default="original")
     ip_risk_level = Column(String(16), default="low")

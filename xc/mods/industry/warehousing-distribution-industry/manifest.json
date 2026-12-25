@@ -1,6 +1,7 @@
 {
   "id": "warehousing-distribution-industry",
   "name": "仓储配送行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "波次出库交接支持分批确认、差异登记与回执查询。",

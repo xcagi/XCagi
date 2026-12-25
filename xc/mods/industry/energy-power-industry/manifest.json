@@ -1,6 +1,7 @@
 {
   "id": "energy-power-industry",
   "name": "能源与电力行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "设备到场交接、分项验收、差异登记与原回执核对。",

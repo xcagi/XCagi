@@ -1,6 +1,7 @@
 {
   "id": "textile-apparel-industry",
   "name": "纺织服装行业包",
+  "mod_category": "industry",
   "version": "0.1.1",
   "author": "XCAGI",
   "description": "款色码 SKU 规划、面辅料用量计算。只读证据与业务规划初版，未提供审核放行或生产过账。",

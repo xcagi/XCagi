@@ -7,7 +7,9 @@
     :from-cache="fromCache" :load-error="loadError" :syncing-remote="isMarketCollectionTab(currentTab)"
     :compact="isMobileViewport" :mod-icon-class="modIconClass"
     :is-employee-pack-item="isEmployeePackItem" :collection-label="collectionLabel" :avatar-for="avatarFor"
+    :module-category="moduleCategory" :module-category-label="modCategoryLabel"
     @select-type="switchMarketType" @select-tab="switchTab" @search="searchMods"
+    @select-module-category="selectModuleCategory"
     @quick-search="applyQuickSearch" @update:sort-by="sortBy = $event; applyFilters()"
   >
     <template #back>
@@ -136,6 +138,7 @@ import { useModStoreCatalog } from './mod-store/useModStoreCatalog'
 import { useModStoreActions } from './mod-store/useModStoreActions'
 import { useModStoreOnboarding } from './mod-store/useModStoreOnboarding'
 import { employeeAvatarUrl } from '@/utils/employeeAvatar'
+import { modCategoryLabel } from '@/constants/marketCatalogClassification'
 
 export default {
   name: 'ModStore',
@@ -171,6 +174,7 @@ export default {
       filterInstalled,
       sortBy,
       marketType,
+      moduleCategory,
       currentTab,
       loading,
       refreshing,
@@ -227,7 +231,14 @@ export default {
       void router.replace({ query: { ...route.query, type, tab } })
       return selectCatalog(type, tab)
     }
-    const switchMarketType = (type) => switchTab(type === 'module' ? 'industry_mod' : lastEmployeeTab)
+    const selectModuleCategory = (category) => {
+      moduleCategory.value = category
+      applyFilters()
+    }
+    const switchMarketType = (type) => {
+      moduleCategory.value = ''
+      return switchTab(type === 'module' ? 'industry_mod' : lastEmployeeTab)
+    }
     watch(() => [route.query.type, route.query.tab], () => {
       const selection = selectionFromRoute()
       if (selection.type !== marketType.value || selection.tab !== currentTab.value) {
@@ -353,6 +364,9 @@ export default {
       enterpriseModLabel,
       isEmployeePackItem,
       marketItemKindLabel,
+      moduleCategory,
+      modCategoryLabel,
+      selectModuleCategory,
       HOST_FOUNDATION_EMPLOYEE_PACK_ID,
       storeNavTabs,
       employeeNavTabs,

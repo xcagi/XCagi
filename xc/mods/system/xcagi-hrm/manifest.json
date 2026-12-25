@@ -1,6 +1,7 @@
 {
   "id": "xcagi-hrm",
   "name": "HRM 人力资源管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "查询企业员工花名册、部门和岗位，按权限登记人工确认的入职、调岗和离职记录，查阅员工异动历史。",

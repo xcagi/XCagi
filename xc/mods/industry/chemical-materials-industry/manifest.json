@@ -1,6 +1,7 @@
 {
   "id": "chemical-materials-industry",
   "name": "化工与新材料行业包",
+  "mod_category": "industry",
   "version": "0.1.1",
   "author": "XCAGI",
   "description": "配方用料计算、批次证据、安全资料缺项核对及包装批次点收。原交接凭证登记，不提供审核放行或生产过账。",

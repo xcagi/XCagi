@@ -1,6 +1,7 @@
 {
   "id": "environment-water-industry",
   "name": "环保与水务行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "巡检样品分批移交、实验室收样分项验收、差异登记与原回执查询。",

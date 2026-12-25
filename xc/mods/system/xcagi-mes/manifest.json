@@ -1,6 +1,7 @@
 {
   "id": "xcagi-mes",
   "name": "MES 生产执行管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "artifact": "mod",
   "author": "成都修茈科技有限公司",

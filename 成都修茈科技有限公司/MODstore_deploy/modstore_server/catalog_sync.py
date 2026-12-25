@@ -20,6 +20,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from modstore_server.catalog_publication_policy import (
+    derive_mod_category,
     is_official_public_mod,
     is_private_package,
     stable_version,
@@ -74,6 +75,9 @@ def _package_fields(r: Dict[str, Any]) -> dict[str, Any]:
         "description": str(r.get("description") or "")[:8000],
         "price": _commerce_price(r.get("commerce")),
         "artifact": str(r.get("artifact") or "mod").strip() or "mod",
+        "mod_category": derive_mod_category(
+            r.get("id"), explicit=r.get("mod_category"), artifact=r.get("artifact") or "mod"
+        ),
         "industry": normalize_industry(r.get("industry")),
         "stored_filename": str(r.get("stored_filename") or "").strip(),
         "sha256": str(r.get("sha256") or "").strip(),

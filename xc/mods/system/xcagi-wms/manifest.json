@@ -1,6 +1,7 @@
 {
   "id": "xcagi-wms",
   "name": "WMS 仓储管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "跨行业仓储工作台，按仓库和库位办理仓储作业，复用企业 ERP 库存台账。",

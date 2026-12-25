@@ -1,6 +1,7 @@
 {
   "id": "xcagi-qms",
   "name": "QMS 质量管理",
+  "mod_category": "system",
   "version": "1.0.0",
   "author": "成都修茈科技有限公司",
   "description": "按批次登记来料、过程和成品检验，依据抽样结果判定合格或转入不合格处理，跟踪遏制、根因、纠正措施及效果验证。",

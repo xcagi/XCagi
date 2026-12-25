@@ -1,6 +1,7 @@
 {
   "id": "accessories-packaging-industry",
   "name": "饰品包装行业包",
+  "mod_category": "industry",
   "version": "1.0.1",
   "author": "成都修茈科技有限公司",
   "description": "饰品与包装制品行业壳：提供产品、订单、库存、客户与标签业务语义；考勤由通用 attendance-industry 模块提供。",

@@ -14,7 +14,11 @@ from fastapi import Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from modstore_server.api.deps import get_current_user, require_admin
-from modstore_server.catalog_publication_policy import is_market_product_artifact
+from modstore_server.catalog_publication_policy import (
+    MOD_CATEGORY_LABELS,
+    derive_mod_category,
+    is_market_product_artifact,
+)
 from modstore_server.duty_roster import (
     employee_partition_meta,
     is_restricted_market_package,
@@ -205,6 +209,15 @@ def _catalog_item_payload(
         if include_partition
         else {}
     )
+    mod_category = (
+        derive_mod_category(
+            getattr(item, "pkg_id", None),
+            explicit=getattr(item, "mod_category", None),
+            artifact=getattr(item, "artifact", None) or "mod",
+        )
+        if material_category == "mod_asset"
+        else ""
+    )
     payload = {
         "id": item.id,
         "pkg_id": item.pkg_id,
@@ -234,6 +247,8 @@ def _catalog_item_payload(
         "user_has_review": user_has_review,
         "complaint_count": complaint_count,
         "created_at": item.created_at.isoformat() if item.created_at else "",
+        "mod_category": mod_category,
+        "mod_category_label": MOD_CATEGORY_LABELS.get(mod_category, ""),
     }
     payload.update(employee_partition)
     return payload

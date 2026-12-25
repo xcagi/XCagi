@@ -1,6 +1,7 @@
 {
   "id": "xcagi-neuro-bus-bridge",
   "name": "NeuroBus 事件桥接 Mod",
+  "mod_category": "base",
   "version": "1.0.0.0",
   "author": "成都修茈科技有限公司",
   "description": "NeuroBus 域清单 + 诊断 API（M/M+）+ 领域处理器注册编排（N，实现委托宿主）。",

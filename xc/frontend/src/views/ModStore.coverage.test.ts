@@ -19,6 +19,7 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import { createPinia, setActivePinia } from 'pinia'
 import Modal from '@/components/Modal.vue'
+import { MOD_CATEGORY_LABELS, modCategoryLabel, resolveModCategory } from '@/constants/marketCatalogClassification'
 
 const mockApiFetch = vi.fn().mockResolvedValue({
   ok: true,
@@ -1846,26 +1847,36 @@ describe('ModStore market discovery presentation', () => {
     } finally { wrapper.unmount() }
   })
 
-  it('shows module discovery in the same storefront and searches real module results', async () => {
+  it('shows module categories and filters modules by system/industry/base/custom', async () => {
+    mockFetchMarketCatalog.mockResolvedValue({
+      items: [
+        makeMod({ id: 'erp-module', name: 'ERP 模块', store_collection: 'industry_mod', mod_category: 'system' }),
+        makeMod({ id: 'coating-industry', name: 'Industry 模块', store_collection: 'industry_mod', mod_category: 'industry' }),
+        makeMod({ id: 'xcagi-long-recorder', name: 'Base 模块', store_collection: 'industry_mod', mod_category: 'base' }),
+        makeMod({ id: 'sz-qsm-pro', name: 'Custom 模块', store_collection: 'industry_mod', mod_category: 'custom' }),
+      ],
+    })
     const { wrapper, router } = await mountModStore({ type: 'module', tab: 'industry_mod' })
     try {
       await waitForAsync()
-      expect(wrapper.get('.store-cats__head h2').text()).toBe('业务场景')
-      expect(wrapper.findAll('.store-feature').map(card => card.get('.store-feature__name').text())).toEqual(['库存与出入库', '生产制造', '财务与经营', '人事与考勤'])
-      expect(wrapper.get('.store-feature__meta').text()).toBe('搜索相关模块')
-      expect(wrapper.findAll('.store-hot__item').map(button => button.text())).toContain('进销存')
-      mockFetchMarketCatalog.mockClear()
-      await wrapper.findAll('.store-feature')[0].trigger('click')
+      expect(wrapper.get('.store-cats__head h2').text()).toBe('模块分类')
+      expect(wrapper.findAll('.store-tab').map(button => button.text())).toEqual(['全部模块', '系统mod', '行业mod', '基础mod', '定制mod'])
+      expect(wrapper.findAll('.store-feature').map(card => card.get('.store-feature__name').text())).toEqual(['系统mod', '行业mod', '基础mod', '定制mod'])
+      expect(wrapper.get('.store-feature__meta').text()).toBe('查看该分类')
+      expect(wrapper.findAll('.store-card .card-title')).toHaveLength(4)
+      await wrapper.findAll('.store-feature')[1].trigger('click')
       await waitForAsync()
-      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('库存')
-      expect(mockFetchMarketCatalog.mock.calls.some(([options]) => options?.q === '库存')).toBe(true)
-      expect(router.currentRoute.value.query.type).toBe('module')
-      expect(wrapper.findAll('.store-tab').find(button => button.text() === '库存管理')?.attributes('aria-pressed')).toBe('true')
+      expect((wrapper.vm as any).moduleCategory).toBe('industry')
+      expect(wrapper.findAll('.store-card .card-title').map(item => item.text())).toEqual(['Industry 模块'])
+      expect(wrapper.get('.store-main__title').text()).toBe('行业mod')
+      expect(wrapper.findAll('.store-tab').find(button => button.text() === '行业mod')?.attributes('aria-pressed')).toBe('true')
       await wrapper.findAll('.store-cat').find(button => button.text() === '全部模块')!.trigger('click')
       await waitForAsync()
-      expect((wrapper.get('.store-search__input').element as HTMLInputElement).value).toBe('')
+      expect((wrapper.vm as any).moduleCategory).toBe('')
+      expect(wrapper.findAll('.store-card .card-title')).toHaveLength(4)
       expect(wrapper.findAll('.store-tab').find(button => button.text() === '全部模块')?.attributes('aria-pressed')).toBe('true')
       expect((wrapper.vm as any).marketType).toBe('module')
+      expect(router.currentRoute.value.query.type).toBe('module')
     } finally { wrapper.unmount() }
   })
 
@@ -1916,7 +1927,7 @@ describe('AI market modules and employees', () => {
       expect(wrapper.get('.store-main__meta').text()).toContain('共 2 个模块')
       expect(wrapper.find('[data-tour="store-one-click-install"]').exists()).toBe(false)
       expect(wrapper.find('.store-hero-grid').exists()).toBe(true)
-      expect(wrapper.get('.store-cats__head h2').text()).toBe('业务场景')
+      expect(wrapper.get('.store-cats__head h2').text()).toBe('模块分类')
       expect(wrapper.find('.store-card__avatar img').exists()).toBe(false)
       expect(mockFetchMarketCatalog).toHaveBeenCalledWith({ material_category: 'mod_asset', q: undefined, limit: 200 })
       expect(mockApiFetch).not.toHaveBeenCalled()
@@ -2083,5 +2094,21 @@ describe('AI market modules and employees', () => {
       await wrapper.get('.store-card .btn-ghost').trigger('click')
       expect(wrapper.find('.mod-details-stub').exists()).toBe(true)
     } finally { wrapper.unmount() }
+  })
+})
+
+describe('module market categories', () => {
+  it('derives the four module categories from explicit values and legacy package ids', () => {
+    expect(resolveModCategory({ pkg_id: 'attendance-industry', artifact: 'mod' })).toBe('system')
+    expect(resolveModCategory({ pkg_id: 'unknown-module', artifact: 'mod' })).toBe('system')
+    expect(resolveModCategory({ pkg_id: 'xcagi-long-recorder', artifact: 'mod' })).toBe('base')
+    expect(resolveModCategory({ pkg_id: 'xcagi-approval-bridge', artifact: 'mod' })).toBe('base')
+    expect(resolveModCategory({ pkg_id: 'agriculture-planting-industry', artifact: 'mod' })).toBe('industry')
+    expect(resolveModCategory({ pkg_id: 'sz-qsm-pro', artifact: 'mod' })).toBe('custom')
+    expect(resolveModCategory({ pkg_id: 'x', artifact: 'employee_pack' })).toBe('')
+    expect(resolveModCategory({ pkg_id: 'x', artifact: 'mod', mod_category: 'industry' })).toBe('industry')
+    expect(resolveModCategory(null)).toBe('')
+    expect(modCategoryLabel({ pkg_id: 'x', artifact: 'mod', mod_category: 'custom' })).toBe(MOD_CATEGORY_LABELS.custom)
+    expect(modCategoryLabel({ pkg_id: 'x', artifact: 'employee_pack' })).toBe('')
   })
 })
