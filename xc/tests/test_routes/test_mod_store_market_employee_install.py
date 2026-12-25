@@ -241,6 +241,7 @@ def test_commands_install_and_updates_apply_forward_safe_download_url(monkeypatc
         return MagicMock(success=True, message="ok", data={})
 
     class FakeRequest:
+        scope = {"type": "http"}
         headers = {"content-type": "application/json"}
 
         def __init__(self, body: dict):
