@@ -2372,7 +2372,7 @@ class _PlainChatCacheApi extends MobileApiClient {
   @override
   Future<String> streamChat(
     String message, {
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     String? sessionId,
@@ -2400,7 +2400,7 @@ class _EmployeeChatRoutingApi extends MobileApiClient {
   @override
   Future<String> streamChat(
     String message, {
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     String? sessionId,
@@ -2649,7 +2649,7 @@ class _OutboxReceiptApi extends MobileApiClient {
       success: true, message: '', data: {'user': {'id': 1}}, raw: {});
   @override
   Future<String> streamChat(String message, {
-    ({String mode, int generation, String base})? approval,String? sessionId, int userId = 0,
+    ({String mode, int generation, String base, String sessionId})? approval,String? sessionId, int userId = 0,
       String idempotencyKey = '', bool resumeOnly = false,
       List<Map<String, String>> recentMessages = const [], void Function(String)? onToken}) async {
     turnKeys.add(idempotencyKey);

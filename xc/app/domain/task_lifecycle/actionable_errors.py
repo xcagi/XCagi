@@ -141,7 +141,7 @@ _ERROR_CATALOG: dict[str, tuple[ErrorStage, str, NextAction, bool]] = {
     ),
     "model_unavailable": (
         "model",
-        "当前所选模型暂不可用，请稍后重试或切换同账号已验收模型",
+        "当前所选模型暂不可用，请稍后重试或切换同账号可用模型",
         "switch_model",
         True,
     ),
@@ -235,7 +235,7 @@ def resolve_actionable_error(
         return ActionableError(
             error_code=code,
             stage="model",
-            user_reason="模型调用未完成，请稍后重试或切换同账号其他已验收模型",
+            user_reason="模型调用未完成，请稍后重试或切换同账号其他可用模型",
             next_action="switch_model",
             retryable=False,
         )

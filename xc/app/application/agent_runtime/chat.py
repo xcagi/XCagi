@@ -11,7 +11,6 @@ from filelock import FileLock, Timeout
 
 from app.application.agent_runtime.configuration import RuntimePolicyError
 from app.application.agent_runtime.runtime_error_surface import (
-    _RECEIPT_PROBLEMS,
     actionable_execution_failure,
     gateway_failure_message,
     public_runtime_failure,
@@ -213,21 +212,6 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     explicitly_not_started = runtime_explicitly_not_started(
         result, state=state, reconciling=reconciling, setup_blocked=qualification_blocked,
     )
-    if explicitly_not_started and qualification_blocked and result["error_code"] == "runtime_qualification_evidence_missing":
-        text = "当前模型未通过运行验收，请在模型服务中查看。"
-    qualification_trace = ""
-    if (
-        state == "blocked"
-        and result.get("failure_stage") == "runtime_setup"
-        and result.get("error_code") in (
-            "runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"
-        )
-    ):
-        problem = result.get("receipt_problem")
-        note = _RECEIPT_PROBLEMS.get(problem, "") if isinstance(problem, str) else ""
-        qualification_trace = "模型运行资格：原验收回执尚待核对。" + note
-        if explicitly_not_started:
-            qualification_trace += "\n业务执行：本轮未开始；原验收请求仍保留。"
     if result.get("pending_approval"):
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
@@ -324,7 +308,6 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
             "error_code": result.get("error_code") or result.get("exit_status", ""),
             "failure_stage": result.get("failure_stage", ""),
             "failure_kind": result.get("failure_kind", ""),
-            **({"thinking_steps": qualification_trace} if qualification_trace else {}),
             "model_request_attempts": result.get("model_request_attempts", 0),
             "provider": result.get("provider", ""),
             "model": result.get("model", ""),

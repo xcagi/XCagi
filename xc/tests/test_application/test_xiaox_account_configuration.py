@@ -120,9 +120,9 @@ def test_account_route_needs_no_manual_config_and_reuses_exact_qualification(
     account, tmp_path, key_source
 ):
     account.snapshot["key_source"] = key_source
-    first = configuration.get_account_runtime_settings("41")
-    second = configuration.get_account_runtime_settings("41")
-    other = configuration.get_account_runtime_settings("42")
+    first = configuration.get_account_runtime_settings("41", qualify=True)
+    second = configuration.get_account_runtime_settings("41", qualify=True)
+    other = configuration.get_account_runtime_settings("42", qualify=True)
     assert first.require_qualified().model == "litellm/team-model"
     assert first.route.base_url == "https://market.test/v1"
     assert first.route.token() == "private-account-41"
@@ -146,20 +146,20 @@ def test_account_route_needs_no_manual_config_and_reuses_exact_qualification(
 def test_failed_setup_is_not_rebilled_on_each_chat_and_explicit_retry_is_bounded(account):
     account.succeeds = False
     with pytest.raises(configuration.RuntimeSetupError, match="尚未通过"):
-        configuration.get_account_runtime_settings("41")
-    with pytest.raises(configuration.RuntimeSetupError, match="runtime-check --retry"):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
+    with pytest.raises(configuration.RuntimeSetupError, match="核对模型设置"):
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 1
     account.succeeds = True
-    qualified = configuration.get_account_runtime_settings("41", retry=True)
+    qualified = configuration.get_account_runtime_settings("41", qualify=True, retry=True)
     assert qualified.require_qualified() == qualified.route
-    configuration.get_account_runtime_settings("41", retry=True)
+    configuration.get_account_runtime_settings("41", qualify=True, retry=True)
     assert len(account.attempts) == 2
 
 
 @pytest.mark.parametrize("certificate_state", ["new", "unchanged", "invalid", "foreign_attempt"])
 def test_lost_qualification_ack_requires_new_valid_exact_certificate(account, certificate_state):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     certificate = settings.qualification_file
     original = json.loads(certificate.read_text())
     attempt = {
@@ -179,14 +179,14 @@ def test_lost_qualification_ack_requires_new_valid_exact_certificate(account, ce
     journal.write_text(json.dumps(attempt))
     if certificate_state == "new":
         assert (
-            configuration.get_account_runtime_settings("41").route.identity
+            configuration.get_account_runtime_settings("41", qualify=True).route.identity
             == settings.route.identity
         )
         recovered = json.loads(journal.read_text())
         assert recovered["state"] == "passed" and recovered["recovered_ack"] is True
     else:
         with pytest.raises(configuration.RuntimeSetupError, match="中断"):
-            configuration.get_account_runtime_settings("41")
+            configuration.get_account_runtime_settings("41", qualify=True)
         assert json.loads(journal.read_text()) == attempt
     assert len(account.attempts) == 1
 
@@ -204,7 +204,7 @@ def test_qualification_conflict_reads_only_original_receipt(account, prefix, key
     account.error_code = "runtime_qualification_receipt_pending"
     account.receipt = {"client_request_id": key, "state": "settling"}
     with pytest.raises(configuration.RuntimeSetupError) as initial:
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert initial.value.code == account.error_code
     settings = account.attempts[0][0]
     attempt = settings.qualification_file.with_name("setup-attempt.json")
@@ -215,7 +215,7 @@ def test_qualification_conflict_reads_only_original_receipt(account, prefix, key
         assert json.loads(attempt.read_text()) == original
     account.receipt["state"] = "failed"  # Legacy lookup may infer this from age alone.
     with pytest.raises(configuration.RuntimeSetupError) as retry:
-        configuration.get_account_runtime_settings("41", retry=True)
+        configuration.get_account_runtime_settings("41", qualify=True, retry=True)
     assert retry.value.code == account.error_code
     attempt.write_text(json.dumps({**original, "pending_receipt_until": 0}))
     account.receipt["retry_safe"] = True
@@ -253,7 +253,7 @@ def test_qualification_conflict_reads_only_original_receipt(account, prefix, key
 
 @pytest.mark.parametrize("succeeds", [True, False])
 def test_previous_single_step_qualification_gets_one_bounded_automatic_upgrade(account, succeeds):
-    previous = configuration.get_account_runtime_settings("41")
+    previous = configuration.get_account_runtime_settings("41", qualify=True)
     certificate = previous.qualification_file
     receipt = synthetic_qualification(
         previous.route, certificate.parent, checks=dict.fromkeys(QUALIFICATION_CHECKS[:-1], "PASS")
@@ -263,26 +263,26 @@ def test_previous_single_step_qualification_gets_one_bounded_automatic_upgrade(a
     original_evidence_bytes = original_evidence.read_bytes()
     account.succeeds = succeeds
     if succeeds:
-        upgraded = configuration.get_account_runtime_settings("41")
+        upgraded = configuration.get_account_runtime_settings("41", qualify=True)
         assert upgraded.require_qualified() == upgraded.route
         assert len(account.attempts) == 2
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     else:
         for _ in range(2):
             with pytest.raises(configuration.RuntimeSetupError):
-                configuration.get_account_runtime_settings("41")
+                configuration.get_account_runtime_settings("41", qualify=True)
         assert json.loads(certificate.read_text()) == receipt
     assert len(account.attempts) == 2  # No repeated billing on subsequent chats.
     assert original_evidence.read_bytes() == original_evidence_bytes
     if not succeeds:
         account.succeeds = True
-        retried = configuration.get_account_runtime_settings("41", retry=True)
+        retried = configuration.get_account_runtime_settings("41", qualify=True, retry=True)
         assert retried.require_qualified() == retried.route
         assert len(account.attempts) == 3
 
 
 def test_interrupted_upgrade_does_not_start_another_paid_probe(account):
-    previous = configuration.get_account_runtime_settings("41")
+    previous = configuration.get_account_runtime_settings("41", qualify=True)
     certificate = previous.qualification_file
     receipt = synthetic_qualification(
         previous.route, certificate.parent, checks=dict.fromkeys(QUALIFICATION_CHECKS[:-1], "PASS")
@@ -292,12 +292,12 @@ def test_interrupted_upgrade_does_not_start_another_paid_probe(account):
         json.dumps({"state": "started", "route_identity": previous.route.identity})
     )
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 1
 
 
 def test_verified_seven_check_status_requires_upgrade_without_starting_it(account):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     receipt = synthetic_qualification(
         settings.route,
         settings.qualification_file.parent,
@@ -309,7 +309,7 @@ def test_verified_seven_check_status_requires_upgrade_without_starting_it(accoun
     assert status["qualification"] == "required" and status["retry_required"] is False
     assert len(account.attempts) == 1
     assert settings.qualification_file.with_name("setup-attempt.json").read_bytes() == before
-    configuration.get_account_runtime_settings("41")
+    configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 2
 
 
@@ -317,7 +317,7 @@ def test_verified_seven_check_status_requires_upgrade_without_starting_it(accoun
     "defect", ["missing_host", "missing_digest", "changed_evidence", "failed_eighth"]
 )
 def test_unverified_old_evidence_cannot_authorize_automatic_upgrade(account, defect):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     checks = dict.fromkeys(QUALIFICATION_CHECKS[:-1], "PASS")
     if defect == "failed_eighth":
         checks["multi_step_restart_continuation"] = "FAIL"
@@ -336,7 +336,7 @@ def test_unverified_old_evidence_cannot_authorize_automatic_upgrade(account, def
         settings.require_qualified()
     assert not isinstance(failure.value, QualificationUpgradeRequired)
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 1
     assert settings.qualification_file.read_bytes() == before
 
@@ -347,7 +347,7 @@ def test_unverified_old_evidence_cannot_authorize_automatic_upgrade(account, def
 def test_missing_journal_cannot_turn_an_existing_certificate_into_a_first_attempt(
     account, receipt_state
 ):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     certificate = settings.qualification_file
     checks = QUALIFICATION_CHECKS if receipt_state == "passed_eight" else QUALIFICATION_CHECKS[:-1]
     receipt = synthetic_qualification(
@@ -364,23 +364,23 @@ def test_missing_journal_cannot_turn_an_existing_certificate_into_a_first_attemp
     if receipt_state == "passed_eight":
         assert status["qualification"] == "passed"
         assert (
-            configuration.get_account_runtime_settings("41").require_qualified() == settings.route
+            configuration.get_account_runtime_settings("41", qualify=True).require_qualified() == settings.route
         )
     else:
         assert status["qualification"] == "interrupted" and status["retry_required"] is True
         with pytest.raises(configuration.RuntimeSetupError):
-            configuration.get_account_runtime_settings("41")
+            configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 1 and not journal.exists()
     if receipt_state != "passed_eight":
         assert (
-            configuration.get_account_runtime_settings("41", retry=True).require_qualified()
+            configuration.get_account_runtime_settings("41", qualify=True, retry=True).require_qualified()
             == settings.route
         )
         assert len(account.attempts) == 2
 
 
 def test_missing_failed_upgrade_journal_does_not_repeat_a_paid_attempt(account):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     certificate = settings.qualification_file
     receipt = synthetic_qualification(
         settings.route, certificate.parent, checks=dict.fromkeys(QUALIFICATION_CHECKS[:-1], "PASS")
@@ -388,13 +388,13 @@ def test_missing_failed_upgrade_journal_does_not_repeat_a_paid_attempt(account):
     certificate.write_text(json.dumps(receipt))
     account.succeeds = False
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 2
     journal = certificate.with_name("setup-attempt.json")
     assert json.loads(journal.read_text())["model_attempted"] is True
     journal.unlink()
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 2 and not journal.exists()
 
 
@@ -405,7 +405,7 @@ def test_staging_only_prepares_a_pinned_route_and_qualifies_on_execution(account
     assert not staged.qualification_file.with_name("setup-attempt.json").exists()
     account.snapshot["model"] = "different-default"
     started = configuration.get_account_runtime_settings(
-        "41", previous=staged.route.runtime_identity()
+        "41", qualify=True, previous=staged.route.runtime_identity()
     )
     assert started.require_qualified().identity == staged.route.identity
     assert len(account.attempts) == 1
@@ -422,7 +422,7 @@ def test_failed_setup_preserves_only_safe_diagnostic_code_and_checks(account, tm
     }
     for _ in range(2):
         with pytest.raises(configuration.RuntimeSetupError) as exc:
-            configuration.get_account_runtime_settings("41")
+            configuration.get_account_runtime_settings("41", qualify=True)
         assert exc.value.code == "runtime_billing_evidence_missing"
         assert "计费回执" in str(exc.value)
         assert exc.value.checks == {"responses_stream": "PASS", "business_receipt_verified": "FAIL"}
@@ -438,13 +438,13 @@ def test_failed_setup_preserves_only_safe_diagnostic_code_and_checks(account, tm
 def test_incomplete_platform_contract_does_not_start_a_qualification(account, missing):
     account.snapshot.pop(missing)
     with pytest.raises(configuration.RuntimeSetupError) as exc:
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert exc.value.code == "runtime_configuration_required"
     assert account.attempts == []
 
 
 def test_resume_pins_original_model_and_rejects_config_change_before_probe(account, monkeypatch):
-    original = configuration.get_account_runtime_settings("41")
+    original = configuration.get_account_runtime_settings("41", qualify=True)
     previous = original.route.runtime_identity()
     account.snapshot["model"] = "new-default"
     monkeypatch.setattr(
@@ -454,13 +454,13 @@ def test_resume_pins_original_model_and_rejects_config_change_before_probe(accou
     )
     selected = configuration.get_account_runtime_settings("41", qualify=False)
     assert selected.route.model == "litellm/chosen-model"
-    same = configuration.get_account_runtime_settings("41", previous=previous)
+    same = configuration.get_account_runtime_settings("41", qualify=True, previous=previous)
     assert same.route.identity == original.route.identity
     assert account.calls[-1].url.params["provider"] == "litellm"
     assert account.calls[-1].url.params["model"] == "team-model"
     account.snapshot["config_revision"] = "8"
     with pytest.raises(configuration.RuntimeSetupError) as exc:
-        configuration.get_account_runtime_settings("41", previous=previous)
+        configuration.get_account_runtime_settings("41", qualify=True, previous=previous)
     assert exc.value.code == "runtime_changed"
     assert len(account.attempts) == 1
     account.snapshot["key_source"] = "user_override"
@@ -482,7 +482,7 @@ def test_route_change_during_qualification_blocks_business_without_requalifying(
 
     monkeypatch.setattr(qualification, "qualify_runtime", changed)
     with pytest.raises(configuration.RuntimeSetupError) as exc:
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert exc.value.code == "runtime_changed"
     assert len(account.attempts) == 1
     assert len(account.calls) == 2
@@ -501,12 +501,15 @@ def test_first_setup_lock_prevents_concurrent_paid_probes(account, monkeypatch):
 
     monkeypatch.setattr("app.infrastructure.xiaox.qualification.qualify_runtime", qualify)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        first = pool.submit(configuration.get_account_runtime_settings, "41")
+        first = pool.submit(configuration.get_account_runtime_settings, "41", qualify=True)
         try:
             assert entered.wait(5)
+            # An in-flight diagnostic cannot delay a real chat or trigger a second probe.
+            active = configuration.get_account_runtime_settings("41", task_routing=True)
+            assert active.execution_routes()[0].identity == active.route.identity
             assert configuration.get_account_runtime_status("41")["qualification"] == "in_progress"
             with pytest.raises(configuration.RuntimeSetupError) as exc:
-                configuration.get_account_runtime_settings("41")
+                configuration.get_account_runtime_settings("41", qualify=True)
             assert exc.value.code == "runtime_qualification_in_progress"
         finally:
             release.set()
@@ -566,7 +569,7 @@ def test_unproven_scoped_account_cannot_be_borrowed_by_background_owner(monkeypa
     monkeypatch.setattr(configuration, "resolve_account_route", network)
     with llm_client_scope(stolen, "private-model-42"):
         with pytest.raises(configuration.RuntimeSetupError) as exc:
-            configuration.get_account_runtime_settings("41")
+            configuration.get_account_runtime_settings("41", qualify=True)
     assert exc.value.code == "runtime_login_required"
     token.assert_called_once_with(user_id=41)
     stolen.adapter._connection.assert_not_called()
@@ -575,18 +578,18 @@ def test_unproven_scoped_account_cannot_be_borrowed_by_background_owner(monkeypa
 
 def test_host_upgrade_requalifies_same_route_and_preserves_original_receipt(account, monkeypatch):
     monkeypatch.setattr("app.build_identity.verified_source_sha", lambda: "a" * 40)
-    original = configuration.get_account_runtime_settings("41")
+    original = configuration.get_account_runtime_settings("41", qualify=True)
     original_receipt = original.qualification_file.read_bytes()
     monkeypatch.setattr("app.build_identity.verified_source_sha", lambda: "b" * 40)
     upgraded = configuration.get_account_runtime_settings(
-        "41", previous=original.route.runtime_identity()
+        "41", qualify=True, previous=original.route.runtime_identity()
     )
     assert upgraded.route.identity == original.route.identity
     assert upgraded.qualification_file != original.qualification_file
     assert len(account.attempts) == 2
     assert original.qualification_file.read_bytes() == original_receipt
     monkeypatch.setattr("app.build_identity.verified_source_sha", lambda: "a" * 40)
-    restored = configuration.get_account_runtime_settings("41")
+    restored = configuration.get_account_runtime_settings("41", qualify=True)
     assert restored.qualification_file == original.qualification_file
     assert len(account.attempts) == 2
 
@@ -612,8 +615,8 @@ def test_only_proven_zero_model_attempt_may_retry_automatically(account, monkeyp
 
     monkeypatch.setattr(qualification, "qualify_runtime", unavailable)
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
-    restored = configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
+    restored = configuration.get_account_runtime_settings("41", qualify=True)
     assert restored.require_qualified() == restored.route
     assert len(attempts) == 2
 
@@ -636,18 +639,18 @@ def test_interrupted_or_corrupt_attempt_requires_explicit_retry(account, monkeyp
 
     monkeypatch.setattr(qualification, "qualify_runtime", crashed)
     with pytest.raises(KeyboardInterrupt):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     monkeypatch.setattr(qualification, "qualify_runtime", run)
     status = configuration.get_account_runtime_status("41")
     assert status["qualification"] == "interrupted"
     assert status["error_code"] == "runtime_qualification_interrupted"
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert account.attempts == []
     staged = configuration.get_account_runtime_settings("41", qualify=False)
     staged.qualification_file.with_name("setup-attempt.json").write_text("{truncated")
     assert configuration.get_account_runtime_status("41")["qualification"] == "interrupted"
-    configuration.get_account_runtime_settings("41", retry=True)
+    configuration.get_account_runtime_settings("41", qualify=True, retry=True)
     assert configuration.get_account_runtime_status("41")["qualification"] == "passed"
     assert len(account.attempts) == 1
 
@@ -658,14 +661,14 @@ def test_storage_failure_stops_before_model_and_keeps_internal_path_private(acco
 
     monkeypatch.setattr(configuration, "_write_private", fail)
     with pytest.raises(configuration.RuntimeSetupError) as exc:
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert exc.value.code == "runtime_storage_invalid"
     assert "private-root" not in str(exc.value) and "private-token" not in str(exc.value)
     assert account.attempts == []
 
 
 def test_status_cannot_borrow_another_accounts_directory(account):
-    first = configuration.get_account_runtime_settings("41")
+    first = configuration.get_account_runtime_settings("41", qualify=True)
     second, _, _, _ = configuration._account_runtime_inputs("42")
     second.runtime_root.symlink_to(first.runtime_root, target_is_directory=True)
     for check in (
@@ -689,7 +692,7 @@ def test_transient_route_read_miss_is_retried_before_failing_the_turn(account, m
         return real(*args, **kwargs)
 
     monkeypatch.setattr(configuration, "resolve_account_route", flaky)
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     assert settings.route.provider_id == "litellm"
     assert len(reads) >= 2
     assert account.attempts
@@ -735,7 +738,7 @@ def test_state_path_failure_is_safe_before_directory_setup(account, monkeypatch)
 
 @pytest.mark.parametrize("method", ["is_symlink", "exists", "is_dir"])
 def test_directory_metadata_failure_is_safe_for_read_and_execution(account, monkeypatch, method):
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     inspect = getattr(Path, method)
 
     def denied(path):
@@ -757,7 +760,7 @@ def test_directory_metadata_failure_is_safe_for_read_and_execution(account, monk
 
 def test_explicit_deployment_upgrade_qualifies_new_host_once(account, monkeypatch):
     monkeypatch.setattr("app.build_identity.verified_source_sha", lambda: "a" * 40)
-    settings = configuration.get_account_runtime_settings("41")
+    settings = configuration.get_account_runtime_settings("41", qualify=True)
     old_receipt = json.loads(settings.qualification_file.read_text())
     monkeypatch.setattr(configuration, "runtime_settings", lambda: settings)
     monkeypatch.setenv("XCAGI_AGENT_RUNTIME_CONFIG", "operator-runtime.json")
@@ -775,7 +778,7 @@ def test_explicit_deployment_upgrade_qualifies_new_host_once(account, monkeypatc
 def test_incomplete_previous_binding_never_triggers_silent_paid_retry(account, defect):
     account.succeeds = False
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     settings, _, _, _ = configuration._account_runtime_inputs("41")
     attempt = settings.qualification_file.with_name("setup-attempt.json")
     state = json.loads(attempt.read_text())
@@ -793,7 +796,7 @@ def test_incomplete_previous_binding_never_triggers_silent_paid_retry(account, d
     attempt.write_text(json.dumps(state))
     account.succeeds = True
     with pytest.raises(configuration.RuntimeSetupError):
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert len(account.attempts) == 1
 
 
@@ -809,12 +812,12 @@ def test_turn_timeout_is_bounded_by_chat_budget(monkeypatch):
 
 
 def test_upgrade_preserves_legacy_account_state_and_qualification(account, tmp_path):
-    first = configuration.get_account_runtime_settings("41")
+    first = configuration.get_account_runtime_settings("41", qualify=True)
     assert first.runtime_root.parent == tmp_path / "codex-runtime"
     original = first.qualification_file.read_bytes()
     evidence = json.loads(original)
     files = {Path(ref): Path(ref).read_bytes() for ref in evidence["evidence_refs"]}
-    resumed = configuration.get_account_runtime_settings("41")
+    resumed = configuration.get_account_runtime_settings("41", qualify=True)
     assert resumed.runtime_root == first.runtime_root
     assert resumed.qualification_file == first.qualification_file
     assert resumed.qualification_file.read_bytes() == original
@@ -829,8 +832,8 @@ def test_xiaox_only_account_directory_is_reused_without_copy(account, tmp_path):
     renamed.mkdir(parents=True)
     marker = renamed / "original-state"
     marker.write_bytes(b"retain")
-    first = configuration.get_account_runtime_settings("41")
-    resumed = configuration.get_account_runtime_settings("41")
+    first = configuration.get_account_runtime_settings("41", qualify=True)
+    resumed = configuration.get_account_runtime_settings("41", qualify=True)
     assert first.runtime_root == resumed.runtime_root == renamed
     assert marker.read_bytes() == b"retain"
     assert not settings.runtime_root.exists()
@@ -861,14 +864,14 @@ def test_unselected_legacy_alias_symlink_blocks_account_setup(account, tmp_path)
     target.mkdir()
     (tmp_path / "codex-runtime").symlink_to(target, target_is_directory=True)
     with pytest.raises(configuration.RuntimeSetupError) as exc:
-        configuration.get_account_runtime_settings("41")
+        configuration.get_account_runtime_settings("41", qualify=True)
     assert exc.value.code == "runtime_storage_invalid"
     assert account.attempts == []
     assert not list(target.iterdir())
 
 
 def test_probe_error_identifies_the_failed_build_and_preserves_deployment_advice():
-    attempt = dict(error_code="runtime_model_probe_failed", host_identity={"git_sha": "abcd" * 10})
+    attempt = {"error_code": "runtime_model_probe_failed", "host_identity": {"git_sha": "abcd" * 10}}
     error = configuration._qualification_failure(attempt)
     assert "abcdabcda" in str(error) and "xcagi-brain" not in str(error)
     assert "--deployment" in str(configuration._qualification_failure(attempt, retry_hint="--deployment"))

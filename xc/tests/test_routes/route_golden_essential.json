@@ -99,7 +99,7 @@
   "/api/control/input",
   "/api/control/input/latest",
   "/api/control/input/{cmd_id}/ack",
-  "/api/desktop/agent-runtime/qualification",
+  "/api/desktop/agent-runtime/model",
   "/api/desktop/automation/control",
   "/api/desktop/automation/live-answer",
   "/api/desktop/automation/profiles",

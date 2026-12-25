@@ -119,7 +119,7 @@ async function save() {
       modelKey(next) !== modelKey(choice)) throw new Error('invalid receipt')
     snapshot.value = next
     notifyPlatformModelChanged()
-    notice.value = '已保存，运行验收状态将随模型更新。'
+    notice.value = '已保存。'
   } catch (error) {
     if (signal.aborted) return
     const status = (error as { status?: number })?.status

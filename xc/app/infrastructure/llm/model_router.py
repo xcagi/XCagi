@@ -360,6 +360,15 @@ class ModelRouter:
                 )
             candidates = compatible
         qualified = [(candidate, candidate.require_qualified()) for candidate in candidates]
+        return self._select(request, primary, qualified, quality_scores)
+
+    def select_authorized(self, request, candidates, *, quality_scores=None):
+        routes = [(candidate, candidate.route) for candidate in candidates if candidate.route is not None]
+        if not routes:
+            raise ValueError("No authorized routes")
+        return self._select(request, candidates[0], routes, quality_scores)
+
+    def _select(self, request, primary, qualified, quality_scores):
         affordable = [
             (candidate, route)
             for candidate, route in qualified

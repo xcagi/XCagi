@@ -132,8 +132,6 @@ export function safeChatFailureBody(raw: string): string {
 export function formatChatFailureMarkdown(raw: string): string {
   return safeChatFailureBody(raw).replace(
     '修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。',
-    typeof window !== 'undefined' && window.xcagiAdminControl
-      ? '这是原任务当时的验收结果。请查看本机小X的当前验收状态，重新验收不会重放原任务。'
-      : '修复后可在模型设置中重新运行验收，或使用：\n\n```bash\nxcagi-brain --timeout 600 runtime-check --retry\n```\n',
+    '这是原任务的历史记录。',
   )
 }

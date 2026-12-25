@@ -5933,7 +5933,7 @@ class _FakeStreamingChatRepository extends _FakeRealtimeRepository {
 
   @override
   Future<String> streamMessage({
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     required ConversationItem conversation,
@@ -5977,7 +5977,7 @@ class _FakeFailThenStreamingRepository extends _FakeRealtimeRepository {
 
   @override
   Future<String> streamMessage({
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     required ConversationItem conversation,

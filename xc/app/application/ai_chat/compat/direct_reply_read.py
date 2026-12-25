@@ -72,9 +72,8 @@ def _facts(rows: dict, reads: dict) -> str:
         if "error_code" in data:
             lines.append(f"{reads[key][2]}：{data['message']}")
         elif key == "runtime":
-            state = "验收已通过" if data["qualified"] else "尚未通过验收"
             lines.append(
-                f"当前任务模型是 {data['model']}（供应商 {data['vendor']}），{state}。"
+                f"当前任务模型是 {data['model']}（供应商 {data['vendor']}）。"
                 "这是平台的模型标识，不能据此确定底层模型的具体代际。"
             )
         elif key == "market":
@@ -122,16 +121,11 @@ async def _observe(key: str, context: Context, reads: dict) -> dict:
         failure = {}
         try:
             if key == "runtime":
-                from app.application.agent_runtime.configuration import get_account_runtime_status
+                from app.application.agent_runtime.configuration import configured_account_model
 
                 owner = str(context.get("local_user_id") or context["user_id"])
-                status = await asyncio.to_thread(get_account_runtime_status, owner, for_task=True)
-                route = status["route"]
-                return {
-                    "model": route["model"],
-                    "vendor": route["upstream_vendor"],
-                    "qualified": status["qualification"] == "passed",
-                }
+                route = await asyncio.to_thread(configured_account_model, owner)
+                return {"model": route.model, "vendor": route.upstream_vendor}
             if key == "tasks":
                 result = await asyncio.to_thread(query_tasks, action, {}, context)
             else:

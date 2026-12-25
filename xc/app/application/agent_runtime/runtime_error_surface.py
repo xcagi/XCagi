@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from app.application.agent_runtime.configuration import RuntimeSetupError
 
 RUNTIME_SETUP_BLOCKED = (
-    "运行配置未通过检查，请在模型设置中核对当前版本的运行验收和入口配置，勿重复提交原任务。"
+    "运行配置未通过检查，请在模型设置中核对模型和入口配置，勿重复提交原任务。"
 )
 
 _QUALIFICATION_ERRORS = {
@@ -78,7 +78,7 @@ def _qualification_failure(
         in {"runtime_qualification_receipt_pending", "runtime_qualification_receipt_unknown"}
         else (
             retry_hint
-            or "修复后可在模型设置中重新运行验收，或使用 xcagi-brain --timeout 600 runtime-check --retry。"
+            or "请核对模型设置及服务商状态。"
         )
     )
     if code == "runtime_model_probe_failed":
@@ -263,9 +263,9 @@ def apply_native_capability_rejection(result: dict[str, Any], *, pending_model: 
     if terminal is None:
         return False
     message = (
-        "当前程序版本与验收记录不符。请重启客户端完成新版本验收，原任务与回执已保留。"
+        "程序版本已变化，请重启客户端，原任务与回执已保留。"
         if terminal["native_error_code"] == "qualification_host_changed"
-        else "当前模型尚未完成本次请求所需能力的独立验收，原任务与回执已保留。"
+        else "当前模型不支持本次请求所需的能力，原任务与回执已保留。"
     )
     result.update(
         ok=False,
@@ -300,11 +300,11 @@ def public_runtime_failure(error: Exception) -> dict[str, Any]:
         raise TypeError("runtime policy error required")
     messages = {
         **_QUALIFICATION_ERRORS,
-        "runtime_not_qualified": "运行配置尚未通过核验，请检查模型设置或联系部署管理员。",
+        "runtime_not_qualified": "模型运行配置不可用，请检查模型设置或联系部署管理员。",
         "runtime_configuration_required": "请核对模型设置",
         "runtime_login_required": "当前账号登录已失效，请重新登录后继续原任务。",
         "runtime_account_model_required": "请在模型设置中选择当前账号可用的平台模型或自带密钥模型。",
-        "runtime_storage_invalid": "运行验收状态无法读取，请检查本机数据目录权限。",
+        "runtime_storage_invalid": "运行状态无法读取，请检查本机数据目录权限。",
         "runtime_qualification_in_progress": "当前模型正在完成运行验收，请稍后继续。",
         "runtime_changed": "原任务的模型配置已变化，请恢复原路由后继续；任务和回执已保留。",
         "runtime_platform_unavailable": "平台模型配置暂时无法读取，请检查网络后重试。",

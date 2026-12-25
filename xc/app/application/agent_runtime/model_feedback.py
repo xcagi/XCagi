@@ -1,7 +1,7 @@
 """Read observed goal outcomes from the original SQL runs; never grant model access.
 
 These are task-outcome associations, not causal model-quality measurements. The
-caller supplies trusted account/tenant/Mod scope and already qualified routes.
+caller supplies trusted account/tenant/Mod scope and authorized routes.
 No model request, new ledger, or background work is created by this query.
 """
 
@@ -333,7 +333,7 @@ def model_quality_feedback(
 
     Empty observations cannot penalize a candidate. Pass rates are fractions in
     [0, 1], derived only from settled independent reviews of one execution route.
-    The original authorization, capacity and qualification filters still apply.
+    The original authorization and capacity filters still apply.
     Historical snapshots above 1 MiB are unobserved; scan at most 8 MiB/0.5 s.
     """
     observations: dict[str, ModelQualityObservation] = {
@@ -465,6 +465,7 @@ def account_task_routes(
     previous: dict[str, Any] | None,
     routing_request: RoutingRequest | None = None,
     routing_scope: RoutingScope | None = None,
+    *, diagnostic: bool = False,
 ) -> RuntimeSettings:
     """Freeze exact same-account candidates before business execution."""
     from app.application.agent_runtime.configuration import (
@@ -488,7 +489,8 @@ def account_task_routes(
             raise RuntimeSetupError("runtime_changed", "原任务备用路由记录无效。")
         for identity in frozen:
             candidate, _, _, _ = _account_runtime_inputs(owner, identity)
-            candidate.require_qualified()
+            if diagnostic:
+                candidate.require_qualified()
             fallbacks.append(candidate)
         return replace(settings, authorized_fallbacks=tuple(fallbacks))
 
@@ -497,25 +499,27 @@ def account_task_routes(
     # original authorization even after a configuration switch changes.
     if not router.enabled:
         return settings
-    attempt = read_qualification_attempt(
-        settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
-    )
-    unavailable = _route_setup_unavailable(settings, attempt)
-    if not attempt:
-        # An upgrade invalidates a PASS, but it does not top up the provider
-        # or settle a pending hold. Only use the last same-account refusal to
-        # prefer another route, never as a certificate or as permission to retry.
-        archive = settings.qualification_file.parent.parent
-        last = max(
-            (p for p in archive.glob("*/setup-attempt.json") if not p.is_symlink() and not p.parent.is_symlink()),
-            key=lambda p: p.stat().st_mtime_ns, default=None,
+    unavailable = False
+    if diagnostic:
+        attempt = read_qualification_attempt(
+            settings.qualification_file.with_name("setup-attempt.json"), settings.qualification_file
         )
-        if last:
-            prior = read_qualification_attempt(last, last.with_name("qualification.json"))
-            unavailable = prior.get("route_identity") == route.identity and (
-                bool(prior.get("pending_request_id"))
-                or prior.get("error_code") in {"runtime_model_quota_exhausted", "runtime_model_account_overdue"}
+        unavailable = _route_setup_unavailable(settings, attempt)
+        if not attempt:
+            # An upgrade invalidates a PASS, but it does not top up the provider
+            # or settle a pending hold. Only use the last same-account refusal to
+            # prefer another route, never as a certificate or as permission to retry.
+            archive = settings.qualification_file.parent.parent
+            last = max(
+                (p for p in archive.glob("*/setup-attempt.json") if not p.is_symlink() and not p.parent.is_symlink()),
+                key=lambda p: p.stat().st_mtime_ns, default=None,
             )
+            if last:
+                prior = read_qualification_attempt(last, last.with_name("qualification.json"))
+                unavailable = prior.get("route_identity") == route.identity and (
+                    bool(prior.get("pending_request_id"))
+                    or prior.get("error_code") in {"runtime_model_quota_exhausted", "runtime_model_account_overdue"}
+                )
     cold = None
     primary_fallbacks: list[RuntimeSettings] = []
     discovery = FailoverDiscovery(
@@ -531,21 +535,22 @@ def account_task_routes(
         try:
             candidate, _, _, _ = _account_runtime_inputs(owner, selected_candidate=candidate_choice)
             assert candidate.route is not None and candidate.qualification_file is not None
-            attempt_path = candidate.qualification_file.with_name("setup-attempt.json")
-            if attempt_path.exists():
-                attempt = read_qualification_attempt(attempt_path, candidate.qualification_file)
-                if _route_setup_unavailable(candidate, attempt):
+            if diagnostic:
+                attempt_path = candidate.qualification_file.with_name("setup-attempt.json")
+                if attempt_path.exists():
+                    attempt = read_qualification_attempt(attempt_path, candidate.qualification_file)
+                    if _route_setup_unavailable(candidate, attempt):
+                        continue
+                if unavailable and not attempt_path.exists() and cold is None:
+                    # Stage a cold route for the explicit diagnostic only.
+                    replace(settings, authorized_fallbacks=(candidate,))
+                    if not routing_request or router.fits_task_budget(routing_request, candidate.route):
+                        cold = candidate
+                candidate.require_qualified()
+                if routing_request is not None:
+                    candidate.require_capabilities(routing_request.required_capabilities)
+                if attempt_path.exists() and qualification_refresh_due(attempt):
                     continue
-            if unavailable and not attempt_path.exists() and cold is None:
-                # Stage a cold route only. Worker qualification still precedes inference.
-                replace(settings, authorized_fallbacks=(candidate,))
-                if not routing_request or router.fits_task_budget(routing_request, candidate.route):
-                    cold = candidate
-            candidate.require_qualified()
-            if routing_request is not None:
-                candidate.require_capabilities(routing_request.required_capabilities)
-            if attempt_path.exists() and qualification_refresh_due(attempt):
-                continue
             try:
                 replace(settings, authorized_fallbacks=(*primary_fallbacks, candidate))
                 primary_fallbacks.append(candidate)
@@ -568,10 +573,11 @@ def account_task_routes(
         # Only the candidate list for this independent new task changes.
         candidates = fallbacks
     else:
-        try:
-            settings.require_qualified()
-        except RuntimePolicyError:
-            return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
+        if diagnostic:
+            try:
+                settings.require_qualified()
+            except RuntimePolicyError:
+                return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         if routing_request is None:
             return replace(settings, authorized_fallbacks=tuple(primary_fallbacks))
         candidates = [settings, *fallbacks]
@@ -597,7 +603,8 @@ def account_task_routes(
                 and observation["samples"] >= 5
                 and observation["pass_rate"] is not None
             }
-        selected = router.select_qualified(
+        select = router.select_qualified if diagnostic else router.select_authorized
+        selected = select(
             routing_request, candidates, quality_scores=quality_scores
         )
     compatible: list[RuntimeSettings] = []
@@ -606,7 +613,8 @@ def account_task_routes(
             continue
         try:
             if routing_request is not None:
-                candidate.require_capabilities(routing_request.required_capabilities)
+                if diagnostic:
+                    candidate.require_capabilities(routing_request.required_capabilities)
                 assert candidate.route is not None
                 if not router.fits_task_budget(routing_request, candidate.route):
                     continue

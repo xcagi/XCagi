@@ -102,7 +102,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     String message, {
     required String conversationId,
     required List<MobileChatAttachment> attachments,
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     required String idempotencyKey,
     bool resumeOnly = false,
     List<Map<String, String>> recentMessages = const [],
@@ -158,7 +158,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     int userId = 0,
     String idempotencyKey = '',
     bool resumeOnly = false,
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     List<Map<String, String>> recentMessages = const [],
     void Function(String token)? onToken,
   }) =>
@@ -179,7 +179,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     void Function(String)? onToken,
     String? baseUrl,
     List<String> attachmentUploadIds = const [],
-    ({String mode, int generation, String base})? approval,
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
   }) async {
@@ -210,7 +210,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
 
     final streamBase = baseUrl ?? await resolveSessionBaseUrl();
     if (!resumeOnly && approval != null) {
-      if (sessionId != 'pinned:assistant' || approval.generation != generation ||
+      if (sessionId == null || sessionId.trim().isEmpty || approval.sessionId != sessionId || approval.generation != generation ||
           approval.base != streamBase || !const {'auto', 'full'}.contains(approval.mode)) {
         throw const MobileApiException(statusCode: 409, message: '审批授权范围已变化，请重新选择', body: {});
       }

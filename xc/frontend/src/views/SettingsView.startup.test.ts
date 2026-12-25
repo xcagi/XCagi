@@ -76,90 +76,14 @@ beforeEach(() => {
 afterEach(() => { wrapper?.unmount(); wrapper = undefined; if (pinia) disposePinia(pinia) })
 
 describe('settings first-screen startup registration', () => {
-  it('checks the account runtime only on an explicit click without posting credentials or model overrides', async () => {
+  it('never starts a model check on open or model change', async () => {
     open()
     await flushPromises()
-    expect(boundary.runtimeCheck).not.toHaveBeenCalled()
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(boundary.runtimeCheck).toHaveBeenCalledOnce()
-    expect(boundary.runtimeCheck).toHaveBeenCalledWith('/api/desktop/agent-runtime/qualification', { retry: true }, expect.objectContaining({ timeoutMs: 600_000, retry: false, signal: expect.any(AbortSignal) }))
-    expect(wrapper!.text()).toContain('当前配置的运行验收已通过（litellm/account-model）')
-  })
-
-  it('disables repeat attempts and discards a late qualification result after account change', async () => {
-    let finish!: (value: object) => void
-    boundary.runtimeCheck.mockReturnValue(new Promise(resolve => { finish = resolve }))
-    open()
-    await flushPromises()
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(wrapper!.get('[data-testid="runtime-check"]').attributes('disabled')).toBeDefined()
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    expect(boundary.runtimeCheck).toHaveBeenCalledOnce()
-    const signal = boundary.runtimeCheck.mock.calls[0][2].signal as AbortSignal
-    boundary.account.localUser.value = { id: 42, username: 'second-user' }
-    boundary.profile.localUserId = 42
-    await flushPromises()
-    expect(signal.aborted).toBe(true)
-    finish({ success: true, qualification: 'passed', route: { model: 'previous-account-model' } })
-    await flushPromises()
-    expect(wrapper!.text()).not.toContain('previous-account-model')
-    boundary.account.isLoggedIn.value = false
+    window.dispatchEvent(new Event(PLATFORM_MODEL_CHANGED_EVENT))
+    window.dispatchEvent(new StorageEvent('storage', { key: PLATFORM_MODEL_CHANGED_KEY }))
     await flushPromises()
     expect(wrapper!.find('[data-testid="runtime-check"]').exists()).toBe(false)
-  })
-
-  it('shows a blocked qualification without claiming runtime readiness', async () => {
-    boundary.runtimeCheck.mockRejectedValue({ data: { error_code: 'runtime_configuration_required', message: '请补全模型容量' } })
-    open()
-    await flushPromises()
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(wrapper!.text()).toContain('请补全模型容量')
-    expect(wrapper!.text()).not.toContain('运行验收已通过')
-  })
-
-  it('reads persisted qualification on reopening settings and leaves deployment setup with its owner', async () => {
-    boundary.runtimeStatus.mockResolvedValue({ success: true, qualification: 'passed', managed_by: 'deployment', route: { model: 'operator-model', route_identity: 'operator-route' } })
-    open()
-    await flushPromises()
-    expect(wrapper!.text()).toContain('当前配置的运行验收已通过（operator-model）')
-    expect(wrapper!.text()).toContain('由部署方管理')
-    expect(wrapper!.get('[data-testid="runtime-check"]').text()).toBe('刷新状态')
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
     expect(boundary.runtimeCheck).not.toHaveBeenCalled()
-  })
-
-  it.each([
-    { name: 'in-progress', initial: 'in_progress', owner: 'account', next: 'failed' },
-    { name: 'deployment', initial: 'passed', owner: 'deployment', next: 'required' },
-  ])('keeps a $name refresh read-only when the authoritative status changes', async ({ initial, owner, next }) => {
-    boundary.runtimeStatus.mockResolvedValue({ success: true, qualification: initial, managed_by: owner, route: { model: 'saved-model', route_identity: 'saved-route' } })
-    open()
-    await flushPromises()
-    expect(wrapper!.get('[data-testid="runtime-check"]').text()).toBe('刷新状态')
-    boundary.runtimeStatus.mockResolvedValue({ success: true, qualification: next, managed_by: 'account' })
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(boundary.runtimeCheck).not.toHaveBeenCalled()
-    expect(wrapper!.get('[data-testid="runtime-check"]').text()).toBe('运行验收')
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(boundary.runtimeCheck).toHaveBeenCalledExactlyOnceWith('/api/desktop/agent-runtime/qualification', { retry: true }, expect.objectContaining({ retry: false }))
-  })
-
-  it.each(['same-tab', 'other-tab'])('retires a passed qualification when the saved model changes in %s', async source => {
-    open()
-    await flushPromises()
-    await wrapper!.get('[data-testid="runtime-check"]').trigger('click')
-    await flushPromises()
-    expect(wrapper!.text()).toContain('运行验收已通过')
-    if (source === 'same-tab') window.dispatchEvent(new Event(PLATFORM_MODEL_CHANGED_EVENT))
-    else window.dispatchEvent(new StorageEvent('storage', { key: PLATFORM_MODEL_CHANGED_KEY, newValue: 'updated' }))
-    await flushPromises()
-    expect(wrapper!.text()).not.toContain('运行验收已通过')
   })
 
   it.each(['account', 'industries', 'details'] as const)('keeps startup pending for actual %s data and coalesces first keep-alive activation', async resource => {

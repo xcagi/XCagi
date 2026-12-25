@@ -1,4 +1,4 @@
-"""Bind authenticated product requests to the qualified local Xiaox runtime.
+"""Bind authenticated product requests to the local Xiaox runtime.
 
 Requests supply neither credentials nor a provider. The host binds the original goal
 without preplanning business actions; a Xiaox invocation never falls back into another engine.
@@ -416,7 +416,6 @@ async def run_runtime_task_async(
                 store._validate_control(parent)
         elif ancestor is not None:
             store._validate_control(ancestor, for_ancestor=True)
-        # Read-only replay and deferred execution never start paid qualification.
         deferred = start_paused or start_queued or (parent is not None and parent.status == "blocked")
         failure_stage = "runtime_setup"
         first_claim = False
@@ -436,7 +435,7 @@ async def run_runtime_task_async(
                 raise XiaoxBindingError(
                     "runtime_changed", "原任务缺少模型路由绑定，请恢复原部署配置。"
                 )
-            options = {"qualify": False} if deferred else {}
+            options = {"qualify": False}
             if parent is not None and not deferred and first_queue_claim(parent, context["turn_id"]):
                 first_claim = True
                 options["initial_queue_claim"] = True
@@ -468,9 +467,7 @@ async def run_runtime_task_async(
         surface = "employee" if context.get("employee_id") else "chat"
         if surface not in settings.surfaces:
             raise RuntimePolicyError("当前入口未启用固定 Xiaox 执行器")
-        routes = () if deferred else settings.qualified_routes()
-        if not deferred:
-            settings.require_capabilities(required_capabilities)
+        routes = () if deferred else settings.execution_routes()
         route = settings.route if deferred else routes[0]
         if route is None or settings.runtime_root is None:
             raise RuntimePolicyError("Xiaox model route and private runtime_root are required")
@@ -684,14 +681,6 @@ async def run_runtime_task_async(
         app.state.xiaox_tool_bridge = bridge
         app.state.xiaox_model_route = route
         app.state.xiaox_model_routes = routes
-        qualified_settings = {
-            candidate.route.identity: candidate
-            for candidate in (settings, *settings.authorized_fallbacks)
-            if candidate.route is not None
-        }
-        app.state.xiaox_require_model_capabilities = lambda candidate, required: qualified_settings[
-            candidate.identity
-        ].require_capabilities(required)
         app.include_router(model_router)
         app.include_router(mcp_router)
         # Read the original host-issued budget after queue handoff or resume.

@@ -928,7 +928,7 @@ async def forward_responses(request: Request):
         check = getattr(request.app.state, "xiaox_require_model_capabilities", None)
         try:
             if not callable(check):
-                raise RuntimePolicyError("Model capability qualification is unavailable")
+                return
             check(candidate, required)
         except QualificationHostChanged as exc:
             raise HTTPException(422, {"code": "qualification_host_changed"}) from exc
@@ -938,7 +938,7 @@ async def forward_responses(request: Request):
                 {
                     "code": "model_capability_unverified",
                     "required": list(required),
-                    "message": "当前模型缺少所需能力的独立验收回执；未发起付费调用。",
+                    "message": "当前模型不支持所需能力，未发起付费调用。",
                 },
             ) from exc
 

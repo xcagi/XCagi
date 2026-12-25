@@ -52,7 +52,7 @@ def parser() -> argparse.ArgumentParser:
         "--retry", action="store_true", help="修复配置后，显式重试此前失败的运行验收"
     )
     runtime.add_argument(
-        "--deployment",
+        "--deployment", required=True,
         action="store_true",
         help="在部署主机本地验收 XCAGI_AGENT_RUNTIME_CONFIG 的原模型；不使用账号 HTTP 会话",
     )
@@ -133,7 +133,7 @@ def execute(args: argparse.Namespace, client: BrainClient) -> dict:
     command = args.command
     if command == "runtime-check" and args.deployment:
         return _deployment_runtime_check(retry=args.retry)
-    if command in {"models", "runtime-check", "analyze", "draft", "edit", "diff", "apply"}:
+    if command in {"models", "analyze", "draft", "edit", "diff", "apply"}:
         client.require_login()
     if command == "login":
         if args.password_stdin and sys.stdin.isatty():
@@ -172,10 +172,6 @@ def execute(args: argparse.Namespace, client: BrainClient) -> dict:
         if args.scope in {"all", "cloud"}:
             endpoints["cloud_catalog"] = "/api/market/llm-catalog"
         return _collect(client, endpoints)
-    if command == "runtime-check":
-        return client.request(
-            "POST", "/api/desktop/agent-runtime/qualification", {"retry": args.retry}
-        )
     if command == "openapi":
         specification = client.request("GET", "/api/system/openapi")
         paths = specification.get("paths")

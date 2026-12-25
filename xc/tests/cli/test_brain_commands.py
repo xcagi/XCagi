@@ -23,19 +23,10 @@ def login(client):
     client.login("alice", "fixture-password", "enterprise")
 
 
-@pytest.mark.parametrize("flags,retry", [((), False), (("--retry",), True)])
-def test_runtime_check_reuses_authenticated_single_request(flags, retry):
+def test_runtime_check_is_not_an_account_command():
     client = Mock()
-    client.request.return_value = {"success": True, "qualification": "passed"}
-    assert run(client, "runtime-check", *flags)["qualification"] == "passed"
-    client.require_login.assert_called_once_with()
-    client.request.assert_called_once_with(
-        "POST", "/api/desktop/agent-runtime/qualification", {"retry": retry}
-    )
-    client.require_login.side_effect = BrainError("登录已失效")
-    client.request.reset_mock()
-    with pytest.raises(BrainError):
-        run(client, "runtime-check", "--retry")
+    with pytest.raises(SystemExit):
+        run(client, "runtime-check")
     client.request.assert_not_called()
 
 
