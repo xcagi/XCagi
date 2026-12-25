@@ -1,18 +1,20 @@
 import { liveStudio } from './live-studio'
 import { handleScreenRecorderAction, registerScreenRecorderWindowIpc } from './screen-recorder'
 import { Notification, app, clipboard, dialog, ipcMain, shell } from 'electron'
-import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron'
+import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import { createAdminCenter } from './admin-center'
 import { createHmac, randomUUID } from 'node:crypto'
 import { desktopWorkspaceToken } from './backend-env'
 import fs from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import { APP_NAME, DEFAULT_PORT, isDesktopPackaged, readPackagedAppVersion } from './desktop-config'
-import { desktopRuntime } from './runtime-state'
+import { desktopRuntime, hasVerifiedDesktopBackend } from './runtime-state'
 import { isTrustedIpcSender } from './ipc-sender-guard'
 import { broadcastToRenderer, desktopWindowCount, openAuxiliaryWindow, showMainWindow } from './window-manager'
 import { desktopAssistantUrl, moveDesktopAssistant, resizeDesktopAssistant } from './desktop-assistant'
-import { runBackendMigrationWithRollback, stopBackend, writeBackendLog } from './backend-process'
+import { runBackendMigrationWithRollback, stopBackend, waitForBackendPing, writeBackendLog } from './backend-process'
+import { reception } from './douyin-reception'
+import { wechatReception } from './wechat-reception'
 import {
   captureFullScreenScreenshot,
   consumeReleaseNotes,
@@ -71,6 +73,24 @@ function handleTrusted<T extends unknown[]>(
     }
     return handler(event, ...(args as T))
   })
+}
+
+let enterpriseReceptionOwner: WebContents | undefined
+
+/** 企业端主窗口接入与管理端本机小X相同的全渠道接待能力（按 L5 授权）。 */
+export function registerEnterpriseReception(): void {
+  const win = desktopRuntime.mainWindow
+  if (!win || win.isDestroyed() || enterpriseReceptionOwner === win.webContents) return
+  enterpriseReceptionOwner = win.webContents
+  const live = () => !win.isDestroyed() && desktopRuntime.mainWindow === win && hasVerifiedDesktopBackend()
+  let recovering: Promise<void> | undefined
+  const recover = async () => {
+    if (live()) return
+    recovering ??= waitForBackendPing(DEFAULT_PORT).catch(() => undefined).finally(() => { recovering = undefined })
+    await recovering
+  }
+  reception(win, win.webContents, live, recover)
+  wechatReception(win.webContents, live, recover, win.webContents.session, win.webContents)
 }
 
 /**
