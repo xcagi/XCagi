@@ -541,3 +541,47 @@ def test_mobile_backend_revalidates_session_before_execution(trusted_actor, monk
     )
     assert result["error_code"] == "tool_identity_required"
     run.assert_not_called()
+
+
+def test_mobile_primary_dispatch_uses_live_authority(trusted_actor, monkeypatch):
+    from app.application.admin_control.duty_dispatch import platform_employee_actor
+    from app.application.employee_runtime.tool_scope import host_employee_denial
+    from app.db.models.user import Session
+    from app.fastapi_routes.mobile_extensions.backends import execute_employee
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+    from app.mod_sdk.product_plane import company_duty_session
+
+    actor = trusted_actor(tenant_id=7, role="admin", tier="admin")
+    with actor.factory.begin() as db:
+        row = db.get(Session, actor.session_row_id)
+        row.tenant_id, row.account_kind = 7, "admin"
+        row.market_is_admin, row.market_user_id = True, 41
+    binding = bind_agent_actor_scope(session_id=actor.session_id, user_id=str(actor.user_id))
+    context = dict(actor.context, _actor_authorization=binding, source="mobile_app")
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:41")
+    monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
+    monkeypatch.setattr("app.node_role.company_platform_host", lambda: True)
+    monkeypatch.setattr("app.node_role.passive_node_enabled", lambda: False)
+    employee = "employee-interview-assistant"
+    queued = MagicMock(return_value={"runtime": "xiaox", "execution_state": "queued"})
+    monkeypatch.setattr("app.application.agent_runtime.gateway.run_runtime_task", queued)
+
+    def send():
+        return execute_employee(
+            employee, "提问", {"allow_write": True}, user_id=actor.user_id,
+            session_id=None, workspace_root=None, runtime_context=context,
+        )
+
+    assert not platform_employee_actor(context)
+    assert company_duty_session(employee, context)
+    assert not host_employee_denial([employee], {}, context)
+    assert send() == queued.return_value
+    assert queued.call_args.kwargs["input_data"]["employee_call"] == {
+        "employee_id": employee, "task": "提问", "input": {},
+    }
+    assert not company_duty_session(employee, dict(context, tenant_id="8"))
+    assert not company_duty_session(employee, dict(context, mod_id="other"))
+    monkeypatch.setenv("XCAGI_PRIMARY_ADMIN", "7:42")
+    assert not company_duty_session(employee, context)
+    assert send()["error_code"] == "employee_host_admin_required"
+    queued.assert_called_once()

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from app.application.employee_runtime.loader import verify_direct_python_pack_trust
-from app.infrastructure.auth.agent_mod_scope import _bound_actor
+from app.infrastructure.auth.agent_mod_scope import _bound_actor, employee_admin
 from app.mod_sdk.duty_roster import load_duty_roster_document
 from app.mod_sdk.product_plane import company_duty_session, is_enterprise_client_plane
 
@@ -29,9 +29,7 @@ def load_management_skill(
     actor = _bound_actor(context)
     from app.application.admin_control.cron_authority import scoped_occurrence
 
-    if actor.role != "admin" or actor.tier != "admin" or (
-        actor.tenant_id is not None and not scoped_occurrence(employee_id, context, skill=skill)
-    ):
+    if not employee_admin(context, actor) and not scoped_occurrence(employee_id, context, skill=skill):
         raise ValueError("管理技能需要平台管理端任务授权")
     owner_root = Path(pack["pack_dir"]).resolve()
     if not verify_direct_python_pack_trust(owner_root, context=context)[0]:
@@ -79,12 +77,7 @@ def verify_management_call(
     if not context.get("run_id") or not context.get("_actor_authorization"):
         raise ValueError("管理端员工必须由小X的当前任务派工")
     actor = _bound_actor(context)
-    if (
-        actor.role != "admin"
-        or actor.tier != "admin"
-        or (actor.tenant_id is not None and not company_duty_session(employee_id, context))
-        or context.get("_mod_authorization")
-    ):
+    if not employee_admin(context, actor) and not company_duty_session(employee_id, context):
         raise ValueError("管理端派工需要平台管理员身份")
     repo = get_agent_run_repository()
     if not isinstance(repo, SQLAlchemyAgentRunRepository):

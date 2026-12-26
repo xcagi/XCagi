@@ -249,7 +249,9 @@ def host_employee_denial(
 
     try:
         actor = _bound_actor(context)
-        if actor.role == "admin" and actor.tier == "admin" and actor.tenant_id is None:
+        from app.infrastructure.auth.agent_mod_scope import employee_admin
+
+        if employee_admin(context, actor):
             return None
     except AgentModAuthorizationError:
         return {

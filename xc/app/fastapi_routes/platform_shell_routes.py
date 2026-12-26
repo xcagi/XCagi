@@ -105,10 +105,9 @@ async def platform_shell_employee_tools():
 
 def _include_admin_employees(request: Request) -> bool:
     from app.infrastructure.auth.dependencies import get_logged_in_user
-    from app.infrastructure.auth.tenant_context import is_platform_admin
+    from app.mod_sdk.employee_directory import employee_directory_admin
 
-    user = get_logged_in_user(request)
-    return is_platform_admin(user)
+    return employee_directory_admin(request, get_logged_in_user(request))
 
 
 @router.get("/employee-directory", dependencies=[Depends(require_identified_user)])
