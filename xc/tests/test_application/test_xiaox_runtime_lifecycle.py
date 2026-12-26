@@ -105,10 +105,13 @@ def test_inner_event_identity_cannot_override_the_authenticated_envelope(setup_r
     assert result["retryable"] is False
 
 
-def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events(setup_runtime):
+def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events(setup_runtime, mocker):
+    polls = mocker.spy(Store, "observe_model_turn")
     start, message, finish = completed("哈哈")
     delta = event("item/agentMessage/delta", {"delta": "哈"}, item_id="message-one")
-    _, _, result = _reply(setup_runtime, [start, delta, copy.deepcopy(delta), message, finish])
+    private = [event("item/reasoning/" + kind, {"delta": "草稿"}) for kind in ("textDelta", "summaryTextDelta")]
+    _, _, result = _reply(setup_runtime, [start, *private * 100, delta, copy.deepcopy(delta), message, finish])
+    assert 3 <= polls.call_count < 10
 
     assert result["ok"] is True and result["output"] == "哈哈"
     assert len(result["trajectory"]) == 3

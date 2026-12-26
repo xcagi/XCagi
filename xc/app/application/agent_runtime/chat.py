@@ -535,5 +535,5 @@ EMPLOYEE_DELEGATION_RULE = (
 
 def with_delegation_rule(text: str, surface: str) -> str:
     if surface == "employee":
-        return text + "\n\n你已是被调用的员工。调用你本人的要求已满足，直接处理业务问题，禁止再次委派给自己。"
+        return text + "\n\n你已是被调用的员工。调用你本人的要求已满足，直接处理业务问题，禁止再次委派给自己。严格遵循用户指定的计算口径，复核中间结果与总数。"
     return text + "\n\n" + EMPLOYEE_DELEGATION_RULE

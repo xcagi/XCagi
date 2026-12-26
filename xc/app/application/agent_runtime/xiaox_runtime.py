@@ -1477,11 +1477,10 @@ async def run_xiaox_agent(
                                         "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
                                     ) from None
-                                # Throttle only private text deltas, never lifecycle events.
-                                if (
-                                    event.get("method") != "item/agentMessage/delta"
-                                    or time.monotonic() >= next_control_poll
-                                ):
+                                # Throttle only text fragments, never lifecycle events.
+                                if event.get("method") not in (
+                                    "item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
+                                ) or time.monotonic() >= next_control_poll:
                                     with observe_read_completion(run_id):
                                         store.observe_model_turn(grant.model_token)
                                     next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
