@@ -60,19 +60,10 @@ class ModPackages:
         *,
         owner_scope: str = "",
     ) -> tuple[bool, str, ModMetadata | None]:
-        """
-        安装 MOD 包
-
-        Args:
-            package_path: .xcmod 文件路径
-            verify_signature: 是否验证签名
-            activate: 安装后是否立即激活
-
-        Returns:
-            (成功标志，消息，元数据)
-        """
+        """安装 MOD 包。"""
         from app.enterprise.mod_entitlements import (
             PERSONAL_MOD_INSTALL_DENIED,
+            is_mod_visible_for_enterprise,
             personal_mod_install_blocked,
         )
 
@@ -107,6 +98,8 @@ class ModPackages:
                     return (False, str(exc), None)
                 from app.infrastructure.mods.install_receipts import install_extracted
 
+                if activate and not is_mod_visible_for_enterprise(mod_id):
+                    return (False, "当前账号未开通该模块，未安装", None)
                 was_loaded = bool(
                     self._ports.registry().get_mod_metadata(mod_id)
                     or mod_id in self._state._loaded_mods
@@ -142,17 +135,7 @@ class ModPackages:
     def update(
         self, mod_id: str, package_path: str, verify_signature: bool = True
     ) -> tuple[bool, str, ModMetadata | None]:
-        """
-        更新 MOD
-
-        Args:
-            mod_id: MOD ID
-            package_path: .xcmod 文件路径
-            verify_signature: 是否验证签名
-
-        Returns:
-            (成功标志，消息，元数据)
-        """
+        """更新 MOD。"""
         from app.enterprise.mod_entitlements import (
             PERSONAL_MOD_INSTALL_DENIED,
             personal_mod_install_blocked,
@@ -183,16 +166,7 @@ class ModPackages:
             return (False, f"更新失败：{exc}", None)
 
     def uninstall(self, mod_id: str, remove_files: bool = True) -> tuple[bool, str]:
-        """
-        卸载 MOD
-
-        Args:
-            mod_id: MOD ID
-            remove_files: 是否删除文件
-
-        Returns:
-            (成功标志，消息)
-        """
+        """卸载 MOD。"""
         if not is_package_directory_name(mod_id):
             return (False, "非法 MOD id")
         try:
@@ -221,15 +195,7 @@ class ModPackages:
             return (False, "扩展卸载失败，请核对当前安装状态")
 
     def validate(self, package_path: str) -> tuple[bool, str, Payload]:
-        """
-        验证 MOD 包
-
-        Args:
-            package_path: .xcmod 文件路径
-
-        Returns:
-            (有效标志，消息，详细信息)
-        """
+        """验证 MOD 包。"""
         try:
             if not os.path.isfile(package_path):
                 return (False, "文件不存在", {})

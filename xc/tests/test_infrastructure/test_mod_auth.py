@@ -144,6 +144,29 @@ class TestModContextFromPath:
 
 class TestRequestContext:
     @pytest.mark.asyncio
+    async def test_market_install_restores_only_current_session(self, monkeypatch):
+        from app.enterprise import mod_entitlements as rights
+
+        def restore(sid):
+            rights.set_session_entitlements(
+                market_user_id=1, market_username="demo", entitled_client_mod_ids={sid}
+            )
+
+        seen = []
+
+        async def app(scope, receive, send):
+            seen.append(rights.get_cached_entitled_client_mod_ids())
+
+        monkeypatch.setattr(rights, "enterprise_mod_filter_active", lambda: True)
+        monkeypatch.setattr(rights, "session_has_personal_plan", lambda sid: sid == "personal")
+        monkeypatch.setattr(rights, "restore_entitlements_from_session_row", restore)
+        for sid in ("a", "b", "personal", ""):
+            scope = _http_scope("/api/mod-store/install", [(b"x-session-id", sid.encode())])
+            scope["method"] = "POST"
+            await ModContextMiddleware(app)(scope, AsyncMock(), AsyncMock())
+        assert seen == [{"a"}, {"b"}, set(), set()]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("scope_type", ["lifespan", "http"])
     async def test_without_mod_passes_through(self, scope_type):
         app = AsyncMock()
