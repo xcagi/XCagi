@@ -233,6 +233,18 @@ def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
         return True
 
 
+def verified_global_install(mod_id: str) -> bool:
+    """Market lookup without creating state for remote entries."""
+    if not _ID.fullmatch(mod_id):
+        return False
+    root = _root(None)
+    state = root / ".install-receipts" / mod_id
+    if state.parent.is_symlink() or state.is_symlink() or not state.is_dir():
+        return False
+    row = _read(state / "receipt.json")
+    return bool(row and not row.get("owner_scope") and _verified_tree(root, mod_id, state, row))
+
+
 def read_verified_install(mod_id: str, *, mods_root: str | None = None) -> dict[str, Any] | None:
     root = _root(mods_root)
     state = _state_dir(root, mod_id)

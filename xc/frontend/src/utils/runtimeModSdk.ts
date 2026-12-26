@@ -1,4 +1,4 @@
-import { apiFetch } from '@/utils/apiBase'
+import { apiFetch, getAppBase } from '@/utils/apiBase'
 
 export interface RuntimeModMetadata {
   mod_id: string
@@ -32,6 +32,7 @@ export function trustedRuntimeEntry(metadata: RuntimeModMetadata): string {
   if (url.origin !== window.location.origin || !url.pathname.startsWith(prefix) || !url.pathname.endsWith('.js') || url.search || url.hash) {
     throw new Error('扩展入口必须来自已验证的本地安装')
   }
+  if (getAppBase() === '/fhd-api/') url.pathname = '/fhd-api' + url.pathname
   return url.href
 }
 

@@ -253,12 +253,9 @@ router.beforeEach(async (to, _from, finish) => {
       next({ path: '/', query: to.query, hash: to.hash, replace: true })
       return
     }
-    // Mod routes register after the first navigation. A cold load of a real
-    // business URL must wait for that registration instead of being sent home.
-    const { ensureGlobModRoutes } = await import('@/router/registerModRoutes')
-    if (typeof ensureGlobModRoutes === 'function') {
-      await ensureGlobModRoutes(router).catch(() => undefined)
-    }
+    const { ensureGlobModRoutes, resolveInstalledEntry } = await import('@/router/registerModRoutes')
+    await ensureGlobModRoutes(router).catch(() => undefined)
+    if (!router.resolve(to.fullPath).matched.length) await resolveInstalledEntry(router, to.path.split('/')[2] || '')
     if (router.resolve(to.fullPath).matched.length > 0) {
       next({ path: to.path, query: to.query, hash: to.hash, replace: true })
       return

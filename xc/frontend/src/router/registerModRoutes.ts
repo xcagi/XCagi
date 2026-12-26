@@ -28,6 +28,14 @@ export function retireStaleRuntimeRoutes(router: Router): void {
   }
 }
 
+export async function resolveInstalledEntry(router: Router, modId: string) {
+  const current = captureAuthSession()
+  const { fetchModRoutesPayloadShared } = await import('@/utils/modRoutesSharedFetch')
+  const entries = await fetchModRoutesPayloadShared()
+  const entry = entries?.find(row => row.mod_id === modId && row.runtime)
+  if (entry && current() && registerRuntimeRoutes(router, entry, current) === 'ok') return entry.runtime?.routes[0]?.path
+}
+
 function registerRuntimeRoutes(
   router: Router, entry: ModRouteApiEntry, current: () => boolean,
 ): 'ok' | 'invalid' | 'failed' {

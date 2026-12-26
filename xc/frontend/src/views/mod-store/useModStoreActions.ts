@@ -33,32 +33,32 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
   const { modsStore, catalog, meta } = deps
 
   const refreshHostMods = () => {
-    void modsStore.refresh().catch((e) => {
-      console.warn('[ModStore] modsStore.refresh:', e)
-    })
+    void modsStore.refresh().catch(e => console.warn('[ModStore] modsStore.refresh:', e))
   }
 
-  const installModSilent = async (mod: StoreModRow): Promise<{ success: boolean; message: string }> => {
-    if (isHostFoundationEmployeePackId(mod.pkg_id || mod.id)) {
-      const edition = readBuildEdition()
-      const data = await installHostFoundation(edition === 'minimal' ? 'minimal' : 'generic')
-      return { success: Boolean(data.success), message: data.message || '' }
+  const requestPackage = async (mod: StoreModRow, action: 'install' | 'update') => {
+    if (action === 'install' && isHostFoundationEmployeePackId(mod.pkg_id || mod.id)) {
+      return installHostFoundation(readBuildEdition() === 'minimal' ? 'minimal' : 'generic')
     }
     const payload = {
       pkg_id: mod.pkg_id || mod.id,
-      version: mod.version,
+      version: action === 'update' ? mod.new_version || mod.version : mod.version,
       package_file: mod.package_file,
       ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
-      activate: true,
+      ...(action === 'install' ? { activate: true } : { mod_id: mod.id }),
     }
-    const response = await apiFetch('/api/mod-store/install', {
+    const response = await apiFetch(`/api/mod-store/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     })
-    const data = await response.json()
+    return response.json()
+  }
+
+  const installModSilent = async (mod: StoreModRow): Promise<{ success: boolean; message: string }> => {
+    const data = await requestPackage(mod, 'install')
     const ok = Boolean(data.success)
-    if (ok) {
+    if (ok && !isHostFoundationEmployeePackId(mod.pkg_id || mod.id)) {
       try {
         await autoOnboardInstalledMarketItem(mod)
       } catch (e) {
@@ -74,26 +74,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
   const installMod = async (mod: StoreModRow): Promise<void> => {
     mod.installationInProgress = true
     try {
-      let data
-      if (isHostFoundationEmployeePackId(mod.pkg_id || mod.id)) {
-        const edition = readBuildEdition()
-        data = await installHostFoundation(edition === 'minimal' ? 'minimal' : 'generic')
-      } else {
-        const payload = {
-          pkg_id: mod.pkg_id || mod.id,
-          version: mod.version,
-          package_file: mod.package_file,
-          ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
-          activate: true,
-        }
-        const response = await apiFetch('/api/mod-store/install', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        })
-        data = await response.json()
-      }
-
+      const data = await requestPackage(mod, 'install')
       if (data.success) {
         mod.is_installed = true
         await catalog.loadMods(true)
@@ -158,22 +139,7 @@ export function useModStoreActions(state: ModStoreState, deps: ModStoreActionsDe
   const updateMod = async (mod: StoreModRow): Promise<void> => {
     mod.updateInProgress = true
     try {
-      const payload = {
-        mod_id: mod.id,
-        pkg_id: mod.pkg_id || mod.id,
-        version: mod.new_version || mod.version,
-        package_file: mod.package_file,
-        ...(typeof mod.download_url === 'string' && mod.download_url.startsWith('/') ? { download_url: mod.download_url } : {}),
-      }
-
-      const response = await apiFetch('/api/mod-store/update', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      })
-
-      const data = await response.json()
-
+      const data = await requestPackage(mod, 'update')
       if (data.success) {
         mod.version = data.data.version
         await appAlert(`${meta.marketItemKindLabel(mod)} ${mod.name} 更新成功！`)

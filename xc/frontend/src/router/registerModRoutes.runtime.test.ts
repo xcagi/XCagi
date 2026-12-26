@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import type { RouteRecordRaw, Router } from 'vue-router'
-import { registerModRoutes, retireStaleRuntimeRoutes } from './registerModRoutes'
+import { resolveInstalledEntry, registerModRoutes, retireStaleRuntimeRoutes } from './registerModRoutes'
 import type { RuntimeModMetadata } from '@/utils/runtimeModSdk'
 vi.mock('@/constants/modRouteGlob', () => ({ modRouteGlob: {} }))
 const session = vi.hoisted(() => ({ epoch: 0 }))
@@ -12,6 +12,13 @@ vi.mock('@/utils/authSessionCache', () => ({
   },
 }))
 const data = (): RuntimeModMetadata => ({ mod_id: 'unknown-ui', package_version: '1.0.0', package_sha256: 'a'.repeat(64), owner_scope: 'tenant:1', sdk_version: 1, entry_url: '/verified.js', routes: [{ path: '/mod/unknown-ui/home', name: 'runtime-unknown-ui-0', title: 'Independent UI' }], requires_restart: false, runtime_status: 'running' })
+vi.mock('@/utils/modRoutesSharedFetch', () => ({ fetchModRoutesPayloadShared: async () => [{ mod_id: 'unknown-ui', runtime: data() }] }))
+it('registers the authorized deep link before first navigation without redirecting', async () => {
+  const router = await setup()
+  expect(await resolveInstalledEntry(router, 'unknown-ui')).toBe('/mod/unknown-ui/home')
+  expect(router.resolve('/mod/unknown-ui/home').name).toBe('runtime-unknown-ui-0')
+  expect(router.currentRoute.value.name).toBe('chat')
+})
 async function setup() {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', name: 'chat', component: { template: '<div />' } }] })
   await router.push('/')
