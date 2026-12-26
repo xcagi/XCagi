@@ -7,34 +7,31 @@ from starlette.requests import Request
 
 from app.application import delivery_entitlements as bridge
 from app.db.models.user import Session
-from app.enterprise.private_delivery_binding import (
-    load_session_private_delivery_binding,
-)
+from app.enterprise.private_delivery_binding import load_session_private_delivery_binding
+
+pytestmark = pytest.mark.asyncio
+DELIVERY = {"ok": True, "user_id": 101, "mod_ids": ["new-private-employee", "../bad", 123]}
 
 
 def request():
     return Request({"type": "http", "headers": [(b"x-session-id", b"mod-session-1")]})
 
 
-@pytest.mark.asyncio
-async def test_new_signed_delivery_rights_update_only_actual_session(mod_accounts, monkeypatch):
-    remote = AsyncMock(
-        return_value={
-            "ok": True,
-            "user_id": 101,
-            "mod_ids": ["new-private-employee", "../bad", 123],
-        }
-    )
+@pytest.mark.parametrize("admin", [False, True])
+async def test_signed_rights_are_session_scoped(mod_accounts, monkeypatch, admin):
+    with mod_accounts.sessions.begin() as db:
+        row = db.query(Session).filter_by(session_id="mod-session-1").one()
+        row.account_kind, row.market_is_admin = "admin", admin
+        row.entitled_mod_ids_json = json.dumps(["xcagi-bi", "taiyangniao-pro", "removed-private"])
+    remote = AsyncMock(return_value=DELIVERY)
     monkeypatch.setattr(bridge, "custom_delivery_remote_json", remote)
     assert await bridge.refresh_delivery_entitlements(request(), "owner-token")
-    assert load_session_private_delivery_binding("mod-session-1")["mod_ids"] == {
-        "new-private-employee"
-    }
+    expected = {"new-private-employee", "xcagi-bi"} if admin else {"new-private-employee"}
+    assert load_session_private_delivery_binding("mod-session-1")["mod_ids"] == expected
     assert load_session_private_delivery_binding("mod-session-2")["mod_ids"] == set()
     remote.assert_awaited_once_with("owner-token", "/api/enterprise/entitled-mod-ids")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "result",
     [
@@ -81,7 +78,6 @@ async def test_failed_or_wrong_account_refresh_preserves_previous_rights(
     assert load_session_private_delivery_binding("mod-session-1")["mod_ids"] == {"taiyangniao-pro"}
 
 
-@pytest.mark.asyncio
 async def test_account_change_while_fetching_cannot_grant_late_rights(mod_accounts, monkeypatch):
     async def changed(*args):
         with mod_accounts.sessions.begin() as db:
@@ -95,34 +91,28 @@ async def test_account_change_while_fetching_cannot_grant_late_rights(mod_accoun
     assert load_session_private_delivery_binding("mod-session-1")["mod_ids"] == {"owner-two"}
 
 
-@pytest.mark.asyncio
 async def test_login_fetch_keeps_dynamic_runtime_entitlement(monkeypatch):
     from app.enterprise.mod_entitlements import (
         fetch_entitled_client_mod_ids_from_market,
     )
 
-    remote = AsyncMock(
-        return_value={
-            "ok": True,
-            "user_id": 101,
-            "mod_ids": ["new-private-employee", "../bad", 123],
-        }
-    )
+    remote = AsyncMock(return_value=DELIVERY)
     monkeypatch.setattr("app.application.market_account._proxy_json", remote)
     assert await fetch_entitled_client_mod_ids_from_market("owner-token") == {
         "new-private-employee"
     }
 
 
-@pytest.mark.asyncio
-async def test_impersonation_does_not_fetch_admin_rights_or_replace_customer_projection(
-    mod_accounts, monkeypatch
-):
+def impersonate(mod_accounts):
     with mod_accounts.sessions.begin() as db:
         row = db.query(Session).filter_by(session_id="mod-session-1").one()
         row.impersonating_market_user_id = 102
         row.impersonating_username = "OTHER"
         row.entitled_mod_ids_json = '["customer-private"]'
+
+
+async def test_impersonation_preserves_customer_rights(mod_accounts, monkeypatch):
+    impersonate(mod_accounts)
     remote = AsyncMock(return_value={"ok": True, "user_id": 101, "mod_ids": ["admin-private"]})
     monkeypatch.setattr(bridge, "custom_delivery_remote_json", remote)
     assert not await bridge.refresh_delivery_entitlements(request(), "admin-token")
@@ -130,16 +120,9 @@ async def test_impersonation_does_not_fetch_admin_rights_or_replace_customer_pro
     assert load_session_private_delivery_binding("mod-session-1")["mod_ids"] == {"customer-private"}
 
 
-@pytest.mark.asyncio
-async def test_entering_impersonation_during_network_read_discards_late_admin_rights(
-    mod_accounts, monkeypatch
-):
+async def test_impersonation_discards_late_admin_rights(mod_accounts, monkeypatch):
     async def remote(*args):
-        with mod_accounts.sessions.begin() as db:
-            row = db.query(Session).filter_by(session_id="mod-session-1").one()
-            row.impersonating_market_user_id = 102
-            row.impersonating_username = "OTHER"
-            row.entitled_mod_ids_json = '["customer-private"]'
+        impersonate(mod_accounts)
         return {"ok": True, "user_id": 101, "mod_ids": ["admin-private"]}
 
     monkeypatch.setattr(bridge, "custom_delivery_remote_json", remote)
