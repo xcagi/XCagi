@@ -493,9 +493,10 @@ def test_dataset_mutation_routes_execute_dataset_rag_tools_through_agent(
             code={
                 "ingest_document": "result_source_unavailable",
                 "rollback_version": "result_source_unavailable",
+                "delete_document": "result_source_unavailable",
                 "rebuild_index": "result_rebuild_baseline_unavailable",
                 "cancel_rebuild": "result_rebuild_baseline_unavailable",
-            }.get(action, "result_verifier_unavailable"),
+            }[action],
         )
     assert run.intent == f"ERP Agent 请求执行 dataset_rag.{action}"
     assert run.steps[0].risk == ("low" if risk == "low" else "high")
