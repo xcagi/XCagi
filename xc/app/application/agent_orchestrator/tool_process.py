@@ -308,10 +308,8 @@ def _env_scrub_enabled() -> bool:
 def _limit_from_env(name: str, default: int) -> int:
     """读取正整数限制值；缺失或非法时回退默认值。"""
     raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
     try:
-        value = int(raw)
+        value = int(raw) if raw else default
     except ValueError:
         value = 0
     if value <= 0:
@@ -334,13 +332,9 @@ def _apply_resource_limits(
         log.warning("tool worker resource limits unavailable on this platform")
         return None
     previous_as = None
+    cpu = _limit_from_env("XCAGI_TOOL_CPU_SECONDS", cpu_seconds or 60)
     targets = (
-        (
-            "RLIMIT_CPU",
-            min(cpu_seconds, _limit_from_env("XCAGI_TOOL_CPU_SECONDS", 60))
-            if cpu_seconds and cpu_seconds > 0
-            else _limit_from_env("XCAGI_TOOL_CPU_SECONDS", 60),
-        ),
+        ("RLIMIT_CPU", min(cpu, cpu_seconds) if cpu_seconds else cpu),
         # V8 reserves a large virtual cage; browser RSS is separately bounded
         # across the whole process tree by browser_tool_process's parent watchdog.
         (
@@ -383,15 +377,9 @@ def _worker_start(
 ):
     # Startup still uses AS. Restore only the inherited AS limit after the
     # supervising parent has checked RSS and released this trusted handshake.
-    previous_as = (
-        (
-            _apply_resource_limits(browser=True, cpu_seconds=cpu_seconds)
-            if browser
-            else _apply_resource_limits(cpu_seconds=cpu_seconds)
-        )
-        if initialize and multiprocessing.parent_process() is not None
-        else None
-    )
+    previous_as = None
+    if initialize and multiprocessing.parent_process() is not None:
+        previous_as = _apply_resource_limits(browser=browser, cpu_seconds=cpu_seconds)
     if initialize and os.name != "nt":
         os.setsid()
     control.send_bytes(b"r")
@@ -457,9 +445,7 @@ def _worker(
             logging.getLogger(__name__).warning(
                 "tool worker env scrub skipped: %s", type(exc).__name__
             )
-    # 资源限制只属于 spawn 出的工具子进程。在原进程内调用
-    # _worker（测试或误入父进程）时若施加 RLIMIT_CPU，累计 CPU
-    # 已超过工具预算就会立即 SIGXCPU 杀死调用方。
+    # RLIMIT_CPU 仅用于新进程，避免累计 CPU 已超限的宿主收到 SIGXCPU。
     if not _worker_start(
         control,
         start,
@@ -921,17 +907,14 @@ def execute_isolated(executor, step, context, deadline: float) -> dict[str, Any]
     llm_scope = capture_worker_llm_scope(context)
     # Trusted in-process budget, never a serialized caller context deadline.
     invocation_ceiling = time.monotonic() + remaining_invocation_seconds(math.inf)
-    # Batch sizing remains subordinate to the configured process CPU ceiling;
-    # per-file watchdogs never grant extra process authority.
-    elt_batch = uses_elt_file_deadlines(step.tool_id, step.action, step.params or {})
-    cpu_seconds = (
-        min(
-            _limit_from_env("XCAGI_TOOL_CPU_SECONDS", 60),
-            250 + 30 * max(0, len((step.params or {}).get("file_paths") or []) - 1),
-        )
-        if elt_batch
-        else None
-    )
+    # Only the registered employee turn gets a larger default. Never trust task parameters.
+    cpu_seconds = None
+    if spec and (step.tool_id, step.action) == ("employee", "execute"):
+        cpu_seconds = spec.timeout_seconds
+    elif uses_elt_file_deadlines(step.tool_id, step.action, step.params or {}):
+        files = (step.params or {}).get("file_paths") or []
+        batch = 250 + 30 * max(0, len(files) - 1)
+        cpu_seconds = min(_limit_from_env("XCAGI_TOOL_CPU_SECONDS", 60), batch)
     process = _OwnedWorker(
         ctx,
         _worker,
@@ -1072,5 +1055,6 @@ def execute_isolated(executor, step, context, deadline: float) -> dict[str, Any]
         "outcome": "unknown",
         "error_code": "tool_worker_exited" if early_exit else "tool_worker_incomplete",
         "retryable": False,
+        **({"worker_exitcode": process.worker_exitcode} if early_exit else {}),
         **({"cleanup_unresolved": True, "reconciliation_required": True} if not clean else {}),
     }
