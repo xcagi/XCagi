@@ -209,13 +209,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
     };
 
     final streamBase = baseUrl ?? await resolveSessionBaseUrl();
-    if (!resumeOnly && approval != null) {
-      if (sessionId == null || sessionId.trim().isEmpty || approval.sessionId != sessionId || approval.generation != generation ||
-          approval.base != streamBase || !const {'auto', 'full'}.contains(approval.mode)) {
-        throw const MobileApiException(statusCode: 409, message: '审批授权范围已变化，请重新选择', body: {});
-      }
-      context['chat_approval_mode'] = approval.mode;
-    }
+    if (!resumeOnly) _bindApproval(context, approval, sessionId, generation, streamBase);
     if (resumeOnly) {
       return _readChatTurn(sessionId ?? '', turnId, generation, streamBase);
     }
@@ -457,7 +451,20 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         '原任务已完成，请在任务工作区查看结果。');
   }
 
+  void _bindApproval(Map<String, Object?> context,
+      ({String mode, int generation, String base, String sessionId})? approval,
+      String? sessionId, int generation, String streamBase) {
+    if (approval != null) {
+      if (sessionId == null || sessionId.trim().isEmpty || approval.sessionId != sessionId || approval.generation != generation ||
+          approval.base != streamBase || !const {'auto', 'full'}.contains(approval.mode)) {
+        throw const MobileApiException(statusCode: 409, message: '审批授权范围已变化，请重新选择', body: {});
+      }
+      context['chat_approval_mode'] = approval.mode;
+    }
+  }
+
   Future<String> streamEmployeeChat({
+    ({String mode, int generation, String base, String sessionId})? approval,
     required String message,
     required String employeeId,
     required String modId,
@@ -484,6 +491,7 @@ abstract class _ApiChatBase extends _ApiWorkBase {
       'idempotency_key': turnId,
     };
 
+    _bindApproval(body, approval, conversationId, generation, base);
     return _postConversationStream(
       path: XcagiMobileEndpoints.employeeChatStream(employeeId),
       body: body,

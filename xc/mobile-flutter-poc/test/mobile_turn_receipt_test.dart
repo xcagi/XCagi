@@ -173,6 +173,19 @@ void main() {
     expect(methods, ['GET']);
   });
 
+  test('employee approval stays on the chosen turn and session', () async {
+    final approval = (mode: 'full', generation: api.authGeneration,
+        base: await api.resolveSessionBaseUrl(), sessionId: 'session-1');
+    Future<String> send(String id, {bool resume = false}) => api.streamEmployeeChat(
+        message: '提问', employeeId: 'worker', modId: 'admin-duty-employees',
+        conversationId: id, approval: approval, resumeOnly: resume, idempotencyKey: 'original-turn');
+    await expectLater(send('other'), throwsA(isA<MobileApiException>()));
+    await send('session-1');
+    await send('session-1', resume: true);
+    expect(approvalModes, ['full']);
+    expect(methods, ['POST', 'GET', 'GET']);
+  });
+
   test('employee EOF reads its original stable turn without resending', () async {
     expect(await api.streamEmployeeChat(message: '执行员工任务', employeeId: 'worker',
         modId: 'mod-1', conversationId: 'session-1', idempotencyKey: 'original-turn'), '已核对原结果');

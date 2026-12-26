@@ -449,7 +449,7 @@ abstract class _RepoChatBase extends _RepoRelayBase {
     late final String reply;
     try {
       reply = employeeRef != null
-          ? await _client.streamEmployeeChat(message: text,
+          ? await _client.streamEmployeeChat(message: text, approval: resumeOnly ? null : approval,
               employeeId: employeeRef.employeeId, modId: employeeRef.modId,
               conversationId: conversation.id, userId: effectiveUserId,
               idempotencyKey: idempotencyKey, resumeOnly: resumeOnly, onToken: onToken)
