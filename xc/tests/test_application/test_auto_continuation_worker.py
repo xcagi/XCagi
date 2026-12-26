@@ -17,7 +17,7 @@ from app.db.models import Tenant
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
-@pytest.mark.parametrize("change", ["none", "expired", "parameters", "owner_transferred"])
+@pytest.mark.parametrize("change", ["none", "expired", "parameters", "invalid", "owner_transferred"])
 def test_worker_rechecks_automatic_waiting_step(change, trusted_actor, monkeypatch, tmp_path):
     monkeypatch.setenv("XCAGI_PRODUCT_SKU", "enterprise")
     monkeypatch.setenv("SECRET_KEY", "worker-test-key-" * 4)
@@ -93,8 +93,8 @@ def test_worker_rechecks_automatic_waiting_step(change, trusted_actor, monkeypat
     if change == "owner_transferred":
         with owner.factory.begin() as db:
             db.get(Tenant, 8).owner_user_id = successor.user_id
-    elif change == "parameters":
-        changed = {"entity": "customers", "limit": 1}
+    elif change in {"parameters", "invalid"}:
+        changed = {"entity": "customers", ("per_page" if change == "parameters" else "limit"): 1}
         queued.steps[0].params = changed.copy()
         queued.metadata["plan"]["nodes"][0]["params"] = changed.copy()
         runs.save(queued)
@@ -117,6 +117,9 @@ def test_worker_rechecks_automatic_waiting_step(change, trusted_actor, monkeypat
         assert events.count("step.auto_approved") == 1, (final.status, final.error, events)
         assert len(final.tool_calls) == 1 and final.tool_calls[0].output["success"]
         assert final.status == "completed" and queue.get(run.run_id).state == "succeeded"
+    elif change == "invalid":
+        assert final.status == "blocked" and "workflow.plan_audit_rejected" in events
+        assert not final.tool_calls and "step.auto_approved" not in events
     else:
         assert final.status == "waiting_user" and queue.get(run.run_id).state == "waiting_approval"
         assert final.steps[0].status == "waiting_user"
