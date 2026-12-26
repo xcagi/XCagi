@@ -427,8 +427,9 @@ Map<String, String> _mobileWebHeaders(
   final bearer = _firstNonBlank([config.accessToken, session.accessToken]);
   if (_isFhdTarget(uri, config)) {
     if (bearer.isNotEmpty) headers['Authorization'] = 'Bearer $bearer';
-    if (session.sessionId.isNotEmpty)
+    if (session.sessionId.isNotEmpty) {
       headers['X-Session-ID'] = session.sessionId;
+    }
   }
   return headers;
 }
