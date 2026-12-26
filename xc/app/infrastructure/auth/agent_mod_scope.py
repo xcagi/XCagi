@@ -151,6 +151,20 @@ def primary_admin(context: dict[str, Any]) -> bool:
     )
 
 
+def employee_admin(context: dict[str, Any], actor: Any) -> bool:
+    """Only for employee operations, with a freshly revalidated _bound_actor."""
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+    from app.node_role import company_platform_host, passive_node_enabled
+
+    return not context.get("_mod_authorization") and (
+        is_platform_admin(actor)
+        or (
+            actor.role == "admin" and primary_admin(context)
+            and company_platform_host() and not passive_node_enabled()
+        )
+    )
+
+
 def company_control_session(binding: dict[str, Any] | None) -> bool:
     """Inspect an actor binding just created or revalidated against host SQL."""
     from app.infrastructure.auth.mobile_session import ADMIN_ACCOUNT_KINDS, ADMIN_ROLES

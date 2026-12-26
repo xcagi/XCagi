@@ -220,7 +220,9 @@ def run_employee_pack_request(
     context["tenant_id"] = tenant
     host_workspace = Path(context["workspace_root"])
     actor = _bound_actor(context)
-    platform = actor.role == "admin" and actor.tier == "admin" and actor.tenant_id is None
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    platform = is_platform_admin(actor)
     if platform and member is None:
         from app.utils.path_io.path_utils import get_app_data_dir
 

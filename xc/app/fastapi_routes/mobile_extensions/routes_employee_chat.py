@@ -303,10 +303,20 @@ class EmployeeChatRoutes:
                             runtime_context=runtime_context,
                         )
                         result = result if isinstance(result, dict) else {}
-                        receipt = _employee_receipt(result)
-                        receipt["response"] = (
-                            ports.extract_employee_reply_text(result) or "（员工未返回内容）"
-                        )
+                        if result.get("runtime") == "xiaox":
+                            from app.application.agent_runtime.chat import runtime_chat_payload
+                            from app.application.agent_runtime.public_result import (
+                                public_runtime_result,
+                            )
+
+                            receipt = runtime_chat_payload(
+                                public_runtime_result(result), conversation_id=conversation_id
+                            )
+                        else:
+                            receipt = _employee_receipt(result)
+                            receipt["response"] = (
+                                ports.extract_employee_reply_text(result) or "（员工未返回内容）"
+                            )
                     except RECOVERABLE_ERRORS:
                         logger.exception("mobile employee execution interrupted")
                         receipt = {

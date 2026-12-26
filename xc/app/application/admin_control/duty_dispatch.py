@@ -21,15 +21,24 @@ def management_dispatch_target(employee_id: str | None) -> bool:
     )
 
 
-def platform_employee_actor(context: dict[str, Any]) -> bool:
-    from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
-    from app.infrastructure.auth.tenant_context import is_platform_admin
+def platform_employee_actor(context: dict[str, Any], *, interactive: bool = False) -> bool:
+    from app.infrastructure.auth.agent_mod_scope import (
+        AgentModAuthorizationError,
+        _bound_actor,
+        employee_admin,
+    )
 
     try:
         actor = _bound_actor(context)
     except AgentModAuthorizationError:
         return False
-    return is_platform_admin(actor) and not context.get("_mod_authorization")
+    return (interactive or actor.tenant_id is None) and employee_admin(context, actor)
+
+
+def requires_management_dispatch(employee_id: str, context: dict[str, Any]) -> bool:
+    return management_dispatch_target(employee_id) and (
+        employee_id != "user-customer-service-officer" or platform_employee_actor(context, interactive=True)
+    )
 
 
 def original_automation_params(run: Any) -> dict[str, Any] | None:
@@ -185,7 +194,7 @@ def dispatch_management_employee(
         raise UnifiedTaskError(validation.message or "员工派工参数无效")
     from app.application.admin_control.cron_authority import scoped_occurrence
 
-    if not platform_employee_actor(context) and not scoped_occurrence(employee_id, context, params=params):
+    if not platform_employee_actor(context, interactive=True) and not scoped_occurrence(employee_id, context, params=params):
         return {
             "ok": False,
             "error_code": "employee_host_admin_required",

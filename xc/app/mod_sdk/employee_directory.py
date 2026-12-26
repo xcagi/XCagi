@@ -222,6 +222,21 @@ def build_employee_directory(
     return employees
 
 
+def employee_directory_admin(request: Any, user: Any) -> bool:
+    from app.application.admin_control.duty_dispatch import platform_employee_actor
+    from app.application.agent_orchestrator.runtime_context import request_runtime_context
+    from app.infrastructure.auth.tenant_context import is_platform_admin
+
+    if getattr(user, "tenant_id", None) is None:
+        return is_platform_admin(user)
+    if getattr(user, "tier", None) != "admin":
+        return False
+    context = request_runtime_context(request)
+    return str(context.get("user_id")) == str(user.id) and platform_employee_actor(
+        context, interactive=True
+    )
+
+
 def visible_employee_directory(request: Any, *, include_admin: bool) -> list[dict[str, Any]]:
     """复用 Mod 已有签名、账号归属与私有授权检查，不把全局员工包推定为租户资产。"""
     from app.mod_sdk.runtime_frontend import visible_mod_rows

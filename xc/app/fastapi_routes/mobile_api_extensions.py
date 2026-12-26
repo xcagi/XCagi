@@ -364,9 +364,9 @@ _ai_circle_employee_profiles: contracts.AiCircleEmployeeProfilesCall = (
 
 
 def _employee_ssot_payload(request: Request, user: contracts.MobilePrincipal) -> dict[str, Any]:
-    from app.infrastructure.auth.tenant_context import is_platform_admin
-    from app.mod_sdk.employee_directory import employee_ssot_for_request
+    from app.mod_sdk.employee_directory import employee_directory_admin, employee_ssot_for_request
 
+    include_admin = employee_directory_admin(request, user)
     if request.headers.get("Authorization", "").startswith("Bearer "):
         # Private Mod receipts belong to the verified mobile session.
         sid = _mobile_session_id_from_request(request)
@@ -374,7 +374,7 @@ def _employee_ssot_payload(request: Request, user: contracts.MobilePrincipal) ->
         if sid and backends.session_owner(sid) == user.id:
             headers.append((b"x-session-id", sid.encode("latin-1")))
         request = Request({**request.scope, "headers": headers})
-    return employee_ssot_for_request(request, include_admin=is_platform_admin(user))
+    return employee_ssot_for_request(request, include_admin=include_admin)
 
 
 _worklists = WorklistRoutes(

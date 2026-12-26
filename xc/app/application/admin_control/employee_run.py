@@ -525,7 +525,7 @@ def _management_receipt(
         or original.get("turn_id") != key
         or original.get("_actor_authorization") != context.get("_actor_authorization")
         or _scope(original) != _scope(context)
-        or not platform_employee_actor(context)
+        or not platform_employee_actor(context, interactive=True)
     ):
         raise UnifiedTaskConflictError("原管理任务与当前员工或授权身份不匹配")
     outcome = public_runtime_result(run.final_output.get("xiaox_result") or {})
@@ -609,8 +609,7 @@ def execute_admitted_employee(
     context = dict(work.runtime_context)
     from app.application.admin_control.duty_dispatch import (
         dispatch_management_employee,
-        management_dispatch_target,
-        platform_employee_actor,
+        requires_management_dispatch,
     )
     from app.mod_sdk.duty_roster import is_retired_duty_employee_id
 
@@ -623,10 +622,7 @@ def execute_admitted_employee(
     task_id = employee_task_id(context, work.idempotency_key)
     if (
         source in {"admin_employee_execute", "employee_pack"}
-        and management_dispatch_target(work.employee_id)
-        and (
-            work.employee_id != "user-customer-service-officer" or platform_employee_actor(context)
-        )
+        and requires_management_dispatch(work.employee_id, context)
     ):
         previous = service.get_task(
             user_id=str(work.user_id),
