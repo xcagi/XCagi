@@ -153,6 +153,7 @@ class ModContextMiddleware:
         from app.enterprise.mod_entitlements import (
             mobile_token_has_personal_plan,
             request_entitlement_scope,
+            restore_entitlements_from_session_row,
             session_has_personal_plan,
         )
 
@@ -165,6 +166,8 @@ class ModContextMiddleware:
             or (bearer and bearer != sid and mobile_token_has_personal_plan(bearer))
         )
         with request_entitlement_scope(personal_plan=personal_plan):
+            if sid and not personal_plan and scope.get("path", "").startswith("/api/mod-store/"):
+                restore_entitlements_from_session_row(sid)
             await self._dispatch(scope, receive, send, personal_plan=personal_plan)
 
     async def _dispatch(

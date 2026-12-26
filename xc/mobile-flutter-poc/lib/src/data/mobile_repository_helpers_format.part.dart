@@ -73,7 +73,7 @@ String _friendlyTimestampFromMillis(int timestampMs) {
   return '${local.month}/${local.day}';
 }
 
-ModInfo _normalizeAdminDutyMod(ModInfo mod) {
+ModInfo _normalizeAdminDutyMod(ModInfo mod, [ModInfo? directory]) {
   if (mod.id != adminDutyModId && mod.id != 'admin-duty') return mod;
 
   final remoteById = <String, WorkflowEmployeeInfo>{};
@@ -135,7 +135,11 @@ ModInfo _normalizeAdminDutyMod(ModInfo mod) {
     industry: mod.industry,
     avatarUrl: mod.avatarUrl,
     frontendMenu: mod.frontendMenu,
-    workflowEmployees: employees,
+    workflowEmployees: [
+      ...employees,
+      if (directory != null)
+        ...directory.workflowEmployees.where((e) => !employees.any((duty) => duty.id == e.id)),
+    ],
   );
 }
 

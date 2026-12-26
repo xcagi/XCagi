@@ -346,11 +346,14 @@ class EmployeeChatRoutes:
                         {"type": "token", "text": f"已连接员工 {pid}，正在思考..."}
                     )
 
-                    result = await asyncio.to_thread(execute_turn)
+                    turn = asyncio.create_task(asyncio.to_thread(execute_turn))
+                    while not turn.done():
+                        if not (await asyncio.wait({turn}, timeout=4))[0]:
+                            yield b": heartbeat\n\n"
+                    result = turn.result()
                     final_text = str(result.get("response") or result.get("message") or "")
                     for chunk in ports.chunk_employee_reply(final_text):
                         yield ports.sse_line({"type": "token", "text": chunk})
-                        await asyncio.sleep(0.05)
                     yield ports.sse_line({"type": "done", "result": result})
                 except RECOVERABLE_ERRORS as exc:
                     logger.exception("mobile_employee_chat_stream failed: %s", exc)

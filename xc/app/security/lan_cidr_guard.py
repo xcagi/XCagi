@@ -79,13 +79,14 @@ def _is_public_market_request(scope: Scope, cfg) -> bool:
     if path.startswith("/fhd-api/"):
         path = path.removeprefix("/fhd-api")
     page = path.startswith("/mod/") or path.rstrip("/") in {
+        "/vite.svg", "/ai-butler-female-avatar-v1.png", "/ai-butler-male-avatar-v1.jpg",
         "/settings", "/persy/knowledge", "/ai-ecosystem", "/employee-workbench",
         "/workflow-employee-space", "/workflow-employee-space/stitch-full", "/business-docking",
         "/attendance-industry", "/qsm-pro", "/taiyangniao-pro", "/kellai", "/materials",
         "/purchase", "/print", "/printer-list", "/template-preview", "/approval-hub/workspace",
     }
     if page and scope.get("method") in ("GET", "HEAD"):
-        # Only the Vue page. API permissions and LAN administrator status are independent.
+        # Only Vue pages and static artwork. API permissions and LAN administrator status are independent.
         from app.infrastructure.auth.dependencies import resolve_session_user
 
         user = resolve_session_user(Request(scope))
