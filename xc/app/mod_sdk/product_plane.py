@@ -95,18 +95,20 @@ def company_duty_session(employee_id: str, context: dict[str, Any] | None) -> bo
         AgentModAuthorizationError,
         _bound_actor,
         company_control_session,
+        employee_admin,
     )
-    from app.infrastructure.auth.tenant_context import is_platform_admin
 
     try:
         actor = _bound_actor(context)
     except AgentModAuthorizationError:
         return False
+    if employee_admin(context, actor):
+        return bool(context.get("tenant_id")) or company_control_session(context["_actor_authorization"])
     if context.get("tenant_id"):
         from app.application.admin_control.cron_authority import scoped_occurrence
 
         return scoped_occurrence(employee_id, context)
-    return is_platform_admin(actor) and company_control_session(context["_actor_authorization"])
+    return False
 
 
 def employee_execution_block_reason(
