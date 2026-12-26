@@ -12,6 +12,7 @@ from typing import Any
 
 from starlette.types import ASGIApp
 
+from app.application.agent_orchestrator.run_events import notify_control
 from app.domain.aiopen.principal import ScreenPrincipal
 from app.infrastructure.aiopen.cursor_hub import aiopen_cursor_hub
 from app.infrastructure.mods.manifest import host_xcagi_version
@@ -213,7 +214,9 @@ def has_active_client_key(principal: ScreenPrincipal) -> bool:
 
 
 def revoke_client_key(principal: ScreenPrincipal) -> bool:
-    return _keys.revoke_client_key(principal)
+    if revoked := _keys.revoke_client_key(principal):
+        notify_control()
+    return revoked
 
 
 def required_operation_scope(app: ASGIApp, tool: str, args: dict[str, Any]) -> str:
@@ -269,7 +272,9 @@ def api_key_permits_execution(context: dict[str, Any], tool_id: str, action: str
 
 
 def revoke_api_key(key: str | None) -> bool:
-    return _keys.revoke(key)
+    if revoked := _keys.revoke(key):
+        notify_control()
+    return revoked
 
 
 def list_api_keys() -> list[dict[str, Any]]:

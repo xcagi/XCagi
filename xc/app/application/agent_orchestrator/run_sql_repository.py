@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.application.agent_orchestrator import run_terminal_metrics
-from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
+from app.application.agent_orchestrator.run_events import events_after, notify_control, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
     LLMCall,
@@ -1933,6 +1933,7 @@ class SQLAlchemyAgentRunRepository:
                     applied_at=command.applied_at or None,
                 )
             )
+        notify_control(command.run_id)
         return command
 
     def latest_task_control(self, run_id: str) -> TaskControlCommand | None:

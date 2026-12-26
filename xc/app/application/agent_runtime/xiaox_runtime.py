@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from app.application.agent_orchestrator import run_lifecycle
+from app.application.agent_orchestrator import run_events, run_lifecycle
 from app.application.agent_orchestrator.run_models import AgentRun, RunStatus
 from app.application.agent_orchestrator.trace_observation import (
     record_runtime_exit,
@@ -74,26 +74,51 @@ from app.domain.task_lifecycle.react_progress import (
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.receipts import project_child_calls as _project_child_calls
 from app.infrastructure.xiaox.receipts import resume_error as _resume_error
+from app.infrastructure.xiaox.lifecycle import METHODS
 from app.infrastructure.xiaox.transport import XiaoxTransportError
 from app.utils.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 
 if TYPE_CHECKING:
     from app.infrastructure.xiaox import XiaoxTransportConfig
 
-_CONTROL_POLL_SECONDS = 0.5
+_CONTROL_POLL_SECONDS = 2.0  # Cross-process changes and expiring credentials.
 _MAX_TOOL_EVIDENCE_RETRIES = 2
 logger = logging.getLogger(__name__)
 
 
 from app.application.agent_runtime.xiaox_runtime_hierarchy import (
     _compensation_feedback as _compensation_feedback,
-)
-from app.application.agent_runtime.xiaox_runtime_hierarchy import (
     _hierarchy_feedback as _hierarchy_feedback,
-)
-from app.application.agent_runtime.xiaox_runtime_hierarchy import (
     _recall_decomposition_context as _recall_decomposition_context,
 )
+
+
+def _event_data(committed):
+    """Project only persisted lifecycle facts, never the raw SDK payload."""
+    fact = committed.data
+    required = ("task_id", "thread_id", "turn_id", "item_id", "item_type", "status")
+    optional = ("native_error_kind", "native_http_status", "native_error_code", "native_required_capabilities")
+    data = {
+        "event_id": committed.event_id, "sequence": committed.sequence,
+        "lifecycle_sequence": fact["sequence"], "run_id": committed.run_id,
+        **{key: fact[key] for key in required},
+        **{key: fact[key] for key in optional if key in fact},
+    }
+    if fact["item_type"] == "mcpToolCall":
+        data.update(tool_id=fact["tool_id"], action=fact["action"])
+    return data
+
+
+def _public_event(method, data):
+    keys = ("event_id", "sequence", "lifecycle_sequence", "run_id", "task_id", "thread_id", "turn_id", "item_id")
+    if method.startswith("item/"):
+        item = {"type": data["item_type"], "id": data["item_id"], "status": data["status"]}
+        if data["item_type"] == "mcpToolCall":
+            item.update(server=data["tool_id"], tool=data["action"])
+        payload = {"item": item}
+    else:
+        payload = {"turn": {"status": data["status"]}}
+    return {"method": method, **{key: data[key] for key in keys}, "payload": payload}
 
 
 def _apply_user_feedback(
@@ -1434,9 +1459,7 @@ async def run_xiaox_agent(
                         result.pop("goal_response", None)
                         runtime_status = "running"
                         if goal_feedback is not None:
-                            stream = active.stream_turn(
-                                None, goal_feedback=goal_feedback, output_schema=action_schema
-                            )
+                            stream = active.stream_turn(None, goal_feedback=goal_feedback, output_schema=action_schema)
                         elif action_schema is not None:
                             stream = active.stream_turn(text, output_schema=action_schema)
                         else:
@@ -1445,17 +1468,21 @@ async def run_xiaox_agent(
                         pending = asyncio.ensure_future(anext(iterator))
                         turn_id = ""
                         terminal_readback_pending = False
-                        next_control_poll = 0.0
+                        wake = run_events.watch_control(run_id)
+                        deadline_check = time.monotonic() + _CONTROL_POLL_SECONDS
                         try:
-                            # Poll revocation without renewing the original deadline.
                             while True:
                                 done, _ = await asyncio.wait(
-                                    {pending}, timeout=_CONTROL_POLL_SECONDS
+                                    {pending, wake}, timeout=max(0, deadline_check - time.monotonic()),
+                                    return_when=asyncio.FIRST_COMPLETED,
                                 )
-                                if not done:
+                                if wake in done or time.monotonic() >= deadline_check:
+                                    run_events.unwatch_control(wake)
+                                    wake = run_events.watch_control(run_id)
                                     with observe_read_completion(run_id):
                                         store.observe_model_turn(grant.model_token)
-                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
+                                    deadline_check = time.monotonic() + _CONTROL_POLL_SECONDS
+                                if pending not in done:
                                     continue
                                 try:
                                     event = pending.result()
@@ -1477,13 +1504,11 @@ async def run_xiaox_agent(
                                         "原生事件传输中断，原业务效果待核对",
                                         outcome_unknown=True,
                                     ) from None
-                                # Throttle only text fragments, never lifecycle events.
                                 if event.get("method") not in (
                                     "item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
-                                ) or time.monotonic() >= next_control_poll:
+                                ):
                                     with observe_read_completion(run_id):
                                         store.observe_model_turn(grant.model_token)
-                                    next_control_poll = time.monotonic() + _CONTROL_POLL_SECONDS
                                 if event.get("thread_id") != thread_id:
                                     raise XiaoxBindingError(
                                         "binding_conflict", "运行事件不属于当前会话"
@@ -1522,12 +1547,7 @@ async def run_xiaox_agent(
                                             "runtime_event_conflict",
                                             "终态后仅允许原生已观察条目回读",
                                         )
-                                if method in {
-                                    "turn/started",
-                                    "turn/completed",
-                                    "item/started",
-                                    "item/completed",
-                                }:
+                                if method in METHODS:
                                     # Commit native identity and monotonic lifecycle facts
                                     # before projecting text or progress to any consumer.
                                     # Host feedback attempts are not SDK turn identities.
@@ -1541,44 +1561,9 @@ async def run_xiaox_agent(
                                     if committed is None:
                                         pending = asyncio.ensure_future(anext(iterator))
                                         continue
-                                    fact = committed.data
-                                    # All public projections share the persisted identity and
-                                    # reducer status. Never reinterpret the raw SDK payload.
-                                    data = {
-                                        "event_id": committed.event_id,
-                                        "sequence": committed.sequence,
-                                        "lifecycle_sequence": fact["sequence"],
-                                        "run_id": committed.run_id,
-                                        "task_id": fact["task_id"],
-                                        **{
-                                            key: fact[key]
-                                            for key in (
-                                                "thread_id",
-                                                "turn_id",
-                                                "item_id",
-                                                "item_type",
-                                                "status",
-                                            )
-                                        },
-                                    }
-                                    for key in (
-                                        "native_error_kind",
-                                        "native_http_status",
-                                        "native_error_code",
-                                        "native_required_capabilities",
-                                    ):
-                                        if key in fact:
-                                            data[key] = fact[key]
-                                    if fact["item_type"] == "mcpToolCall":
-                                        data.update(tool_id=fact["tool_id"], action=fact["action"])
-
+                                    data = _event_data(committed)
                                     result["trajectory"].append(
-                                        {
-                                            "round": attempt + 1,
-                                            "host_attempt": attempt + 1,
-                                            "event": method,
-                                            **data,
-                                        }
+                                        {"round": attempt + 1, "host_attempt": attempt + 1, "event": method, **data}
                                     )
                                 if method == "turn/started":
                                     result.update(turn_id=turn_id, rounds=attempt + 1)
@@ -1628,49 +1613,8 @@ async def run_xiaox_agent(
                                         result["trajectory"].append(
                                             {"event": method, **plan_observation}
                                         )
-                                if on_event is not None and method in {
-                                    "turn/started",
-                                    "turn/completed",
-                                    "item/started",
-                                    "item/completed",
-                                }:
-                                    emitted = on_event(
-                                        {
-                                            "method": method,
-                                            **{
-                                                key: data[key]
-                                                for key in (
-                                                    "event_id",
-                                                    "sequence",
-                                                    "lifecycle_sequence",
-                                                    "run_id",
-                                                    "task_id",
-                                                    "thread_id",
-                                                    "turn_id",
-                                                    "item_id",
-                                                )
-                                            },
-                                            "payload": (
-                                                {
-                                                    "item": {
-                                                        "type": data["item_type"],
-                                                        "id": data["item_id"],
-                                                        "status": data["status"],
-                                                        **(
-                                                            {
-                                                                "server": data["tool_id"],
-                                                                "tool": data["action"],
-                                                            }
-                                                            if data["item_type"] == "mcpToolCall"
-                                                            else {}
-                                                        ),
-                                                    }
-                                                }
-                                                if method.startswith("item/")
-                                                else {"turn": {"status": data["status"]}}
-                                            ),
-                                        }
-                                    )
+                                if on_event is not None and method in METHODS:
+                                    emitted = on_event(_public_event(method, data))
                                     if inspect.isawaitable(emitted):
                                         await emitted
                                 if method == "turn/completed":
@@ -1691,6 +1635,7 @@ async def run_xiaox_agent(
                                         break
                                 pending = asyncio.ensure_future(anext(iterator))
                         finally:
+                            run_events.unwatch_control(wake)
                             if not pending.done():
                                 pending.cancel()
                                 await asyncio.gather(pending, return_exceptions=True)

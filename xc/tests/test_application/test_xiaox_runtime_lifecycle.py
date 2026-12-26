@@ -111,7 +111,7 @@ def test_identical_unsequenced_text_deltas_are_not_mistaken_for_duplicate_events
     delta = event("item/agentMessage/delta", {"delta": "哈"}, item_id="message-one")
     private = [event("item/reasoning/" + kind, {"delta": "草稿"}) for kind in ("textDelta", "summaryTextDelta")]
     _, _, result = _reply(setup_runtime, [start, *private * 100, delta, copy.deepcopy(delta), message, finish])
-    assert 3 <= polls.call_count < 10
+    assert polls.call_count == 3
 
     assert result["ok"] is True and result["output"] == "哈哈"
     assert len(result["trajectory"]) == 3

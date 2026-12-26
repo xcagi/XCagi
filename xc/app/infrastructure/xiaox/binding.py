@@ -1032,4 +1032,8 @@ class XiaoxBindingStore:
                 closed_at=utc_now_iso(),
             )
 
-        return self.update(run_id, revoke)
+        from app.application.agent_orchestrator.run_events import notify_control
+
+        result = self.update(run_id, revoke)
+        notify_control(run_id)
+        return result

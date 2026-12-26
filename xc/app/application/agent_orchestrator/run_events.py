@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
+import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -10,6 +12,31 @@ from app.application.agent_orchestrator.run_model_support import new_id, utc_now
 
 if TYPE_CHECKING:
     from app.application.agent_orchestrator.run_models import AgentRun
+
+
+# Local wakeups carry no authority. Only the committed store can stop or authorize a run.
+_waiters: dict[asyncio.Future, str] = {}
+_lock = threading.Lock()
+
+
+def watch_control(run_id: str) -> asyncio.Future:
+    wake = asyncio.get_running_loop().create_future()
+    with _lock:
+        _waiters[wake] = run_id
+    return wake
+
+
+def unwatch_control(wake: asyncio.Future) -> None:
+    with _lock:
+        _waiters.pop(wake, None)
+    wake.cancel()
+
+
+def notify_control(run_id: str | None = None) -> None:
+    with _lock:
+        for wake, target in _waiters.items():
+            if run_id is None or target == run_id:
+                wake.get_loop().call_soon_threadsafe(wake.cancel)
 
 
 class EventCursorExpired(ValueError):
