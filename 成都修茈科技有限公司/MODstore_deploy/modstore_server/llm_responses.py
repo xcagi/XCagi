@@ -307,11 +307,14 @@ def _confirmed_rejection(status: int | None, detail: Any, upstream_vendor: str) 
         return None
     if status in {400, 403} and vendor == "moonshot":
         # LiteLLM may forward the Kimi error object or wrap it in its adapter message.
-        kind = "BadRequestError" if status == 400 else "APIError"
-        prefix = f"litellm.{kind}: OpenAIException - "
-        if message.startswith(prefix):
+        prefix, _, payload = message.partition(" - ")
+        if (status, prefix) in {
+            (400, "litellm.BadRequestError: OpenAIException"),
+            (403, "litellm.APIError: OpenAIException"),
+            (403, "litellm.APIError: APIError: OpenAIException"),
+        }:
             try:
-                detail = json.loads(message.removeprefix(prefix)).get("error", {})
+                detail = json.loads(payload).get("error", {})
             except (AttributeError, ValueError):
                 return None
             message = detail.get("message") if isinstance(detail, dict) else None
