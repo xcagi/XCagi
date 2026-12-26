@@ -149,22 +149,32 @@ class TestRequestContext:
 
         def restore(sid):
             rights.set_session_entitlements(
-                market_user_id=1, market_username="demo", entitled_client_mod_ids={sid}
+                market_user_id=1, market_username="demo", entitled_client_mod_ids={sid},
+                account_kind="admin" if sid == "a" else "enterprise", market_is_admin=sid == "a"
             )
+            return True
 
         seen = []
 
         async def app(scope, receive, send):
-            seen.append(rights.get_cached_entitled_client_mod_ids())
+            from app.infrastructure.mods.enterprise_entitlement_restore import (
+                restore_entitlements_from_session_id,
+            )
+
+            if rights.get_cached_entitled_client_mod_ids():
+                restore_entitlements_from_session_id(dict(scope["headers"])[b"x-session-id"].decode())
+            seen.append((rights.get_cached_entitled_client_mod_ids(), rights.is_admin_account_session()))
 
         monkeypatch.setattr(rights, "enterprise_mod_filter_active", lambda: True)
         monkeypatch.setattr(rights, "session_has_personal_plan", lambda sid: sid == "personal")
+        monkeypatch.setattr(rights, "_session_username_for_entitlements", lambda sid: sid)
+        monkeypatch.setattr(rights, "_augment_entitled_for_username", lambda name, ids: ids)
         monkeypatch.setattr(rights, "restore_entitlements_from_session_row", restore)
         for sid in ("a", "b", "personal", ""):
             scope = _http_scope("/api/mod-store/install", [(b"x-session-id", sid.encode())])
             scope["method"] = "POST"
             await ModContextMiddleware(app)(scope, AsyncMock(), AsyncMock())
-        assert seen == [{"a"}, {"b"}, set(), set()]
+        assert seen == [({"a"}, True), ({"b"}, False), (set(), False), (set(), False)]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("scope_type", ["lifespan", "http"])

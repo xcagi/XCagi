@@ -705,13 +705,7 @@ def _session_username_for_entitlements(session_id: str) -> str:
         from app.domain.shared_services.session_service import SessionService
 
         info = SessionService().validate_session(sid)
-        username: str | None = None
-        if info is None:
-            pass
-        elif isinstance(info, dict):
-            username = info.get("username")
-        else:
-            username = getattr(info, "username", None)
+        username = info.get("username") if isinstance(info, dict) else getattr(info, "username", None)
         if username:
             return str(username).strip()
     except RECOVERABLE_ERRORS:
@@ -725,6 +719,19 @@ def _augment_entitled_for_username(username: str, current: set[str] | None) -> s
     )
 
     return augment_entitled_client_mod_ids_for_username(username, current)
+
+
+def apply_account_mod_ids(username: str, mod_ids: set[str]) -> None:
+    """Replace only the module selection, retaining the authenticated identity."""
+    uid, name = get_cached_market_identity()
+    state = _current_entitlements()
+    set_session_entitlements(
+        market_user_id=uid,
+        market_username=username or name,
+        entitled_client_mod_ids=mod_ids,
+        account_kind=state.account_kind,
+        market_is_admin=state.is_admin,
+    )
 
 
 async def sync_entitlements_for_session(session_id: str, *, force: bool = False) -> set[str]:
@@ -806,13 +813,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
             if not _session_sync_is_current():
                 clear_session_entitlements(sid)
                 return set()
-            set_session_entitlements(
-                market_user_id=_current_entitlements().user_id,
-                market_username=local_username or _current_entitlements().username,
-                entitled_client_mod_ids=client_ids,
-                account_kind=_current_entitlements().account_kind,
-                market_is_admin=_current_entitlements().is_admin,
-            )
+            apply_account_mod_ids(local_username, client_ids)
             if persist_entitlements_to_session_row(sid, client_ids) is False:
                 if not restore_entitlements_from_session_row(sid):
                     clear_session_entitlements(sid)
@@ -846,13 +847,7 @@ async def _sync_entitlements_for_session(session_id: str, *, force: bool = False
             local_username, get_cached_entitled_client_mod_ids() or set()
         )
         if cached:
-            set_session_entitlements(
-                market_user_id=_current_entitlements().user_id,
-                market_username=local_username or _current_entitlements().username,
-                entitled_client_mod_ids=cached,
-                account_kind=_current_entitlements().account_kind,
-                market_is_admin=_current_entitlements().is_admin,
-            )
+            apply_account_mod_ids(local_username, cached)
         _record_entitlement_sync(sid)
         return cached
     except RECOVERABLE_ERRORS:
