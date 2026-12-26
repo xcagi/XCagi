@@ -20,6 +20,16 @@
         <p class="description">{{ mod.description || '暂无描述' }}</p>
       </div>
 
+      <div class="mod-section" v-if="tools.length">
+        <h3><i class="fa fa-wrench"></i> AI 可用工具 · 只读</h3>
+        <div v-for="tool in tools" :key="tool.tool_id" class="dependencies-list">
+          <div v-for="item in tool.actions" :key="item.action" class="dependency-item">
+            <span class="dep-name">{{ item.description }}</span>
+            <small style="overflow-wrap: anywhere">{{ tool.tool_id }}.{{ item.action }}</small>
+          </div>
+        </div>
+      </div>
+
       <div class="mod-section" v-if="mod.dependencies && Object.keys(mod.dependencies).length > 0">
         <h3><i class="fa fa-plug"></i> 依赖关系</h3>
         <div class="dependencies-list">
@@ -145,6 +155,7 @@ export default {
   emits: ['install', 'uninstall', 'update', 'rolled-back'],
   setup(props, { emit }) {
     const router = useRouter()
+    const tools = ref([])
     const entry = ref('')
     const userRating = ref(0)
     const userComment = ref('')
@@ -160,9 +171,15 @@ export default {
       const read = ++revision
       rollbackOption.value = null
       entry.value = ''
+      tools.value = []
       if (!installedId.value) return
-      if (router && props.mod.artifact === 'mod') {
-        void resolveInstalledEntry(router, installedId.value).then(path => {
+      if (props.mod.artifact === 'mod') {
+        void apiFetch(`/api/mods/${encodeURIComponent(installedId.value)}?include_tools=true`)
+          .then(response => response.ok ? response.json() : null)
+          .then(body => {
+            if (read === revision && body?.success) tools.value = body.data.ai_tools || []
+          }).catch(() => { if (read === revision) tools.value = [] })
+        if (router) void resolveInstalledEntry(router, installedId.value).then(path => {
           if (read === revision && path) entry.value = path
         })
       }
@@ -177,7 +194,7 @@ export default {
         // Only display actions backed by the current authenticated host response.
       }
     }
-    watch(installedId, loadRollback, { immediate: true })
+    watch([installedId, () => props.mod.version], loadRollback, { immediate: true })
 
     const rollbackVersion = async () => {
       const id = installedId.value
@@ -271,6 +288,7 @@ export default {
       userComment,
       statistics,
       ratings,
+      tools,
       rollbackOption,
       rollingBack,
       rollbackVersion,
