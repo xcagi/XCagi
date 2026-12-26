@@ -97,6 +97,19 @@ def _reads(meta):
     return {k: v for k, v in paths.items() if list(paths.values()).count(v) == 1}
 
 
+def mount_installed_queries(meta):
+    """Mount on activation, before any page visit, leaving staged upgrades untouched."""
+    from app.infrastructure.mods.manifest import ModMetadata
+    from app.infrastructure.mods.mod_manager import ensure_mod_api_ready
+
+    if not isinstance(meta, ModMetadata) or not _reads(meta):
+        return True
+    from app.infrastructure.mods.install_receipts import read_verified_install
+
+    installed = read_verified_install(meta.id)
+    return bool(installed and (installed["requires_restart"] or ensure_mod_api_ready(meta.id)))
+
+
 def _mounted(only=None):
     from app.infrastructure.mods.management.paths import is_mods_disabled
     from app.infrastructure.mods.mod_manager import get_mod_manager

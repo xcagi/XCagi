@@ -118,6 +118,13 @@ class PackageInstaller:
         ok, message, metadata = self._mods().install_mod_package(
             path, verify_signature=verify_signature, activate=activate, owner_scope=owner_scope
         )
+        if ok and activate and verify_signature and metadata and artifact != ARTIFACT_BUNDLE:
+            from app.application.tools.mod_tool_registry import mount_installed_queries
+
+            if not mount_installed_queries(metadata):
+                return ModStoreInstallResult(
+                    success=False, message="模块已安装，但查询接口未能挂载。"
+                )
         if ok and artifact == ARTIFACT_BUNDLE:
             message = f"{message}。本次只安装组合包清单，未展开成员。"
         data = (

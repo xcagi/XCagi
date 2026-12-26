@@ -37,6 +37,7 @@ def host(mod_accounts, signed_runtime_mod, tmp_path, monkeypatch):
     monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: manager)
     monkeypatch.setattr(ModRegistry, "_instance", ModRegistry())
     app = FastAPI()
+    monkeypatch.setattr("app.fastapi_app.get_fastapi_app", lambda: app)
     from app.infrastructure.mods.mod_auth import ModContextMiddleware
 
     app.add_middleware(ModContextMiddleware)
@@ -62,6 +63,13 @@ def run(ctx, tid, action, params):
     assert result["success"] and result["run_status"] == "completed", (tid, action, result)
     print("RECEIPT", tid, action, result["run_id"], result["run_status"])
     return result["result"]
+
+
+def install(package, owner="tenant:1"):
+    from app.fastapi_routes.mod_store_routes import _packages
+
+    result = _packages()._install(package, verify_signature=True, activate=True, owner_scope=owner)
+    assert result.success, result.message
 
 
 def test_business_modules(host, mod_accounts, signed_runtime_mod):
@@ -92,9 +100,7 @@ def test_business_modules(host, mod_accounts, signed_runtime_mod):
             package, _, _ = signed_runtime_mod.build_package(
                 mod_id=mid, source=file.parent.resolve()
             )
-            ok, msg, _ = manager.install_mod_package(package, owner_scope="tenant:1")
-            assert ok, msg
-            assert mod_manager._register_single_mod_http_routes(app, manager, mid)
+            install(package, owner="")
         specs = authorized_tool_specs(ctx)
         tools = discover_mod_tool_declarations()
         assert {tid[5:] for tid in tools} == set(ids)
@@ -151,10 +157,7 @@ def register_fastapi_routes(app,mod_id):
 """)
     package, _, _ = signed_runtime_mod.build_package(mod_id=mid, source=source)
     assert not get_tool_action_spec(tid, "query_items")
-    ok, msg, _ = manager.install_mod_package(package, owner_scope="tenant:1")
-    assert ok, msg
-    assert not get_tool_action_spec(tid, "query_items")
-    assert mod_manager._register_single_mod_http_routes(app, manager, mid)
+    install(package)
     assert merge_mod_tools({"products": {}})["products"] == {}
     assert set(discover_mod_tool_declarations()[tid]["actions"]) == {"query_items"}
     assert mod_capability_cards(mid, ctx)["tools"][0]["actions"][0]["action"] == "query_items"
@@ -169,9 +172,7 @@ def register_fastapi_routes(app,mod_id):
     manifest["ai_tools"][tid]["actions"] = {"query_inventory": query}
     (source / "manifest.json").write_text(json.dumps(manifest))
     updated, _, _ = signed_runtime_mod.build_package(mod_id=mid, source=source)
-    ok, msg, _ = manager.install_mod_package(updated, owner_scope="tenant:1")
-    assert ok, msg
-    assert mod_manager._register_single_mod_http_routes(app, manager, mid)
+    install(updated)
     assert not get_tool_action_spec(tid, "query_items")
     assert run(ctx, tid, "query_inventory", {"limit": 9})["data"] == {"count": 9}
     assert manager.uninstall_mod(mid)[0]
