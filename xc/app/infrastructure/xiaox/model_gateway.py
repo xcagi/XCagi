@@ -1148,6 +1148,7 @@ async def forward_responses(request: Request):
         inference_deadline = deadline = model_request_deadline(binding)
         from app.infrastructure.llm.retry_policy import (
             MODEL_CONTEXT_LIMIT,
+            MODEL_PLAN_UNAVAILABLE,
             MODEL_QUOTA_EXHAUSTED,
             MODEL_SCHEMA_REJECTED,
             is_safe_transport_retry,
@@ -1196,6 +1197,7 @@ async def forward_responses(request: Request):
                 details.update(
                     failure_kind={
                         MODEL_CONTEXT_LIMIT: "model_input_over_budget",
+                        MODEL_PLAN_UNAVAILABLE: "model_plan_unavailable",
                         MODEL_QUOTA_EXHAUSTED: "model_quota_exhausted",
                         MODEL_SCHEMA_REJECTED: "model_schema_rejected",
                     }[rejection_code],
@@ -1584,14 +1586,21 @@ async def forward_responses(request: Request):
             except (httpx.HTTPError, UnicodeDecodeError, OSError):
                 upstream_error = ""
             rejection_code = None
-            if route.gateway_kind == "market" and upstream.status_code in {422, 429}:
+            if route.gateway_kind == "market" and upstream.status_code in {403, 422, 429}:
                 try:
                     envelope = strict_json_loads(upstream.content)
                 except (ValueError, UnicodeDecodeError):
                     envelope = None
                 detail = envelope.get("detail") if isinstance(envelope, dict) else None
                 code = detail.get("code") if isinstance(detail, dict) else None
-                if code in (MODEL_CONTEXT_LIMIT, MODEL_QUOTA_EXHAUSTED, MODEL_SCHEMA_REJECTED):
+                if upstream.status_code == 403:
+                    if (
+                        route.key_source == "platform"
+                        and code == MODEL_PLAN_UNAVAILABLE
+                        and detail.get("retry_safe") is True
+                    ):
+                        rejection_code = code
+                elif code in (MODEL_CONTEXT_LIMIT, MODEL_QUOTA_EXHAUSTED, MODEL_SCHEMA_REJECTED):
                     rejection_code = code
             await record_failure(
                 slot_failure, upstream_error=upstream_error, rejection_code=rejection_code
@@ -1622,9 +1631,11 @@ async def forward_responses(request: Request):
                 requested_body
             )
             if (
-                upstream.status_code == 429
-                and attempt < 3
-                and (not quota_exhausted or can_change_route)
+                attempt < 3
+                and (
+                    (upstream.status_code == 429 and (not quota_exhausted or can_change_route))
+                    or (rejection_code == MODEL_PLAN_UNAVAILABLE and can_change_route)
+                )
             ):
                 delay = retry_delay(attempt, upstream.headers.get("retry-after"))
                 if request_remaining(deadline) > delay:
