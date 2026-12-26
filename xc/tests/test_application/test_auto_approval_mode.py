@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from app.application.agent_orchestrator.run_models import AgentStep
 from app.application.agent_orchestrator.run_repair import RunRepair
 from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
@@ -26,7 +28,8 @@ def test_medium_write_step_still_waits_without_auto_mode():
     assert RunRepair.can_auto_execute(_step(), {"chat_approval_mode": "manual"}) is False
 
 
-def test_auto_mode_uses_shared_autonomy_policy_for_registered_medium_action(tmp_path, monkeypatch):
+@pytest.fixture
+def medium_employee_policy(tmp_path, monkeypatch):
     from app.domain.autonomy import autonomy_guard
 
     registry = json.loads(
@@ -39,6 +42,9 @@ def test_auto_mode_uses_shared_autonomy_policy_for_registered_medium_action(tmp_
     monkeypatch.setenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", "auto_approve")
     monkeypatch.setattr(autonomy_guard, "_GUARD", None)
     monkeypatch.setattr(autonomy_guard, "_GUARD_POLICY_ENV", "")
+
+
+def test_auto_mode_uses_shared_autonomy_policy_for_registered_medium_action(medium_employee_policy):
     decision = RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "auto"})
     assert decision is not None
     assert decision["decision"] == "auto_approved"
@@ -49,21 +55,7 @@ def test_auto_mode_preserves_registered_human_approval_requirement():
     assert RunRepair.auto_execution_decision(_step(), {"chat_approval_mode": "auto"}) is None
 
 
-def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(
-    tmp_path, monkeypatch, trusted_actor
-):
-    from app.domain.autonomy import autonomy_guard
-
-    registry = json.loads(
-        (Path(__file__).parents[2] / "config/risk_actions.registry.json").read_text()
-    )
-    registry["tools"]["employee"]["actions"]["execute"]["allow_auto_execute"] = True
-    path = tmp_path / "risk-actions.json"
-    path.write_text(json.dumps(registry))
-    monkeypatch.setenv("XCAGI_RISK_REGISTRY_PATH", str(path))
-    monkeypatch.setenv("XCAGI_AUTONOMY_MEDIUM_RISK_POLICY", "auto_approve")
-    monkeypatch.setattr(autonomy_guard, "_GUARD", None)
-    monkeypatch.setattr(autonomy_guard, "_GUARD_POLICY_ENV", "")
+def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(medium_employee_policy, trusted_actor):
     from app.db.models import Tenant
     from app.db.models.user import Session as UserSession
     from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
@@ -105,31 +97,10 @@ def test_full_mode_uses_shared_autonomy_policy_with_owner_authorization(
     assert decide(member.context) is None
 
 
-def test_full_mode_never_bypasses_hard_boundary():
-    decision = RunRepair.auto_execution_decision(
-        _step(tool_id="unknown_tool", action="unknown_action"),
-        {"chat_approval_mode": "full"},
-    )
-    assert decision is None
-    decision = RunRepair.auto_execution_decision(
-        _step(tool_id="", action="db_migration"),
-        {"chat_approval_mode": "full"},
-    )
-    assert decision is None
-
-
-def test_auto_mode_never_bypasses_hard_boundary():
-    # 未注册动作由自治策略 fail-closed，自动审批模式也不能放行。
-    decision = RunRepair.auto_execution_decision(
-        _step(tool_id="unknown_tool", action="unknown_action"),
-        {"chat_approval_mode": "auto"},
-    )
-    assert decision is None
-    decision = RunRepair.auto_execution_decision(
-        _step(tool_id="", action="db_migration"),
-        {"chat_approval_mode": "auto"},
-    )
-    assert decision is None
+@pytest.mark.parametrize("mode", ["auto", "full"])
+def test_automatic_mode_preserves_hard_boundaries(mode):
+    for step in (_step("unknown_tool", "unknown_action"), _step("", "db_migration")):
+        assert RunRepair.auto_execution_decision(step, {"chat_approval_mode": mode}) is None
 
 
 def test_primary_admin_policy_uses_live_host_designation_and_full_mode(monkeypatch, trusted_actor):
@@ -160,3 +131,30 @@ def test_primary_admin_policy_uses_live_host_designation_and_full_mode(monkeypat
     with actor.factory.begin() as db:
         db.get(Session, actor.session_row_id).market_is_admin = False
     assert decide(_step(), ctx, preview=True) is None
+
+
+def test_verified_enterprise_founder_approval_is_scoped_and_revocable(trusted_actor):
+    from app.application.tenant_rbac_app_service import bind_verified_market_identity
+    from app.db.models import Tenant, User, UserSession
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+    from app.utils.time import utc_now_naive
+
+    owner = trusted_actor(user_id=31, tenant_id=8)
+    with owner.factory.begin() as db:
+        user, row = db.get(User, 31), db.get(UserSession, owner.session_row_id)
+        user.username = "founder"
+        user.created_at = utc_now_naive()
+        db.add(Tenant(id=8, code="founder", created_at=user.created_at, is_active=True))
+        row.market_user_id, row.market_is_enterprise, row.tenant_id, row.account_kind = 72, True, 8, "enterprise"
+    bind_verified_market_identity(user_id=31, market_username="founder", market_user_id=72,
+                                  market_is_enterprise=True, market_is_admin=False)
+    binding = bind_agent_actor_scope(session_id=owner.session_id, user_id="31")
+    ctx = dict(owner.context, _actor_authorization=binding, chat_approval_mode="full")
+    decide = RunRepair.auto_execution_decision
+    for step in (_step("excel_analysis", "export"), _step("generate_office_document"), _step()):
+        assert decide(step, ctx, preview=True)["decision"] == "auto_approved"
+        assert decide(step, dict(ctx, chat_approval_mode="manual"), preview=True) is None
+    assert decide(_step("system_maintenance", "enable_startup"), ctx, preview=True) is None
+    with owner.factory.begin() as db:
+        db.get(UserSession, owner.session_row_id).market_is_enterprise = False
+    assert decide(_step("excel_analysis", "export"), ctx, preview=True) is None

@@ -2256,6 +2256,7 @@
       "availability": "shared",
       "actions": {
         "execute": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": false,
           "required_params": [],
@@ -3281,6 +3282,7 @@
           "availability": "shared"
         },
         "execute": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": false,
           "timeout_seconds": 600,
@@ -3593,6 +3595,7 @@
           "availability": "shared"
         },
         "export": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": true,
           "required_params": [

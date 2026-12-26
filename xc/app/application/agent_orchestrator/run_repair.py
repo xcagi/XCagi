@@ -22,10 +22,10 @@ from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 def _live_full_scope(context: dict[str, Any], step: AgentStep) -> str | None:
     """Check live owner or local administrator authority for this step. A mode preference grants no authority."""
-    from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
-    from app.db.models import Tenant
+    from app.application.tenant_rbac_policy import active_owner
+    from app.db.models import UserSession
     from app.db.session import get_host_db
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
@@ -57,16 +57,18 @@ def _live_full_scope(context: dict[str, Any], step: AgentStep) -> str | None:
                 or market.get("impersonating_owner_id") is not None
             ):
                 return None
-            return "owner" if (
-                db.scalar(
-                    select(Tenant.id).where(
-                        Tenant.id == actor.tenant_id,
-                        Tenant.owner_user_id == actor.id,
-                        Tenant.is_active.is_(True),
-                    )
-                )
-                is not None
-            ) else None
+            if not active_owner(db, actor, actor.tenant_id):
+                return None
+            if not actor.market_user_id and not market.get("session_owner_id"):
+                return "owner"  # Local-only sessions retain the ordinary policy.
+            if (
+                market["account_kind"] == "enterprise" and actor.market_user_id
+                and market["session_owner_id"] == actor.market_user_id
+                and market["session_tenant_id"] == actor.tenant_id
+                and db.get(UserSession, binding["session_row_id"]).market_is_enterprise
+            ):
+                return "enterprise_owner"
+            return None
     except (AgentModAuthorizationError, SQLAlchemyError) + RECOVERABLE_ERRORS:
         return None
 
@@ -503,7 +505,7 @@ class RunRepair:
                 or str(step.risk).lower() not in {"low", "medium"}
             ):
                 return None
-        scope = authority if authority in {"primary_admin", "desktop_session"} else None
+        scope = authority if authority in {"primary_admin", "desktop_session", "enterprise_owner"} else None
         evaluate = guard.preview if preview else guard.evaluate
         try:
             decision = evaluate(
@@ -542,7 +544,8 @@ class RunRepair:
             "decision": "auto_approved",
             "reason": (
                 "chat_approval_mode=full: 主管理员在当前授权范围内自动审批"
-                if scope == "primary_admin" else "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
+                if scope == "primary_admin" else "chat_approval_mode=full: 企业所有者在本企业授权范围内自动审批"
+                if scope == "enterprise_owner" else "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
                 if approval_mode == "full"
                 else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
             ),
