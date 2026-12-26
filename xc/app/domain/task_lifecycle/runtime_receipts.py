@@ -36,7 +36,7 @@ def runtime_failure_diagnostics(run: Any, result: dict[str, Any]) -> dict[str, s
             else report.get("error_code") or "goal_verification_required"
         )
         reason = str(report.get("feedback") or result.get("error") or "")
-    elif result.get("execution_state") == "unknown":
+    elif result.get("execution_state") == "unknown" or result.get("model_reconciliation_required"):
         model_unknown = any(
             model_unsettled(run.metadata.get(key) or {})
             for key in ("xiaox_runtime", "codex_runtime")

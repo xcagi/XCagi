@@ -228,7 +228,9 @@ def runtime_chat_payload(result: dict[str, Any], *, conversation_id: str = "") -
     if result.get("pending_approval"):
         text = "任务已进入审批，请通过审批入口处理；原任务及参数已保留。"
     if result.get("reconciliation_required"):
-        if result.get("planning_stop_reason") in _PLANNING_STOP_REASONS:
+        if result.get("model_reconciliation_required") and result.get("verified_operations"):
+            text = "操作已完成，模型回复中断，无需重复提交。"
+        elif result.get("planning_stop_reason") in _PLANNING_STOP_REASONS:
             text = (
                 "工具调用触发运行保护提前停止，已确认的回执与已生成文件已保留在下方，"
                 "可直接查看或补充条件继续完成。"

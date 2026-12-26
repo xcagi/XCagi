@@ -326,6 +326,14 @@ def _refresh_queued_turn(
         not isinstance(result, dict) or result.get("run_id") != run.run_id
     ):
         return None
+    if view["status"] == "partial" and receipt.get("state") == "returned":
+        from app.application.ai_chat.queued_chat_delivery import metered_delivery
+
+        # Only the chat reply is complete. Never promote the underlying run or replay its writes.
+        if delivery := metered_delivery(get_agent_run_repository(), run, result, key):
+            return {**view, "status": "completed", "message": delivery[0], "reply_completed": True,
+                    "business_completed": False, "model_reconciliation_required": True,
+                    "requires_reconciliation": False, "retryable": False}
     pending = run.metadata.get("_xiaox_queued_request") or {}
     if view["status"] in _TERMINAL_TURNS or (
         pending.get("request_key") != key

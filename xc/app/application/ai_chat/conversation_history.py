@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from app.application.ai_chat.queued_chat_delivery import (
     chat_result_consistent,
+    metered_delivery,
     prepare_chat_delivery,
     reconcile_queued_chat_reply,
     record_persisted_chat_delivery,
@@ -328,6 +329,17 @@ def restore_runtime_history_files(page: dict[str, Any], context: dict[str, Any])
         ):
             from app.infrastructure.xiaox.receipts import published_drafts
 
+            if request.get("state") == "returned" and request.get("turn_id") == turn_id and (
+                delivery := metered_delivery(repository, run, request.get("result") or {}, key)
+            ):
+                row["content"], files = delivery
+                ui.pop("execution", None)
+                ui.update(outputArtifacts=files, runtimeContinuation={"runId": None, "status": "partial",
+                                                                     "sessionId": scope.session_id})
+                row["metadata"] = json.dumps(
+                    {**metadata, "summary": {**summary, "status": "partial"}, "ui": ui}, ensure_ascii=False
+                )
+                continue
             if drafts := published_drafts(run, repository.get, source_key=key):
                 ui = {**ui, "draftArtifacts": drafts}
                 row["metadata"] = json.dumps({**metadata, "ui": ui}, ensure_ascii=False)
@@ -512,7 +524,9 @@ def persist_chat_turn(
     )
 
     status: str = _payload_status(response_data)
-    if status == "waiting_user" and execution_result_wait_reason(response_data) in {
+    if _settle_queued and response_data.get("model_reconciliation_required") and response_data.get("verified_operations"):
+        status = "partial"
+    elif status == "waiting_user" and execution_result_wait_reason(response_data) in {
         "authorization",
         "approval",
     }:

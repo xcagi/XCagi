@@ -153,6 +153,16 @@ def classify_runtime_result(
             reconciliation_required=False,
         )
         return "failed"
+    if model_unsettled(metadata) and rows and all(receipt_verified(row) for row in rows):
+        # Keep the original model request fenced without invalidating settled child effects.
+        result.update(
+            verified_operations=True, model_reconciliation_required=True,
+            execution_state="partial", exit_status="partial", retryable=False,
+            runtime_completed=False, reconciliation_required=True,
+            failure_kind="model_usage_unknown", failure_stage="model",
+            error="模型计量待确认", output="操作已完成，模型回复中断，无需重复提交。",
+        )
+        return "blocked"
     if "unknown" in states or unbound_write or model_unsettled(metadata):
         notice = "执行或模型计量结果尚未确定，请核对原任务回执"
         lines = [notice + "。"]
