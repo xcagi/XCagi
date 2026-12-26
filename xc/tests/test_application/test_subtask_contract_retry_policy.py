@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -53,6 +54,19 @@ def test_first_delegation_preserves_parent_no_replay_policy(admission_env):
     assert current.metadata["non_retryable"] is True
     assert requires_retry_reconciliation(current)
     assert not env.invocations
+
+    from app.infrastructure.xiaox.binding import _identity
+    from app.infrastructure.xiaox.lifecycle import publication_error_in_session
+
+    store = SimpleNamespace(repository=env.repository, _validate_goal=lambda *_: None)
+    with env.actor.factory() as db:
+        metadata = {"identity_digest": _identity(child)}
+        assert publication_error_in_session(store, db, child, metadata) is None
+        assert publication_error_in_session(store, db, current, {}).code == "reconciliation_required"
+        current.metadata["recovery"] = {"state": "manual_reconciliation_required"}
+        db.get(AgentRunRecord, current.run_id).payload_json = json.dumps(current.to_dict())
+        db.flush()
+        assert publication_error_in_session(store, db, child, metadata).code == "reconciliation_required"
 
 
 @pytest.mark.parametrize(

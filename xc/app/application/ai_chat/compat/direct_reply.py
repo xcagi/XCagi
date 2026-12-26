@@ -502,6 +502,21 @@ async def direct_reply(
         tenant_scope(int(tenant_id) if tenant_id is not None else None),
         model_rate_limit_scope(context),
     ):
+        if (
+            not visual and (body.source or "normal") in {"normal", "pro"}
+            and isinstance(context.get("_actor_authorization"), dict)
+        ):
+            from app.infrastructure.mods.employee_registry import get_employee_registry
+
+            # A mention only rules out a direct answer. The runtime owns selection and permissions.
+            text = body.message.casefold()
+            packs = await asyncio.to_thread(lambda: get_employee_registry().list_packs())
+            if any(
+                name and str(name).casefold() in text
+                for pack in packs
+                for name in (pack["pack_id"], pack["name"], pack["employee"].get("label"))
+            ):
+                return None
         if not visual and body.source not in {"douyin_comment", "douyin_guest", "douyin_dm"}:
             if answer := _simple_math_reply(body.message):
                 payload = _payload(answer)
