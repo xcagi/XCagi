@@ -305,4 +305,4 @@ def test_gateway_binds_delegation_rule_only_for_chat_surface(setup_gateway):
 
     chat_text, emp_text = asyncio.run(run_both())
     assert "冒充该员工代答" in chat_text
-    assert "冒充该员工代答" not in emp_text
+    assert "禁止再次委派给自己" in emp_text and "冒充该员工代答" not in emp_text

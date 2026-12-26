@@ -7,6 +7,7 @@ from typing import Any, NoReturn, cast
 
 from sqlalchemy import select, text
 
+from app.application.agent_orchestrator.run_events import notify_control
 from app.application.tenant_rbac_policy import (
     TENANT_PERMISSION_CODES,
     owner_permission_for_user,
@@ -168,6 +169,8 @@ class RbacAppService:
             # Permission replacement and session invalidation must commit
             # together. A failed session DELETE must roll back both changes.
             sessions_revoked = _revoke_role_sessions(db, role_name) if revoke_sessions else 0
+        if revoke_sessions:
+            notify_control()
         return {**data, "sessions_revoked": sessions_revoked}
 
     def delete_role(self, role_id: int, *, tenant_id: int | None = None) -> None:
@@ -291,7 +294,8 @@ class RbacAppService:
                 _fail("角色不属于该用户所属租户", 403)
             if user_role == "admin" and user.tenant_id is not None:
                 _fail("租户用户不能分配平台管理员角色", 403)
-            if user.role != user_role:
+            changed = user.role != user_role
+            if changed:
                 user.role = user_role
                 revoked = int(
                     db.query(UserSession)
@@ -302,6 +306,8 @@ class RbacAppService:
             else:
                 revoked = 0
             user_id = user.id
+        if changed:
+            notify_control()
         return {
             "user_id": user_id,
             "role": user_role,

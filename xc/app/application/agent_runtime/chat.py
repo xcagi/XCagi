@@ -526,19 +526,14 @@ def _run_runtime_chat(
 
 
 EMPLOYEE_DELEGATION_RULE = (
-    "用户点名要求某个具名 AI 员工、专家或岗位（例如「XC智能会计」、xc-smart-accountant）来回答或干活时，"
-    "必须按顺序两步完成真实委派（不要跳步）："
-    "第一步先只调用 capability_describe(tool_id=\"employee\", action=\"execute\") 发布员工执行契约，"
-    "等它返回成功后下一步再调用 execute_action"
-    "(tool_id=\"employee\", action=\"execute\", params={\"employee_id\": 员工包ID或确切名称, \"task\": 交给该员工的具体任务})；"
-    "不要把 execute_action 与 describe 放在同一轮并行发出。"
-    "employee_id 可填员工包ID（如 xc-smart-accountant）或确切名称（如 XC智能会计）。"
-    "若遇到 error_code=\"contract_not_published\"，只说明该工具契约尚未 describe 发布，不代表员工包未安装，"
-    "应先补调 capability_describe 等返回后再重试 execute_action。"
-    "禁止先输出目标声明、方案或执行预告就结束回复，禁止不调用该员工而凭自身知识冒充该员工代答。"
-    "拿到该员工返回的真实结果后再如实转述；只有明确回执提示员工包未安装时才按提示修正 employee_id 重试或说明。"
+    '点名员工、专家或岗位时先单独调用 capability_describe(tool_id="employee", action="execute")，成功后再调用 '
+    'execute_action(tool_id="employee", action="execute", params={"employee_id": 员工包ID或确切名称（如 XC智能会计）, "task": 具体业务问题、完整数据、约束与交付要求})。'
+    "不要转发要求调用员工本人的调度指令。contract_not_published 表示须先补调 describe 再重试，不代表未安装。"
+    "禁止仅输出目标声明或冒充该员工代答。按真实回执转述，只有明确提示未安装才修正ID重试或说明。"
 )
 
 
 def with_delegation_rule(text: str, surface: str) -> str:
-    return text if surface == "employee" else text + "\n\n" + EMPLOYEE_DELEGATION_RULE
+    if surface == "employee":
+        return text + "\n\n你已是被调用的员工。调用你本人的要求已满足，直接处理业务问题，禁止再次委派给自己。严格遵循用户指定的计算口径，复核中间结果与总数。"
+    return text + "\n\n" + EMPLOYEE_DELEGATION_RULE

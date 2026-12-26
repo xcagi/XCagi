@@ -8,7 +8,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from typing import Any, Protocol, cast
 
-from app.application.agent_orchestrator.run_events import events_after, sequence_run_events
+from app.application.agent_orchestrator.run_events import events_after, notify_control, sequence_run_events
 from app.application.agent_orchestrator.run_models import (
     AgentRun,
     RunContextScope,
@@ -655,6 +655,7 @@ class InMemoryAgentRunRepository:
                 requested_by=requested_by,
             )
             self._commands[command.command_id] = copy.deepcopy(command)
+            notify_control(command.run_id)
             return copy.deepcopy(command)
 
     def latest_task_controls(self, run_ids: list[str]) -> dict[str, TaskControlCommand]:

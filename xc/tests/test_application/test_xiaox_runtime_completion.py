@@ -429,8 +429,9 @@ def test_cancellation_is_not_overridden_by_already_verified_business_receipts(tu
 async def _idle_turn(setup_runtime, store):
     invoke, _ = setup_runtime
     transport = Transport(store, events=completed()[:1], hang=True)
-    running = asyncio.create_task(invoke(store, transport))
-    await transport.active.wait()
+    started = asyncio.Event()
+    running = asyncio.create_task(invoke(store, transport, on_event=lambda _: started.set()))
+    await asyncio.wait_for(started.wait(), 1)
     return running
 
 
@@ -461,11 +462,18 @@ def test_controlled_cancellation_preserves_new_unknown_receipts_on_already_cance
     assert store.run.final_output["xiaox_result"]["reconciliation_required"] is True
 
 
-async def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch):
-    monkeypatch.setattr(runtime, "_CONTROL_POLL_SECONDS", 0.001)
+@pytest.mark.parametrize("source", ["timer", "role", "command"])
+async def test_authority_revocation_is_observed_even_when_stream_is_idle(setup_runtime, monkeypatch, source):
+    from app.application.agent_orchestrator.run_repository import InMemoryAgentRunRepository
+
+    monkeypatch.setattr(runtime, "_CONTROL_POLL_SECONDS", 0.01 if source == "timer" else 60)
     store = Store()
     running = await _idle_turn(setup_runtime, store)
     store.auth_error = "owner_changed"
+    if source == "role":
+        await asyncio.to_thread(runtime.run_events.notify_control)
+    elif source == "command":
+        await asyncio.to_thread(InMemoryAgentRunRepository().request_task_control, store.run.run_id, "cancel")
     result = await asyncio.wait_for(running, 1)
     assert result["ok"] is False and result["native_failure_code"] == "owner_changed"
     assert result["error_code"] == "runtime_event_reconciliation_required"

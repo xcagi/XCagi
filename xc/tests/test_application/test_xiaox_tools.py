@@ -296,23 +296,17 @@ def test_write_uses_original_approval_and_stable_task_for_repeated_model_calls(b
     assert "approval_grant" not in card
 
 
-def test_employee_execute_describe_then_execute_dispatches_real_child(
-    trusted_actor, monkeypatch, tmp_path
-):
+@pytest.mark.parametrize("employee", ["XC智能会计", "xc-smart-accountant"])
+def test_employee_execute_describe_then_execute_dispatches_real_child(trusted_actor, monkeypatch, tmp_path, employee):
+    monkeypatch.setattr("app.application.employee_runtime.loader._iter_installed_manifests",
+                        lambda: [("acct", "xc-smart-accountant", {"name": "XC智能会计"})])
     setup = _make_bridge(
-        trusted_actor,
-        monkeypatch,
-        tmp_path,
-        kind="write",
-        customer_names=(),
-        extra_permissions=("employee.execute",),
+        trusted_actor, monkeypatch, tmp_path, kind="write", customer_names=(), extra_permissions=("employee.execute",),
     )
-    dispatched = []
-    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", dispatched.append)
+    monkeypatch.setattr(setup.bridge.orchestrator, "execute_dispatched_run", Mock())
     raw_args = _action_args(
-        "employee",
-        "execute",
-        {"employee_id": "xc-smart-accountant", "task": "小规模纳税人增值税征收率一般是多少？"},
+        "employee", "execute",
+        {"employee_id": employee, "task": "小规模纳税人增值税征收率一般是多少？"},
         call_id="emp-call-1",
     )
     missing = setup.bridge.invoke(setup.grant.mcp_token, "execute_action", dict(raw_args))
@@ -331,7 +325,7 @@ def test_employee_execute_describe_then_execute_dispatches_real_child(
     assert calls, receipt
     call = next(iter(calls.values()))
     child = setup.store.repository.get(call["child_run_id"])
-    assert child is not None
+    assert child.metadata["plan"]["nodes"][0]["params"]["employee_id"] == "xc-smart-accountant"
 
 
 def test_host_owned_generic_write_contract_preserves_approval_and_deduplication(bridge_setup):
