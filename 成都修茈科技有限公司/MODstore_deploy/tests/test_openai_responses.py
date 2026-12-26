@@ -82,6 +82,14 @@ def _result(**changes):
     }
 
 
+def _set_vendor(billed, vendor):
+    capabilities = {**CAPABILITIES, "upstream_vendor": vendor}
+    billed["contract"] = {
+        "runtime": codex_route_contract("litellm", "account-model", capabilities),
+        "model_capabilities": capabilities,
+    }
+
+
 def _request(token, key=KEY):
     return Request(
         {
@@ -266,11 +274,7 @@ def billed(db, monkeypatch):
 
 @pytest.mark.parametrize(("vendor", "expected"), [("moonshot", None), ("openai", "disabled")])
 async def test_forward_only_supported_responses_options(billed, vendor, expected):
-    capabilities = {**CAPABILITIES, "upstream_vendor": vendor}
-    billed["contract"] = {
-        "runtime": codex_route_contract("litellm", "account-model", capabilities),
-        "model_capabilities": capabilities,
-    }
+    _set_vendor(billed, vendor)
     result = await billed["call"]()
     assert result.status_code == 200
     forwarded = json.loads(billed["requests"][0].content)
@@ -636,11 +640,7 @@ async def test_proxy_quota_denial_requires_native_single_attempt_counters(
 async def test_terminal_refusal_is_recoverable_by_request_id(
     billed, db, wallet_response_lost, vendor, status, code, message
 ):
-    capabilities = {**CAPABILITIES, "upstream_vendor": vendor}
-    billed["contract"] = {
-        "runtime": codex_route_contract("litellm", "account-model", capabilities),
-        "model_capabilities": capabilities,
-    }
+    _set_vendor(billed, vendor)
     billed["status"] = status
     billed["error_message"] = message
     if wallet_response_lost:
@@ -985,7 +985,7 @@ async def test_asgi_disconnect_persists_original_terminal(billed, db, disconnect
     assert concurrency.inflight(db, CONCURRENCY_KEY) == 0
 
 
-@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize("wrapper", ["", "OpenAIException", "APIError: OpenAIException"])
 @pytest.mark.parametrize(
     "vendor,headers,named",
     [
@@ -996,23 +996,18 @@ async def test_asgi_disconnect_persists_original_terminal(billed, db, disconnect
     ],
 )
 async def test_kimi_subscription_refusal_releases_before_route_change(
-    billed, db, wrapped, vendor, headers, named
+    billed, db, wrapper, vendor, headers, named
 ):
-    capabilities = {**CAPABILITIES, "upstream_vendor": vendor}
-    billed["contract"] = {
-        "runtime": codex_route_contract("litellm", "account-model", capabilities),
-        "model_capabilities": capabilities,
+    _set_vendor(billed, vendor)
+    detail = {
+        "type": "permission_denied_error",
+        "message": "Your current subscription does not have access to Kimi Code right now. "
+        "Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing",
     }
-    error = {
-        "error": {
-            "type": "permission_denied_error",
-            "message": "Your current subscription does not have access to Kimi Code right now. "
-            "Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing",
-        }
-    }
-    if wrapped:
-        error = {"error": {"message": "litellm.APIError: OpenAIException - " + json.dumps(error)}}
-    billed.update(status=403, error_body=error, headers=headers)
+    if wrapper:
+        payload = json.dumps({"error": detail})
+        detail = {"message": f"litellm.APIError: {wrapper} - {payload}"}
+    billed.update(status=403, error_body={"error": detail}, headers=headers)
     result = await billed["call"]()
     assert result.status_code == 403
     assert json.loads(result.body)["detail"]["code"] == (
