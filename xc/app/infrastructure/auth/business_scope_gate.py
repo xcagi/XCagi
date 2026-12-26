@@ -75,13 +75,7 @@ def require_tenant_scoped_permission(read_code: str, write_code: str | None = No
             return None
         if getattr(user, "tenant_id", None) is None:
             raise HTTPException(status_code=403, detail="该旧业务接口尚未提供安全的租户数据隔离")
-        if _requires_rbac(user):
-            from app.application.facades.session_facade import get_auth_service
-
-            code = _permission_code(request, read_code, write_code)
-            if not get_auth_service().has_permission(user, code):
-                raise HTTPException(status_code=403, detail="权限不足")
-        return user
+        return _authorize(user, _permission_code(request, read_code, write_code))
 
     return guard
 
@@ -100,10 +94,15 @@ def check_legacy_business_user_permission(user, permission_code: str):
         raise HTTPException(status_code=401, detail="请先登录")
     if user.tenant_id is not None or user.role != "admin" or user.tier != "admin":
         raise HTTPException(status_code=403, detail="该旧业务接口尚未提供安全的租户数据隔离")
-    from app.application.facades.session_facade import get_auth_service
+    return _authorize(user, permission_code)
 
-    if not get_auth_service().has_permission(user, permission_code):
-        raise HTTPException(status_code=403, detail="权限不足")
+
+def _authorize(user, code: str):
+    if _requires_rbac(user):
+        from app.application.facades.session_facade import get_auth_service
+
+        if not get_auth_service().has_permission(user, code):
+            raise HTTPException(status_code=403, detail="权限不足")
     return user
 
 
@@ -116,12 +115,7 @@ def _guard_shipment_download(request: Request, read_code: str):
         if _requires_rbac(user):
             raise HTTPException(status_code=403, detail="该旧业务接口尚未提供安全的租户数据隔离")
         return user
-    if _requires_rbac(user):
-        from app.application.facades.session_facade import get_auth_service
-
-        if not get_auth_service().has_permission(user, read_code):
-            raise HTTPException(status_code=403, detail="权限不足")
-    return user
+    return _authorize(user, read_code)
 
 
 def require_scoped_business_permission(read_code: str, write_code: str | None = None):
@@ -135,6 +129,18 @@ def require_scoped_business_permission(read_code: str, write_code: str | None = 
             if resolve_product_sku() == "enterprise"
             else resolve_session_user(request)
         )
+        if (
+            request.method == "GET"
+            and _request_path(request) == "/api/mod/xcagi-erp-domain-bridge/products/units"
+        ):
+            from app.infrastructure.tenant_scope import current_tenant_id
+
+            if user is None:
+                raise HTTPException(status_code=401, detail="请先登录")
+            if user.tenant_id is not None:
+                if current_tenant_id() != user.tenant_id:
+                    raise HTTPException(status_code=403, detail="企业归属不一致")
+                return _authorize(user, read_code)
         return check_legacy_business_user_permission(
             user, _permission_code(request, read_code, write_code)
         )
@@ -152,12 +158,7 @@ def require_print_permission(code: str = "print.label"):
         user = resolve_session_user(request)
         if not _requires_rbac(user):
             return None
-        user = get_logged_in_user(request)
-        from app.application.facades.session_facade import get_auth_service
-
-        if not get_auth_service().has_permission(user, code):
-            raise HTTPException(status_code=403, detail="权限不足")
-        return user
+        return _authorize(get_logged_in_user(request), code)
 
     return guard
 

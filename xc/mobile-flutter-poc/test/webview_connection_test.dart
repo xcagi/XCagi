@@ -20,6 +20,7 @@ void main() {
                   serverMode: 'lan',
                   fhdHost: '$host:5011',
                   localBaseUrl: 'http://$host:5011/',
+                  sessionId: 'sid-a',
                   accessToken: 'account-a')));
       await tester.pumpWidget(MaterialApp(
           home: DesktopToolWebViewScreen(
@@ -33,7 +34,8 @@ void main() {
       expect(controller.request!.uri.path, '/workflow-employee-space');
       expect(controller.request!.headers['Authorization'], 'Bearer account-a');
       expect(platform.cookie!.domain, host);
-      expect(platform.cookie!.value, 'account-a');
+      expect(platform.cookie!.value, 'sid-a');
+      expect(controller.request!.headers['X-Session-ID'], 'sid-a');
       expect(
           await platform.delegate!.navigate!(NavigationRequest(
               url: 'http://$host:5011/customers', isMainFrame: true)),
@@ -59,7 +61,7 @@ void main() {
       await tester.pump();
       expect(controller.scripts.single,
           contains("location.origin !== 'http://$host:5011'"));
-      expect(controller.scripts.single, contains('session_id=account-a'));
+      expect(controller.scripts.single, contains('session_id=sid-a'));
       await api.clearActiveAuth();
       await tester.pump();
       expect(find.text('账号已切换，请重新打开页面'), findsOneWidget);

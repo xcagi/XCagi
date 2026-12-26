@@ -17,11 +17,11 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 def client(monkeypatch):
     from app.fastapi_routes.ai_assistant import router as ai_router
     from app.fastapi_routes.domains.customer.customer_routes import router as customer_router
+    from app.fastapi_routes.domains.product.catalog_routes import router as product_router
     from app.fastapi_routes.domains.shipment.shipment_orders import router as shipment_router
     from app.fastapi_routes.excel_extract import router as excel_router
     from app.fastapi_routes.materials import router as material_router
     from app.fastapi_routes.print_routes import router as print_router
-    from app.fastapi_routes.domains.product.catalog_routes import router as product_router
     from app.legacy.routes.sidebar_capability_compat import router as sidebar_router
 
     principal = [SimpleNamespace(id=11, role="user", tier="enterprise", tenant_id=7)]
@@ -67,8 +67,10 @@ def test_two_tenant_founders_and_member_cannot_reach_unscoped_business(
 ):
     http, principal = client
     owned_customer = (method, path) == ("POST", "/api/customers")
-    if owned_customer:
+    scoped = owned_customer or path == "/api/materials"
+    if scoped:
         create_actor = request.getfixturevalue("trusted_actor")
+    if owned_customer:
         legacy_write = MagicMock(side_effect=AssertionError("unscoped customer write reached"))
         monkeypatch.setattr(
             "app.fastapi_routes.domains.customer.customer_routes._run_customers_agent", legacy_write
@@ -83,14 +85,14 @@ def test_two_tenant_founders_and_member_cannot_reach_unscoped_business(
             create_actor(
                 user_id=user.id, tenant_id=user.tenant_id, role=user.role, permissions=[]
             ).headers
-            if owned_customer
+            if scoped
             else {}
         )
         response = http.request(
             method, path, json={} if method == "POST" else None, headers=headers
         )
         assert response.status_code == 403, (method, path, user, response.text)
-        assert ("权限不足" if owned_customer else "租户数据隔离") in response.text
+        assert ("权限不足" if scoped else "租户数据隔离") in response.text
     if owned_customer:
         legacy_write.assert_not_called()
 

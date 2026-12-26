@@ -83,3 +83,34 @@ def test_native_alias_preserves_enterprise_permission_denial(native, monkeypatch
     )
     assert response.status_code == 403
     assert permission.call_args.args[1] == "shipment.edit"
+
+
+def test_erp_unit_choices_require_matching_tenant_and_product_view(monkeypatch):
+    from fastapi import Depends
+
+    from app.infrastructure.auth import business_scope_gate as gate
+    from app.infrastructure.tenant_scope import tenant_scope
+
+    path = "/api/mod/xcagi-erp-domain-bridge/products/units"
+    user = SimpleNamespace(tenant_id=7)
+    permission = Mock(return_value=True)
+    monkeypatch.setattr(gate, "resolve_product_sku", lambda: "enterprise")
+    monkeypatch.setattr(gate, "get_logged_in_user", lambda request: user)
+    monkeypatch.setattr(
+        "app.application.facades.session_facade.get_auth_service",
+        lambda: SimpleNamespace(has_permission=permission),
+    )
+    app = FastAPI()
+    app.get(path, dependencies=[Depends(gate.require_scoped_business_permission("product.view"))])(
+        lambda: {}
+    )
+    client = TestClient(app)
+    with tenant_scope(8):
+        assert client.get(path).status_code == 403
+    with tenant_scope(7):
+        assert client.get(path).status_code == 200
+        permission.assert_called_once_with(user, "product.view")
+        permission.return_value = False
+        assert client.get(path).status_code == 403
+        user = None
+        assert client.get(path).status_code == 401

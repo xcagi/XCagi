@@ -423,15 +423,19 @@ describe('router/index enhanced', () => {
     expect(router.currentRoute.value.name).toBe('settings')
   })
 
-  it('redirects browser admin account to admin console in enterprise mode', async () => {
+  it.each([false, true])('chooses admin navigation for embedded=%s', async embedded => {
+    const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(embedded ? 'Android XCAGI-Mobile/1' : 'Chrome')
     mockIsEnterpriseEdition.mockReturnValue(true)
     mockValidateEnterpriseSession.mockResolvedValue(true)
     mockAccountProfileStore.isAdminAccount = true
     mockIsDesktopShell.mockReturnValue(false)
-    await router.push('/settings')
-    // Admin account should be redirected to admin console
-    // The guard calls window.location.href which we can't easily test
-    // but we can verify the navigation was aborted
+    try {
+      await router.push('/login')
+      mockResolveAdminConsoleHomeUrl.mockClear()
+      await router.push('/settings?shell=1')
+      expect(mockResolveAdminConsoleHomeUrl).toHaveBeenCalledTimes(embedded ? 0 : 1)
+      if (embedded) expect(router.currentRoute.value.name).toBe('settings')
+    } finally { agent.mockRestore() }
   })
 
   it('blocks desktop shell admin account from admin console (web-only SSOT)', async () => {
