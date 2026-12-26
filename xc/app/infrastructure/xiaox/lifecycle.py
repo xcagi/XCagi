@@ -687,6 +687,9 @@ def publication_error_in_session(
     credential_current: bool | None = None,
 ) -> Any:
     """Fence success publication without denying evidence or shutdown writes."""
+    from app.application.agent_orchestrator.subtask_contract_sql import (
+        _parent_reconciliation_required,
+    )
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
     from app.db.models.agent import AgentRunRecord, AgentTaskCommandRecord
     from app.db.models.user import Session as UserSession
@@ -700,7 +703,7 @@ def publication_error_in_session(
     try:
         if generation is not None and metadata.get("generation") != generation:
             raise XiaoxBindingError("token_invalid", "原运行授权已被更新")
-        current, seen = run, set()
+        current, seen, contracted = run, set(), False
         for _ in range(16):
             if current.run_id in seen:
                 raise XiaoxBindingError("owner_changed", "任务父子关联形成循环")
@@ -721,9 +724,11 @@ def publication_error_in_session(
             if current.status in {"cancelled", "paused"}:
                 raise XiaoxBindingError(current.status, "任务已取消或暂停，原回执保留")
             if (
-                current.metadata.get("non_retryable")
-                or (current.metadata.get("recovery") or {}).get("state")
-                == "manual_reconciliation_required"
+                (current.metadata.get("recovery") or {}).get("state") == "manual_reconciliation_required"
+                or (
+                    current.metadata.get("non_retryable")
+                    and (not contracted or _parent_reconciliation_required(db, current))
+                )
             ):
                 raise XiaoxBindingError("reconciliation_required", "原业务效果尚需核对")
             parent_id = (current.metadata.get("runtime_context") or {}).get("parent_run_id")
@@ -743,7 +748,8 @@ def publication_error_in_session(
                 mod_id_of_run(parent_run),
             ) != (run.user_id, tenant_id_of_run(run), mod_id_of_run(run)):
                 raise XiaoxBindingError("owner_changed", "原父任务归属或控制状态不可核验")
-            if current.metadata.get("subtask_contract"):
+            contracted = bool(current.metadata.get("subtask_contract"))
+            if contracted:
                 from app.application.agent_orchestrator.subtask_contracts import (
                     validate_subtask_binding,
                 )

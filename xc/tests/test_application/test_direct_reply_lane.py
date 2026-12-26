@@ -53,6 +53,21 @@ def test_direct_reply_eligibility(message, context, expected):
     assert lane.direct_reply_eligible(_body(message), _context(**context)) is expected
 
 
+@pytest.mark.parametrize("name", ["XC智能会计", "XC-SMART-accountant"])
+@pytest.mark.parametrize("source", ["normal", "pro"])
+async def test_named_employee_skips_direct_answer(monkeypatch, name, source):
+    from app.infrastructure.mods.employee_registry import get_employee_registry
+
+    pack = {"name": "XC智能会计", "pack_id": "xc-smart-accountant", "employee": {}}
+    monkeypatch.setattr(get_employee_registry(), "list_packs", lambda: [pack])
+    body = _bound_turn(source, f"请实际调用{name}回答，186减159是多少？", _actor_authorization={})
+    call = _patch_answer(monkeypatch, '{"action":"reply","reply":"27"}')
+    stream, backend = _stream(None)
+    assert [event async for event in stream.run(Mock(), body)] == [b"backend"]
+    assert backend.calls == 1
+    call.assert_not_awaited()
+
+
 def test_direct_reply_eligibility_skips_offline(monkeypatch):
     monkeypatch.setattr("app.application.agent_runtime.chat.is_offline", lambda mode: True)
     assert lane.direct_reply_eligible(_body("正常", mode="offline"), _context()) is False
@@ -130,7 +145,8 @@ async def test_local_admin_generate_image_returns_markdown_image(monkeypatch):
     call.assert_not_awaited()
 
 
-async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
+@pytest.mark.parametrize("label,kind,mime", [("表情包", "image", "image/png"), ("视频", "video", "video/mp4")])
+async def test_local_admin_saves_and_sends_media(monkeypatch, tmp_path, label, kind, mime):
     import base64
     import io
 
@@ -141,55 +157,20 @@ async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
     _as_primary_admin(monkeypatch)
     monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
-    buf = io.BytesIO()
-    Image.new("RGB", (32, 32), "red").save(buf, format="PNG")
-    data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    data = b"\x00\x00\x00\x18ftypmp42"
+    if kind == "image":
+        buf = io.BytesIO()
+        Image.new("RGB", (32, 32), "red").save(buf, format="PNG")
+        data = buf.getvalue()
+    prefix = f"data:{mime};base64,"
+    context = _context(_local_admin_request=True, local_user_id="1", tenant_id=1)
+    attachment = {"kind": kind, "data_url": prefix + base64.b64encode(data).decode()}
     saved = await lane.direct_reply(
-        Mock(),
-        _body("存表情包"),
-        _context(
-            _local_admin_request=True,
-            local_user_id="1",
-            tenant_id=1,
-            multimodal_attachments=[{"kind": "image", "data_url": data_url}],
-        ),
+        Mock(), _body("存" + label), dict(context, multimodal_attachments=[attachment])
     )
-    assert saved is not None and "已存为表情包" in saved["response"]
-    sent = await lane.direct_reply(
-        Mock(),
-        _body("发表情包"),
-        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
-    )
-    assert sent is not None and "![表情包](data:image/png;base64," in sent["response"]
-    call.assert_not_awaited()
-
-
-async def test_local_admin_saves_and_sends_video(monkeypatch, tmp_path):
-    import base64
-
-    from app.application import media_companion
-
-    call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
-    _as_primary_admin(monkeypatch)
-    monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
-    data_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
-    saved = await lane.direct_reply(
-        Mock(),
-        _body("存视频"),
-        _context(
-            _local_admin_request=True,
-            local_user_id="1",
-            tenant_id=1,
-            multimodal_attachments=[{"kind": "video", "data_url": data_url}],
-        ),
-    )
-    assert saved is not None and "已存为视频" in saved["response"]
-    sent = await lane.direct_reply(
-        Mock(),
-        _body("发视频"),
-        _context(_local_admin_request=True, local_user_id="1", tenant_id=1),
-    )
-    assert sent is not None and "![视频](data:video/mp4;base64," in sent["response"]
+    assert saved is not None and "已存为" + label in saved["response"]
+    sent = await lane.direct_reply(Mock(), _body("发" + label), context)
+    assert sent is not None and f"![{label}]({prefix}" in sent["response"]
     call.assert_not_awaited()
 
 
@@ -218,14 +199,8 @@ def test_router_prompt_keeps_pure_math_out_of_the_runtime():
 
 async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
 
-    _patch_answer(monkeypatch, "")
-    call = AsyncMock(
-        side_effect=[
-            TimeoutError("slow"),
-            {"choices": [{"message": {"content": '{"action":"reply","reply":"已经恢复。"}'}}]},
-        ]
-    )
-    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    call = _patch_answer(monkeypatch, "")
+    call.side_effect = [TimeoutError("slow"), _model_response('{"action":"reply","reply":"已经恢复。"}')]
     payload = await lane.direct_reply(Mock(), _body("你好"), _context())
     assert payload["success"] is True and payload["response"] == "已经恢复。"
     assert call.await_count == 2
@@ -233,9 +208,8 @@ async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
 
 async def test_direct_model_timeout_reports_after_one_retry(monkeypatch):
 
-    _patch_answer(monkeypatch, "")
-    call = AsyncMock(side_effect=TimeoutError("slow"))
-    monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
+    call = _patch_answer(monkeypatch, "")
+    call.side_effect = TimeoutError("slow")
     payload = await lane.direct_reply(Mock(), _body("你好"), _context())
     assert payload["success"] is False
     assert payload["error_code"] == "model_request_timeout"
@@ -339,16 +313,6 @@ async def test_direct_reply_returns_payload_for_reply_action(monkeypatch):
         '{"action":"reply","reply":"这里填写真实回复正文"}',
         "...",
         "{}",
-    ],
-)
-async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content):
-    _patch_answer(monkeypatch, content)
-    assert await lane.direct_reply(Mock(), _body(), _context()) is None
-
-
-@pytest.mark.parametrize(
-    "content",
-    [
         '{"action":"enterprise","action":"reply","reply":"yes"}',
         '{"action":"reply","reply":"one","reply":"two"}',
         '{"action":"reply","reply":true}',
@@ -363,7 +327,7 @@ async def test_direct_reply_defers_without_a_reply_decision(monkeypatch, content
         {"action": "reply", "reply": "yes"},
     ],
 )
-async def test_direct_reply_rejects_broken_protocol(monkeypatch, content):
+async def test_direct_reply_defers_without_a_valid_reply(monkeypatch, content):
     _patch_answer(monkeypatch, content)
     assert await lane.direct_reply(Mock(), _body(), _context()) is None
 
@@ -405,19 +369,7 @@ async def test_workflow_interrupt_never_calls_direct_model(monkeypatch, message)
 
 async def test_direct_reply_defers_when_model_call_fails(monkeypatch):
 
-    monkeypatch.setattr(
-        PersonaLlmClient,
-        "chat_completion",
-        AsyncMock(side_effect=ConnectionError("upstream unavailable")),
-    )
-    monkeypatch.setattr(
-        "app.infrastructure.llm.model_admission.model_rate_limit_scope",
-        lambda context: __import__("contextlib").nullcontext(),
-    )
-    monkeypatch.setattr(
-        "app.infrastructure.tenant_scope.tenant_scope",
-        lambda tenant: __import__("contextlib").nullcontext(),
-    )
+    _patch_answer(monkeypatch, "").side_effect = ConnectionError("upstream unavailable")
     assert await lane.direct_reply(Mock(), _body(), _context()) is None
 
 
@@ -821,9 +773,7 @@ async def test_trusted_local_admin_visual_uses_server_history_not_caller_payload
     Image.new("RGB", (32, 32), "white").save(buf, format="PNG")
     data_url = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
     call = _patch_answer(monkeypatch, '{"action":"reply","reply":"图中是白色。"}')
-    monkeypatch.setattr(
-        "app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True
-    )
+    _as_primary_admin(monkeypatch)
     monkeypatch.setattr(
         "app.application.ai_chat.compat.persona.owned_recent_history",
         lambda owner, body: [{"role": "assistant", "content": "SERVER_HISTORY_MARK"}],
