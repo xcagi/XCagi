@@ -517,14 +517,65 @@ def queued_delivery_status(run: AgentRun) -> str | None:
     return "failed" if "failed" in states else "pending"
 
 
+def metered_delivery(
+    repository: AgentRunRepository, run: AgentRun, result: dict[str, Any], key: str
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Recover only this turn's verified files, including pre-split persisted results."""
+    from app.domain.task_lifecycle.runtime_receipts import model_unsettled, receipt_verified
+    from app.infrastructure.xiaox.receipts import intermediate_artifacts, published_drafts
+
+    native = _mapping(run.metadata.get("xiaox_runtime"))
+    calls = _mapping(native.get("calls"))
+    rows = _mapping(result).get("business_receipts") or []
+    if (
+        not isinstance(result, dict) or not key or run.metadata.get("runtime_current_request_key") != key
+        or run.status != "blocked" or result.get("run_id") != run.run_id
+        or not result.get("reconciliation_required") or not model_unsettled(native)
+        or result.get("failure_kind") != "model_usage_unknown" or result.get("error_code")
+        or not isinstance(rows, list) or not rows or len(rows) != len(calls)
+        or not all(
+            isinstance(row, dict) and isinstance(row.get("call_id"), str)
+            and (call := _mapping(calls.get(row["call_id"]))) and receipt_verified(call)
+            and all(row.get(k) == call.get(k) for k in ("fingerprint", "child_run_id", "state"))
+            for row in rows
+        )
+        or {row["call_id"] for row in rows} != set(calls)
+    ):
+        return None
+    files = published_drafts(run, repository.get, source_key=key) + intermediate_artifacts(run, repository.get)
+    text = "操作已完成，模型回复中断，无需重复提交。"
+    if files:
+        links = [f'[{item["name"].translate(_LINK_ESCAPE)}]({item["uri"]})' for item in files]
+        text = "文件已生成，模型回复中断，无需重复提交。\n" + "\n".join(links)
+    return text, files
+
+
+_LINK_ESCAPE = str.maketrans("[]\\\r\n", "［］＼  ")
+
+
+def queued_chat_payload(
+    repository: AgentRunRepository, run: AgentRun, result: dict[str, Any], session: str
+) -> dict[str, Any]:
+    from app.application.agent_runtime.chat import runtime_chat_payload
+    from app.application.agent_runtime.gateway import public_runtime_result
+
+    payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
+    key = (run.metadata.get("_xiaox_queued_request") or {}).get("request_key")
+    if delivery := metered_delivery(repository, run, result, key):
+        text, files = delivery
+        payload.update(response=text, message=text, execution_state="partial", verified_operations=True,
+                       requires_reconciliation=False, model_reconciliation_required=True, retryable=False)
+        payload["runtime_context_update"].update(agent_runtime_run_id=None, status="partial")
+        payload["data"].update(text=text, execution_state="partial", output_artifacts=files)
+    return payload
+
+
 def prepare_chat_delivery(
     user_id: str, context: dict[str, Any], payload: dict[str, Any],
 ) -> tuple[AgentRunRepository, AgentRun, str, dict[str, Any]] | None:
     """Bind transcript to server-side returned result."""
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.agent_runtime.chat import runtime_chat_payload
-    from app.application.agent_runtime.gateway import public_runtime_result
 
     if payload.get("runtime") != "xiaox" or payload.get("execution_state") == "queued":
         return None
@@ -548,7 +599,7 @@ def prepare_chat_delivery(
         result, _ = queued_delivery_result(run, turn)
         if result is None:
             return None
-        expected = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
+        expected = queued_chat_payload(repository, run, result, session)
         if any(
             payload.get(key) != expected.get(key)
             for key in ("runtime", "run_id", "execution_state", "success", "response", "data")
@@ -707,8 +758,6 @@ def reconcile_queued_chat_reply(
     from app.application.agent_orchestrator.run_models import RunContextScope
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
-    from app.application.agent_runtime.chat import runtime_chat_payload
-    from app.application.agent_runtime.gateway import public_runtime_result
     from app.application.ai_chat.conversation_history import persist_chat_turn
     from app.application.task_conversation_store import durable_user_id
     from app.domain.shared_services.conversation_service import ConversationRevisionError
@@ -777,7 +826,7 @@ def reconcile_queued_chat_reply(
         if not publish or result is None or not chat_result_consistent(run, key, result):
             return False
         result_digest = canonical_digest(result)
-        payload = runtime_chat_payload(public_runtime_result(result), conversation_id=session)
+        payload = queued_chat_payload(repository, run, result, session)
         delivery_attempt = (repository, run, turn_id, result)
         saved = _mapping(run.metadata.get("runtime_context"))
         binding = _mapping(saved.get("_mod_authorization")) if mod else None

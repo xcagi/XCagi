@@ -39,6 +39,7 @@ from app.domain.task_lifecycle.agent_runtime_results import (
     base_runtime_result,
     interrupted_queue_result,
     model_unsettled,
+    receipt_verified,
     withhold_runtime_output,
 )
 from app.infrastructure.xiaox.binding import (
@@ -594,7 +595,12 @@ def _execute_queued_runtime(
         checkpoint = result.get("pending_model_checkpoint")
         rows = [{"call_id": key, **row} for key, row in current.get("calls", {}).items()]
         waiting_model = bool(checkpoint and checkpoint == pending_model_checkpoint(parent, rows))
-        if (model_unsettled(current) and not waiting_model) or any(
+        if (
+            result.get("model_reconciliation_required") and result.get("execution_state") == "partial"
+            and rows and all(receipt_verified(row) for row in rows)
+        ):
+            result.update(retryable=False, reconciliation_required=True)
+        elif (model_unsettled(current) and not waiting_model) or any(
             call.get("state") in {"claimed", "unknown"}
             for call in current.get("calls", {}).values()
         ):

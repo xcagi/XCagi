@@ -132,6 +132,7 @@ def publish(state, call_id, params, *, inspect_pending=None):
     assert receipt.get("pending_approval"), receipt
     child = state.repository.get(receipt["run_id"])
     import json
+
     from app.fastapi_routes.domains.agent.route_support import public_run_dict
 
     prompt = public_run_dict(
@@ -283,11 +284,11 @@ def test_approved_authored_draft_is_downloadable_without_accepting_the_goal(
 
 
 def activate_worker(state):
+    from app.infrastructure.xiaox.lifecycle import begin_runtime_attempt
     from app.infrastructure.xiaox.queued_runtime import (
         _ClaimedRuntimeRepository,
         bind_worker_feedback_window,
     )
-    from app.infrastructure.xiaox.lifecycle import begin_runtime_attempt
 
     parent = state.repository.get(state.parent.run_id)
     state.queue.enqueue(parent, requested_by=parent.user_id)
@@ -324,10 +325,10 @@ def test_revision_needs_existing_file_and_original_turn_feedback(
     office, trusted_actor, monkeypatch, tmp_path, finish
 ):
     from app.application.agent_orchestrator.artifact_files import artifact_path
+    from app.db.models.user import Session
     from app.infrastructure.xiaox.binding import XiaoxBindingError
     from app.infrastructure.xiaox.lifecycle import begin_runtime_attempt
     from app.infrastructure.xiaox.queued_runtime import bind_worker_feedback_window
-    from app.db.models.user import Session
 
     state = office
     v1 = publish(
@@ -527,6 +528,7 @@ def test_original_conversation_projection_and_separate_final_evidence(
     office, monkeypatch
 ):
     import json
+
     from app.application.agent_orchestrator.artifact_files import artifact_path
     from app.application.ai_chat.conversation_history import (
         restore_runtime_history_files,
@@ -669,6 +671,65 @@ def test_draft_honors_the_original_automatic_approval_policy(office):
             state.repository.get(state.parent.run_id), state.repository.get
         )
     ] == [child.run_id]
+
+
+def test_unsettled_model_keeps_verified_draft_without_replay(office, monkeypatch):
+    import json
+
+    from app.application.agent_runtime.public_result import public_runtime_result
+    from app.application.ai_chat.conversation_history import restore_runtime_history_files
+    from app.application.ai_chat.dialogue_memory import conversation_key
+    from app.application.ai_chat.queued_chat_delivery import metered_delivery, queued_chat_payload
+    from app.domain.task_lifecycle.agent_runtime_results import classify_runtime_result
+
+    child = office.approve(office.invoke("memo", proposal(["仅供测试"]), *OFFICE_ACTION))
+    rows = office.store.receipt_snapshot(office.parent.run_id)
+    parent = office.repository.get(office.parent.run_id)
+    parent.status = "blocked"
+    native = parent.metadata["xiaox_runtime"]
+    native["model_reconciliation_required"] = True
+    result = {"run_id": parent.run_id, "runtime": "xiaox"}
+    classify_runtime_result(result, rows, native, "reply", "failed")
+    assert result["execution_state"] == "partial" and result["verified_operations"]
+    assert result["retryable"] is False and not result["ok"]
+    public = public_runtime_result(result)
+    for state in ("partial", "unknown"):
+        public["execution_state"] = state
+        payload = queued_chat_payload(office.repository, parent, public, office.session)
+        [file] = payload["data"]["output_artifacts"]
+        assert file["run_id"] == child.run_id and file["uri"] in payload["response"]
+        assert not payload["requires_reconciliation"] and payload["model_reconciliation_required"]
+        assert not payload["success"] and not payload["retryable"]
+    assert not metered_delivery(office.repository, parent, public, "other")
+    parent.metadata["runtime_requests"][office.key].update(state="returned", result=public)
+    monkeypatch.setattr(office.repository, "get", lambda key, get=office.repository.get:
+                        parent if key == parent.run_id else get(key))
+    context = {"mod_id": "", **parent.metadata["runtime_context"]}
+    binding = {"run_id": parent.run_id, "turn_id": office.turn, "conversation_id": office.session}
+    meta = {
+        "business_harness": dict(**binding, recall_bound=True, queued_reply=True,
+                                 conversation_key=conversation_key(context)),
+        "summary": dict(**binding, action="runtime_reply", status="unknown"),
+    }
+    row = {"role": "assistant", "content": "结果待核对", "metadata": json.dumps(meta)}
+    restore_runtime_history_files({"messages": [row]}, context)
+    assert file["uri"] in row["content"]
+    assert json.loads(row["metadata"])["summary"]["status"] == "partial"
+    from app.application.task_conversation_store import _refresh_queued_turn
+
+    turn = _refresh_queued_turn(context, {**binding, "status": "partial"}, row)
+    assert turn["reply_completed"] and not turn["business_completed"] and file["uri"] in turn["message"]
+    app = FastAPI()
+    app.include_router(router)
+    with TestClient(app, headers=office.actor.headers) as client:
+        response = client.get(file["uri"])
+        assert response.status_code == 200
+        assert hashlib.sha256(response.content).hexdigest() == file["metadata"]["sha256"]
+    native["calls"]["unresolved"] = {"state": "unknown"}
+    mixed = {}
+    classify_runtime_result(mixed, [*rows, {"state": "unknown"}], native, "reply", "failed")
+    assert mixed["execution_state"] == "unknown" and not mixed["verified_operations"]
+    assert not metered_delivery(office.repository, parent, public, office.key)
 
 
 def test_failed_native_turn_keeps_previously_published_files(office, monkeypatch):
