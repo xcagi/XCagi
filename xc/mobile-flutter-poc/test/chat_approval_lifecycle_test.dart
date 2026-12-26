@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_api.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_models.dart';
 import 'package:xcagi_flutter_poc/src/api/mobile_session_store.dart';
@@ -36,6 +37,19 @@ class _Api extends MobileApiClient {
   int remainingReads = 0;
   final blockedRead = Completer<String>();
   final sentModes = <String?>[];
+  final downloads = <String>[];
+
+  @override
+  Future<List<int>> workspaceFileRequest(String path, {
+    Map<String, String> query = const {}, List<int>? upload, String name = '',
+    String field = 'file', required int expectedGeneration, required String expectedBase,
+    String activeModId = '',
+  }) async {
+    expectSync(expectedGeneration, authGeneration);
+    expectSync(expectedBase, _base);
+    downloads.add(path);
+    throw StateError('test download stopped');
+  }
 
   @override
   Future<String> resolveSessionBaseUrl() async {
@@ -125,6 +139,27 @@ Future<void> _send(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('chat only downloads local run artifacts in the active account', (tester) async {
+    final api = _Api()..delayedReply = Completer<String>();
+    final repo = _Repository(api);
+    addTearDown(api.dispose);
+    addTearDown(repo.dispose);
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.light(), home: ChatScreen(
+      conversation: _conversation, initialMessages: const [], repository: repo)));
+    await tester.pumpAndSettle();
+    const path = '/api/agent/runs/run_42/artifacts/docx_1';
+    api.delayedReply!.complete('[memo.docx]($path)');
+    await _send(tester);
+    final tap = tester.widget<MarkdownBody>(find.byType(MarkdownBody).last).onTapLink!;
+    tap('memo.docx', 'https://example.invalid$path', '');
+    tap('memo.docx', '$path/../other', '');
+    await tester.pump();
+    expect(api.downloads, isEmpty);
+    tap('memo.docx', path, '');
+    await tester.pumpAndSettle();
+    expect(api.downloads, ['api/mobile/v1/workspace/agent/runs/run_42/artifacts/docx_1']);
+  });
+
   testWidgets('stream stays visible until the reader scrolls up', (tester) async {
     final api = _Api()..delayedReply = Completer<String>();
     final repo = _Repository(api);

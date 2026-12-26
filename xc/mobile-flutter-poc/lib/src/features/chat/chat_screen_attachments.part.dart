@@ -34,6 +34,35 @@ abstract class _ChatAttachmentActions extends _ChatStateMessaging {
     return false;
   }
 
+  bool _openingResult = false;
+
+  Future<void> _openResultFile(String name, String? href) async {
+    final client = _repository?.client;
+    if (_openingResult || client == null || _chatInvalidated ||
+        client.authGeneration != _chatGeneration) {
+      return;
+    }
+    final match = RegExp(r'^/api/agent/runs/([a-zA-Z0-9_-]{1,160})/artifacts/([a-zA-Z0-9_-]{1,160})$')
+        .firstMatch(href ?? '');
+    if (match == null) return;
+    _openingResult = true;
+    final session = NativeWorkspaceSession(client);
+    bool active() => mounted && !_chatInvalidated && session.active &&
+        client.authGeneration == _chatGeneration && ModalRoute.of(context)?.isCurrent == true;
+    try {
+      final bytes = await session.download(
+          'api/mobile/v1/workspace/agent/runs/${match[1]}/artifacts/${match[2]}');
+      final safeName = name.trim().replaceAll(RegExp(r'[\\/\x00-\x1f]'), '_');
+      await shareWorkspaceFile(const {'', '.', '..'}.contains(safeName) ? '任务结果' : safeName,
+          bytes, isCurrent: active);
+    } catch (error) {
+      if (active()) _showMessage(mobileErrorText(error, fallback: '附件下载失败'));
+    } finally {
+      session.dispose();
+      _openingResult = false;
+    }
+  }
+
   Future<void> _pickAttachments() async {
     if (_sending || _uploading) return;
     if (widget.conversation.type != ConversationType.pinnedAssistant) {

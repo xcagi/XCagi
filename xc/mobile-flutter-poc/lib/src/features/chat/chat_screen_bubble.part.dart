@@ -45,6 +45,8 @@ class _ChatRichBody extends StatelessWidget {
   Widget _prose(BuildContext context, String value) {
     if (!formatProse) return Text(value, style: style);
     return MarkdownBody(
+      onTapLink: (name, href, _) => context.findAncestorStateOfType<_ChatScreenState>()
+          ?._openResultFile(name, href),
       data: value, softLineBreak: true, fitContent: true,
       imageBuilder: (_, title, alt) => Text(alt ?? title ?? '', style: style),
       styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
