@@ -555,6 +555,10 @@ def _worker(
                 context["_renew_elt_file_deadline"] = renew_file_deadline
             failure_stage = "tool_execution"
             try:
+                if data.get("mod_revision"):
+                    from app.application.tools.mod_tool_registry import restore_revision
+
+                    restore_revision(data["mod_revision"], context)
                 output = executor_type().execute(step, runtime_context=context)
             finally:
                 route_metadata = scoped_route_metadata(worker_client[0] if worker_client else None)
@@ -841,10 +845,21 @@ def execute_isolated(executor, step, context, deadline: float) -> dict[str, Any]
     from app.infrastructure.chat_stream_lifetime import current_lifetime
     from app.infrastructure.llm.client import capture_worker_llm_scope, record_worker_route_metadata
 
+    revision = None
+    if step.tool_id.startswith("mod__"):
+        from fastapi import HTTPException
+
+        from app.application.tools.mod_tool_registry import capture_revision
+
+        try:
+            revision = capture_revision(step, context)
+        except (PermissionError, HTTPException, ValueError):
+            return {"success": False, "error_code": "mod_unavailable", "retryable": False}
     try:
         payload = json.dumps(
             {
                 "step": step.to_dict(),
+                "mod_revision": revision,
                 "context": context,
                 "business_db_url": _caller_business_db_url(),
             },

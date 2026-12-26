@@ -13,6 +13,7 @@ import shutil
 import tempfile
 import uuid
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -208,6 +209,12 @@ def install_extracted(
         return was_loaded
 
 
+# Spawned query workers consume one host revision and never publish runtime state.
+query_revision: ContextVar[tuple[tuple[str, str, str], ...]] = ContextVar(
+    "query_revision", default=()
+)
+
+
 def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
     """Apply a staged package only in a different process, before loading it."""
     root = _root(mods_root)
@@ -217,7 +224,7 @@ def activate_pending_install(mod_id: str, *, mods_root: str) -> bool:
         row = _read(state / "receipt.json")
         if not row or not row.get("requires_restart"):
             return True
-        if row.get("install_process_id") == PROCESS_ID:
+        if query_revision.get() or row.get("install_process_id") == PROCESS_ID:
             return False
         pending = state / ("pending-" + str(row.get("package_sha256") or ""))
         if str(pending) != row.get("installed_root") or not pending.is_dir():
@@ -329,12 +336,19 @@ def _verified_tree(
     except (OSError, ValueError):
         return None
     result = dict(row, file_sha256=files)
-    if result.get("runtime_process_id") != PROCESS_ID and not result.get("requires_restart"):
+    revision = (mod_id, digest, result.get("runtime_process_id"))
+    if (
+        result.get("runtime_process_id") != PROCESS_ID
+        and revision not in query_revision.get()
+        and not result.get("requires_restart")
+    ):
         result["runtime_status"] = "installed"
     return result
 
 
 def mark_runtime_loaded(mod_id: str, *, mods_root: str, api_registered: bool = False) -> None:
+    if query_revision.get():
+        return
     state = _state_dir(_root(mods_root), mod_id)
     with _LOCK, state_lock(state):
         recover_mod_state(state)

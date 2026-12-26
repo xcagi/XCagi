@@ -161,3 +161,47 @@ def test_install_requires_compatible_sales_sdk(monkeypatch):
     assert validate_dependencies(metadata, [])
     monkeypatch.setattr(bi_sales, "BI_SALES_API_VERSION", 2)
     assert not validate_dependencies(metadata, ["host:bi-sales"])
+
+
+def test_agent_live_install_query_and_removal(workspace, mod_accounts):
+    from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
+    from app.application.tools.mod_tool_registry import mod_capability_cards
+    from app.application.tools.workflow_tools.dispatch import execute_registered_workflow_tool
+    from app.infrastructure.auth.agent_mod_scope import bind_agent_actor_scope
+
+    tid = "mod__xcagi-bi"
+    context = {
+        "user_id": "1",
+        "tenant_id": "1",
+        "_actor_authorization": bind_agent_actor_scope(session_id="mod-session-1", user_id="1"),
+    }
+    assert get_tool_action_spec(tid, "query_report")
+    workspace.headers["X-Session-ID"] = "mod-session-1"
+    cards = mod_capability_cards(MOD_ID, context)
+    assert cards["capability_count"] == 2
+    response = workspace.get(f"/api/mods/{MOD_ID}?include_tools=true")
+    assert response.json()["data"]["ai_tools"] == cards["tools"], response.text
+
+    def query(**extra):
+        return execute_registered_workflow_tool(
+            tid, "query_report", {**PERIOD, **extra, "_runtime_context": context}
+        )
+
+    result = query()
+    assert result["success"], result
+    assert result["data"]["kpis"]["order_amount"] == "142.07"
+    assert not query(tenant_id=2)["success"]
+    with mod_accounts.sessions.begin() as db:
+        role = db.query(Role).filter_by(name="bi-analyst").one()
+        role.permissions = [
+            permission for permission in role.permissions if permission.code != DETAIL
+        ]
+    assert mod_capability_cards(MOD_ID, context)["capability_count"] == 1
+    with mod_accounts.sessions.begin() as db:
+        db.query(LoginSession).filter_by(user_id=1).one().entitled_mod_ids_json = "[]"
+    assert not mod_capability_cards(MOD_ID, context)["tools"]
+    assert not query()["success"]
+    workspace.headers["X-Session-ID"] = "mod-session-1"
+    assert workspace.delete(f"/api/mods/{MOD_ID}").json()["success"]
+    assert not get_tool_action_spec(tid, "query_report")
+    assert not query()["success"]

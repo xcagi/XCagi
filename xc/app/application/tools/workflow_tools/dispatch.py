@@ -120,6 +120,11 @@ def execute_registered_workflow_tool(tool_id: str, action: str, params: dict | N
         from app.application.employee_runtime.file_review import review_local_file
 
         return review_local_file(runtime_context, params)
+    if tool_id.startswith("mod__"):
+        from app.application.tools.mod_tool_registry import execute_mod_query
+        from app.domain.shared_services.tools_workflow_dispatch import _run_awaitable
+
+        return _run_awaitable(execute_mod_query(tool_id, action, params, runtime_context))
     if tool_id in {"market", "delivery"}:
         from app.application.tools.platform_read import execute_platform_read
         from app.domain.shared_services.tools_workflow_dispatch import _run_awaitable

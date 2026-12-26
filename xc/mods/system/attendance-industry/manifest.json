@@ -1,5 +1,6 @@
 {
   "id": "attendance-industry",
+  "scope": "global",
   "name": "通用考勤模块",
   "mod_category": "system",
   "version": "1.0.9",

@@ -64,6 +64,7 @@ def complete_receipt(
     """Publish the usage row and completed receipt in one database transaction."""
     if receipt["operation"] == "responses" and (receipt.get("rejection") or {}).get("code") in {
         ledger.UPSTREAM_ACCOUNT_OVERDUE,
+        ledger.UPSTREAM_PLAN_UNAVAILABLE,
         ledger.UPSTREAM_REFUSED,
     }:
         # The original request has no model result. Only a confirmed wallet

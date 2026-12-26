@@ -216,6 +216,8 @@ def market_gateway(gateway, monkeypatch):
         assert request.headers["authorization"] == "Bearer account-secret"
         assert request.headers["x-xcmax-route-token"] == "snapshot-secret"
         request_id = request.headers["idempotency-key"]
+        if len(calls)==1 and control.get("first_refusal"):
+            return httpx.Response(403,json={"detail":control["first_refusal"]})
         if control["status"] != 200:
             extra = {"json": control["body"]} if control.get("body") else {}
             return httpx.Response(control["status"], **extra)
@@ -229,7 +231,7 @@ def market_gateway(gateway, monkeypatch):
             payload["xcagi"] = {
                 "schema": "xcmax.responses-billing.v1",
                 "provider": "enterprise",
-                "model": "local-agent",
+                "model": json.loads(request.content)["model"].removeprefix("enterprise/"),
                 "key_source": "platform",
                 "config_revision": "rev-1",
                 "client_request_id": request_id,
@@ -789,3 +791,57 @@ def test_enterprise_limit_is_reserved_before_market_io_and_preserves_wallet(mark
     assert post(client, model="enterprise/local-agent").status_code == 409
     assert len(calls) == 1 and read_budget("1")["reserved_units"] == ceiling
     assert ledger.get_model_wallet("71")["balance_units"] == 100
+
+
+@pytest.mark.parametrize(
+    "code,expected", [("CODEX_UPSTREAM_REFUSED", 1), ("CODEX_UPSTREAM_PLAN_UNAVAILABLE", 2)]
+)
+def test_subscription_requires_frozen_backup(market_gateway, immediate_model_retry, code, expected):
+    client, store, calls, _, app, _ = market_gateway
+    primary, _ = authorize_backup(app, store)
+
+    def respond(request):
+        calls.append(json.loads(request.content)["model"])
+        return httpx.Response(403, json={"detail": {"code": code, "retry_safe": True}})
+
+    use_model_transport(app, respond)
+    assert post(client, model=primary.model).status_code == 403
+    assert len(calls) == expected
+    assert len(set(calls)) == expected
+    assert store.run.metadata["reserved_cost_units"] == 0
+
+    from app.application.task_conversation_store import _turn_progress
+
+    message = _turn_progress({}, store.run, "failed", {})["message"]
+    assert ("订阅" in message) == (expected == 2)
+
+
+@pytest.mark.parametrize("safe,allowed", [(True, True), (False, True), (True, False)])
+def test_subscription_switch_settles_only_backup(
+    market_gateway, immediate_model_retry, safe, allowed
+):
+    client, store, calls, _, app, control = market_gateway
+    primary = app.state.xiaox_model_route
+    backup = replace(primary, model="enterprise/alternate")
+    if allowed:
+        app.state.xiaox_model_routes = (primary, backup)
+        store.binding.metadata["runtime_config"]["authorized_model_routes"] = [
+            primary.identity,
+            backup.identity,
+        ]
+    control["first_refusal"] = {"code": "CODEX_UPSTREAM_PLAN_UNAVAILABLE", "retry_safe": safe}
+    history = [{"role": "user", "content": "continue without repeating the written rows"}]
+    received = post(client, model=primary.model, input=history)
+    if not safe or not allowed:
+        assert received.status_code == 403 and len(calls) == 1
+        return
+    assert received.status_code == 200, received.text
+    first, second = [json.loads(call.content) for call in calls]
+    assert first["input"] == history and second == {**first, "model": backup.model}
+    assert store.run.metadata["runtime_effective_model_route"] == backup.identity
+    assert store.run.metadata["ai_cost_units_total"] == 2
+    assert store.run.metadata["reserved_cost_units"] == 0
+    assert [call["state"] for call in store.binding.metadata["model_requests"].values()] == [
+        "failed",
+        "completed",
+    ]

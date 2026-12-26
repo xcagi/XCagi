@@ -194,6 +194,8 @@ def _schema_from_required(required_params: list[str]) -> dict[str, Any]:
 
 
 def _special_permission(tool_id: str, action: str) -> str:
+    if tool_id.startswith("mod__"):
+        return ""  # Mounted module handlers enforce their own live role grants.
     if tool_id == "products":
         return "product.view" if action in {"exists", "query"} else "product.edit"
     if tool_id == "shipment_records" and action in {"query", "list"}:
@@ -404,6 +406,11 @@ def build_tool_specs_v2(*, include_mcp: bool = True, tool_id: str | None = None)
 
     if tool_id is not None:
         include_mcp = tool_id.startswith("mcp__")
+        if tool_id.startswith("mod__"):
+            from app.application.tools.mod_tool_registry import discover_mod_tool_declarations
+
+            tool = discover_mod_tool_declarations(tool_id[5:]).get(tool_id)
+            return _compile_tool_specs({tool_id: tool}) if tool else {}
         if not include_mcp:
             source = get_autonomy_guard().workflow_tools_json(tool_id)
             if source == "{}" and tool_id != "aiopen":
