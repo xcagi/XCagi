@@ -58,4 +58,25 @@ test('code copy binds once per rendered button, copies literal text, and binds n
   globalThis.navigator.clipboard.writeText = async () => { throw new Error('denied') }
   await button.click()
   assert.equal(button.textContent, '复制失败')
+  timers.shift()()
+  assert.equal(button.textContent, '复制失败')
+
+  globalThis.navigator.clipboard.writeText = async () => {}
+  await button.click()
+  await button.click()
+  assert.equal(button.textContent, '已复制')
+  timers.shift()()
+  assert.equal(button.textContent, '已复制')
+  timers.shift()()
+  assert.equal(button.textContent, '复制')
+
+  let resolveFirst
+  globalThis.navigator.clipboard.writeText = () => new Promise((resolve) => { resolveFirst = resolve })
+  const first = button.click()
+  globalThis.navigator.clipboard.writeText = async () => { throw new Error('denied') }
+  await button.click()
+  resolveFirst()
+  await first
+  assert.equal(button.textContent, '复制失败')
+  assert.equal(timers.length, 0)
 })

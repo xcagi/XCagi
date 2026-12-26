@@ -4,17 +4,20 @@ export function bindMarkdownCopyButtons(host: ParentNode): void {
   for (const btn of btns) {
     if (btn.dataset.bound === '1') continue
     btn.dataset.bound = '1'
+    const originalText = btn.textContent || '复制'
+    let attempt = 0
     btn.addEventListener('click', async () => {
+      const current = ++attempt
       const code = btn.parentElement?.parentElement?.querySelector('.md-code__body')?.textContent || ''
       try {
         await navigator.clipboard.writeText(code)
-        const orig = btn.textContent
+        if (current !== attempt) return
         btn.textContent = '已复制'
         window.setTimeout(() => {
-          btn.textContent = orig || '复制'
+          if (current === attempt) btn.textContent = originalText
         }, 1400)
       } catch {
-        btn.textContent = '复制失败'
+        if (current === attempt) btn.textContent = '复制失败'
       }
     })
   }
