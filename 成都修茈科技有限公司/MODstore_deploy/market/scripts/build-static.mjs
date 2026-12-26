@@ -2,7 +2,7 @@
 import { copyFileSync, cpSync, mkdirSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { build } from 'vite'
+import { buildStaticMarkdown } from './build-markdown.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const dist = path.join(root, 'dist')
@@ -12,19 +12,6 @@ mkdirSync(dist, { recursive: true })
 cpSync(path.join(root, 'public'), dist, { recursive: true })
 copyFileSync(path.join(root, 'index.html'), path.join(dist, 'index.html'))
 
-await build({
-  configFile: false,
-  logLevel: 'silent',
-  build: {
-    outDir: path.join(dist, 'assets', 'zh-market'),
-    emptyOutDir: false,
-    lib: {
-      entry: path.join(root, 'src', 'utils', 'staticMarkdownEntry.ts'),
-      name: 'XCAGIMarkdownBundle',
-      formats: ['iife'],
-      fileName: () => 'markdown.js',
-    },
-  },
-})
+await buildStaticMarkdown(path.join(dist, 'assets', 'zh-market'))
 
 console.log(`[market-static] built ${dist}`)

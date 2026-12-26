@@ -650,6 +650,7 @@
       rows.push('<div class="trial-msg trial-msg--assistant trial-msg--typing" aria-label="正在思考"><span class="trial-typing-dot"></span><span class="trial-typing-dot"></span><span class="trial-typing-dot"></span></div>');
     }
     thread.innerHTML = rows.join('');
+    window.XCAGIMarkdown?.bindCopyButtons?.(thread);
     scrollTrialThread();
   }
 

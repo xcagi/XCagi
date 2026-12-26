@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { renderMarkdown } from '../../utils/lightMarkdown'
+import { bindMarkdownCopyButtons } from '../../utils/markdownCopy'
 import { sanitizeMermaidSource } from '../../utils/mermaidSanitize'
 import type { Mermaid } from 'mermaid'
 
@@ -133,25 +134,7 @@ async function flushMermaid() {
 
 function bindCopyButtons() {
   const host = hostRef.value
-  if (!host) return
-  const btns = Array.from(host.querySelectorAll('.md-code__copy')) as HTMLButtonElement[]
-  for (const btn of btns) {
-    if (btn.dataset.bound === '1') continue
-    btn.dataset.bound = '1'
-    btn.addEventListener('click', async () => {
-      const code = btn.parentElement?.parentElement?.querySelector('.md-code__body')?.textContent || ''
-      try {
-        await navigator.clipboard.writeText(code)
-        const orig = btn.textContent
-        btn.textContent = '已复制'
-        window.setTimeout(() => {
-          btn.textContent = orig || '复制'
-        }, 1400)
-      } catch {
-        btn.textContent = '复制失败'
-      }
-    })
-  }
+  if (host) bindMarkdownCopyButtons(host)
 }
 
 async function flushAll() {
