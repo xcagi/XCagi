@@ -279,6 +279,15 @@ def ordered_read_hint(contract):
         return f"通过 customers.query 的 customer_names 按原名单查询并核对缺失。取得完整回执后只输出 {CONTACT_COLUMNS}，宿主按原顺序填入客户名和电话。"
 
 
+def bind_office_links(output, files):
+    """A model sandbox path is not a public URL. Only bind an unambiguous verified file."""
+    def target(match):
+        uris = {item["uri"] for item in files if item["name"] == match[1]}
+        return f'({uris.pop()})' if len(uris) == 1 else "（附件不可用）"
+
+    return re.sub(r"(?<=\])\(sandbox:/mnt/data/([^/()\r\n]+)\)", target, output)
+
+
 def render_ordered_reply(facts, rows, output):
     contract = facts.get("goal_contract") or {}
     if facts.get("goal_answers") or (contract.get("scope") or {}).get("completion_basis") != "receipts":

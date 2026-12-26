@@ -783,3 +783,13 @@ def test_no_excel_delivery_without_receipt(setup_runtime, reply):
     assert len(transport.inputs) == 3 and "excel_analysis" in transport.inputs[1]
     assert not result["ok"] and reply not in result["output"] and not result.get("pending_approval")
     assert store.run.status == "failed" and reply not in store.run.final_output["xiaox_result"]["output"]
+
+
+def test_sandbox_link_needs_unambiguous_receipt():
+    from app.domain.task_lifecycle.runtime_receipts import bind_office_links
+
+    link = "[下载](sandbox:/mnt/data/Pin1945.docx)"
+    file = {"name": "Pin1945.docx", "uri": "/api/agent/runs/a/artifacts/b"}
+    assert bind_office_links(link, [file]) == f"[下载]({file['uri']})"
+    assert "sandbox:" not in bind_office_links(link, [])
+    assert "](" not in bind_office_links(link, [file, dict(file, uri="other")])

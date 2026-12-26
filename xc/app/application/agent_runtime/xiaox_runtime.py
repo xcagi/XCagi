@@ -424,6 +424,14 @@ async def run_xiaox_agent(
                 and fatal_error is None
             )
             facts = classification_metadata(binding.run)
+            files = []
+            if direct and (office_suffix or "sandbox:" in result["output"]):
+                from app.domain.task_lifecycle.runtime_receipts import bind_office_links
+
+                files = [
+                    f for draft in (False, True) for f in outcomes.verified_receipt_artifacts(rows, drafts=draft)
+                ]
+                result["output"] = bind_office_links(result["output"], files)
             # An unusable upload asks for input before there is a goal to attest.
             if direct and runtime_status == "completed" and not facts.get("waiting_input"):
                 from app.domain.task_lifecycle.runtime_receipts import render_ordered_reply
@@ -437,14 +445,10 @@ async def run_xiaox_agent(
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
-            if result["ok"] and office_suffix:
-                if not any(
-                    file["name"].lower().endswith(office_suffix)
-                    for drafts in (False, True) for file in outcomes.verified_receipt_artifacts(rows, drafts=drafts)
-                ):
-                    status = "failed"
-                    withhold_runtime_output(result, status=status, error=f"未取得核验通过的 {office_suffix} 文件回执。")
-                    result.update(error_code="execution_receipt_missing", goal_response="", output=result["error"])
+            if result["ok"] and office_suffix and not any(f["name"].lower().endswith(office_suffix) for f in files):
+                status = "failed"
+                withhold_runtime_output(result, status=status, error=f"未取得核验通过的 {office_suffix} 文件回执。")
+                result.update(error_code="execution_receipt_missing", goal_response="", output=result["error"])
             from app.infrastructure.xiaox.lifecycle import (
                 native_item_completion_missing,
                 native_terminal_observed,
@@ -1800,11 +1804,7 @@ async def run_xiaox_agent(
                                         else "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
                                     )
                                 else:
-                                    result.update(
-                                        error_code="tool_evidence_missing",
-                                        error="任务要求查询或操作平台业务数据，但未调用任何平台工具，未取得执行回执，结果未发布。",
-                                        output="未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。",
-                                    )
+                                    result["error_code"] = "tool_evidence_missing"
                             break
                         plan_delivery = None
                         if structured_plan:

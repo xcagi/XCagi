@@ -531,49 +531,33 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
     if not recognition_active(binding.run):
         return None
     current = binding.run.metadata.get(KEY) or {}
-    required = (current.get("assessment") or {}).get("required_tools") or []
-    read_only = spec.is_read_only_call(params)
-    if (
-        (spec.tool_id, spec.action) == ("employee", "execute")
-        and current.get("status") != "blocked"
-        and not binding.run.metadata.get("task_complexity_reassessment")
-        and binding.run.metadata.get("ai_cost_budget_exceeded") is not True
-    ):
-        # Delegation already binds a frozen subtask contract, human approval card,
-        # budget reservation and the employee's own gated runtime loop.
+    if spec.is_read_only_call(params):
         return None
     action = spec.tool_id, spec.action
-    if action == OFFICE_ACTION:
+    metadata = binding.run.metadata
+    initial = current.get("status") == "unknown" and not current.get("revision")
+    reassess = metadata.get("task_complexity_reassessment")
+    ready = not reassess and not metadata.get("ai_cost_budget_exceeded")
+    if action == OFFICE_ACTION or (action == ("employee", "execute") and ready and current.get("status") != "blocked"):
         return None
-    if (
-        action == ("excel_analysis", "export") and current.get("status") == "unknown"
-        and not current.get("revision") and not binding.run.metadata.get("runtime_hierarchy")
-        and not binding.context.get("parent_run_id") and not binding.run.metadata.get("task_complexity_reassessment")
-        and not binding.run.metadata.get("ai_cost_budget_exceeded")
-    ):
+    if (action == ("excel_analysis", "export") and initial and ready
+            and not metadata.get("runtime_hierarchy") and not binding.context.get("parent_run_id")):
         from app.application.excel_export_limits import export_input_error
 
         if not export_input_error(params):
             return None
-    blocked = (
-        current.get("status") in {"unknown", "blocked"}
-        or current.get("reassessment_required")
-        or binding.run.metadata.get("task_complexity_reassessment")
+    required = (current.get("assessment") or {}).get("required_tools") or []
+    if (
+        current.get("status") in {"unknown", "blocked"} or current.get("reassessment_required") or reassess
         or current.get("answers_digest") != canonical_digest(goal_answers(binding.run))
-        or (
-            current.get("strategy") == "direct_answer"
-            or f"{spec.tool_id}.{spec.action}" not in required
-        )
-    )
-    if blocked and not read_only:
-        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute"):
+        or current.get("strategy") == "direct_answer" or f"{spec.tool_id}.{spec.action}" not in required
+    ):
+        if action == ("desktop_automation", "computer_execute"):
             if observed_desktop_batch(binding, params):
                 return None
             if (
                 params.get("target") == "desktop" and not params.get("snapshot_id")
-                and current.get("status") == "unknown" and not current.get("revision")
-                and not binding.run.metadata.get("task_complexity_reassessment")
-                and local_input_session(binding.run)
+                and initial and not reassess and local_input_session(binding.run)
             ):
                 return {
                     "success": False, "verified": False, "status": "not_started",
@@ -590,11 +574,7 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
             "message": "先沿原任务核对目标、能力和当前证据并提交评估；原审批和预算继续生效",
             "complexity": complexity_view(binding.run),
         }
-    if (
-        not read_only
-        and current.get("strategy") == "plan_graph"
-        and not binding.run.metadata.get("runtime_hierarchy")
-    ):
+    if current.get("strategy") == "plan_graph" and not metadata.get("runtime_hierarchy"):
         return {
             "success": False,
             "verified": False,
