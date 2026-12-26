@@ -225,13 +225,8 @@ void main() {
       final failedTurn = turnId == 't-failed';
       await respond(request, 200, {
         'success': true,
+        'id': 'conv-1', 'mod_id': '', 'durable': true,
         'messages': [
-          {
-            'id': 11,
-            'role': 'user',
-            'content': 'hello',
-            'metadata': jsonEncode({'summary': {'turn_id': turnId}})
-          },
           {
             'id': 12,
             'role': 'assistant',
