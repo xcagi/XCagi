@@ -14,9 +14,7 @@ from app.application.private_mod_delivery_artifacts import (
     custom_delivery_remote_json,
 )
 from app.application.session_account_meta import load_session_account_meta
-from app.enterprise.private_delivery_binding import (
-    load_session_private_delivery_binding,
-)
+from app.enterprise.private_delivery_binding import load_session_private_delivery_binding
 from app.infrastructure.auth.dependencies import session_id_from_request
 from app.mod_sdk.owner_workspace import authenticated_owner
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -52,6 +50,17 @@ def _persist(session_id: str, market_user_id: int, ids: set[str]) -> bool:
         expires = row.expires_at
         if expires.replace(tzinfo=expires.tzinfo or UTC) <= datetime.now(UTC):
             return False
+        if row.account_kind == "admin" and row.market_is_admin:
+            from app.mod_sdk.client_private_mods import CUSTOMER_PRIVATE_MOD_IDS
+            from app.mod_sdk.platform_shell import PROTECTED_CLIENT_MOD_IDS
+
+            # Private delivery returns account bindings, not the host's admin grants.
+            previous = json.loads(row.entitled_mod_ids_json or "[]")
+            if isinstance(previous, list):
+                ids |= (
+                    valid_entitlement_ids(previous).intersection(PROTECTED_CLIENT_MOD_IDS)
+                    - CUSTOMER_PRIVATE_MOD_IDS
+                )
         row.entitled_mod_ids_json = json.dumps(sorted(ids), ensure_ascii=False)
         db.commit()
     return True
