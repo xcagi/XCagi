@@ -124,12 +124,12 @@ if [[ -d "$DEPLOY_ROOT/scripts/ci" ]]; then
   mkdir -p "$BACKUP/scripts"
   rsync -a "$DEPLOY_ROOT/scripts/ci" "$BACKUP/scripts/"
 fi
-ADMIN_BACKUP_PRESENT=0
-if [[ -d "$DEPLOY_ROOT/templates/admin-vue-dist" ]]; then
-  mkdir -p "$BACKUP/templates"
-  rsync -a "$DEPLOY_ROOT/templates/admin-vue-dist" "$BACKUP/templates/"
-  ADMIN_BACKUP_PRESENT=1
-fi
+mkdir -p "$BACKUP/templates"
+for dist in admin-vue-dist vue-dist; do
+  if [[ -d "$DEPLOY_ROOT/templates/$dist" ]]; then
+    rsync -a "$DEPLOY_ROOT/templates/$dist" "$BACKUP/templates/"
+  fi
+done
 for stamp in .deploy-last.tar.gz .deploy-git-sha .deploy-sha256 .deploy-admin-console-sha256 .deploy-receipt.json; do
   [[ -f "$DEPLOY_ROOT/$stamp" ]] && cp "$DEPLOY_ROOT/$stamp" "$BACKUP/$stamp"
 done
@@ -171,12 +171,13 @@ rollback_from_backup() {
       --exclude 'routing_policies/.online_update_state.json' \
       "$BACKUP/resources/" "$DEPLOY_ROOT/resources/" || return $?
   fi
-  if [[ "$ADMIN_BACKUP_PRESENT" == "1" ]]; then
-    mkdir -p "$DEPLOY_ROOT/templates/admin-vue-dist" || return $?
-    rsync -a --delete "$BACKUP/templates/admin-vue-dist/" "$DEPLOY_ROOT/templates/admin-vue-dist/" || return $?
-  else
-    rm -rf -- "$DEPLOY_ROOT/templates/admin-vue-dist" || return $?
-  fi
+  for dist in admin-vue-dist vue-dist; do
+    if [[ -d "$BACKUP/templates/$dist" ]]; then
+      rsync -a --delete "$BACKUP/templates/$dist/" "$DEPLOY_ROOT/templates/$dist/" || return $?
+    else
+      rm -rf -- "$DEPLOY_ROOT/templates/$dist" || return $?
+    fi
+  done
   if [[ -d "$BACKUP/scripts/autonomy" ]]; then
     mkdir -p "$DEPLOY_ROOT/scripts/autonomy" || return $?
     rsync -a --delete "$BACKUP/scripts/autonomy/" "$DEPLOY_ROOT/scripts/autonomy/" || return $?
@@ -303,8 +304,10 @@ if [[ -d "$TMP/resources" ]]; then
     --exclude 'routing_policies/.online_update_state.json' \
     "$TMP/resources/" "$DEPLOY_ROOT/resources/"
 fi
-mkdir -p "$DEPLOY_ROOT/templates/admin-vue-dist"
-rsync -a --delete "$TMP/templates/admin-vue-dist/" "$DEPLOY_ROOT/templates/admin-vue-dist/"
+for dist in admin-vue-dist vue-dist; do
+  mkdir -p "$DEPLOY_ROOT/templates/$dist"
+  rsync -a --delete "$TMP/templates/$dist/" "$DEPLOY_ROOT/templates/$dist/"
+done
 if [[ -f "$TMP/scripts/dev/provision_memory_model.py" ]]; then
   mkdir -p "$DEPLOY_ROOT/scripts/dev"
   install -m 0644 "$TMP/scripts/dev/provision_memory_model.py" \

@@ -24,9 +24,7 @@ from fastapi.testclient import TestClient
 from app.application.agent_orchestrator import InMemoryAgentRunRepository
 from app.fastapi_routes import ai_assistant
 
-# ---------------------------------------------------------------------------
 # Shared helpers — ai_assistant router sub-app
-# ---------------------------------------------------------------------------
 
 
 def _ai_assistant_client() -> TestClient:
@@ -41,9 +39,7 @@ def _ai_assistant_client() -> TestClient:
     return TestClient(app)
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /health. /api/health 只在完整应用的 health 路由上。
-# ---------------------------------------------------------------------------
 
 
 def test_compat_health_returns_ok_status() -> None:
@@ -72,9 +68,7 @@ def test_compat_health_does_not_register_api_health() -> None:
     assert client.get("/api/health").status_code == 404
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/generate
-# ---------------------------------------------------------------------------
 
 
 def test_compat_ai_generate_empty_order_text_returns_400() -> None:
@@ -242,9 +236,7 @@ def test_compat_ai_generate_recoverable_error_returns_500() -> None:
     assert "shipment service down" not in body["message"]
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/shipment-records/units & /records
-# ---------------------------------------------------------------------------
 
 
 def test_compat_shipment_records_units_returns_list() -> None:
@@ -298,9 +290,7 @@ def test_compat_shipment_records_records_no_unit_filter() -> None:
     mock_svc.get_shipment_records.assert_called_once_with(unit_name=None)
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/units
-# ---------------------------------------------------------------------------
 
 
 def test_compat_units_alias_returns_data() -> None:
@@ -323,9 +313,7 @@ def test_compat_units_alias_empty_list() -> None:
     assert resp.json()["count"] == 0
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/purchase_units (POST/PUT/DELETE/by_name)
-# ---------------------------------------------------------------------------
 
 
 def test_compat_purchase_units_create_empty_name_returns_400() -> None:
@@ -537,9 +525,7 @@ def test_compat_purchase_units_by_name_found_returns_200() -> None:
     mock_find.assert_called_once_with(unit_name="甲公司")
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/product_names*
-# ---------------------------------------------------------------------------
 
 
 def test_compat_product_names_returns_list() -> None:
@@ -615,9 +601,7 @@ def test_compat_product_by_unit_and_name_found_returns_200() -> None:
     mock_find.assert_called_once_with(name="漆")
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/printers & /api/print/diagnose
-# ---------------------------------------------------------------------------
 
 
 def test_compat_printers_returns_normalized_payload() -> None:
@@ -688,9 +672,7 @@ def test_compat_print_diagnose_recoverable_error_returns_500() -> None:
     assert "printer driver crash" not in body["message"]
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/print/{filename}, /api/print-last, /api/print/pdf_labels
-# ---------------------------------------------------------------------------
 
 
 def test_compat_print_last_returns_501() -> None:
@@ -771,9 +753,7 @@ def test_compat_print_shipment_file_failure_returns_400(
     assert body["success"] is False
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/print/single_label
-# ---------------------------------------------------------------------------
 
 
 def test_compat_print_single_label_no_model_number_uses_defaults() -> None:
@@ -879,9 +859,7 @@ def test_compat_print_single_label_recoverable_error_returns_500() -> None:
     assert body["message"] == "打印服务暂时不可用，请稍后重试"
 
 
-# ---------------------------------------------------------------------------
 # ai_assistant — /api/tts
-# ---------------------------------------------------------------------------
 
 
 def test_compat_tts_empty_text_returns_422() -> None:
@@ -1005,29 +983,19 @@ def _mock_template_svc() -> MagicMock:
     return svc
 
 
-# ---------------------------------------------------------------------------
 # list_all_templates / list_templates_by_type
-# ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
 # get_template_file_path / get_default_template
-# ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
 # decompose_template_file / resolve_template_path
-# ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
 # save_template_file
-# ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
 # get_template_info
-# ---------------------------------------------------------------------------
 
 
 def _make_mock_row(
@@ -1059,8 +1027,6 @@ def _make_mock_row(
     return row
 
 
-# ---------------------------------------------------------------------------
 # create_template
-# ---------------------------------------------------------------------------
 
 

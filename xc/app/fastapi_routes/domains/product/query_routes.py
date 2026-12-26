@@ -107,6 +107,7 @@ class ProductQueryRoutes:
     ) -> None:
         router = self.router = APIRouter()
 
+        @router.get("/mod/xcagi-erp-domain-bridge/products/units", include_in_schema=False)
         @router.get("/products/units")
         def products_units(request: Request) -> dict:
             verify_read(request)

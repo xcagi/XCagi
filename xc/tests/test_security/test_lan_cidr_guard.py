@@ -269,3 +269,24 @@ async def test_license_guard_honors_public_market_bypass() -> None:
 
     app.assert_called_once()
     send.assert_not_called()
+
+
+def test_module_shell_requires_live_market_session():
+    from app.security.lan_cidr_guard import _is_public_market_request as allowed
+
+    cfg = _cfg(public_market_hosts=("xiu-ci.com",))
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/mod/test/",
+        "headers": [(b"host", b"xiu-ci.com")],
+    }
+    with patch("app.infrastructure.auth.dependencies.resolve_session_user") as user:
+        user.return_value = None
+        assert not allowed(scope, cfg)
+        user.return_value = MagicMock(is_active=True)
+        assert allowed(scope, cfg) and allowed(dict(scope, path="/fhd-api/mod/test/page"), cfg)
+        assert allowed(dict(scope, path="/settings"), cfg)
+        assert not allowed(dict(scope, path="/api/products"), cfg)
+        assert not allowed(dict(scope, method="POST"), cfg)
+        assert not allowed(scope, _cfg())

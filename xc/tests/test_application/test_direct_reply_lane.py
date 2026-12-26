@@ -13,6 +13,11 @@ from app.application.ai_chat.compat import direct_reply as lane
 from app.application.ai_chat.compat.direct_reply_analysis import _deterministic_read_answer
 from app.application.ai_chat.compat.models import XcagiCompatChatBody
 from app.application.ai_chat.compat.streaming import CompatStream
+from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
+
+
+def _as_primary_admin(monkeypatch):
+    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
 
 
 def _body(message: str = "正常", mode: str = "online") -> XcagiCompatChatBody:
@@ -68,7 +73,6 @@ def test_decision_action(text, action):
 
 
 def _patch_answer(monkeypatch, content):
-    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 
     call = AsyncMock(return_value={"choices": [{"message": {"content": content}}]})
     monkeypatch.setattr(PersonaLlmClient, "chat_completion", call)
@@ -109,7 +113,7 @@ async def test_local_admin_generate_image_returns_markdown_image(monkeypatch):
     from app.application import media_companion
 
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
-    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    _as_primary_admin(monkeypatch)
     monkeypatch.setattr(
         media_companion,
         "generate_images",
@@ -135,7 +139,7 @@ async def test_local_admin_saves_and_sends_sticker(monkeypatch, tmp_path):
     from app.application import media_companion
 
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
-    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    _as_primary_admin(monkeypatch)
     monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
     buf = io.BytesIO()
     Image.new("RGB", (32, 32), "red").save(buf, format="PNG")
@@ -166,7 +170,7 @@ async def test_local_admin_saves_and_sends_video(monkeypatch, tmp_path):
     from app.application import media_companion
 
     call = _patch_answer(monkeypatch, '{"action":"enterprise"}')
-    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    _as_primary_admin(monkeypatch)
     monkeypatch.setattr(media_companion, "get_app_data_dir", lambda: str(tmp_path))
     data_url = "data:video/mp4;base64," + base64.b64encode(b"\x00\x00\x00\x18ftypmp42").decode()
     saved = await lane.direct_reply(
@@ -213,7 +217,6 @@ def test_router_prompt_keeps_pure_math_out_of_the_runtime():
 
 
 async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
-    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 
     _patch_answer(monkeypatch, "")
     call = AsyncMock(
@@ -229,7 +232,6 @@ async def test_direct_model_retries_once_on_transient_timeout(monkeypatch):
 
 
 async def test_direct_model_timeout_reports_after_one_retry(monkeypatch):
-    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 
     _patch_answer(monkeypatch, "")
     call = AsyncMock(side_effect=TimeoutError("slow"))
@@ -402,7 +404,6 @@ async def test_workflow_interrupt_never_calls_direct_model(monkeypatch, message)
 
 
 async def test_direct_reply_defers_when_model_call_fails(monkeypatch):
-    from app.infrastructure.persona.llm_client_adapter import PersonaLlmClient
 
     monkeypatch.setattr(
         PersonaLlmClient,
@@ -516,7 +517,7 @@ async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch
     clip = base64.b64encode(buf.getvalue()).decode()
     context = _context(_local_admin_request=True, local_user_id="1", tenant_id=1,
                        multimodal_attachments=[{"kind": "video", "data_url": "data:video/mp4;base64," + clip}])
-    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    _as_primary_admin(monkeypatch)
     call = _patch_answer(monkeypatch, '{"action":"reply","reply":"ok"}')
     assert (await lane.direct_reply(Mock(), _body(question), context))["success"]
     parts = call.await_args.args[0][-1]["content"]
@@ -532,7 +533,7 @@ async def test_visual_turn_uses_ordered_pixels_and_drops_inline_data(monkeypatch
 @pytest.mark.parametrize("command", ["存视频", "发视频"])
 async def test_sampled_video_never_saved_or_sent_as_original(monkeypatch, command):
     call = _patch_answer(monkeypatch, "")
-    monkeypatch.setattr("app.infrastructure.auth.agent_mod_scope.primary_admin", lambda context: True)
+    _as_primary_admin(monkeypatch)
     context = _context(_local_admin_request=True, local_user_id="1", tenant_id=1,
                        multimodal_attachments=[{"kind": "video", "analysis_only": True,
                                                 "data_url": "data:video/webm;base64,AAAA"}])
