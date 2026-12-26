@@ -10,30 +10,16 @@ ModInfo? _enterpriseDirectoryMod(List<Map<String, Object?>> rows) {
     final label = (row['label'] ?? packId).toString().trim().ifEmpty(packId);
     // 与桌面端一致：按通讯录顺序从头像池取图，避免整列撞图。
     final avatarIndex = employees.length % employeeAvatarPool.length;
-    employees.add(
-      WorkflowEmployeeInfo(
-        id: packId,
-        label: label,
-        panelTitle: label,
-        panelSummary: (row['description'] ?? '').toString().trim(),
-        apiBasePath:
-            row['prompt_only'] == true ? '' : '/api/admin/employees/$packId',
-        phoneChannel: 'admin-duty',
-        workflowPlaceholder: false,
-        profileSource: (row['runtime_kind'] ?? 'employee_pack').toString(),
-        marketConnected: false,
-        marketPkgId: '',
-        marketName: '',
-        marketDescription: '',
-        marketVersion: '',
-        marketAuthor: '',
-        marketIndustry: '',
-        marketMaterialCategory: '',
-        marketLicenseScope: '',
-        marketSecurityLevel: '',
-        marketAvatar: employeeAvatarPool[avatarIndex],
-      ),
-    );
+    employees.add(WorkflowEmployeeInfo.fromJson({
+      'id': packId,
+      'label': label,
+      'panel_title': label,
+      'panel_summary': row['description'],
+      'api_base_path': row['prompt_only'] == true ? '' : '/api/admin/employees/$packId',
+      'phone_channel': 'admin-duty',
+      'profile_source': row['runtime_kind'] ?? 'employee_pack',
+      'market_avatar': employeeAvatarPool[avatarIndex],
+    }));
   }
   if (employees.isEmpty) return null;
   return ModInfo(
@@ -252,18 +238,15 @@ abstract class _RepoSessionBase extends _RepoRootBase {
     }
 
     await requireScope();
+    AdminMobileHomeData? home;
     if (adminMode) {
       final response = await _client.adminHome();
       if (!response.success) {
         throw MobileRepositoryException(response.message.ifEmpty('移动数据加载失败'));
       }
-
-      final home = response.data ?? AdminMobileHomeData.empty();
-      final mods = [_normalizeAdminDutyMod(home.toAdminModInfo())];
-      await cache(mods);
-      return mods;
+      home = response.data ?? AdminMobileHomeData.empty();
+      await requireScope();
     }
-
     MobileEnvelope<List<Map<String, Object?>>>? directory;
     try {
       directory = await _client.employeeDirectory();
@@ -273,10 +256,14 @@ abstract class _RepoSessionBase extends _RepoRootBase {
     } catch (_) {
       directory = null;
     }
-    if (directory != null && directory.success) {
-      final mod = _enterpriseDirectoryMod(
-        directory.data ?? const <Map<String, Object?>>[],
-      );
+    final available = directory?.success == true;
+    final mod = available ? _enterpriseDirectoryMod(directory?.data ?? const []) : null;
+    if (home != null) {
+      final mods = [_normalizeAdminDutyMod(home.toAdminModInfo(), mod)];
+      await cache(mods);
+      return mods;
+    }
+    if (available) {
       final mods = mod == null ? <ModInfo>[] : [mod];
       await cache(mods);
       return mods;

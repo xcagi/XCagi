@@ -1800,6 +1800,7 @@ void main() {
 
       expect(api.adminHomeCalls, 1);
       expect(api.mobileModsCalls, 0);
+      expect(employees.where((e) => e.employeeId == '8d-report-writer'), hasLength(1));
       expect(
         employees.map((employee) => employee.employeeId),
         contains('site-content-editor'),
@@ -2584,6 +2585,15 @@ class _EmployeeSourceApi extends _EnterpriseModsApi {
   final String accountKind;
   var adminHomeCalls = 0;
   var mobileModsCalls = 0;
+
+  @override
+  Future<MobileEnvelope<List<Map<String, Object?>>>> employeeDirectory() async {
+    if (accountKind == 'enterprise') return super.employeeDirectory();
+    return const MobileEnvelope(success: true, message: '', raw: {}, data: [
+      {'pack_id': '8d-report-writer', 'label': '8D 报告员'},
+      {'pack_id': 'site-content-editor', 'label': '重复岗位'},
+    ]);
+  }
 
   @override
   Future<MobileSessionData> loadSession({bool forceReload = false}) async {
