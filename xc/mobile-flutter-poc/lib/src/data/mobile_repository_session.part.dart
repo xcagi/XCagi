@@ -305,7 +305,12 @@ abstract class _RepoSessionBase extends _RepoRootBase {
         .where((mod) => mod.id.trim().isNotEmpty || mod.name.trim().isNotEmpty)
         .toList(growable: false);
     if (adminMode) {
-      return mods.map(_normalizeAdminDutyMod).toList(growable: false);
+      // The canonical cached admin directory was already merged online.
+      // Preserve its display entries without changing the live directory.
+      return mods
+          .map((mod) => _normalizeAdminDutyMod(
+              mod, mod.id == adminDutyModId ? mod : null))
+          .toList(growable: false);
     }
     return mods;
   }

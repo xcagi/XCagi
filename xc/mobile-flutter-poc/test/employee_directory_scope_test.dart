@@ -83,6 +83,49 @@ void main() {
     await api.saveLocalSettings(serverMode: 'lan');
     expect(await employees(), ['employee:cached-mod:cached-employee']);
   });
+  test('cached admin directory keeps scoped extension conversation IDs',
+      () async {
+    final api = _DirectoryApi(_session.copyWith(cachedModInfos: const [
+      {
+        'id': 'admin-duty-employees',
+        'name': '缓存管理员目录',
+        '_mobile_cache_base_url': _lan,
+        'workflow_employees': [
+          {'id': 'site-content-editor', 'label': '固定员工'},
+          {'id': 'example-extension', 'label': '扩展员工'},
+          {'id': 'example-extension', 'label': '重复员工'},
+        ],
+      }
+    ]));
+    final repository = _Repository(api);
+    addTearDown(() async {
+      await repository.dispose();
+      api.dispose();
+    });
+    const extensionId = 'employee:admin-duty-employees:example-extension';
+    const fixedId = 'employee:admin-duty-employees:site-content-editor';
+    final cached = await repository.loadCachedConversations(adminMode: true);
+    expect(cached.where((c) => c.id == extensionId).single.title, '扩展员工');
+    expect(cached.where((c) => c.id == fixedId), hasLength(1));
+    await api.saveLocalSettings(serverMode: 'cloud');
+    expect(
+        (await repository.loadCachedConversations(adminMode: true))
+            .any((c) => c.id == extensionId),
+        isFalse);
+    await api.saveLocalSettings(serverMode: 'lan');
+    expect(
+        (await repository.loadCachedConversations(adminMode: true))
+            .where((c) => c.id == extensionId),
+        hasLength(1));
+    await api.persistLoginSession({
+      'access_token': 'account-b',
+      'user': {'id': 2, 'username': 'b'}
+    }, fallbackUsername: 'b', fallbackAccountKind: 'enterprise');
+    expect(
+        (await repository.loadCachedConversations(adminMode: true))
+            .any((c) => c.id == extensionId),
+        isFalse);
+  });
   test(
       'directory cache transaction rejects a backend change queued ahead of it',
       () async {
@@ -103,7 +146,8 @@ void main() {
 }
 
 class _DirectoryApi extends MobileApiClient {
-  _DirectoryApi() : super(sessionStore: MemoryMobileSessionStore(_session));
+  _DirectoryApi([MobileSessionData session = _session])
+      : super(sessionStore: MemoryMobileSessionStore(session));
   final requested = Completer<void>();
   final response = Completer<MobileEnvelope<List<Map<String, Object?>>>>();
   @override
