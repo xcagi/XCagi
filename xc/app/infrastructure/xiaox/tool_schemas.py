@@ -16,6 +16,11 @@ if TYPE_CHECKING:
     from mcp.types import Tool
 
 
+EXCEL_EXPORT_HINT = (
+    '用 execute_action 提交 {"tool_id":"excel_analysis","action":"export",'
+    '"params":{"file_path":"示例.xlsx","rows":[{"品名":"示例","数量":1}]}}。'
+    '按原请求填写文件名和数据。单次直接导出无需 assess_task，等真实回执，禁止编造下载链接或审批。'
+)
 WORD_DRAFT_HINT = (
     '生成 Word 报告用 generate_office_document.execute。经营分析先用 execute_read 查授权的市场和交付总览，区分快照与当日增量。'
     '直接把写好的正文按此结构传入 params，首次用 {"output_format":"docx","draft_publication":'
@@ -98,6 +103,11 @@ def schema_violation(error: ValidationError) -> dict[str, str | int | float | li
         properties = error.schema.get("properties", {})
         if isinstance(properties, dict) and len(properties) <= 24:
             violation["allowed"] = list(properties)
+    if error.validator == "dependentRequired" and isinstance(error.instance, dict):
+        violation["missing"] = sorted({
+            key for field, keys in error.validator_value.items() if field in error.instance
+            for key in keys if key not in error.instance and key.isidentifier()
+        })[:4]
     if error.validator == "required" and isinstance(error.instance, dict):
         missing = [
             name
@@ -228,7 +238,7 @@ def mcp_tool_definitions() -> list[Tool]:
     assessment = Tool(
         name="assess_task", description=(
             "用当前SDK推理提交原任务十二维复杂度及策略评估，不执行业务、不扩张目标或权限。"
-            "无参读取当前观察版本和授权能力，提交须匹配版本与摘要。纯回复无需额外识别调用。"
+            "先传 {} 读取观察，再同时传 assessment、expected_revision、observation_digest。constraints 每项仅填 source_id、source_excerpt、text。"
             '当前请求的 source_id 用 request。所有 evidence（含 persistent_goal）用字符串数组，如 ["用户原话"]。'
             "collaboration.benefit 和 cost 填非负数字，说明写入 reason。"
         ), input_schema=complexity_tool_schema(),
@@ -314,6 +324,8 @@ def project_task_tool_definitions(
             if tool.name == "execute_action" and selected:
                 if any((spec.tool_id, spec.action) == OFFICE_ACTION for spec in selected):
                     tool.description += " " + WORD_DRAFT_HINT
+                if any((spec.tool_id, spec.action) == ("excel_analysis", "export") for spec in selected):
+                    tool.description += " " + EXCEL_EXPORT_HINT
                 if any((spec.tool_id, spec.action) == ("desktop_automation", "computer_observe") for spec in selected):
                     tool.description += (
                         " 仅当任务确实需要查看桌面应用或网页界面（如当前窗口、界面操作）时才观察界面，"
