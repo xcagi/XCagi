@@ -2256,6 +2256,7 @@
       "availability": "shared",
       "actions": {
         "execute": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": false,
           "required_params": [],
@@ -3281,20 +3282,18 @@
           "availability": "shared"
         },
         "execute": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": false,
-          "required_params": [
-            "task"
-          ],
+          "timeout_seconds": 600,
+          "required_params": ["task"],
           "availability": "shared"
         },
         "context": {
           "risk": "low",
           "idempotent": true,
           "read_only": true,
-          "required_params": [
-            "task"
-          ],
+          "required_params": ["task"],
           "availability": "shared"
         }
       }
@@ -3596,6 +3595,7 @@
           "availability": "shared"
         },
         "export": {
+          "data_scope": "owner",
           "risk": "medium",
           "idempotent": true,
           "required_params": [

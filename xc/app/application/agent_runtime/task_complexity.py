@@ -14,6 +14,7 @@ from typing import Any
 
 from app.application.desktop_consent import local_input_session
 from app.domain.autonomy.computer_use_policy import desktop_progress
+from app.domain.office_draft import OFFICE_ACTION
 from app.domain.task_lifecycle.agent_runtime_contract import (
     canonical_digest,
     goal_answers,
@@ -99,23 +100,17 @@ def complexity_view(run: Any) -> dict[str, Any]:
         **{
             key: copy.deepcopy(current.get(key))
             for key in (
-                "level",
-                "minimum_level",
-                "strategy",
-                "preferred_strategy",
-                "status",
-                "confidence",
-                "confidence_provenance",
-                "reasons",
-                "risks",
-                "resources",
-                "reassessment_required",
+                "level", "minimum_level", "strategy", "preferred_strategy", "status", "confidence",
+                "confidence_provenance", "reasons", "risks", "resources",
             )
         },
         "reassessment_required": bool(
             current.get("reassessment_required") or run.metadata.get("task_complexity_reassessment")
         ),
     }
+
+
+_ASSESSMENT_FIELDS = ("assessment", "expected_revision", "observation_digest")
 
 
 def complexity_tool_schema() -> dict[str, Any]:
@@ -129,9 +124,7 @@ def complexity_tool_schema() -> dict[str, Any]:
             "observation_digest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         },
         "dependentRequired": {
-            "assessment": ["expected_revision", "observation_digest"],
-            "expected_revision": ["assessment", "observation_digest"],
-            "observation_digest": ["assessment", "expected_revision"],
+            key: [other for other in _ASSESSMENT_FIELDS if other != key] for key in _ASSESSMENT_FIELDS
         },
         "additionalProperties": False,
         "$defs": definitions,
@@ -212,7 +205,7 @@ def recognition_instructions(run: Any) -> str:
         "简单低风险查询不需要为并行额外生成计划。不得为等级切换重做已完成或未知写入。"
         "工具返回复杂度重评标记、原补答、前提变化或发现遗漏时，沿原run提交新评估；"
         f"{desktop}"
-        "仅将本轮已写好的正文提交为原对话 Word 草稿时，直接提交 draft_publication 等待原审批，无需额外评估。"
+        "单次 excel_analysis.export 导出已有行可直接提交。仅将本轮已写好的正文提交为原对话 Word 草稿时，直接提交 draft_publication 等待原审批，无需额外评估。"
         "重复相同评估无需再提交。assess_task无参可读取当前版本与授权能力。初始状态："
         + json.dumps(complexity_view(run), ensure_ascii=False, allow_nan=False)
     )
@@ -445,7 +438,7 @@ def assess_task(bridge: Any, binding: Any, arguments: dict[str, Any]) -> dict[st
     """Read or submit recognition; never submit business work inside this function."""
     if not recognition_active(binding.run):
         return {"success": False, "status": "disabled", "complexity": {"enabled": False}}
-    if set(arguments) - {"assessment", "expected_revision", "observation_digest"}:
+    if set(arguments).difference(_ASSESSMENT_FIELDS):
         raise XiaoxBindingError("invalid_arguments", "复杂度评估不能携带授权或宿主环境字段")
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
@@ -468,16 +461,7 @@ def assess_task(bridge: Any, binding: Any, arguments: dict[str, Any]) -> dict[st
             "host_facts": _facts_view(facts),
         }
     expected = arguments.get("expected_revision")
-    if (
-        type(expected) is not int
-        or expected < 0
-        or set(arguments)
-        != {
-            "assessment",
-            "expected_revision",
-            "observation_digest",
-        }
-    ):
+    if type(expected) is not int or expected < 0 or arguments.keys() != set(_ASSESSMENT_FIELDS):
         raise XiaoxBindingError("invalid_arguments", "评估必须绑定原观察版本与摘要")
     observed = observation_identity(binding.run)
     if arguments["observation_digest"] != observed:
@@ -487,13 +471,9 @@ def assess_task(bridge: Any, binding: Any, arguments: dict[str, Any]) -> dict[st
             "complexity": complexity_view(binding.run),
         }
     assessment_input = copy.deepcopy(arguments["assessment"])
-    if isinstance(assessment_input, dict) and isinstance(
-        assessment_input.get("required_tools"), list
-    ):
+    if isinstance(assessment_input, dict) and isinstance(assessment_input.get("required_tools"), list):
         assessment_input["required_tools"] = [
-            tool
-            for tool in assessment_input["required_tools"]
-            if tool not in _HOST_BRIDGE_TOOLS
+            tool for tool in assessment_input["required_tools"] if tool not in _HOST_BRIDGE_TOOLS
         ]
     assessed = evaluate_complexity(
         assessment_input,
@@ -551,42 +531,33 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
     if not recognition_active(binding.run):
         return None
     current = binding.run.metadata.get(KEY) or {}
+    if spec.is_read_only_call(params):
+        return None
+    action = spec.tool_id, spec.action
+    metadata = binding.run.metadata
+    initial = current.get("status") == "unknown" and not current.get("revision")
+    reassess = metadata.get("task_complexity_reassessment")
+    ready = not reassess and not metadata.get("ai_cost_budget_exceeded")
+    if action == OFFICE_ACTION or (action == ("employee", "execute") and ready and current.get("status") != "blocked"):
+        return None
+    if (action == ("excel_analysis", "export") and initial and ready
+            and not metadata.get("runtime_hierarchy") and not binding.context.get("parent_run_id")):
+        from app.application.excel_export_limits import export_input_error
+
+        if not export_input_error(params):
+            return None
     required = (current.get("assessment") or {}).get("required_tools") or []
-    read_only = spec.is_read_only_call(params)
     if (
-        (spec.tool_id, spec.action) == ("employee", "execute")
-        and current.get("status") != "blocked"
-        and not binding.run.metadata.get("task_complexity_reassessment")
-        and binding.run.metadata.get("ai_cost_budget_exceeded") is not True
-    ):
-        # Delegation already binds a frozen subtask contract, human approval card,
-        # budget reservation and the employee's own gated runtime loop.
-        return None
-    if (spec.tool_id, spec.action) == ("generate_office_document", "execute"):
-        # Generating a local Word/Excel file remains subject to RBAC permission, tenant
-        # scope, business-write guard, budget and approval checks. Forcing a twelve-
-        # dimension assess_task before every office document leaves simple direct
-        # requests stuck on assess_task version/digest schemas without producing files.
-        return None
-    blocked = (
-        current.get("status") in {"unknown", "blocked"}
-        or current.get("reassessment_required")
-        or binding.run.metadata.get("task_complexity_reassessment")
+        current.get("status") in {"unknown", "blocked"} or current.get("reassessment_required") or reassess
         or current.get("answers_digest") != canonical_digest(goal_answers(binding.run))
-        or (
-            current.get("strategy") == "direct_answer"
-            or f"{spec.tool_id}.{spec.action}" not in required
-        )
-    )
-    if blocked and not read_only:
-        if (spec.tool_id, spec.action) == ("desktop_automation", "computer_execute"):
+        or current.get("strategy") == "direct_answer" or f"{spec.tool_id}.{spec.action}" not in required
+    ):
+        if action == ("desktop_automation", "computer_execute"):
             if observed_desktop_batch(binding, params):
                 return None
             if (
                 params.get("target") == "desktop" and not params.get("snapshot_id")
-                and current.get("status") == "unknown" and not current.get("revision")
-                and not binding.run.metadata.get("task_complexity_reassessment")
-                and local_input_session(binding.run)
+                and initial and not reassess and local_input_session(binding.run)
             ):
                 return {
                     "success": False, "verified": False, "status": "not_started",
@@ -595,21 +566,6 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
                     "(include_controls=true)，确认窗口后把返回的 snapshot_id 传给 computer_execute。"
                     "computer_status 不能代替观察，无需 assess_task。",
                 }
-        from app.domain.office_draft import DRAFT, OFFICE_ACTION
-
-        # Formatting an already composed reply for its original conversation needs
-        # no planning decision. It remains a write with the original approval, scope,
-        # version, execution-mode and deduplication checks at claim and publication.
-        if (
-            (spec.tool_id, spec.action) == OFFICE_ACTION and DRAFT in params
-            and current.get("status") == "unknown" and not current.get("revision")
-            and not binding.run.metadata.get("runtime_hierarchy")
-            and not binding.context.get("parent_run_id")
-        ):
-            from app.infrastructure.xiaox.office_drafts import original_scope
-
-            original_scope(binding.run)
-            return None
         return {
             "success": False,
             "verified": False,
@@ -618,11 +574,7 @@ def execution_advice(binding: Any, spec: Any, params: dict[str, Any]) -> dict[st
             "message": "先沿原任务核对目标、能力和当前证据并提交评估；原审批和预算继续生效",
             "complexity": complexity_view(binding.run),
         }
-    if (
-        not read_only
-        and current.get("strategy") == "plan_graph"
-        and not binding.run.metadata.get("runtime_hierarchy")
-    ):
+    if current.get("strategy") == "plan_graph" and not metadata.get("runtime_hierarchy"):
         return {
             "success": False,
             "verified": False,

@@ -7,6 +7,7 @@ import logging
 import secrets
 from datetime import timedelta
 
+from app.application.tenant_rbac_policy import active_owner
 from app.application.tenant_subscription_app_service import _slug_code
 from app.db.models.permission import Role
 from app.db.models.tenant import Tenant
@@ -56,6 +57,16 @@ def _founder_fingerprint(db, tenant: Tenant, user: User) -> bool:
     return len(members) == 1 and int(members[0][0]) == int(user.id)
 
 
+def _verified_user(db, user_id, market_user_id, market_username):
+    user = db.get(User, int(user_id))
+    if not user or not user.is_active or user.username.casefold() != market_username.casefold():
+        raise TenantIdentityError("市场身份与本地账号不一致")
+    other = db.query(User.id).filter(User.market_user_id == market_user_id, User.id != user_id).first()
+    if other or user.market_user_id not in (None, market_user_id):
+        raise TenantIdentityError("市场身份已绑定到其他本地账号")
+    return user
+
+
 def bind_verified_market_identity(
     *,
     user_id: int,
@@ -68,24 +79,17 @@ def bind_verified_market_identity(
     if not market_is_enterprise or market_is_admin or not market_user_id or market_user_id <= 0:
         return
     with get_host_db() as db:
-        user = db.get(User, int(user_id))
-        if user is None or user.username.casefold() != market_username.casefold():
-            raise TenantIdentityError("市场身份与本地账号不一致")
-        other = (
-            db.query(User.id)
-            .filter(User.market_user_id == market_user_id, User.id != user_id)
-            .first()
-        )
-        if other or (user.market_user_id is not None and user.market_user_id != market_user_id):
-            raise TenantIdentityError("市场身份已绑定到其他本地账号")
+        user = _verified_user(db, user_id, market_user_id, market_username)
         user.market_user_id = int(market_user_id)
         tenant = db.get(Tenant, int(user.tenant_id)) if user.tenant_id else None
-        if tenant is None or tenant.owner_user_id is not None:
+        if tenant is None or not tenant.is_active or tenant.owner_user_id is not None:
             return
         accepted = _founder_fingerprint(db, tenant, user)
         tenant_id = tenant.id
         if accepted:
-            tenant.owner_user_id = int(user.id)
+            accepted = db.query(Tenant).filter_by(
+                id=tenant_id, owner_user_id=None, is_active=True
+            ).update({Tenant.owner_user_id: user.id}, synchronize_session=False) == 1
     # A successful claim receipt must follow the host transaction's commit.
     reason = "verified_founding_user" if accepted else "legacy_fingerprint_mismatch"
     _audit_owner(user_id, tenant_id, accepted, reason)
@@ -93,17 +97,9 @@ def bind_verified_market_identity(
 
 def _invitation_owner(db, inviter_user_id: int, tenant_id: int):
     inviter = db.get(User, int(inviter_user_id))
-    tenant = db.get(Tenant, int(tenant_id))
-    if (
-        not inviter
-        or not tenant
-        or not tenant.is_active
-        or tenant.owner_user_id != inviter.id
-        or inviter.tenant_id != tenant.id
-        or not inviter.market_user_id
-    ):
+    if not active_owner(db, inviter, int(tenant_id)) or not inviter.market_user_id:
         raise TenantIdentityError("只有已验证的企业所有者可以邀请成员")
-    return inviter, tenant
+    return inviter, db.get(Tenant, int(tenant_id))
 
 
 def create_tenant_invitation(*, inviter_user_id: int, tenant_id: int, target_username: str) -> dict:
@@ -221,21 +217,12 @@ def accept_verified_tenant_invitation(
             raise TenantIdentityError("邀请码无效或已过期")
         if invitation.target_username.casefold() != market_username.casefold():
             raise TenantIdentityError("邀请码与当前市场账号不匹配")
-        user = db.get(User, int(user_id))
+        user = _verified_user(db, user_id, market_user_id, market_username)
         tenant = db.get(Tenant, int(invitation.tenant_id))
-        if not user or user.username.casefold() != market_username.casefold():
-            raise TenantIdentityError("市场身份与本地账号不一致")
         if not tenant or not tenant.is_active or tenant.owner_user_id != invitation.inviter_user_id:
             raise TenantIdentityError("邀请所属企业不可用")
         if user.tenant_id is not None and user.tenant_id != tenant.id:
             raise TenantIdentityError("当前账号已有其他企业工作区，不能自动迁移其数据")
-        other = (
-            db.query(User.id)
-            .filter(User.market_user_id == market_user_id, User.id != user_id)
-            .first()
-        )
-        if other or (user.market_user_id is not None and user.market_user_id != market_user_id):
-            raise TenantIdentityError("市场身份已绑定到其他本地账号")
         updated = (
             db.query(TenantInvitation)
             .filter(

@@ -195,7 +195,8 @@ def test_build_tool_specs_v2_exposes_business_db_and_employee_contracts() -> Non
     assert write_spec.input_schema["properties"]["payload"]["type"] == "object"
 
     employee_spec = contract("employee", "execute", "medium")
-    assert employee_spec.permission == "employee.execute"
+    assert employee_spec.permission == "employee.execute" and not employee_spec.idempotent
+    assert employee_spec.timeout_seconds == 600  # 570s maximum desktop turn + startup/receipt
     assert "task" in employee_spec.required_params
     assert employee_spec.output_schema["required"] == ["success", "message", "data"]
     assert employee_spec.test_fixtures[0]["input"]["task"] == "Prepare a quote"

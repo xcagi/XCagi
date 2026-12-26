@@ -20,17 +20,17 @@ from app.infrastructure.auth.agent_mod_scope import primary_admin
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
 
-def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool:
+def _live_full_scope(context: dict[str, Any], step: AgentStep) -> str | None:
     """Check live owner or local administrator authority for this step. A mode preference grants no authority."""
-    from sqlalchemy import select
     from sqlalchemy.exc import SQLAlchemyError
 
-    from app.db.models import Tenant
+    from app.application.tenant_rbac_policy import active_owner
+    from app.db.models import UserSession
     from app.db.session import get_host_db
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError, _bound_actor
 
     if "_credential_authorization" in context or not context.get("_actor_authorization"):
-        return False
+        return None
     try:
         with get_host_db() as db:
             actor = _bound_actor(context, session=db)
@@ -40,15 +40,15 @@ def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool
                 from app.application.desktop_consent import permits_admin_action
 
                 if step.tool_id != "desktop_automation":
-                    return primary_admin(context)
+                    return "primary_admin" if primary_admin(context) else None
                 if step.action == "computer_observe" and step.risk == "low":
-                    return permits_admin_action(binding, step.action)
-                return (
+                    return "observe" if permits_admin_action(binding, step.action) else None
+                return "desktop_session" if (
                     step.action == "computer_execute" and step.risk == "high"
                     and context.get("source") == "xiaox_runtime" and bool(context.get("parent_run_id"))
                     and step.params.get("target") == "desktop" and bool(step.params.get("snapshot_id"))
                     and permits_admin_action(binding, step.action, inputs=True)
-                )
+                ) else None
             if (
                 actor.tier != "enterprise"
                 or not actor.tenant_id
@@ -56,19 +56,21 @@ def _live_full_mode_authorized(context: dict[str, Any], step: AgentStep) -> bool
                 or market.get("account_kind") not in {"", "enterprise"}
                 or market.get("impersonating_owner_id") is not None
             ):
-                return False
-            return (
-                db.scalar(
-                    select(Tenant.id).where(
-                        Tenant.id == actor.tenant_id,
-                        Tenant.owner_user_id == actor.id,
-                        Tenant.is_active.is_(True),
-                    )
-                )
-                is not None
-            )
+                return None
+            if not active_owner(db, actor, actor.tenant_id):
+                return None
+            if not actor.market_user_id and not market.get("session_owner_id"):
+                return "owner"  # Local-only sessions retain the ordinary policy.
+            if (
+                market["account_kind"] == "enterprise" and actor.market_user_id
+                and market["session_owner_id"] == actor.market_user_id
+                and market["session_tenant_id"] == actor.tenant_id
+                and db.get(UserSession, binding["session_row_id"]).market_is_enterprise
+            ):
+                return "enterprise_owner"
+            return None
     except (AgentModAuthorizationError, SQLAlchemyError) + RECOVERABLE_ERRORS:
-        return False
+        return None
 
 
 def _requires_frozen_parameters(
@@ -463,37 +465,25 @@ class RunRepair:
         waiting_continuation: bool = False,
         preview: bool = False,
     ) -> dict[str, Any] | None:
-        """Return the autonomy decision that authorizes this step without a new human click.
-
-        The strict step contract still governs by default. Only the user's
-        auto-approval mode may consult the shared autonomy policy, so hard
-        boundaries, unregistered actions and vetoes keep blocking.
-        """
+        """Apply the shared autonomy policy without overriding mandatory human decisions."""
         from app.application.agent_orchestrator.verification_development import development_action
-
-        if (step.tool_id, step.action) == ("super_employee", "develop"):
-            return None  # Repository execution binds a human decision to this workspace and task.
-        if (step.tool_id, step.action) == ("employee", "execute") and development_action(
-            step.params
-        )[1] in {"write_file", "run_pytest"}:
-            return None
-        context = runtime_context if isinstance(runtime_context, dict) else {}
         from app.domain.employee.trigger_binding import event_repair_limits
 
-        if (step.tool_id, step.action) == ("employee", "execute") and event_repair_limits(context)[
-            2
-        ]:
+        context = runtime_context if isinstance(runtime_context, dict) else {}
+        action = step.tool_id, step.action
+        if action == ("super_employee", "develop"):
             return None
-        if (
-            not waiting_continuation
-            and str(step.risk or "").lower() == "low"
-            and bool(step.idempotent)
+        if action == ("employee", "execute") and (
+            development_action(step.params)[1] in {"write_file", "run_pytest"} or event_repair_limits(context)[2]
         ):
+            return None
+        if not waiting_continuation and str(step.risk or "").lower() == "low" and step.idempotent:
             return {"decision": "allow", "reason": "low-risk idempotent step", "risk": "low"}
         approval_mode = str(context.get("chat_approval_mode") or "").strip()
         if approval_mode not in {"auto", "full"}:
             return None
-        if approval_mode == "full" and not _live_full_mode_authorized(context, step):
+        authority = _live_full_scope(context, step) if approval_mode == "full" else None
+        if approval_mode == "full" and not authority:
             return None
         from app.domain.autonomy.autonomy_guard import get_autonomy_guard
         from app.domain.autonomy.risk_types import (
@@ -503,11 +493,8 @@ class RunRepair:
         )
 
         guard = get_autonomy_guard()
-        session_input = (step.tool_id, step.action) == ("desktop_automation", "computer_execute")
-        if session_input and (
-            approval_mode != "full"
-            or context["_actor_authorization"]["market_authorization"].get("is_admin") is not True
-        ):
+        session_input = action == ("desktop_automation", "computer_execute")
+        if session_input and authority != "desktop_session":
             return None
         if waiting_continuation:
             spec = guard.get_action_spec(step.tool_id, step.action)
@@ -518,8 +505,7 @@ class RunRepair:
                 or str(step.risk).lower() not in {"low", "medium"}
             ):
                 return None
-        override = approval_mode == "full" and step.tool_id != "desktop_automation" and primary_admin(context)
-        scope = "desktop_session" if session_input else "primary_admin" if override else None
+        scope = authority if authority in {"primary_admin", "desktop_session", "enterprise_owner"} else None
         evaluate = guard.preview if preview else guard.evaluate
         try:
             decision = evaluate(
@@ -558,7 +544,8 @@ class RunRepair:
             "decision": "auto_approved",
             "reason": (
                 "chat_approval_mode=full: 主管理员在当前授权范围内自动审批"
-                if override else "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
+                if scope == "primary_admin" else "chat_approval_mode=full: 企业所有者在本企业授权范围内自动审批"
+                if scope == "enterprise_owner" else "chat_approval_mode=full: 当前会话已授权，按共享自治策略自动审批"
                 if approval_mode == "full"
                 else "chat_approval_mode=auto: 用户已对本轮开启自动审批"
             ),

@@ -772,3 +772,24 @@ def test_word_report_cannot_use_read_receipts_as_document_delivery(setup_runtime
     assert not result["ok"] and result["error_code"] == "execution_receipt_missing"
     assert "待审批" not in result["output"]
     assert len(transport.inputs) == 3 and "draft_publication" in transport.inputs[1]
+
+
+@pytest.mark.parametrize("reply", [
+    "excel_analysis.export: 创建 Full1934.xlsx 成功。", "[下载](sandbox:/mnt/data/Full1934.xlsx)", "任务已进入审批，请通过审批入口处理。",
+])
+def test_no_excel_delivery_without_receipt(setup_runtime, reply):
+    store = _receipt_basis_store("Call execute_action excel_analysis.export to create Full1934.xlsx row Pen qty 3.")
+    result, transport = _run_receipt_task(setup_runtime, store, completed(reply))
+    assert len(transport.inputs) == 3 and "excel_analysis" in transport.inputs[1]
+    assert not result["ok"] and reply not in result["output"] and not result.get("pending_approval")
+    assert store.run.status == "failed" and reply not in store.run.final_output["xiaox_result"]["output"]
+
+
+def test_sandbox_link_needs_unambiguous_receipt():
+    from app.domain.task_lifecycle.runtime_receipts import bind_office_links
+
+    link = "[下载](sandbox:/mnt/data/Pin1945.docx)"
+    file = {"name": "Pin1945.docx", "uri": "/api/agent/runs/a/artifacts/b"}
+    assert bind_office_links(link, [file]) == f"[下载]({file['uri']})"
+    assert "sandbox:" not in bind_office_links(link, [])
+    assert "](" not in bind_office_links(link, [file, dict(file, uri="other")])
