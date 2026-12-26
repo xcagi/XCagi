@@ -131,6 +131,11 @@ def test_worker_resumes_only_after_original_checkpoint_response(
     )
     assert response.status_code == 202, response.text
     run_id = response.json()["data"]["run_id"]
+    if lost_phase == "verify_runtime_goal":
+        # Only historical runs without a pinned receipt basis ran an independent review.
+        saved = state.repository.get(run_id)
+        saved.metadata.pop("runtime_completion_basis")
+        state.repository.save(saved)
     with monkeypatch.context() as initial:
         if lost_phase == "extract_original_goal_obligations":
             _interrupt_saved_legacy_extraction(state, initial)
@@ -245,7 +250,6 @@ def test_worker_resumes_only_after_original_checkpoint_response(
         assert [phase for phase, _ in posted] == [
             lost_phase,
             "review_original_goal_obligations",
-            "verify_runtime_goal",
         ]
     assert state.queue.get(run_id).state == "succeeded"
     assert not finished.tool_calls

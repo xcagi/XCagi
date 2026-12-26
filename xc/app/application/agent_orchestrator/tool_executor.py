@@ -707,7 +707,11 @@ class AgentToolExecutor:
             validation.tool_id,
             validation.action,
         ) in _REVIEWED_QUERY_ACTIONS or (business_db_read and params.get("entity") == "products")
-        if client_identity and (reviewed_query or (business_db_read and "ids" in raw_params)):
+        if client_identity and (
+            reviewed_query
+            or validation.tool_id.startswith("mod__")
+            or (business_db_read and "ids" in raw_params)
+        ):
             return _query_failure("tool_identity_override")
         query_tenant = None
         if reviewed_query:

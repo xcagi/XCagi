@@ -72,6 +72,7 @@ class ModMetadata:
     ui_starter_pack: list[dict[str, Any]] = field(default_factory=list)
     scope: str = "global"
     frontend_runtime: dict[str, Any] = field(default_factory=dict)
+    ai_tools: dict[str, Any] | None = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any], mod_path: str = "") -> "ModMetadata":
@@ -124,7 +125,12 @@ class ModMetadata:
             else []
         )
 
+        capabilities = data.get("capabilities")
+        tools = data.get(
+            "ai_tools", capabilities.get("ai_tools") if isinstance(capabilities, dict) else None
+        )
         return cls(
+            ai_tools=tools if isinstance(tools, dict) or tools is None else {},
             id=data.get("id", ""),
             name=data.get("name", ""),
             version=data.get("version", "1.0.0"),

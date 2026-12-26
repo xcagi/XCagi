@@ -195,9 +195,10 @@ def _rejection_response(
             status_code=status,
             headers=headers,
         )
-    if code == ledger.UPSTREAM_ACCOUNT_OVERDUE:
+    if code in {ledger.UPSTREAM_ACCOUNT_OVERDUE, ledger.UPSTREAM_PLAN_UNAVAILABLE}:
+        message = "供应商账号欠费" if code == ledger.UPSTREAM_ACCOUNT_OVERDUE else "当前订阅未开通该模型。"
         return JSONResponse(
-            {"detail": {"code": code, "message": "供应商账号欠费", "retry_safe": True}},
+            {"detail": {"code": code, "message": message, "retry_safe": True}},
             status_code=403,
             headers=headers,
         )
@@ -304,9 +305,10 @@ def _confirmed_rejection(status: int | None, detail: Any, upstream_vendor: str) 
         ):
             return _QUOTA_REJECTED
         return None
-    if status == 400 and vendor == "moonshot":
+    if status in {400, 403} and vendor == "moonshot":
         # LiteLLM may forward the Kimi error object or wrap it in its adapter message.
-        prefix = "litellm.BadRequestError: OpenAIException - "
+        kind = "BadRequestError" if status == 400 else "APIError"
+        prefix = f"litellm.{kind}: OpenAIException - "
         if message.startswith(prefix):
             try:
                 detail = json.loads(message.removeprefix(prefix)).get("error", {})
@@ -314,7 +316,15 @@ def _confirmed_rejection(status: int | None, detail: Any, upstream_vendor: str) 
                 return None
             message = detail.get("message") if isinstance(detail, dict) else None
         if (
-            isinstance(detail, dict)
+            status == 403
+            and isinstance(detail, dict)
+            and detail.get("type") == "permission_denied_error"
+            and message == "Your current subscription does not have access to Kimi Code right now. "
+            "Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing"
+        ):
+            return ledger.UPSTREAM_PLAN_UNAVAILABLE
+        if (
+            status == 400 and isinstance(detail, dict)
             and detail.get("type") == "invalid_request_error"
             and message == "Your request exceeded k3-256k model token limit: 262144"
         ):

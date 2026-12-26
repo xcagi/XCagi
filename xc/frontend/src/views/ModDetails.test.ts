@@ -79,6 +79,19 @@ describe('ModDetails.vue', () => {
     expect(wrapper.find('.version').text()).toBe('v1.0.0')
   })
 
+  it('shows only the current installation’s read-only AI actions', async () => {
+    const tool = { tool_id: 'mod__mod-1', actions: [{ action: 'query_items', description: '查询库存' }] }
+    apiFetch.mockImplementation(async url => ({
+      ok: true,
+      json: async () => ({ success: true, data: url.includes('include_tools') ? { ai_tools: [tool] } : {} }),
+    }))
+    const wrapper = mountMod({ artifact: 'mod', is_installed: true })
+    await flushPromises()
+    expect(wrapper.text()).toContain('mod__mod-1.query_items')
+    await wrapper.setProps({ mod: makeMod({ artifact: 'mod' }) })
+    expect(wrapper.text()).not.toContain('查询库存')
+  })
+
   it('shows installed badge when mod is installed', () => {
     const wrapper = mountMod({ is_installed: true })
     expect(wrapper.find('.badge').text()).toBe('已安装')

@@ -118,6 +118,14 @@ def _authorized_registry(
                 catalog_permissions=permissions,
             )
 
+    from app.application.tools.mod_tool_registry import visible_actions
+
+    installed = visible_actions(
+        context,
+        {tid[5:]: tool["actions"] for tid, tool in registry.items() if tid.startswith("mod__")},
+        actor,
+        permissions,
+    )
     visible: dict[str, Any] = {}
     for tool_id, tool in filter_registry_for_profile(
         registry, resolve_tool_execution_profile(context), actor=trusted.get("_actor_authorization")
@@ -130,7 +138,10 @@ def _authorized_registry(
                 if connection_scope(trusted, action).get("available") is not True:
                     continue
             owner_mod = projected.get("owner_mod_id")
-            if owner_mod and owner_mod != (context.get("_mod_authorization") or {}).get("mod_id"):
+            if tool_id.startswith("mod__") and (tool_id, action) not in installed:
+                continue
+            bound = (context.get("_mod_authorization") or {}).get("mod_id")
+            if owner_mod and owner_mod != bound and (bound or not tool_id.startswith("mod__")):
                 continue
             params: dict[str, Any] = {}
             event = trusted.get("_employee_event_binding")

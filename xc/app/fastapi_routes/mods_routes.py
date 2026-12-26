@@ -340,7 +340,7 @@ def _register_mods_endpoints(router) -> None:
         }
 
     @router.get("/{mod_id}")
-    async def get_mod_detail(mod_id: str, request: Request):
+    async def get_mod_detail(mod_id: str, request: Request, include_tools: bool = False):
         """单个 Mod 元数据（须注册在 ``/comms``、``/routes`` 等静态段之后）。"""
         try:
             from app.infrastructure.mods.mod_manager import get_mod_manager, is_mods_disabled
@@ -364,9 +364,21 @@ def _register_mods_endpoints(router) -> None:
             if not visible_mod_rows(request, [candidate]):
                 return JSONResponse({"success": False, "error": "Mod not found"}, status_code=404)
 
+            tools = []
+            if include_tools:
+                from app.application.agent_orchestrator.runtime_context import (
+                    request_runtime_context,
+                )
+                from app.application.tools.mod_tool_registry import mod_capability_cards
+
+                cards = await to_thread.run_sync(
+                    mod_capability_cards, mod_id, request_runtime_context(request)
+                )
+                tools = cards["tools"]
             return {
                 "success": True,
                 "data": {
+                    **({"ai_tools": tools} if include_tools else {}),
                     "id": mod.id,
                     "name": mod.name,
                     "version": mod.version,
