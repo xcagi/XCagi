@@ -1127,6 +1127,10 @@ class XiaoxToolBridge:
             raise
         refusal = {"success": False, "verified": False, "status": "not_started"}
         params = coerce_schema_scalars(spec.input_schema, params)
+        if (spec.tool_id, spec.action) == ("employee", "execute") and isinstance(params.get("employee_id"), str):
+            from app.application.employee_runtime.loader import resolve_employee_identifier
+
+            params = {**params, "employee_id": resolve_employee_identifier(params["employee_id"])}
         if (spec.tool_id, spec.action) == ("products", "create") and "unit_price" in params and "price" not in params:
             params = {**{key: value for key, value in params.items() if key != "unit_price"}, "price": params["unit_price"]}
         if (
