@@ -45,7 +45,7 @@ from app.application.agent_runtime.verification_budget import (
     observe_read_completion,
 )
 from app.application.tool_execution_deadline import remaining_invocation_seconds
-from app.domain.conversation.services.chat_tool_intent import requests_word_file
+from app.domain.conversation.services.chat_tool_intent import requested_office_suffix
 from app.domain.task_lifecycle import agent_runtime_results as outcomes
 from app.domain.task_lifecycle.adapters import AGENT_TERMINAL_STATES, canonicalize
 from app.domain.task_lifecycle.agent_runtime_results import (
@@ -163,6 +163,7 @@ async def run_xiaox_agent(
         return {**result, "exit_status": "invalid_request", "error": "任务或完成模式无效"}
     pinned = dict(runtime_config or {})
     direct = pinned.get("completion_basis") == "receipts"
+    office_suffix = requested_office_suffix(task) if direct else ""
     if not pinned.get("provider_id") or not pinned.get("route_identity"):
         return {**result, "exit_status": "route_unverified", "error": "缺少已核验的模型路由身份"}
     pinned.update(
@@ -423,6 +424,14 @@ async def run_xiaox_agent(
                 and fatal_error is None
             )
             facts = classification_metadata(binding.run)
+            files = []
+            if direct and (office_suffix or "sandbox:" in result["output"]):
+                from app.domain.task_lifecycle.runtime_receipts import bind_office_links
+
+                files = [
+                    f for draft in (False, True) for f in outcomes.verified_receipt_artifacts(rows, drafts=draft)
+                ]
+                result["output"] = bind_office_links(result["output"], files)
             # An unusable upload asks for input before there is a goal to attest.
             if direct and runtime_status == "completed" and not facts.get("waiting_input"):
                 from app.domain.task_lifecycle.runtime_receipts import render_ordered_reply
@@ -436,14 +445,10 @@ async def run_xiaox_agent(
                 completion_mode,
                 "completed" if verification_interrupted else runtime_status,
             )
-            if direct and result["ok"] and requests_word_file(task):
-                if not any(
-                    file["name"].lower().endswith(".docx")
-                    for drafts in (False, True) for file in outcomes.verified_receipt_artifacts(rows, drafts=drafts)
-                ):
-                    status = "failed"
-                    withhold_runtime_output(result, status=status, error="未取得核验通过的 Word 文档回执。")
-                    result.update(error_code="execution_receipt_missing", goal_response="", output=result["error"])
+            if result["ok"] and office_suffix and not any(f["name"].lower().endswith(office_suffix) for f in files):
+                status = "failed"
+                withhold_runtime_output(result, status=status, error=f"未取得核验通过的 {office_suffix} 文件回执。")
+                result.update(error_code="execution_receipt_missing", goal_response="", output=result["error"])
             from app.infrastructure.xiaox.lifecycle import (
                 native_item_completion_missing,
                 native_terminal_observed,
@@ -1755,7 +1760,7 @@ async def run_xiaox_agent(
                                 requires_host_tool_evidence,
                             )
 
-                            missing_word = requests_word_file(task) and all(
+                            missing_file = office_suffix and all(
                                 row.get("read_only") is True and receipt_read_complete(row) for row in rows
                             )
                             needs_evidence = not rows and requires_host_tool_evidence(task)
@@ -1766,14 +1771,16 @@ async def run_xiaox_agent(
                                     output="当前不开放原始 SQL 执行或删除数据表；请改用受控业务能力。",
                                 )
                                 break
-                            if (needs_evidence or missing_word) and reserve_retry(evidence=True):
-                                from app.infrastructure.xiaox.tool_schemas import WORD_DRAFT_HINT
+                            if (needs_evidence or missing_file) and reserve_retry(evidence=True):
+                                from app.infrastructure.xiaox.tool_schemas import EXCEL_EXPORT_HINT, WORD_DRAFT_HINT
+
+                                hint = EXCEL_EXPORT_HINT if office_suffix == ".xlsx" else WORD_DRAFT_HINT
                                 texts.clear()
                                 goal_feedback = json.dumps(
                                     {
                                         "status": "needs_work",
                                         "error_code": "tool_evidence_missing",
-                                        "feedback": WORD_DRAFT_HINT if missing_word else (
+                                        "feedback": hint if missing_file else (
                                             "本轮没有调用任何平台工具，未取得回执。先调用本轮已授权的工具，再根据真实结果回答，禁止猜测。"
                                             "execute_read 参数示例（按原任务选用）：企业客户档案总数"
                                             '{"tool_id":"delivery","action":"overview","params":{"sections":["enterprise_customers"]}}；'
@@ -1790,29 +1797,14 @@ async def run_xiaox_agent(
                                 if is_honest_unavailable_reply(output):
                                     # An admission does not attest to any other model claims.
                                     texts.clear()
-                                    if any(
-                                        token in output
-                                        for token in ("capability_not_found", "permission_denied", "未注册")
-                                    ):
-                                        texts["unverified_reply"] = (
-                                            "所需工具或动作未注册或未授权，平台未返回可用执行回执，"
-                                            "本轮未能完成操作，未提供推测结果。"
-                                        )
-                                    else:
-                                        texts["unverified_reply"] = (
-                                            "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
-                                        )
-                                else:
-                                    result.update(
-                                        error_code="tool_evidence_missing",
-                                        error=(
-                                            "任务要求查询或操作平台业务数据，但未调用任何平台工具，"
-                                            "未取得执行回执，结果未发布。"
-                                        ),
-                                        output=(
-                                            "未能调用平台工具核实业务数据，本轮不提供推测结果。请重试。"
-                                        ),
+                                    unavailable = ("capability_not_found", "permission_denied", "未注册")
+                                    texts["unverified_reply"] = (
+                                        "所需工具或动作未注册或未授权，平台未返回可用执行回执，本轮未能完成操作，未提供推测结果。"
+                                        if any(token in output for token in unavailable)
+                                        else "当前查不到已核实的业务数据，本轮未取得平台工具回执。"
                                     )
+                                else:
+                                    result["error_code"] = "tool_evidence_missing"
                             break
                         plan_delivery = None
                         if structured_plan:

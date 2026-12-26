@@ -269,6 +269,17 @@ def requests_word_file(value: str) -> bool:
     )
 
 
+def requested_office_suffix(value: str) -> str:
+    if requests_word_file(value):
+        return ".docx"
+    if len(value) <= _MAX_CHAT_INTENT_CHARS and not _is_word_how_to(value) and _near(
+        value, r"生成|制作|导出|创建|新建|另存为|create|generate|export|save as",
+        r"(?<![a-z])excel(?![a-z_])|\.xlsx(?![a-z0-9])|excel_analysis\.export", left=80, right=40,
+    ) and not is_negated_action_request(value):
+        return ".xlsx"
+    return ""
+
+
 def _negates_host_tool_evidence(value: str) -> bool:
     if is_negated_action_request(value):
         return True
@@ -392,7 +403,7 @@ def requires_host_tool_evidence(message: str) -> bool:
 def _requires_host_tool_evidence_window(value: str, *, allow_word_file: bool = True) -> bool:
     if _negates_host_tool_evidence(re.sub(r"\s+", " ", value)):
         return False
-    if allow_word_file and requests_word_file(value):
+    if allow_word_file and requested_office_suffix(value):
         return True
     if _near(value, r"分析|评估", r"经营状况|经营情况|经营数据", left=40, right=40):
         return True

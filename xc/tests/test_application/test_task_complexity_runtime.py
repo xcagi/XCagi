@@ -921,3 +921,15 @@ def test_real_runtime_reply_completion_reuses_existing_review_without_extra_sdk_
     else:
         assert KEY not in store.run.metadata
         assert _assessment_events(store.run) == []
+
+
+def test_only_initial_table_export_can_skip_assessment(setup_factory):
+    from app.application.agent_runtime.task_complexity import execution_advice
+
+    setup = setup_factory()
+    binding = SimpleNamespace(run=setup.store.get(setup.run.run_id).run, context={})
+    spec = SimpleNamespace(tool_id="excel_analysis", action="export", is_read_only_call=lambda p: False)
+    params = {"file_path": "Full1934.xlsx", "rows": [{"Pen": 3}]}
+    assert execution_advice(binding, spec, params) is None
+    binding.run.metadata["task_complexity_reassessment"] = True
+    assert execution_advice(binding, spec, params)["error_code"] == "complexity_assessment_required"
