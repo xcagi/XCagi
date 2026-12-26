@@ -25,6 +25,8 @@ import '../../data/offline/mobile_offline_store.dart';
 import '../../models/conversation.dart';
 import '../../policy/mobile_error_policy.dart';
 import '../../policy/avatar_policy.dart';
+import '../../platform/workspace_file_export.dart';
+import '../workspace/native_workspace_session.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/message_avatar_layout.dart';
