@@ -248,10 +248,12 @@ abstract class _RepoSessionBase extends _RepoRootBase {
       await requireScope();
     }
     MobileEnvelope<List<Map<String, Object?>>>? directory;
+    var directoryServerUnavailable = false;
     try {
       directory = await _client.employeeDirectory();
     } on MobileApiException catch (error) {
       if (error.statusCode == 401 || error.statusCode == 403) rethrow;
+      directoryServerUnavailable = error.statusCode >= 500 && error.statusCode < 600;
       directory = null;
     } catch (_) {
       directory = null;
@@ -260,7 +262,13 @@ abstract class _RepoSessionBase extends _RepoRootBase {
     final mod = available ? _enterpriseDirectoryMod(directory?.data ?? const []) : null;
     if (home != null) {
       final mods = [_normalizeAdminDutyMod(home.toAdminModInfo(), mod)];
-      await cache(mods);
+      if (directoryServerUnavailable) {
+        // A partial live roster is not an authoritative directory snapshot.
+        // Preserve the existing offline cache; do not expose it as live data.
+        await requireScope();
+      } else {
+        await cache(mods);
+      }
       return mods;
     }
     if (available) {
