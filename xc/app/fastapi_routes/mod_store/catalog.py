@@ -65,16 +65,21 @@ class CatalogViews:
             self._logger.warning("mod-store catalog: list_mod_items failed: %s", e)
             return []
 
-    async def remote_rows(self) -> list[dict[str, Any]]:
+    def _installed_ids(self) -> set[str]:
         from app.mod_sdk.host_foundation import (
             HOST_FOUNDATION_EMPLOYEE_PACK_ID,
             is_host_foundation_pack_installed,
-            is_infrastructure_mod_hidden_from_store,
         )
 
         installed_ids = set(self._ports.installed())
         if is_host_foundation_pack_installed():
             installed_ids.add(HOST_FOUNDATION_EMPLOYEE_PACK_ID)
+        return installed_ids
+
+    async def remote_rows(self) -> list[dict[str, Any]]:
+        from app.mod_sdk.host_foundation import is_infrastructure_mod_hidden_from_store
+
+        installed_ids = self._installed_ids()
         rows: list[dict[str, Any]] = []
         try:
             async for row in self._ports.packages():
@@ -98,14 +103,8 @@ class CatalogViews:
             is_public_catalog_row,
             market_item_to_package_row,
         )
-        from app.mod_sdk.host_foundation import (
-            HOST_FOUNDATION_EMPLOYEE_PACK_ID,
-            is_host_foundation_pack_installed,
-        )
 
-        installed_ids = set(self._ports.installed())
-        if is_host_foundation_pack_installed():
-            installed_ids.add(HOST_FOUNDATION_EMPLOYEE_PACK_ID)
+        installed_ids = self._installed_ids()
         items_raw = data.get("items") if isinstance(data.get("items"), list) else []
         try:
             total = int(data.get("total") or len(items_raw or []))
@@ -230,9 +229,6 @@ class CatalogViews:
                         version=str(detail.get("version") or version),
                         author=str(detail.get("author") or detail.get("publisher") or "—"),
                         description=str(detail.get("description") or ""),
-                        statistics=None,
-                        ratings=[],
-                        rating_count=0,
                         source="remote",
                         catalog_base_url=self._ports.base_url(),
                     )
@@ -249,9 +245,6 @@ class CatalogViews:
                         version=str(r["version"]),
                         author=str(r["author"]),
                         description=str(r["description"]),
-                        statistics=None,
-                        ratings=[],
-                        rating_count=0,
                         source=str(r.get("source") or "local"),
                         catalog_base_url=str(r.get("catalog_base_url") or self._ports.base_url()),
                     )

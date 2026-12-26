@@ -12,7 +12,7 @@ from typing import Any
 from typing import cast as cast
 from urllib.parse import quote as quote
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from fastapi import File as File
 from fastapi import HTTPException as HTTPException
 from fastapi import Query as Query
@@ -88,6 +88,16 @@ from app.shell.mods_catalog import list_mod_items
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["mod-store"])
 _normalize_package_zip = normalize_package_zip_path
+_ai_mod_market_auth = workbench.market_authorization
+_can_materialize_host_foundation_without_employee_marker = foundation.can_materialize_without_marker
+_ensure_host_foundation_employee_on_disk = foundation.ensure_employee_on_disk
+_split_package_file = projection.split_package_file
+_request_payload = requests.request_payload
+_body_value = requests.body_value
+_safe_text = projection.safe_text
+_inject_host_foundation_row = projection.inject_host_foundation_row
+_filter_rows = projection.filter_rows
+_is_extension_row = projection.is_extension_row
 
 
 def _catalog() -> CatalogViews:
@@ -203,10 +213,6 @@ def _workbench() -> WorkbenchDelivery:
     return WorkbenchDelivery(_ai_mod_market_auth, _market_proxy, _install_from_catalog)
 
 
-def _is_extension_row(d: dict[str, Any]) -> bool:
-    return projection.is_extension_row(d)
-
-
 def _item_to_mod_info(d: dict[str, Any]) -> dict[str, Any]:
     return projection.item_to_mod_info(d, base_url=catalog_base_url, is_extension=_is_extension_row)
 
@@ -233,47 +239,8 @@ async def _map_market_catalog_page(
     return await _catalog().map_market_catalog_page(data, collection_hint=collection_hint)
 
 
-def _inject_host_foundation_row(available: list[dict[str, Any]], installed_ids: set[str]) -> None:
-    projection.inject_host_foundation_row(available, installed_ids)
-
-
 async def _combined_rows() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return await _catalog().combined_rows()
-
-
-def _filter_rows(
-    rows: list[dict[str, Any]],
-    q: str | None = None,
-    author: str | None = None,
-    installed: bool | None = None,
-) -> list[dict[str, Any]]:
-    return projection.filter_rows(rows, q=q, author=author, installed=installed)
-
-
-def _safe_text(value: Any) -> str:
-    return projection.safe_text(value)
-
-
-async def _body_value(request: Request, key: str, default: str = "") -> str:
-    return await requests.body_value(request, key, default)
-
-
-async def _request_payload(request: Request) -> dict[str, str]:
-    return await requests.request_payload(request)
-
-
-def _split_package_file(package_file: str) -> tuple[str, str]:
-    return projection.split_package_file(package_file)
-
-
-async def _ensure_host_foundation_employee_on_disk() -> tuple[bool, str]:
-    """将内置 _employees/xcagi-host-foundation-employee 复制到用户 mods 目录（若尚未存在）。"""
-    return await foundation.ensure_employee_on_disk()
-
-
-def _can_materialize_host_foundation_without_employee_marker() -> bool:
-    """Packaged builds can seed host bridges without the employee marker pack."""
-    return foundation.can_materialize_without_marker()
 
 
 async def _install_host_foundation_internal(edition: str | None) -> ModStoreInstallResult:
@@ -297,10 +264,6 @@ async def _install_from_catalog(
         download_path=download_path,
         expected_sha256=expected_sha256,
     )
-
-
-def _ai_mod_market_auth(request: Request) -> str:
-    return workbench.market_authorization(request)
 
 
 from app.fastapi_routes.delivery_sync_routes import router as delivery_sync_router

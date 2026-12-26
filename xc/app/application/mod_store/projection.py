@@ -14,12 +14,8 @@ from app.mod_sdk.aux_employee_store import (
 
 def is_extension_row(d: dict[str, Any]) -> bool:
     mid = str(d.get("id") or "").strip()
-    if not mid or mid.lower() == "all":
-        return False
-    t = str(d.get("type") or "mod").strip().lower()
-    if t in ("category", "template", "shell_seed"):
-        return False
-    return True
+    kind = str(d.get("type") or "mod").strip().lower()
+    return mid.lower() not in ("", "all") and kind not in ("category", "template", "shell_seed")
 
 
 def filter_rows(
@@ -104,6 +100,8 @@ def remote_to_mod_info(
     raw_commerce = d.get("commerce")
     commerce: dict[str, Any] = dict(raw_commerce) if isinstance(raw_commerce, dict) else {}
     download_url = str(d.get("download_url") or "").strip()
+    from app.enterprise.mod_entitlements import is_mod_visible_for_enterprise
+    from app.infrastructure.mods.install_receipts import verified_global_install
     from app.mod_sdk.host_foundation import catalog_store_collection
 
     row_out = {
@@ -118,7 +116,12 @@ def remote_to_mod_info(
         "description": str(d.get("description") or "").strip(),
         "package_file": f"{mid}:{version}",
         "download_url": download_url,
-        "is_installed": mid in installed_ids,
+        "is_installed": mid in installed_ids
+        or (
+            d.get("public_listing") is True
+            and is_mod_visible_for_enterprise(mid)
+            and verified_global_install(mid)
+        ),
         "download_count": int(d.get("download_count") or d.get("total_downloads") or 0),
         "total_downloads": int(d.get("total_downloads") or d.get("download_count") or 0),
         "avg_rating": float(d.get("avg_rating") or 0.0),
@@ -163,7 +166,10 @@ def inject_host_foundation_row(available: list[dict[str, Any]], installed_ids: s
         HOST_FOUNDATION_EMPLOYEE_PACK_ID in installed_ids or is_host_foundation_pack_installed()
     )
     for row in available:
-        if not isinstance(row, dict) or str(row.get("id") or "") != HOST_FOUNDATION_EMPLOYEE_PACK_ID:
+        if (
+            not isinstance(row, dict)
+            or str(row.get("id") or "") != HOST_FOUNDATION_EMPLOYEE_PACK_ID
+        ):
             continue
         # 远端目录可能把宿主基础能力误归到 workflow_employee 且安装态来自远端；
         # 用本机权威分区与安装态归一化，避免「宿主基础员工」标签为空。

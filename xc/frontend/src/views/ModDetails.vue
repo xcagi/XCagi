@@ -98,6 +98,7 @@
       </div>
 
       <div class="action-buttons">
+        <RouterLink v-if="entry" class="btn btn-lg btn-primary" :to="entry">进入模块</RouterLink>
         <button
           v-if="!mod.is_installed"
           class="btn btn-lg btn-primary"
@@ -129,6 +130,8 @@
 <script>
 import { ref, computed, watch } from 'vue'
 import { apiFetch } from '@/utils/apiBase'
+import { useRouter } from 'vue-router'
+import { resolveInstalledEntry } from '@/router/registerModRoutes'
 import { appAlert } from '@/utils/appDialog'
 
 export default {
@@ -141,6 +144,8 @@ export default {
   },
   emits: ['install', 'uninstall', 'update', 'rolled-back'],
   setup(props, { emit }) {
+    const router = useRouter()
+    const entry = ref('')
     const userRating = ref(0)
     const userComment = ref('')
     const statistics = ref(null)
@@ -154,7 +159,13 @@ export default {
     const loadRollback = async () => {
       const read = ++revision
       rollbackOption.value = null
+      entry.value = ''
       if (!installedId.value) return
+      if (router && props.mod.artifact === 'mod') {
+        void resolveInstalledEntry(router, installedId.value).then(path => {
+          if (read === revision && path) entry.value = path
+        })
+      }
       try {
         const response = await apiFetch(`/api/mods/${encodeURIComponent(installedId.value)}/rollback`)
         if (!response.ok) return
@@ -256,7 +267,7 @@ export default {
     loadDetails()
 
     return {
-      userRating,
+      entry, userRating,
       userComment,
       statistics,
       ratings,

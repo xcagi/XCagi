@@ -402,3 +402,26 @@ def test_publication_recovers_after_process_exit(
         )
         assert current["requires_restart"] == (operation == "activate")
     assert not (root / ".install-receipts/fixture-mod/.publishing.json").exists()
+
+
+@pytest.mark.parametrize("owner", ["", "tenant:1"])
+def test_market_install_outside_active_industry(signed_mod, monkeypatch, owner):
+    from app.application.mod_store.projection import remote_to_mod_info
+    from app.enterprise import mod_entitlements
+
+    root, install = signed_mod
+    monkeypatch.setattr(receipts, "_root", lambda _: root)
+    monkeypatch.setattr(mod_entitlements, "is_mod_visible_for_enterprise", lambda _: True)
+    row = {"id": "fixture-mod", "public_listing": True}
+
+    def installed():
+        return remote_to_mod_info(row, {"other-industry"}, base_url=str)["is_installed"]
+
+    assert not installed() and not (root / ".install-receipts").exists()
+    install("1", "pass", owner=owner)
+    assert installed() == (not owner)
+    monkeypatch.setattr(mod_entitlements, "is_mod_visible_for_enterprise", lambda _: False)
+    assert not installed()
+    monkeypatch.setattr(mod_entitlements, "is_mod_visible_for_enterprise", lambda _: True)
+    (root / "fixture-mod/logic.py").write_text("changed")
+    assert not installed()
