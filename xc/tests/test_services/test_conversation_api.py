@@ -119,10 +119,20 @@ def opaque_image_url():
     return "data:image/png;base64," + encoded
 
 
+def test_image_without_optional_capability_policy_forwards_directly(gateway, opaque_image_url):
+    client, _, calls, _, app = gateway
+    assert not hasattr(app.state, "xiaox_require_model_capabilities")
+    image = {"type": "input_image", "image_url": opaque_image_url}
+    history = [{"type": "message", "role": "user", "content": [image]}]
+    assert post(client, input=history).status_code == 200
+    assert len(calls) == 1 and json.loads(calls[0].content)["input"] == history
+
+
 def qualify_conversation_vision(gateway, directory, **body):
     from tests.fixtures.xiaox_http_runtime import qualify_gateway_route
 
     client, store, calls, _, app = gateway
+    qualify_gateway_route(app, app.state.xiaox_model_route, directory, vision=False)
     denied = post(client, **body)
     assert denied.status_code == 422
     reason = denied.json()["detail"]
