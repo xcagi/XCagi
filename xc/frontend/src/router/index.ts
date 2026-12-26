@@ -87,6 +87,14 @@ router.beforeEach(async (to, _from, finish) => {
     else if (target instanceof Error) finish(target)
     else finish(target)
   }
+  const adminLoginError = () => next({ name: 'login', query: { redirect: '/', error: DESKTOP_ADMIN_FORBIDDEN_MESSAGE } })
+  const rejectDesktopAdmin = async () => {
+    try {
+      const { authApi } = await import('@/api/auth')
+      await authApi.logout()
+    } catch { /* still deny desktop access */ }
+    adminLoginError()
+  }
   const unavailable = () => {
     if (generation === getSidebarNavigationGeneration()) showAppToast('连接暂不可用，未能验证会话。请检查连接后重试；没有判定账号失效。', 'warning')
     next(false)
@@ -321,19 +329,7 @@ router.beforeEach(async (to, _from, finish) => {
       }
       if (profile.sessionCheckUnavailable && !profile.loaded) { unavailable(); return }
       if (!provisionalDesktopEntry && profile.isAdminAccount && to.name !== 'login') {
-        try {
-          const { authApi } = await import('@/api/auth')
-          await authApi.logout().catch(() => undefined)
-        } catch {
-          /* ignore */
-        }
-        next({
-          name: 'login',
-          query: {
-            redirect: '/',
-            error: DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
-          },
-        })
+        await rejectDesktopAdmin()
         return
       }
     } catch {
@@ -367,9 +363,6 @@ router.beforeEach(async (to, _from, finish) => {
       const sku = await fetchProductSku()
       if (isEnterpriseEdition(sku)) {
         const useSessionHint = isDesktopShell() && provisionalDesktopEntry
-        if (useSessionHint) {
-          provisionalDesktopEntry = true
-        }
         const { useAccountProfileStore } = await import('@/stores/accountProfile')
         const profile = useAccountProfileStore()
         const valid = useSessionHint || (profile.workspaceReady && profile.workspaceHydrationReady)
@@ -392,37 +385,15 @@ router.beforeEach(async (to, _from, finish) => {
           }
           if (profile.sessionCheckUnavailable && !profile.loaded) { unavailable(); return }
           if (!provisionalDesktopEntry && !isAdminConsoleSpa() && profile.isAdminAccount && to.name !== 'login') {
-            // 非桌面：网页企业壳把 admin 会话导向独立管理端；桌面已在上方拒入
-            if (isDesktopShell()) {
-              try {
-                const { authApi } = await import('@/api/auth')
-                await authApi.logout().catch(() => undefined)
-              } catch {
-                /* ignore */
-              }
-              next({
-                name: 'login',
-                query: {
-                  redirect: '/',
-                  error: DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
-                },
-              })
+            // Embedded workbench keeps the authenticated route. This only chooses navigation.
+            if (isDesktopShell()) return rejectDesktopAdmin()
+            if (!navigator.userAgent.includes('XCAGI-Mobile/')) {
+              const adminHome = resolveAdminConsoleHomeUrl()
+              if (!adminHome) return adminLoginError()
+              window.location.href = adminHome
+              next(false)
               return
             }
-            const adminHome = resolveAdminConsoleHomeUrl()
-            if (!adminHome) {
-              next({
-                name: 'login',
-                query: {
-                  redirect: '/',
-                  error: DESKTOP_ADMIN_FORBIDDEN_MESSAGE,
-                },
-              })
-              return
-            }
-            window.location.href = adminHome
-            next(false)
-            return
           }
         } catch {
           unavailable()

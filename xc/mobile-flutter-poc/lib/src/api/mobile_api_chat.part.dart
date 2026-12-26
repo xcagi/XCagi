@@ -440,9 +440,17 @@ abstract class _ApiChatBase extends _ApiWorkBase {
         (receipt['message']?.toString().trim().isNotEmpty ?? false)) {
       return chatReceiptText(receipt, turnId, '');
     }
-    if (persisted != null && (receipt.isEmpty || state == 'completed')) {
+    final summary = _asObjectMap(persisted?['summary']);
+    final finalReply = state == 'unknown' && receipt['durable'] != true &&
+        receipt['pending_approval'] != true && receipt['requires_confirmation'] != true &&
+        receipt['needs_user_input'] != true && receipt['requires_token'] != true &&
+        summary['turn_id'] == turnId && ((summary['success'] == false &&
+            const {'blocked', 'failed', 'rejected'}.contains(summary['status'])) ||
+            (summary['success'] == true && summary['status'] == 'completed'));
+    if (persisted != null && (receipt.isEmpty || state == 'completed' || finalReply)) {
       final text = (persisted['text'] ?? '').toString().trim();
-      final answer = chatReceiptText({..._asObjectMap(persisted['summary']), 'response': text}, turnId, text);
+      final answer = chatReceiptText({...summary, 'response': text}, turnId, text);
+      if (finalReply) return answer;
       return chatReceiptText({...receipt, 'response': answer}, turnId, answer);
     }
     return chatReceiptText({...receipt, 'execution_state': state}, turnId,
@@ -910,20 +918,14 @@ Map<String, Object?>? _persistedTurnAssistant(
     final row = _asObjectMap(item);
     if (!const {'assistant', 'ai'}.contains(row['role']) ||
         (row['session_id'] != null && row['session_id'] != history['id'])) { continue; }
-    var meta = const <String, Object?>{};
-    final metaRaw = row['metadata'];
+    final raw = row['metadata'];
+    Map<String, Object?> meta;
     try {
-      if (metaRaw is Map) {
-        meta = Map<String, Object?>.from(metaRaw);
-      } else if (metaRaw is String && metaRaw.trim().isNotEmpty) {
-        meta = Map<String, Object?>.from(jsonDecode(metaRaw) as Map);
-      }
-    } catch (_) {
-      meta = const <String, Object?>{};
+      meta = _asObjectMap(raw is String ? jsonDecode(raw) : raw);
+    } on FormatException {
+      meta = const {};
     }
-    final summary = meta['summary'] is Map
-        ? Map<String, Object?>.from(meta['summary'] as Map)
-        : <String, Object?>{};
+    final summary = _asObjectMap(meta['summary']);
     final ui = _asObjectMap(meta['ui']);
     final rowTurn = (row['turn_id'] ??
             summary['turn_id'] ??

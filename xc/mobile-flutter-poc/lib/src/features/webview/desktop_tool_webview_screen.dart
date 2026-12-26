@@ -132,7 +132,7 @@ class _DesktopToolWebViewScreenState extends State<DesktopToolWebViewScreen> {
       }
       final fhd = _isFhdTarget(uri, config);
       final token = fhd
-          ? _firstNonBlank([session.accessToken, session.sessionId])
+          ? _firstNonBlank([session.sessionId, session.accessToken])
           : session.marketAccessToken.trim();
       if (token.isEmpty) throw StateError('请先登录再打开业务页面');
       bool allowed(Uri next) => fhd
@@ -425,8 +425,11 @@ Map<String, String> _mobileWebHeaders(
 }) {
   final headers = <String, String>{'X-XCAGI-Client': config.clientPlatform};
   final bearer = _firstNonBlank([config.accessToken, session.accessToken]);
-  if (bearer.isNotEmpty && _isFhdTarget(uri, config)) {
-    headers['Authorization'] = 'Bearer $bearer';
+  if (_isFhdTarget(uri, config)) {
+    if (bearer.isNotEmpty) headers['Authorization'] = 'Bearer $bearer';
+    if (session.sessionId.isNotEmpty) {
+      headers['X-Session-ID'] = session.sessionId;
+    }
   }
   return headers;
 }
@@ -444,48 +447,31 @@ Future<bool> _injectMobileWebTokens(
       generation != api.authGeneration) {
     return false;
   }
-  final injectMarket = !_isFhdTarget(uri, config) &&
-      _isMarketTarget(uri, config) &&
-      _firstNonBlank([
-        config.marketAccessToken,
-        session.marketAccessToken,
-      ]).isNotEmpty;
-  final injectFhd = _isFhdTarget(uri, config) &&
-      _firstNonBlank([
-        config.accessToken,
-        config.sessionId,
-        session.accessToken,
-        session.sessionId,
-      ]).isNotEmpty;
-  if (!injectMarket && !injectFhd) return false;
+  final fhd = _isFhdTarget(uri, config);
+  final marketToken = !fhd && _isMarketTarget(uri, config)
+      ? _firstNonBlank([config.marketAccessToken, session.marketAccessToken])
+      : '';
+  final sessionToken = fhd
+      ? _firstNonBlank([
+          session.sessionId,
+          config.sessionId,
+          session.accessToken,
+          config.accessToken
+        ])
+      : '';
+  if (marketToken.isEmpty && sessionToken.isEmpty) return false;
   final result = await controller.runJavaScriptReturningResult(
     _buildTokenInjectScript(
       origin: uri.origin,
-      pathPrefix: _isFhdTarget(uri, config)
-          ? _normalizedBaseUri(config.baseUrl).path
-          : '/',
-      accessToken: injectMarket
-          ? _firstNonBlank([
-              config.marketAccessToken,
-              session.marketAccessToken,
-            ])
-          : '',
-      refreshToken: injectMarket
-          ? _firstNonBlank([
-              config.marketRefreshToken,
-              session.marketRefreshToken,
-            ])
-          : '',
-      prepareFhd: _isFhdTarget(uri, config),
-      fhdRefreshToken: injectFhd ? session.refreshToken : '',
-      fhdAccessToken: injectFhd
-          ? _firstNonBlank([
-              config.accessToken,
-              config.sessionId,
-              session.accessToken,
-              session.sessionId,
-            ])
-          : '',
+      pathPrefix: fhd ? _normalizedBaseUri(config.baseUrl).path : '/',
+      accessToken: marketToken,
+      refreshToken: fhd
+          ? ''
+          : _firstNonBlank(
+              [config.marketRefreshToken, session.marketRefreshToken]),
+      prepareFhd: fhd,
+      fhdRefreshToken: fhd ? session.refreshToken : '',
+      fhdAccessToken: sessionToken,
     ),
   );
   return result == true || result == 'true';
@@ -590,7 +576,7 @@ String _firstNonBlank(List<String> values) {
 
 const _mobileUserAgent =
     'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 '
-    '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+    '(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36 XCAGI-Mobile/1';
 
 @visibleForTesting
 Uri resolveMobileDesktopWebUriForTest(
