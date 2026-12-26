@@ -28,6 +28,10 @@ from app.infrastructure.chat_stream_lifetime import (
 
 class StreamingExecutor:
     def execute(self, step, *, runtime_context):
+        if step.tool_id == "employee":
+            import resource
+
+            return {"cpu": resource.getrlimit(resource.RLIMIT_CPU)[0]}
         folder = Path(step.params["folder"])
         (folder / "worker").write_text(str(os.getpid()))
         if step.action == "fork":
@@ -242,6 +246,14 @@ def test_eof_without_completion_marker_is_not_a_confirmed_receipt():
     assert drained.is_set() and failed.is_set()
 
 
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_CPU")
+def test_employee_cpu_budget(monkeypatch):
+    monkeypatch.delenv("XCAGI_TOOL_CPU_SECONDS", raising=False)
+    step = AgentStep("employee", "employee", "execute", params={"cpu_seconds": 9999})
+    result = tool_process.execute_isolated(StreamingExecutor(), step, {}, time.monotonic() + 15)
+    assert result["cpu"] == 600
+
+
 def test_worker_exit_without_final_receipt_is_detected_before_deadline(tmp_path):
     before = {child.pid for child in multiprocessing.active_children()}
     started = time.monotonic()
@@ -250,6 +262,7 @@ def test_worker_exit_without_final_receipt_is_detected_before_deadline(tmp_path)
     assert (tmp_path / "effect").read_text() == "committed once"
     assert result["outcome"] == "unknown" and result["retryable"] is False
     assert result["error_code"] == "tool_worker_exited"
+    assert result["worker_exitcode"] == 7
     assert {child.pid for child in multiprocessing.active_children()} <= before
 
 
