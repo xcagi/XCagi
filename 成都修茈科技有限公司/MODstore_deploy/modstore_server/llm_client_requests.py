@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from modstore_server.db.llm_chat import LlmClientRequest
 
 UPSTREAM_ACCOUNT_OVERDUE = "CODEX_UPSTREAM_ACCOUNT_OVERDUE"
+UPSTREAM_PLAN_UNAVAILABLE = "CODEX_UPSTREAM_PLAN_UNAVAILABLE"
 UPSTREAM_REFUSED = "CODEX_UPSTREAM_REFUSED"
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 _STALE_GRACE_S = 60.0

@@ -148,11 +148,21 @@ def _turn_progress(view: dict, run: Any, status: str, messages: dict) -> dict:
     stage = _stage_summary(run) if run and status in {"running", "planning", "retrying"} else ""
     if stage:
         view["stage_summary"] = stage
+    if (
+        status == "failed"
+        and run
+        and run.metadata.get("runtime_failure_kind") == "model_plan_unavailable"
+    ):
+        messages = {
+            "failed": "当前订阅未开通任务所需的模型。请切换已授权的模型，并在任务回执中查看已完成的步骤。",
+            **messages,
+        }
     view.update(
         status=status,
         requires_reconciliation=status == "unknown",
         retryable=False,
-        message=stage or {
+        message=stage
+        or {
             "failed": "原任务执行失败，请查看任务回执。",
             "rejected": "原任务已被拒绝。",
             "blocked": "原任务已阻断，请核对任务状态。",

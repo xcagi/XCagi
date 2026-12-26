@@ -983,3 +983,41 @@ async def test_asgi_disconnect_persists_original_terminal(billed, db, disconnect
     assert len(billed["requests"]) == db.query(LlmCallLog).count() == 1
     billed["wallet"].settle.assert_awaited_once()
     assert concurrency.inflight(db, CONCURRENCY_KEY) == 0
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+@pytest.mark.parametrize(
+    "vendor,headers,named",
+    [
+        ("moonshot", COUNTERS, True),
+        ("openai", COUNTERS, False),
+        ("moonshot", {}, False),
+        ("moonshot", {**COUNTERS, "x-litellm-attempted-retries": "1"}, False),
+    ],
+)
+async def test_kimi_subscription_refusal_releases_before_route_change(
+    billed, db, wrapped, vendor, headers, named
+):
+    capabilities = {**CAPABILITIES, "upstream_vendor": vendor}
+    billed["contract"] = {
+        "runtime": codex_route_contract("litellm", "account-model", capabilities),
+        "model_capabilities": capabilities,
+    }
+    error = {
+        "error": {
+            "type": "permission_denied_error",
+            "message": "Your current subscription does not have access to Kimi Code right now. "
+            "Upgrade your plan to keep coding with Kimi Code: https://www.kimi.com/code/#pricing",
+        }
+    }
+    if wrapped:
+        error = {"error": {"message": "litellm.APIError: OpenAIException - " + json.dumps(error)}}
+    billed.update(status=403, error_body=error, headers=headers)
+    result = await billed["call"]()
+    assert result.status_code == 403
+    assert json.loads(result.body)["detail"]["code"] == (
+        "CODEX_UPSTREAM_PLAN_UNAVAILABLE" if named else ledger.UPSTREAM_REFUSED
+    )
+    assert (await _request_state(db))["state"] == "failed"
+    billed["wallet"].release.assert_awaited_once()
+    billed["wallet"].settle.assert_not_awaited()
