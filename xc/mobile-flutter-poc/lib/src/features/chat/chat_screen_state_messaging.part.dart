@@ -93,6 +93,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
 
   final _watchers = <String, StreamSubscription<String>>{};
   final _reading = <String>{};
+  bool get _usesTaskChat => _isCoreAssistantChat(widget.conversation) || _employeeRef?.modId == adminDutyModId;
   bool get _assistantLayout => widget.conversation.type == ConversationType.pinnedAssistant;
   final _misses = <String, int>{};
 
@@ -109,7 +110,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
   void _scheduleReceiptRead() {
     _receiptTimer?.cancel();
     if (!mounted || !_chatScopeCurrent || !_chatForeground || !_messages.any(_recoverable)) return;
-    final delay = _assistantLayout && _messages.any((m) => _recoverable(m) && (_misses[m.turnId] ?? 0) < 3) ? 2 : 8;
+    final delay = _usesTaskChat && _messages.any((m) => _recoverable(m) && (_misses[m.turnId] ?? 0) < 3) ? 2 : 8;
     _receiptTimer = Timer(Duration(seconds: delay), () async {
       if (!mounted || !_chatScopeCurrent || !_chatForeground) return;
       if (ModalRoute.of(context)?.isCurrent == true) await _resumePendingChatTurnsIfNeeded();
@@ -132,7 +133,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
 
   void _observe(ChatMessage m) {
     final repo = _repository;
-    if (repo == null || widget.conversation.type != ConversationType.pinnedAssistant ||
+    if (repo == null || !_usesTaskChat ||
         _watchers.containsKey(m.turnId) || !_chatForeground || !_chatScopeCurrent) { return; }
     final epoch = _chatEpoch;
     bool current() => mounted && _chatScopeCurrent && _chatForeground && epoch == _chatEpoch &&
@@ -306,7 +307,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     }
     _lastSentAttachments = List.of(_attachments);
     final quoted = _replyTo;
-    final approval = _isCoreAssistantChat(widget.conversation) ? _nextApproval : null;
+    final approval = _usesTaskChat ? _nextApproval : null;
     _replyTo = null;
     final now = DateTime.now().microsecondsSinceEpoch;
     final assistantId = 'assistant-$now';
@@ -470,7 +471,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
       if (!mounted || !_chatScopeCurrent || _activeAssistantId != assistantId) return;
       _streamTokenBatcher.flushFor(assistantId);
       final partial = _messages.where((m) => m.id == assistantId).firstOrNull?.body ?? '';
-      final recovering = _assistantLayout && (offline || (pending &&
+      final recovering = _usesTaskChat && (offline || (pending &&
           (error.body.isEmpty || error.body['execution_state'] == 'unknown')));
       setState(() {
         _replaceMessage(
@@ -593,7 +594,7 @@ abstract class _ChatStateMessaging extends _ChatStateHelpers {
     final repo = _repository;
     final turn = message.turnId;
     if (!_chatScopeCurrent || repo == null) return;
-    if (widget.conversation.type == ConversationType.pinnedAssistant && turn.isNotEmpty) {
+    if (_usesTaskChat && turn.isNotEmpty) {
       if (!_reading.add(turn)) return;
       final epoch = _chatEpoch;
       bool current() => mounted && _chatScopeCurrent && _chatForeground && epoch == _chatEpoch;

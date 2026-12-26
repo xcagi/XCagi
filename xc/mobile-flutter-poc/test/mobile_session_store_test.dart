@@ -2415,6 +2415,7 @@ class _EmployeeChatRoutingApi extends MobileApiClient {
 
   @override
   Future<String> streamEmployeeChat({
+    ({String mode, int generation, String base, String sessionId})? approval,
     String idempotencyKey = '',
     bool resumeOnly = false,
     required String message,

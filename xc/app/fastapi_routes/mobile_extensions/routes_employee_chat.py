@@ -232,6 +232,9 @@ class EmployeeChatRoutes:
             from app.fastapi_routes.domains.agent.route_support import request_runtime_context
 
             runtime_context = request_runtime_context(request)
+            mode = body.get("chat_approval_mode")
+            if mode in ("auto", "full"):
+                runtime_context["chat_approval_mode"] = mode
             if str(runtime_context.get("user_id")) != str(user_id):
                 raise HTTPException(status_code=403, detail="employee actor mismatch")
             conversation_id = str((body or {}).get("conversation_id") or "").strip()
