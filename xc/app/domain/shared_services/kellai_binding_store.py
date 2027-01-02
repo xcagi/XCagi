@@ -21,6 +21,7 @@ from app.utils.path_io.json_records import canonical_digest as evidence_hash
 from app.utils.process_lock import exclusive_file_lock
 
 PAIRING_TTL_MINUTES = 15
+RECEPTION = "channels.reception"
 ALLOWED_SCOPES: tuple[dict[str, str], ...] = (
     {
         "id": "customer_profiles.read",
@@ -43,8 +44,10 @@ ALLOWED_SCOPES: tuple[dict[str, str], ...] = (
         "description": "允许当前 XCMAX 账号向已授权客户发送消息，并查询发送回执；解除绑定立即停止后续发送。",
     },
 )
+_CONTROL = {"id": RECEPTION, "label": "托管新渠道并自动接待",
+            "description": "仅允许按既有授权接通渠道并交给客服员工接待新私信，禁止主动外发。"}
 DEFAULT_SCOPES = ("customer_profiles.read", "customer_conversations.read")
-_SCOPE_IDS = frozenset(scope["id"] for scope in ALLOWED_SCOPES)
+_SCOPE_IDS = frozenset(scope["id"] for scope in ALLOWED_SCOPES) | {RECEPTION}
 
 
 @contextmanager
@@ -135,6 +138,10 @@ def _secure(state, *, rewrite=True):
             item[ref_key] = expected
             del item[key]
             changed = True
+        if "reception_ref" in item and item["reception_ref"] != credentials.reference(
+            "reception:" + str(item[identity])
+        ):
+            raise credentials.KellaiCredentialError("接待授权引用无效")
         if item.get(ref_key) != expected:
             raise credentials.KellaiCredentialError("客来来凭据引用无效")
     if changed:
@@ -143,33 +150,37 @@ def _secure(state, *, rewrite=True):
             _write(state)
 
 
-def _prepare(state, ref, secret):
+def _prepare(state, ref, secret, *additional):
     # A crash between the keyring and metadata commits leaves a cleanup
     # reference even when the new grant has never become active.
     pending = state.setdefault("credential_cleanup", [])
-    if ref not in pending:
-        pending.append(ref)
+    pairs = ((ref, secret), *additional)
+    for key, _ in pairs:
+        if key not in pending:
+            pending.append(key)
     _write(state)
-    credentials.put(ref, secret)
-    pending.remove(ref)
+    for key, value in pairs:
+        credentials.put(key, value)
+        pending.remove(key)
+
+
+def _retire(state, entry, *, pairing=False):
+    if not entry:
+        return
+    key = str(entry["request_id" if pairing else "connection_id"])
+    pending = state.setdefault("credential_cleanup", [])
+    prefixes = ["pairing:" if pairing else ""]
+    if entry.get("reception_ref"):
+        prefixes.append("reception:")
+    for prefix in prefixes:
+        ref = credentials.reference(prefix + key)
+        if ref not in pending:
+            pending.append(ref)
 
 
 def _discard_pairing(state):
-    pairing = state.get("pending")
-    if pairing:
-        ref = credentials.reference("pairing:" + str(pairing["request_id"]))
-        pending = state.setdefault("credential_cleanup", [])
-        if ref not in pending:
-            pending.append(ref)
-        state["pending"] = None
-
-
-def _retire(state, connection):
-    if connection:
-        ref = credentials.reference(str(connection["connection_id"]))
-        pending = state.setdefault("credential_cleanup", [])
-        if ref not in pending:
-            pending.append(ref)
+    _retire(state, state.get("pending"), pairing=True)
+    state["pending"] = None
 
 
 def _cleanup(state) -> bool:
@@ -232,27 +243,96 @@ def status() -> dict[str, Any]:
         }
 
 
+def _reception_application(entry):
+    pending = "request_id" in entry
+    return {
+        "application_id": evidence_hash([
+            entry["xcmax_tenant_id"], entry["xcmax_user_id"],
+            entry["request_id" if pending else "connection_id"],
+        ]),
+        "status": "authorization_required" if pending else "delegated",
+        **({"expires_at": entry["expires_at"]} if pending else {}),
+    }
+
+
+def read_reception_application(actor):
+    """Public application state only. No grant, pending secret or keyring path."""
+    with _locked():
+        state = _read()
+        _secure(state, rewrite=False)
+        for entry in (state.get("connection"), state.get("pending")):
+            if not entry or not entry.get("reception_ref"):
+                continue
+            if (str(entry["xcmax_user_id"]) != actor["user_id"]
+                    or entry["xcmax_tenant_id"] != actor["tenant_id"]):
+                return None
+            if "request_id" in entry and (
+                not _pending_is_valid(entry) or set(entry["requested_scopes"]) != {RECEPTION}
+            ):
+                return None
+            if "connection_id" in entry and RECEPTION not in entry["authorized_scopes"]:
+                continue
+            if json.loads(credentials.get(entry["reception_ref"])) != actor:
+                return None
+            return _reception_application(entry)
+        return None
+
+
 def start_pairing(
     *,
     requested_scopes: list[str] | None = None,
     actor: int | None = None,
     tenant_id: str = "",
+    reception_actor: dict | None = None,
 ) -> dict[str, Any]:
     selected = list(
         dict.fromkeys(requested_scopes if requested_scopes is not None else DEFAULT_SCOPES)
     )
     if not selected or any(scope not in _SCOPE_IDS for scope in selected):
         raise ValueError("授权范围无效")
-    if not set(DEFAULT_SCOPES).issubset(selected):
+    if reception_actor is not None:
+        if (selected != [RECEPTION] or not tenant_id or reception_actor.get("mod_id")
+                or reception_actor.get("user_id") != str(actor)
+                or reception_actor.get("tenant_id") != tenant_id):
+            raise ValueError("接待委托须由原账号和租户单独申请")
+    elif RECEPTION in selected or not set(DEFAULT_SCOPES).issubset(selected):
         raise ValueError("客来来模块需要客户档案与会话只读权限")
     if actor is None:
         raise ValueError("请先登录 XCMAX 企业账号，再申请渠道或发送权限")
     with _locked():
         state = _read()
+        if not reception_actor and any(
+            (item or {}).get("reception_ref") for item in (state.get("connection"), state.get("pending"))
+        ):
+            raise ValueError("请先解除现有接待委托")
+        if reception_actor:
+            _secure(state)
+            current = state.get("connection") or {}
+            pending = state.get("pending") or {}
+            if any(
+                entry and (entry.get("xcmax_user_id") != actor or entry.get("xcmax_tenant_id") != tenant_id)
+                for entry in (current, pending)
+            ):
+                raise ValueError("账号不匹配")
+            for item in (current, pending if _pending_is_valid(pending) else {}):
+                if item.get("reception_ref") and json.loads(credentials.get(item["reception_ref"])) != reception_actor:
+                    raise ValueError("请先撤销原登录会话的委托")
+            if current.get("reception_ref") and current["authorized_scopes"] == selected:
+                return _reception_application(current)
+            if _pending_is_valid(pending):
+                if pending.get("reception_ref") and pending["requested_scopes"] == selected:
+                    return _reception_application(pending)
+                raise ValueError("已有待审批授权")
+            if not set(current.get("authorized_scopes", [])).issubset(selected):
+                raise ValueError("原授权包含其他范围，需要账号所有者核对后再申请")
         expires_at = _now() + timedelta(minutes=PAIRING_TTL_MINUTES)
         request_id = secrets.token_urlsafe(18)
         ref = credentials.reference("pairing:" + request_id)
-        _prepare(state, ref, secrets.token_urlsafe(32))
+        extra = []
+        if reception_actor:
+            actor_ref = credentials.reference("reception:" + request_id)
+            extra.append((actor_ref, json.dumps(reception_actor)))
+        _prepare(state, ref, secrets.token_urlsafe(32), *extra)
         _discard_pairing(state)
         pending = {
             "request_id": request_id,
@@ -263,9 +343,13 @@ def start_pairing(
             "created_at": _iso(),
             "expires_at": _iso(expires_at),
         }
+        if reception_actor:
+            pending["reception_ref"] = actor_ref
         state["pending"] = pending
         _write(state)
         _cleanup(state)
+        if reception_actor:
+            return _reception_application(pending)
         return {
             "request_id": pending["request_id"],
             "expires_at": pending["expires_at"],
@@ -289,7 +373,7 @@ def pending_for_kellai() -> dict[str, Any] | None:
             "request_id": str(pending["request_id"]),
             "authorization_secret": credentials.get(pending["pairing_ref"]),
             "requested_scopes": [
-                scope for scope in ALLOWED_SCOPES if scope["id"] in pending["requested_scopes"]
+                scope for scope in (*ALLOWED_SCOPES, _CONTROL) if scope["id"] in pending["requested_scopes"]
             ],
             "created_at": str(pending["created_at"]),
             "expires_at": str(pending["expires_at"]),
@@ -321,6 +405,12 @@ def approve_pairing(
             pending.get("requested_scopes") or []
         ):
             raise ValueError("必须确认本次申请的全部只读权限及所选权限后才能连接")
+        if pending.get("reception_ref"):
+            owner = str(authorized_by.get("id") or "")
+            if (not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", owner)
+                    or access_token in owner or authorization_secret in owner):
+                raise ValueError("缺少接待授权的客来来账号")
+            authorized_by = {"id": owner}
         if len(access_token) < 32:
             raise ValueError("本地连接令牌无效")
 
@@ -338,6 +428,8 @@ def approve_pairing(
         }
         _prepare(state, connection["credential_ref"], access_token)
         _audit_required(connection, "authorize", "decision_allowed")
+        if RECEPTION in selected and pending.get("reception_ref"):
+            connection["reception_ref"] = pending.pop("reception_ref")
         _retire(state, state.get("connection"))
         state["version"] = 2
         _discard_pairing(state)
@@ -374,8 +466,52 @@ def connection_credentials() -> dict[str, Any] | None:
         return {
             k: v
             for k, v in connection.items()
-            if k not in {"access_token", "credential_ref", "owner_contact"}
+            if k not in {"access_token", "credential_ref", "owner_contact", "reception_ref", "reception"}
         }
+
+
+def reception_context():
+    """Restore only a host-sealed identity, never a session token or account secret."""
+    if not _store_path().exists():
+        return None
+    with _locked():
+        c = _read().get("connection") or {}
+        ref = c.get("reception_ref")
+        if not ref or RECEPTION not in c.get("authorized_scopes", ()):
+            return None
+        if ref != credentials.reference("reception:" + c["connection_id"]):
+            raise credentials.KellaiCredentialError("接待凭据引用无效")
+        actor = json.loads(credentials.get(ref))
+        return c["connection_id"], {
+            "user_id": str(c["xcmax_user_id"]), "tenant_id": c["xcmax_tenant_id"],
+            "_actor_authorization": actor,
+        }
+
+
+def _matches(ticket, connection, scope):
+    return (bool(ticket.get("connection_id"))
+            and all(ticket.get(k) == connection.get(k)
+                    for k in ("connection_id", "xcmax_user_id", "xcmax_tenant_id"))
+            and scope in connection.get("authorized_scopes", [])
+            and (scope != RECEPTION or bool(connection.get("reception_ref"))))
+
+
+def reception_state(ticket, *, update=None):
+    """Compare and swap under the same cross-process fence as disconnect."""
+    with _locked():
+        state = _read()
+        c = state.get("connection") or {}
+        if not _matches(ticket, c, RECEPTION):
+            raise credentials.KellaiCredentialError("接待授权已失效")
+        current = c.get("reception", {})
+        if update is not None:
+            previous, replacement = update
+            if current != previous:
+                raise credentials.KellaiCredentialError("接待状态已变化")
+            _audit_required(c, "reception", replacement["status"], RECEPTION)
+            c["reception"] = current = replacement
+            _write(state)
+        return current
 
 
 @contextmanager
@@ -384,14 +520,7 @@ def owner_contact_state(ticket, *, mutation=None):
     with _locked():
         state = _read()
         connection = state.get("connection") or {}
-        if (
-            not connection
-            or any(
-                ticket.get(key) != connection.get(key)
-                for key in ("connection_id", "xcmax_user_id", "xcmax_tenant_id")
-            )
-            or "customer_conversations.read" not in connection.get("authorized_scopes", [])
-        ):
+        if not _matches(ticket, connection, "customer_conversations.read"):
             raise credentials.KellaiCredentialError("客来来连接授权已失效")
         record = connection.setdefault("owner_contact", {})
         yield record
@@ -420,12 +549,8 @@ def outbound_grant(ticket: dict[str, Any], scope: str):
         state = _read()
         connection = state.get("connection") or {}
         if (
-            not ticket.get("connection_id")
-            or ticket.get("connection_id") != connection.get("connection_id")
-            or ticket.get("xcmax_user_id") != connection.get("xcmax_user_id")
-            or ticket.get("xcmax_tenant_id") != connection.get("xcmax_tenant_id")
+            not _matches(ticket, connection, scope)
             or ticket.get("authorized_scope") != scope
-            or scope not in connection.get("authorized_scopes", [])
             or (
                 "expected_owner_binding_id" in ticket
                 and (
@@ -552,10 +677,18 @@ def browser_accounts(scope: tuple[str, str, str], profile=None) -> dict:
     return {"site": url, "role": label, "scope": "仅当前主页，不证明消息来源或授予权限"}
 
 
-def disconnect() -> dict[str, Any]:
+def disconnect(*, reception_owner=None) -> dict[str, Any]:
     with _locked():
         state = _read()
         connection = state.get("connection") or {}
+        entries = [e for e in (connection, state.get("pending")) if e]
+        if reception_owner is not None and not entries:
+            raise PermissionError("无接待委托")
+        for entry in entries:
+            if entry.get("reception_ref") or reception_owner is not None:
+                if (not entry.get("reception_ref")
+                        or (entry.get("xcmax_user_id"), entry.get("xcmax_tenant_id")) != reception_owner):
+                    raise PermissionError("接待委托账号不匹配")
         if connection:
             state["last_revocation"] = {
                 k: connection.get(k) for k in ("connection_id", "xcmax_user_id", "xcmax_tenant_id")

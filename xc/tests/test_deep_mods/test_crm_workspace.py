@@ -124,19 +124,24 @@ def test_won_quote_retry_reports_committed_erp_cancellation(workspace, mod_accou
             json={"items": [{"product_name": "样品", "quantity": 2, "unit_price": 20}]},
         )
         assert response.status_code == 200, response.text
-        order_id = response.json()["data"]["quote"]["id"]
+        quote = response.json()["data"]["quote"]
+        order_id = quote["id"]
+        binding = {"order_id": order_id, "quote_digest": quote["quote_digest"]}
         confirm = path + "/quotes/1/confirm"
+        assert client.post(confirm, json={}).status_code == 409
+        assert client.post(confirm, json=dict(binding, order_id=order_id + 1)).status_code == 409
+        assert client.post(confirm, json=dict(binding, quote_digest="0" * 64)).status_code == 409
         for _ in range(2):
-            response = client.post(confirm)
+            response = client.post(confirm, json=binding)
             assert response.status_code == 200 and response.json()["success"] is True
             assert response.json()["data"]["quote"]["state"] == "confirmed"
         with owned_tenant_scope(1), mod_accounts.sessions.begin() as db:
             SalesLifecycleService(db, tenant_id=1).cancel(order_id)
         client.cookies.set("session_id", "mod-session-2")
-        hidden = client.post(confirm)
+        hidden = client.post(confirm, json=binding)
         assert hidden.status_code == 404
         client.cookies.set("session_id", "mod-session-1")
-        response = client.post(confirm)
+        response = client.post(confirm, json=binding)
         assert response.status_code == 409 and response.json().get("success") is not True
         assert response.json()["detail"] == {
             "message": "已保留历史成交记录，关联销售单当前未确认，请核对原订单",
@@ -328,6 +333,9 @@ def test_industry_inquiries_from_verified_reads(
         assert first["service_id"] == "mcp-server:fair" and first["record_id"] == "RFQ-7"
         assert client.post(path, params=params).json()["data"] == first
         assert client.get(path + "/" + first["id"]).json()["data"] == first
+        with monkeypatch.context() as stale:
+            stale.setattr(repo, "get", stale_child)
+            assert client.get(path + "/" + first["id"]).status_code == 409
         assert (
             client.get(PREFIX + f"/opportunities/{first['opportunity_id']}").json()["data"][
                 "lead_id"

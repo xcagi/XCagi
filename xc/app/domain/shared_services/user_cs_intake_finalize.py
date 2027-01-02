@@ -19,7 +19,7 @@ def finalize_intake_submission(
     username: str = "",
     notify_wechat: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    from app.domain.shared_services.user_cs_crm_store import sync_crm_from_pipeline_doc
+    from app.domain.shared_services.user_cs_crm_store import _ensure_opportunity, sync_crm_from_pipeline_doc
     from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
     uid = int(market_user_id)
@@ -32,8 +32,6 @@ def finalize_intake_submission(
                 "intake_form",
                 "intake_submitted_at",
                 "erp_customer_name",
-                "erp_customer_id",
-                "crm_opportunity_id",
             ):
                 if not current.get(field) and doc.get(field):
                     current[field] = doc[field]
@@ -42,17 +40,15 @@ def finalize_intake_submission(
         company = str(intake.get("company") or current.get("erp_customer_name") or "").strip()
         if company and not current.get("erp_customer_name"):
             current["erp_customer_name"] = company
-        if company and not current.get("erp_customer_id"):
-            current["erp_customer_id"] = uid
-        if not current.get("crm_opportunity_id"):
-            current["crm_opportunity_id"] = uid
+        if current.get("intake_submitted_at"):
+            current["crm_opportunity_id"] = _ensure_opportunity(uid, username=username, doc=current)["id"]
         current.update(sync_crm_from_pipeline_doc(current))
         current["crm_funnel_synced_at"] = _now_iso()
         return True
 
     archived, _ = mutate_pipeline(uid, archive, username=username)
     meta: dict[str, Any] = {
-        "erp_linked": bool(archived.get("erp_customer_id") or archived.get("erp_customer_name")),
+        "erp_linked": bool(archived.get("erp_customer_id")),
         "erp_customer_id": archived.get("erp_customer_id"),
         "erp_customer_name": archived.get("erp_customer_name"),
         "crm_funnel_synced_at": archived.get("crm_funnel_synced_at"),

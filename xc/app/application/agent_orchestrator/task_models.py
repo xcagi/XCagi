@@ -294,13 +294,14 @@ def _project_task(run: AgentRun, existing: AgentTask | None, *, dimensions=None)
     case = current.metadata.get("support_case")
     if isinstance(case, dict) and case.get("accepted") is False:
         state = case.get("state")
-        if state not in {"wait_customer", "refused", "human", "accepted"}:
+        if not case.get("binding") and state not in {"wait_customer", "refused", "human", "accepted"}:
             current.metadata["support_case_next_action"] = {
                 "action": "bind_verified_customer_ticket",
                 "required": ["support_tenant", "verified_customer_owner", "market_customer_id",
                              "ticket_or_delivery_id", "original_event_attestation"],
                 "blocked_on": "customer_binding_unverified",
-                "instruction": "由获授权客服管理员核对原接待事件、企业账号和同一正式工单或交付记录，"
+                "endpoint": "/api/xcmax/admin/customer-service/tickets/{ticket_id}/support-review",
+                "instruction": "由获授权客服管理员核对原接待事件、企业账号和同一正式工单，取得关联码，由原客户在该单补充，"
                                "确认归属后绑定。未绑定客户不得查询私有工单、联系客户或关闭任务。",
             }
     current.updated_at = run.updated_at

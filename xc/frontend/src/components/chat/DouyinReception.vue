@@ -100,7 +100,11 @@ function detachPanelSubscriptions() {
 }
 function attachPanelSubscriptions() {
   if (offReceptionEvent || !host.receptionEvent) return
-  offReceptionEvent = host.receptionEvent((payload) => applyReceptionSnapshot(payload as Data))
+  offReceptionEvent = host.receptionEvent((payload) => {
+    if (typeof payload.followApproval === 'string') {
+      void host.reception({ action: 'follow_approval', id: payload.followApproval, ...approvalContext() })
+    } else applyReceptionSnapshot(payload as Data)
+  })
   offWechatEvent = host.wechatEvent?.((payload) => applyWechatUpdate(payload as WxRes))
   void host.reception({ action: 'status' }).then(applyReceptionSnapshot).catch(() => undefined)
 }

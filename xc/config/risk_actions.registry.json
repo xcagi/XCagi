@@ -3998,6 +3998,29 @@
       "description": "客来来已授权渠道、客户与会话。send须指定真实客户、渠道、收件人与内容，经统一审批后执行；受理和发送不等于送达，未知结果须查询原回执，禁止重发。",
       "availability": "shared",
       "actions": {
+        "request_reception": {
+          "description": "通过原客来来配对流程申请客服渠道委托；仅创建待确认申请，不能授权、登录或直接发送。",
+          "risk": "low",
+          "read_only": false,
+          "idempotent": true,
+          "required_params": [],
+          "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+          "permission": "",
+          "retry": {"max_attempts": 0},
+          "contract_samples": [{"name": "request_reception", "input": {}, "output": {"success": true, "data": {"status": "authorization_required"}}}]
+        },
+        "discover_reception": {
+          "description": "发现客来来可用来源，核验官方接口资料和当前账号的实际收发监听授权。只读，不开通或发送。",
+          "risk": "low",
+          "read_only": true,
+          "idempotent": true,
+          "required_params": [],
+          "input_schema": {"type": "object", "properties": {}, "additionalProperties": false},
+          "permission": "",
+          "provider_scope": "channels.reception",
+          "retry": {"max_attempts": 0},
+          "contract_samples": [{"name": "discover_reception", "input": {}, "output": {"success": true, "data": {}}}]
+        },
         "prepare_owner_notification": {
           "description": "按原任务 run_id 与 event_id 生成主人通知待审任务。不会外发，也不会向模型提供审批凭据。",
           "risk": "low",

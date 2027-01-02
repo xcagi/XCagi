@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from starlette.concurrency import run_in_threadpool
 
+from .pipeline import _public_pipeline
 from .customer_service_ports import CrmServices, Payload, PipelineRepository
 from .models import (
     PipelineBody,
@@ -34,7 +35,7 @@ class CrmHandlers:
         )
         return {
             "success": True,
-            "data": {"pipeline": doc, "crm": get_crm_bundle_for_market_user(uid)},
+            "data": {"pipeline": _public_pipeline(doc), "crm": get_crm_bundle_for_market_user(uid)},
         }
 
     async def user_cs_crm_push_external(self, body: PipelineBody) -> Payload:

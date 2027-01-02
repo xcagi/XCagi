@@ -12,6 +12,14 @@ from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 from app.infrastructure.kellai_client import KellaiRequestError, request_kellai
 
 
+def _reception_requester(context):
+    from app.application.tools.mcp.input_grants import live_input_owner
+
+    if not live_input_owner(context):
+        raise binding.KellaiAuthorizationError("仅限本机主管理员申请接待委托")
+    return binding.reception_owner(context)
+
+
 def _connection(context: dict[str, Any], action: str) -> dict[str, Any]:
     from app.application.agent_orchestrator.tool_spec import get_tool_action_spec
 
@@ -25,6 +33,9 @@ def _connection(context: dict[str, Any], action: str) -> dict[str, Any]:
 def connection_scope(context: dict[str, Any], action: str) -> dict[str, Any]:
     """Stable approval identity, with no credential or provider endpoint disclosure."""
     try:
+        if action == "request_reception":
+            actor = _reception_requester(context)
+            return {"available": True, "user_id": str(actor.id), "tenant_id": str(actor.tenant_id)}
         connection = _connection(context, action)
     except (AgentModAuthorizationError, binding.KellaiAuthorizationError):
         return {"available": False}
@@ -180,8 +191,28 @@ def execute_kellai(action: str, params: dict[str, Any], context: dict[str, Any])
         return service_failure(error_code=validation.error_code, message=validation.message)
     request_id = ""
     try:
+        if action == "request_reception":
+            from app.domain.shared_services import kellai_binding_store as wallet
+            from app.domain.shared_services.kellai_credentials import KellaiCredentialError
+
+            actor = _reception_requester(context)
+            try:
+                pending = binding.start_pairing(
+                    actor=actor.id, tenant_id=str(actor.tenant_id),
+                    reception_actor=context["_actor_authorization"],
+                    requested_scopes=[wallet.RECEPTION],
+                )
+            except KellaiCredentialError:
+                return service_failure(error_code="kellai_vault_unavailable", message="客来来系统凭据存储未确认")
+            except ValueError:
+                return service_failure(error_code="kellai_pairing_conflict", message="请先核对原账号授权")
+            return service_success(data=pending, message="仅查询或申请客来来接待授权，未证明渠道接通")
         connection = _connection(context, action)
         body = None
+        if action == "discover_reception":
+            from app.application.kellai_reception import discover
+
+            return service_success(data=discover(connection))
         if action == "prepare_owner_notification":
             from app.application.agent_orchestrator import AgentOrchestrator
             from app.application.agent_orchestrator.kellai_owner_notification import (

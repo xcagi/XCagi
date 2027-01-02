@@ -468,6 +468,47 @@ def _time(row: dict[str, Any], field: str, blockers: list[str], prefix: str) -> 
     return parsed.astimezone(UTC)
 
 
+def _recovery_matches(row, target, version, release_sha, times, devices):
+    """Verify the archived same-version transfer trace, never certify its origin."""
+    trace = row.get("recovery_trace")
+    if not isinstance(trace, dict) or not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", version):
+        return False
+    raw = json.dumps(trace, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    if hashlib.sha256(raw).hexdigest() != row.get("evidence_sha256"):
+        return False
+    device = trace.get("installation_id")
+    if not isinstance(device, str) or not device.strip() or device.strip() in devices:
+        return False
+    devices.add(device.strip())
+    artifact = trace.get("installer_sha256")
+    if (trace.get("target") != target or trace.get("version") != version
+            or trace.get("build_sha") != release_sha or not isinstance(artifact, str)
+            or not SHA256.fullmatch(artifact) or trace.get("download_sha256") != artifact
+            or trace.get("rollback_data_sha256") != row.get("data_before_sha256")):
+        return False
+    for step in ("from", "installed", "rollback", "forward"):
+        if (trace.get(step + "_version") != version
+                or trace.get(step + "_runtime_sha") != row.get(step + "_build_sha")):
+            return False
+    events = trace.get("transfer_events")
+    if not isinstance(events, list) or len(events) != 2 or not all(isinstance(e, dict) for e in events):
+        return False
+    lost, resumed = (e.get("data") for e in events)
+    if ([e.get("type") for e in events] != ["download_interrupted", "download_resumed_verified"]
+            or not isinstance(lost, dict) or not isinstance(resumed, dict)):
+        return False
+    offset, size = lost.get("saved_bytes"), trace.get("size")
+    transfer = lost.get("transfer_id")
+    if (type(offset) is not int or type(size) is not int or not 0 < offset < size
+            or not isinstance(transfer, str) or not re.fullmatch(r"[A-Za-z0-9+/]{86}==", transfer)
+            or resumed.get("transfer_id") != transfer or resumed.get("installer_sha256") != artifact
+            or type(resumed.get("range_start")) is not int or resumed["range_start"] != offset
+            or resumed.get("status") != 206 or resumed.get("content_range") != f"bytes {offset}-{size-1}/{size}"):
+        return False
+    a, b = (_time(e, "ts", [], target) for e in events)
+    return bool(a and b and times[0] <= a < b < times[1] and times[-1] <= datetime.now(UTC))
+
+
 def verify(payload: dict[str, Any], *, release_sha: str) -> dict[str, Any]:
     blockers: list[str] = []
     if not FULL_SHA.fullmatch(release_sha):
@@ -522,6 +563,7 @@ def verify(payload: dict[str, Any], *, release_sha: str) -> dict[str, Any]:
         blockers.append("server_data_or_forward_verification_failed")
 
     desktops = payload.get("desktops") if isinstance(payload.get("desktops"), dict) else {}
+    devices = set()
     for target in DESKTOP_TARGETS:
         row = desktops.get(target) if isinstance(desktops.get(target), dict) else {}
         if (
@@ -564,8 +606,10 @@ def verify(payload: dict[str, Any], *, release_sha: str) -> dict[str, Any]:
                 "forwarded_at",
             )
         ]
-        if any(value is None for value in event_times) or event_times != sorted(event_times):
+        if None in event_times or any(a >= b for a, b in zip(event_times, event_times[1:])):
             blockers.append(f"{target}_event_sequence_invalid")
+        elif not _recovery_matches(row, target, payload.get("version"), release_sha, event_times, devices):
+            blockers.append(f"{target}_same_version_recovery_invalid")
     structural_passed = not blockers
     blockers.append("independent_native_measurements_missing")
     return {
@@ -646,6 +690,8 @@ def main() -> int:
                 result["blockers"].append(f"windows_native_source_invalid:{type(error).__name__}")
     else:
         payload = json.loads(args.evidence.read_text(encoding="utf-8"))
+        if args.version and payload.get("version") != args.version:
+            parser.error("recovery trace version differs from requested version")
         result = verify(payload, release_sha=args.release_sha.lower())
     rendered = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.output:

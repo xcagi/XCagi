@@ -557,6 +557,7 @@ def claim_call_in_store(
     cost_units: int = 0,
     isolated_artifact: bool = False,
     parallel_read: bool = False,
+    free_query: bool = False,
     goal_node_id: str = "",
     schema_digest: str | None = None,
 ) -> tuple[dict[str, Any], bool]:
@@ -602,6 +603,14 @@ def claim_call_in_store(
             raise XiaoxBindingError("goal_mismatch", "回复任务不能申请业务写入")
         calls = metadata.setdefault("calls", {})
         existing = calls.get(call_id)
+        if existing is None and (resume := metadata.get("read_continuation")):
+            if not read_only or isolated_artifact or tool_id in resume["origins"]:
+                raise XiaoxBindingError("read_origin_closed", "原单只允许继续其他授权只读路径")
+        if read_only and existing is None and calls:
+            from app.infrastructure.xiaox.read_recovery import stopped_origin
+
+            if stopped_origin(calls, tool_id, action, run.metadata.get("runtime_context")):
+                raise XiaoxBindingError("read_origin_closed", "原来源已拒绝或限流，本轮禁止继续访问")
         if existing is not None and existing["fingerprint"] != fingerprint:
             raise XiaoxBindingError("call_conflict", "同一调用标识不能改变操作内容")
         plan = run.metadata.get("runtime_hierarchy")
@@ -848,6 +857,7 @@ def claim_call_in_store(
             "receipt": {},
             "read_only": read_only,
             **({"parallel_read": True} if parallel_read else {}),
+            **({"free_query": True} if read_only and free_query else {}),
             **({"isolated_artifact": True} if isolated_artifact else {}),
             "created_at": utc_now_iso(),
             "generation": generation,

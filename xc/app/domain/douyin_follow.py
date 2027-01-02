@@ -3,7 +3,7 @@
 import re
 
 NAME = "douyin_follow"
-_PROFILE = re.compile(r"https?://www\.douyin\.com/user/([a-zA-Z0-9_-]{16,128})")
+_PROFILE = re.compile(r"https?://www\.douyin\.com/user/([a-zA-Z0-9_-]{16,128})/?(?:[?#][^\s]*)?")
 _SLUG = re.compile(r"[a-zA-Z0-9_-]{16,128}")
 _NUMBER = re.compile(r"[a-zA-Z0-9_.-]{3,64}")
 
@@ -37,6 +37,16 @@ def chat_contacts_command(message):
     return None
 
 
+def explicit_follow(message, command):
+    """A model's confirmation cannot turn a query, negation or quoted instruction into a click."""
+    target = re.escape(command["target"].strip())
+    return re.fullmatch(
+        rf"(?:请|麻烦)?\s*(?:帮我|给我|你)?\s*(?:在抖音上?)?(?:关注|回关|follow)\s*(?:一下)?"
+        rf"(?:这个|该)?(?:抖音号|抖音账号|账号|主页)?[：:\s]*{target}[\s。！!]*",
+        message.strip(), re.IGNORECASE,
+    )
+
+
 def target_from_message(command, message):
     """AI decides kind and target; the local guard only checks the target is in this turn's message."""
     if not isinstance(command, dict) or command.get("action") != NAME or not isinstance(message, str):
@@ -53,9 +63,9 @@ def target_from_message(command, message):
         ):
             return kind, target
     elif kind == "profile":
-        found = _PROFILE.search(target)
+        found = _PROFILE.fullmatch(target)
         slug = found[1] if found else (target if _SLUG.fullmatch(target) else "")
-        if slug and slug in message:
+        if slug and re.search(rf"(?<![a-zA-Z0-9_-]){slug}(?![a-zA-Z0-9_-])", message):
             return kind, slug
     elif kind in ("name", "fan") and len(target) <= 48:
         return kind, target

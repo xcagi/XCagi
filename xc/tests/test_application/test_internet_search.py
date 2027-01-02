@@ -143,3 +143,75 @@ def test_observation_must_match_original_request_and_site():
     assert not valid_observation(*PAIR, {"query": "something else"}, output)
     data["sources"][0]["url"] = "https://docs.python.org.other.example/a"
     assert not valid_observation(*PAIR, {"query": q}, output)
+
+
+@pytest.mark.parametrize(("code","expected"),[
+    ("provider_timeout","search_provider_timeout"),
+    ("provider_unavailable","search_provider_unavailable"),
+    ("provider_invalid_response","search_provider_invalid_response"),
+    ("provider_rejected","search_provider_rejected"),
+    ("provider_rate_limited","search_provider_rate_limited"),
+    ("provider_unknown_response","search_provider_unknown_response"),
+    ("provider_mixed_outcomes","search_provider_mixed_outcomes"),
+    ("no_candidates","search_no_candidates"),
+    ("no_matching_sources","search_no_matching_sources"),
+    ("no_attributable_passage","search_no_attributable_passage"),
+    ("search_timeout","search_timeout"),
+    ("evidence_budget_exhausted","search_evidence_budget_exhausted"),
+])
+def test_failure_category_survives_real_tool_dispatch(trusted_actor, upstream, code, expected):
+    upstream[1].return_value={"ok":False,"error":code,"sources":[ROW],"web_error":"upstream secret detail"}
+    result=execute_registered_workflow_tool(*PAIR,{"query":"public museum pottery catalogue","_runtime_context":trusted_actor(role="admin").context})
+    assert not result["success"] and result["error_code"]==expected
+    assert "upstream secret detail" not in str(result)
+
+
+def test_bad_first_candidate_does_not_hide_valid_later_evidence(trusted_actor, upstream):
+    upstream[1].return_value={"ok":True,"sources":[{"url":"https://another.example/result","excerpt":"wrong domain"},ROW]}
+    result=execute_registered_workflow_tool(*PAIR,{"query":"Python pathlib site:docs.python.org","max_results":1,"_runtime_context":trusted_actor(role="admin").context})
+    assert result["success"] and result["data"]["sources"][0]["url"]==ROW["url"]
+
+
+@pytest.mark.parametrize(("query", "title", "excerpt", "ok"), [
+    ("ceramic kiln temperature calibration", "Ceramic kiln temperature calibration",
+     "Ceramic kiln sales and installation.", False),
+    ("ceramic kiln temperature calibration", "Ceramic firing guide",
+     "Kiln temperature calibration is required before ceramic firing.", True),
+    ("Python pathlib", "Python documentation", "pathlib represents filesystem paths.", True),
+    ("weather station Sensor.read", "Weather station Sensor documentation", "read is a method of Sensor.", True),
+    ("weather station Sensor.read", "Station overview", "read the weather report.", False),
+    ("Ｃ＋＋", "Language notes", "C++ supports templates.", True),
+    ("Ｃ＋＋", "Language notes", "C# supports interfaces.", False),
+    ("海洋 pH", "Ocean acidity and pH", "海洋环境监测记录 pH。", True),
+    ("café préparation", "Café guide", "La préparation du café nécessite de l’eau.", True),
+])
+def test_legacy_market_passage_gate(trusted_actor, upstream, query, title, excerpt, ok):
+    from app.application.tools.internet_search import valid_search
+
+    source = {**ROW, "title":title, "excerpt":excerpt, "url":"https://example.org/guide"}
+    upstream[1].return_value={"ok":True,"sources":[source]}
+    result=execute_registered_workflow_tool(*PAIR,{"query":query,"_runtime_context":trusted_actor(role="admin").context})
+    assert result["success"] is ok, result
+    persisted={"query":query,"sources":[{**source,"id":1}]}
+    assert valid_search({"query":query},persisted) is ok
+    if not ok:
+        assert result["error_code"]=="search_no_attributable_passage"
+        assert excerpt not in str(result)
+
+
+def test_provider_http_rejection_is_not_local_session_denial(trusted_actor, upstream):
+    upstream[1].return_value={"ok":False,"error":"provider_rejected","provider_outcomes":
+                              ["provider_rejected","no_candidates","raw private payload"],"sources":[]}
+    result=execute_registered_workflow_tool(*PAIR,{"query":"maritime public archives","_runtime_context":trusted_actor(role="admin").context})
+    assert result["error_code"] == "search_provider_rejected"
+    assert result["provider_outcomes"] == ["no_candidates","provider_rejected"]
+    assert "raw private payload" not in str(result)
+
+
+
+def test_success_preserves_only_safe_provider_observations(trusted_actor, upstream):
+    upstream[1].return_value={"ok":True,"sources":[ROW],"provider_outcomes":
+                              ["no_candidates","provider_timeout","unsafe raw detail"]}
+    result=execute_registered_workflow_tool(*PAIR,{"query":"Python pathlib","_runtime_context":trusted_actor(role="admin").context})
+    assert result["success"] and result["data"]["provider_outcomes"] == ["no_candidates","provider_timeout"]
+    assert "unsafe raw detail" not in str(result)

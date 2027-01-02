@@ -23,6 +23,7 @@ def issue_crm_invoice_for_pipeline(doc: dict[str, Any]) -> dict[str, Any]:
         uid,
         opportunity_id=int(doc.get("crm_opportunity_id") or 0) or None,
         amount_cents=amount_cents,
+        payment_reference=payment.get("reference") or "",
         username=str(doc.get("username") or ""),
     )
     doc["invoice"] = inv

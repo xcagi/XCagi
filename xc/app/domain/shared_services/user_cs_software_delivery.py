@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from .wechat_delivery import send_notice
 
 
 def _now_iso() -> str:
@@ -19,7 +19,7 @@ def notify_software_delivery(
     force: bool = False,
 ) -> dict[str, Any]:
     from app.domain.shared_services.user_cs_intake_notice import _primary_contact_name
-    from app.domain.shared_services.user_cs_pipeline import load_pipeline, save_pipeline
+    from app.domain.shared_services.user_cs_pipeline import load_pipeline, mutate_pipeline
 
     uid = int(market_user_id)
     doc = load_pipeline(uid, username=username)
@@ -32,14 +32,12 @@ def notify_software_delivery(
         f"{contact}，您好！\n"
         "您的 XCAGI 企业版安装包与登录说明已就绪，请查收群内后续消息或联系专属客服获取下载链接。"
     )
-    try:
-        from app.domain.shared_services import wechat_delivery
-
-        result = wechat_delivery.get_wechat_sender().send_wechat_message(contact, text)
-        ok = wechat_delivery.message_was_sent(result)
-    except RECOVERABLE_ERRORS as exc:
-        return {"success": False, "error": str(exc)[:300]}
-    if ok:
-        doc["software_delivery_sent_at"] = _now_iso()
-        save_pipeline(doc)
-    return {"success": ok, "message": text, "send_result": result}
+    out = send_notice(uid, username, contact, text, "software_delivery")
+    if out["sent"]:
+        def record(current: dict[str, Any]) -> bool:
+            if current.get("software_delivery_sent_at"):
+                return False
+            current["software_delivery_sent_at"] = _now_iso()
+            return True
+        mutate_pipeline(uid, record, username=username)
+    return {**out, "success": out["sent"]}

@@ -32,11 +32,19 @@ _PATH = re.compile(
 )
 
 
+_RECEPTION_READ = re.compile(
+    r"reception/(?:sources(?:/[A-Za-z0-9_-]{1,80}/(?:official|grant))?"
+    r"|(?:connections|bindings)/[a-f0-9]{64})"
+)
+_RECEPTION_WRITE = {"reception/connections", "reception/bindings", "reception/authorization-requests"}
+
+
 def request_kellai(
     path: str, connection: dict[str, Any], body: dict[str, Any] | None = None, *, opener=None
 ) -> dict[str, Any]:
     """Never retry a write: lost responses must be reconciled by its request ID."""
-    if not _PATH.fullmatch(path) or body is not None and path != "messages/send":
+    reception = bool(_RECEPTION_READ.fullmatch(path)) if body is None else path in _RECEPTION_WRITE
+    if not reception and (not _PATH.fullmatch(path) or body is not None and path != "messages/send"):
         raise KellaiRequestError("客来来请求路径无效", 422)
     from app.application.kellai_binding_app_service import (
         KellaiAuthorizationError,
@@ -47,7 +55,9 @@ def request_kellai(
     from app.domain.shared_services.kellai_credentials import KellaiCredentialError
     from app.infrastructure.auth.agent_mod_scope import AgentModAuthorizationError
 
-    if path.endswith("/provider-message") or any(
+    if reception:
+        scope = "channels.reception"
+    elif path.endswith("/provider-message") or any(
         suffix in path for suffix in ("/provider-reply?", "/provider-replies?")
     ):
         scope = "customer_conversations.read"
@@ -71,7 +81,17 @@ def request_kellai(
         if body is not None and "expected_owner_binding_id" in connection:
             live["expected_owner_binding_id"] = connection["expected_owner_binding_id"]
         with outbound_grant(live, scope) as token:
-            return _dispatch(path, token, body, opener)
+            if not reception:
+                return _dispatch(path, token, body, opener)
+            # The wallet owns the provider secret. No peer exceptions, tokens, arbitrary
+            # provider payloads or redirect URLs may escape the reception boundary.
+            try:
+                result = _dispatch(path, token, body, opener)
+                if token not in json.dumps(result, ensure_ascii=False):
+                    return result
+            except (KellaiRequestError, ValueError, TypeError, AttributeError, OSError):
+                pass
+            raise KellaiRequestError("客来来接待回读不可用，请核对原授权和回执") from None
     except (KellaiAuthorizationError, AgentModAuthorizationError):
         raise KellaiRequestError("客来来授权已失效", 403) from None
     except KellaiCredentialError as exc:
@@ -99,8 +119,13 @@ def _dispatch(path, token, body, opener):
     payload: object
     try:
         with (opener or _OPENER.open)(request, timeout=30 if body is not None else 5) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+            raw = response.read(262145) if path.startswith("reception/") else response.read()
+            if path.startswith("reception/") and len(raw) > 262144:
+                raise KellaiRequestError("客来来接待响应过大", 502)
+            payload = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if path.startswith("reception/"):
+            raise KellaiRequestError("客来来接待请求未确认") from None
         try:
             error = json.loads(exc.read().decode("utf-8"))
             detail = error.get("detail") or error.get("error")

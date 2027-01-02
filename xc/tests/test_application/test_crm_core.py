@@ -408,3 +408,49 @@ def test_won_retry_preserves_independent_fulfillment_invoice_and_payment(databas
             "invoiced",
             "paid",
         )
+
+
+def test_quote_binding_and_reconciled_repeat_purchase(database, monkeypatch):
+    from contextlib import nullcontext
+    from app.application import payment_service
+
+    for model in (m.ChartOfAccount, m.JournalEntry, m.JournalEntryLine, m.ReceivableAllocation):
+        model.__table__.create(database, checkfirst=True)
+    with workspace(database) as crm:
+        monkeypatch.setattr(payment_service, "get_db", lambda: nullcontext(crm.db))
+        def deal(name):
+            lead = crm.create("leads", {"name": "咨询", "company": name})
+            oid = crm.convert_lead(lead["id"], {})["opportunity"]["id"]
+            with pytest.raises(CrmError):
+                crm.advance_opportunity(oid, {"stage": "won"})
+            with pytest.raises(CrmError):
+                crm.quote_opportunity(oid, dict(quote(20), lead_id=lead["id"] + 1))
+            return oid, crm.quote_opportunity(oid, quote(20))["quote"]
+
+        def receive(oid, row):
+            crm.confirm_quote(oid, 1, binding={"order_id": row["id"], "quote_digest": row["quote_digest"]})
+            result = payment_service.payment(sales_order_id=row["id"], amount=40, db=crm.db)
+            assert result["success"], result
+            return result["data"]["id"]
+
+        def evidence(oid):
+            return crm.get_quote(oid, settlement=True)["settlement"]
+
+        a, first = deal("虚构甲")
+        b, second = deal("虚构甲")
+        other, unrelated = deal("虚构乙")
+        with pytest.raises(CrmError):
+            crm.confirm_quote(b, 1, binding={"order_id": second["id"], "quote_digest": first["quote_digest"]})
+        allocation = receive(a, first)
+        receive(other, unrelated)
+        assert not evidence(other)["repurchase_verified"]
+        assert not evidence(b)["payment_verified"]
+        receive(b, second)
+        assert evidence(b) == {"payment_verified": True, "previous_paid_order_id": first["id"],
+                               "repurchase_verified": True}
+        assert payment_service.refund(allocation_id=allocation)["success"]
+        assert not evidence(a)["payment_verified"] and not evidence(b)["repurchase_verified"]
+        crm.db.get(m.SalesOrder, second["id"]).items[0].quantity = 10
+        crm.db.flush()
+        with pytest.raises(CrmError):
+            crm.confirm_quote(b, 1)

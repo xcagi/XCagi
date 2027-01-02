@@ -88,7 +88,8 @@ def maybe_send_intake_form_notice(
         "reason": "delivery_reconciliation_required",
         "reconciliation_required": True,
     }
-    if doc.get("intake_done_notice_pending"):
+    pending = doc.get("intake_done_notice_pending")
+    if pending and not finalizing:
         return unresolved
     if (doc.get("intake_form_notice_sent") or doc.get("intake_done_notice_sent")) and not force:
         return already_sent
@@ -126,29 +127,33 @@ def maybe_send_intake_form_notice(
             current["intake_done_notice_pending"] = attempt
             return True
 
-        latest, claimed = mutate_pipeline(uid, claim, username=username)
-        if not claimed:
+        if pending:
+            if (not isinstance(pending, dict) or pending.get("request_sha256") != fingerprint
+                    or pending.get("submitted_at") != attempt["submitted_at"] or not pending.get("id")):
+                return unresolved
+            attempt = pending
+            claimed = False
+            latest = doc
+        else:
+            latest, claimed = mutate_pipeline(uid, claim, username=username)
+        if not claimed and not pending:
             if latest.get("intake_form_notice_sent") or latest.get("intake_done_notice_sent"):
                 return already_sent
             return unresolved
 
-    try:
-        from app.domain.shared_services import wechat_delivery
+    from .wechat_delivery import send_notice
 
-        result = wechat_delivery.get_wechat_sender().send_wechat_message(contact, text)
-        ok = wechat_delivery.message_was_sent(result)
-    except RECOVERABLE_ERRORS as exc:
-        return {
-            "sent": False,
-            "error": str(exc)[:300],
-            **({"reconciliation_required": True} if finalizing else {}),
-        }
-    outcome = {"sent": ok, "message": text, "form_url": form_url, "send_result": result}
+    purpose = "intake_finalize:" + attempt["id"] if finalizing else "intake"
+    outcome = send_notice(uid, username, contact, text, purpose, reconcile_only=bool(pending))
+    outcome["form_url"] = form_url
+    ok = outcome["sent"]
     if not finalizing:
         if ok:
             mutate_pipeline(uid, _record_delivery, username=username)
         return outcome
-    if not ok and result.get("message_sent") is not False:
+    if pending and not outcome["settled_now"]:
+        return {**outcome, **unresolved}
+    if not ok and outcome["delivery_state"] != "rejected":
         return {**outcome, "reconciliation_required": True}
 
     def settle(current: dict[str, Any]) -> bool:

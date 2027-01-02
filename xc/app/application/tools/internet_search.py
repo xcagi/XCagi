@@ -5,8 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from datetime import datetime
 from typing import Any
 from urllib.parse import urlsplit
+
+from xcagi_common.web_evidence import PROVIDER_REASONS, SEARCH_MESSAGES, passage_matches, within_site
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
 
@@ -15,14 +18,32 @@ def _failure(code: str, message: str) -> dict[str, Any]:
     return {"success": False, "error_code": code, "message": message}
 
 
-def _allowed_source(url: str, query: str) -> bool:
-    from app.infrastructure.web_search.service import _result_host
+_TEXT_BOUNDS = {"title": 180, "excerpt": 1000, "engine": 60, "published": 60}
 
+
+def _source(item, query):
+    """Validate the same bounded projection on intake and persisted readback."""
+    from app.infrastructure.web_search.service import _has_text_fields, _result_host, _result_url
+
+    if not isinstance(item, dict) or not _has_text_fields(item, *_TEXT_BOUNDS):
+        return None
+    url = _result_url(item, "url")
     if not url or not _result_host(url) or any(ch.isspace() or ch in "<>" for ch in url):
-        return False
-    host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    domains = [d.lower().rstrip(".") for d in re.findall(r"(?i)(?<!\S)site:(\S+)", query)]
-    return not domains or any(host == d or host.endswith("." + d) for d in domains)
+        return None
+    if not within_site(urlsplit(url).hostname or "", query):
+        return None
+    excerpt, at = item.get("excerpt"), item.get("fetched_at")
+    if (not excerpt or not excerpt[:_TEXT_BOUNDS["excerpt"]].strip() or not isinstance(at, str)
+            or item.get("evidence") not in ("page", "snippet")):
+        return None
+    try:
+        if len(at) > 40 or datetime.fromisoformat(at).tzinfo is None:
+            return None
+    except ValueError:
+        return None
+    if not passage_matches(query, excerpt, title=item.get("title") or "", url=url):
+        return ""
+    return url
 
 
 async def search(params: dict, context: dict) -> dict:
@@ -35,7 +56,6 @@ async def search(params: dict, context: dict) -> dict:
     )
     from app.application.market_llm.authentication import authenticated_agent_session_id
     from app.application.tool_execution_deadline import remaining_invocation_seconds
-    from app.infrastructure.web_search.service import _result_url
 
     pair = ("internet_search", "query")
     check = validate_tool_call(*pair, params, require_exact_input=True)
@@ -70,78 +90,78 @@ async def search(params: dict, context: dict) -> dict:
                 return denied
     except PermissionError:
         return denied
+    except TimeoutError:
+        return _failure("search_timeout", "公开检索超过时限。")
     except RECOVERABLE_ERRORS:
         return _failure("search_unavailable", "联网检索暂时不可用，未取得可核实的来源。")
     if not isinstance(result, dict):
-        return _failure("search_unavailable", "搜索服务未返回有效结果。")
+        return _failure("search_invalid_receipt", "搜索服务未返回有效结果。")
     if result.get("status_code") in (401, 403):
         return denied
     if result.get("status_code") == 429 or result.get("error") == "rate_limited":
         return _failure("search_rate_limited", "当前账号联网检索额度已用完。")
+    observed = result.get("provider_outcomes")
+    safe = sorted({c for c in observed if isinstance(c, str) and c in PROVIDER_REASONS}) if isinstance(observed, list) else []
+    diagnostics = {"provider_outcomes": safe} if safe else {}
+
+    def failed(code, message):
+        return {**_failure(code, message), **diagnostics}
+
+    if result.get("ok") is False:
+        reason = str(result.get("error"))
+        if reason not in SEARCH_MESSAGES:
+            return failed("search_unavailable", "搜索服务未完成检索。")
+        code = reason if reason == "search_timeout" else "search_" + reason
+        return failed(code, SEARCH_MESSAGES[reason] + "。")
     sources = result.get("sources")
+    if (result.get("ok") is not True or result.get("error") or result.get("status_code", 200) != 200
+            or not isinstance(sources, list)
+            or "query" in result and result["query"] != query.strip()):
+        return failed("search_invalid_receipt", "搜索服务未返回有效结果。")
     rows = []
-    if result.get("ok") is True and isinstance(sources, list):
-        for item in sources[:limit]:
-            url = _result_url(item, "url")
-            if not isinstance(item, dict) or not _allowed_source(url, query):
-                continue
-            excerpt = item.get("excerpt")
-            if (
-                not isinstance(excerpt, str)
-                or not excerpt.strip()
-                or not item.get("fetched_at")
-                or item.get("evidence") not in ("page", "snippet")
-            ):
-                continue
-            rows.append(
-                {
-                    "id": len(rows) + 1,
-                    "url": url,
-                    "title": str(item.get("title") or "")[:180],
-                    "excerpt": excerpt[:1000],
-                    "engine": str(item.get("engine") or "")[:60],
-                    "fetched_at": str(item.get("fetched_at") or "")[:40],
-                    "evidence": item.get("evidence"),
-                    "published": str(item.get("published") or "")[:60],
-                }
-            )
+    unrelated = False
+    for item in sources[:12]:
+        url = _source(item, query)
+        if not url:
+            unrelated |= url == ""
+            continue
+        source = {key: (item.get(key) or "")[:size] for key, size in _TEXT_BOUNDS.items()}
+        source.update(id=len(rows) + 1, url=url, fetched_at=item["fetched_at"], evidence=item["evidence"])
+        rows.append(source)
+        if len(rows) >= limit:
+            break
     if not rows:
-        return _failure("search_no_evidence", "未查到可核实的网页，无法确认最新信息。")
+        if unrelated:
+            return failed("search_no_attributable_passage", "候选正文或摘要不能支持原查询。")
+        if sources:
+            return failed("search_invalid_receipt", "搜索服务返回的网页未通过来源或回执核验。")
+        return failed("search_no_evidence", "未查到可核实的网页，无法确认最新信息。")
     return {
         "success": True,
-        "data": {"sources": rows, "query": query.strip()},
+        "data": {"sources": rows, "query": query.strip(), **diagnostics},
         "message": f"已检索到 {len(rows)} 条公开来源。",
     }
 
 
 def valid_search(params: dict, data: dict) -> bool:
-    from app.infrastructure.web_search.service import _result_url
-
+    if not isinstance(data, dict) or not isinstance(params, dict):
+        return False
     sources = data.get("sources")
     query = params.get("query")
     limit = params.get("max_results", 5)
     if not (
         isinstance(query, str)
-        and query.strip()
+        and 2 <= len(query.strip()) <= 500
         and query.strip() == data.get("query")
         and isinstance(sources, list)
         and type(limit) is int
         and 1 <= len(sources) <= limit <= 8
     ):
         return False
-    for number, row in enumerate(sources, 1):
-        url = _result_url(row, "url")
-        if not (
-            isinstance(row, dict)
-            and _allowed_source(url, query)
-            and row.get("id") == number
-            and row.get("evidence") in ("page", "snippet")
-            and isinstance(row.get("excerpt"), str)
-            and row["excerpt"].strip()
-            and row.get("fetched_at")
-        ):
-            return False
-    return True
+    return all(
+        _source(row, query) and type(row.get("id")) is int and row["id"] == number
+        for number, row in enumerate(sources, 1)
+    )
 
 
 async def answer_with_sources(receipt: dict, question: str, client: Any) -> dict:

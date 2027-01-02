@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from anyio import from_thread
-from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 
@@ -145,7 +145,7 @@ def _file_sha256(workspace, relative_path: str) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
-async def run_employee(request: Request, mod_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+async def run_employee(request: Request, mod_id: str, payload: dict[str, Any], tasks=None) -> dict[str, Any]:
     from app.application.admin_control.employee_run import execute_admitted_employee
     from app.application.agent_orchestrator.runtime_context import without_runtime_identity
     from app.application.agent_orchestrator.unified_task import UnifiedTaskConflictError
@@ -198,6 +198,11 @@ async def run_employee(request: Request, mod_id: str, payload: dict[str, Any]) -
                 "error": str(exc.detail),
             }
 
+    from app.application.mod_delivery_receipt_outbox import observe_employee
+
+    package_sha = install["package_sha256"]
+    delivery = observe_employee(request, mod_id, digest=package_sha)
+
     def publish():
         with owned_tenant_scope(int(tenant)) if tenant else tenant_scope(None):
             return execute_admitted_employee(work, invoke, source="private_employee")
@@ -232,6 +237,12 @@ async def run_employee(request: Request, mod_id: str, payload: dict[str, Any]) -
                     data["error"] = "原员工交付文件已变化"
                     receipt["data"] = data
                 break
+    if (delivery and receipt.get("success") is True and receipt.get("execution_state") == "completed"
+            and receipt.get("run_id") and not receipt.get("deduplicated") and not receipt.get("requires_reconciliation")):
+        if observe_employee(request, mod_id, "first_used", delivery, package_sha, run_id=receipt["run_id"]) and tasks is not None:
+            from app.application.mod_delivery_receipt_outbox import flush_employee_usage
+
+            tasks.add_task(flush_employee_usage, request)
     fields = (
         "success",
         "run_id",
@@ -271,8 +282,8 @@ def register_private_employee_routes(app, mod_id: str) -> None:
     router = APIRouter(prefix=f"/api/mod/{mod_id}/employee")
 
     @router.post("/run")
-    async def run(request: Request, payload: dict[str, Any]) -> dict[str, Any]:
-        return await run_employee(request, mod_id, payload)
+    async def run(request: Request, payload: dict[str, Any], tasks: BackgroundTasks) -> dict[str, Any]:
+        return await run_employee(request, mod_id, payload, tasks)
 
     @router.post("/input")
     async def upload(request: Request, file: UploadFile) -> dict[str, Any]:

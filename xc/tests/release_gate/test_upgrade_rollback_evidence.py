@@ -55,7 +55,24 @@ def _evidence(sha: str):
         "rolled_back_at": (start + timedelta(minutes=6)).isoformat(),
         "forwarded_at": (start + timedelta(minutes=8)).isoformat(),
     }
+    version = "1.2.3.4"
+    desktops = {}
+    for target in ("macos", "windows10", "windows11"):
+        transfer = "A"*86 + "=="
+        trace = dict(installation_id=target, target=target, version=version, build_sha=sha, size=100,
+                     installer_sha256="c"*64, download_sha256="c"*64, rollback_data_sha256="e"*64,
+                     transfer_events=[
+                         dict(type="download_interrupted", ts="2026-09-04T00:00:20Z",
+                              data=dict(transfer_id=transfer, saved_bytes=40)),
+                         dict(type="download_resumed_verified", ts="2026-09-04T00:01:00Z",
+                              data=dict(transfer_id=transfer, installer_sha256="c"*64, range_start=40,
+                                        status=206, content_range="bytes 40-99/100"))])
+        for step in ("from", "installed", "rollback", "forward"):
+            trace[step + "_version"] = version
+            trace[step + "_runtime_sha"] = desktop[step + "_build_sha"]
+        desktops[target] = dict(desktop, recovery_trace=trace, evidence_sha256=_trace_digest(trace))
     return {
+        "version": version,
         "server": {
             "environment": "production",
             "real_execution": True,
@@ -75,8 +92,32 @@ def _evidence(sha: str):
             "data_consistent": True,
             "forward_passed": True,
         },
-        "desktops": {name: dict(desktop) for name in ("macos", "windows10", "windows11")},
+        "desktops": desktops,
     }
+
+
+def _trace_digest(trace):
+    return hashlib.sha256(json.dumps(trace, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+@pytest.mark.parametrize("target", ["windows10", "windows11", "macos"])
+@pytest.mark.parametrize("field,value", [
+    ("from_version", "1.0.0.1"), ("rollback_runtime_sha", "a"*40), ("download_sha256", "d"*64),
+    ("resumed.range_start", 0), ("resumed.status", 200), ("resumed.transfer_id", "other"),
+    ("interrupted.at", "2026-09-04T00:01:30Z"), ("rollback_data_sha256", "0"*64),
+])
+def test_invalid_resume_trace(target, field, value):
+    data = _evidence("a"*40)
+    row = data["desktops"][target]
+    trace = row["recovery_trace"]
+    parent, _, key = field.rpartition(".")
+    if parent == "interrupted":
+        trace["transfer_events"][0]["ts"] = value
+    else:
+        (trace["transfer_events"][1]["data"] if parent else trace)[key] = value
+    row["evidence_sha256"] = _trace_digest(trace)
+    report = _module().verify(data, release_sha="a"*40)
+    assert f"{target}_same_version_recovery_invalid" in report["blockers"]
 
 
 def test_well_formed_claims_do_not_prove_real_server_or_desktop_acceptance() -> None:

@@ -51,6 +51,7 @@ from app.domain.task_lifecycle.results import (
     verification_supports_owned_screen_completion,
     verification_supports_surface_completion,
 )
+from app.domain.task_lifecycle.runtime_read_failures import ordered_call_ids as _ordered_ids, read_diagnostic
 from app.infrastructure.xiaox.binding import (
     XiaoxBinding,
     XiaoxBindingError,
@@ -546,7 +547,7 @@ def _observe_call(store, binding, call, read_child) -> dict[str, Any] | Callable
                     for item in planned_steps
                 ],
             }
-        return {
+        result = {
             "state_dimensions": run_state_dimensions(child),
             **verdict,
             **recovery,
@@ -567,6 +568,10 @@ def _observe_call(store, binding, call, read_child) -> dict[str, Any] | Callable
             "message": message,
             "artifacts": [_safe_output(artifact.to_dict()) for artifact in child.artifacts],
         }
+
+        if detail := read_diagnostic({**call, "state": status, "receipt": result}):
+            result["read_diagnostic"] = detail
+        return result
 
     return finish
 
@@ -879,10 +884,6 @@ def sync_child_artifacts(store: XiaoxBindingStore, run_id: str, child_run_id: st
         attach_verified_child_artifacts(store, run, children)
 
     store.update(run_id, attach, skip_unchanged=True)
-
-
-def _ordered_ids(calls):
-    return sorted(calls, key=lambda key: (calls[key].get("created_at", ""), key))
 
 
 def _receipt_index(calls, *, snapshot) -> tuple[dict[str, list[str]], dict[str, Any], list[str]]:

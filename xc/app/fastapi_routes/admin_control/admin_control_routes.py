@@ -308,6 +308,8 @@ def register_routes(
                 "PATCH",
                 customer_tickets.admin_update_customer_ticket_expected_completion,
             ),
+            ("/admin/customer-service/tickets/{ticket_id}/support-review", "POST",
+             customer_tickets.review_support_ticket),
             ("/admin/customer-service/staff", "GET", customer_tickets.admin_customer_ticket_staff),
             ("/admin/retort-evolution", "GET", customer_tickets.admin_retort_overview),
             ("/admin/retort-evolution", "POST", customer_tickets.admin_retort_create),

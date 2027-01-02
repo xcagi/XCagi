@@ -6,7 +6,7 @@ from fastapi import HTTPException, Request
 
 from app.application.crm_core import CrmCore, CrmError
 from app.application.crm_core.inputs import record_id, text_field
-from app.application.crm_core.screening import read_screening, screen_lead
+from app.application.crm_core.screening import read_screening as _read_screening, screen_lead
 from app.application.customer_app_service import get_customer_app_service
 from app.application.facades.session_facade import get_auth_service
 from app.db.session import get_db
@@ -57,7 +57,7 @@ def crm_session(tenant: int):
         yield db
 
 
-def screen_inquiry(request: Request, crm: CrmCore, industry: str, run_id: str, call_id: str):
+def _actor(request, crm):
     from app.infrastructure.auth.agent_mod_scope import (
         AgentModAuthorizationError,
         bind_agent_actor_scope,
@@ -71,7 +71,15 @@ def screen_inquiry(request: Request, crm: CrmCore, industry: str, run_id: str, c
         raise CrmError("无法核验当前询盘访问范围", 403) from exc
     if actor["execution_tenant_id"] != str(crm.tenant_id):
         raise CrmError("无法核验企业范围", 403)
-    return screen_lead(crm, actor, industry, run_id, call_id)
+    return actor
+
+
+def read_screening(request, crm, identity):
+    return _read_screening(crm, identity, _actor(request, crm))
+
+
+def screen_inquiry(request: Request, crm: CrmCore, industry: str, run_id: str, call_id: str):
+    return screen_lead(crm, _actor(request, crm), industry, run_id, call_id)
 
 
 def update_customer(request: Request, identity: int, payload: dict):

@@ -108,6 +108,11 @@ class CustomerTickets:
             json_body=body,
         )
 
+    async def review_support_ticket(self, request: Request, ticket_id: int, body: dict[str, Any]):
+        from app.application.support_ticket_review import review_ticket
+
+        return await review_ticket(self, request, ticket_id, body)
+
     async def admin_customer_ticket_staff(self, request: Request):
         return await self._customer_ticket_proxy(request, "/api/customer-service/staff")
 

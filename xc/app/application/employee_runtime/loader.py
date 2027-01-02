@@ -185,11 +185,18 @@ def resolve_employee_identifier(identifier: str) -> str:
     return employee_pack_match(raw.casefold(), rows) or raw
 
 
-def available_pack_summaries(limit: int = 8) -> list[str]:
+def available_pack_summaries(limit: int = 8, *, context: dict[str, Any] | None = None) -> list[str]:
     """Short human-readable pack hints for pack-not-found errors."""
+    if context is not None and "_actor_authorization" in context:
+        from app.application.capability_catalog import available_employees
+
+        rows = available_employees(context, include_execution_facts=False)
+        entries = ((row["employee_id"], row.get("label")) for row in rows)
+    else:
+        entries = ((pid, manifest.get("name")) for _, pid, manifest in _iter_installed_manifests())
     summaries: list[str] = []
-    for _dirname, pid, manifest in _iter_installed_manifests():
-        name = str(manifest.get("name") or "").strip()
+    for pid, label in entries:
+        name = str(label or "").strip()
         summaries.append(f"{pid}（{name}）" if name and name != pid else pid)
         if len(summaries) >= max(1, int(limit)):
             break

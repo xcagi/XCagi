@@ -173,7 +173,7 @@ def run_employee_agent_loop(
     runtime_context: dict[str, Any] | None = None,
     on_event: Callable[[dict[str, Any]], Any] | None = None,
     settings: RuntimeSettings | None = None,
-    completion_mode: Literal["auto", "reply"] = "auto",
+    completion_mode: Literal["auto", "reply", "business"] = "auto",
 ) -> dict[str, Any]:
     """Delegate the sole model/tool loop to Xiaox without a native fallback."""
     from app.application.agent_runtime.gateway import run_runtime_task
@@ -217,7 +217,7 @@ def run_agent_handler(
     runtime_context: dict[str, Any] | None = None,
     on_event: Callable[[dict[str, Any]], Any] | None = None,
     settings: RuntimeSettings | None = None,
-    completion_mode: Literal["auto", "reply"] = "auto",
+    completion_mode: Literal["auto", "reply", "business"] = "auto",
 ) -> dict[str, Any]:
     """委托固定 Xiaox Runtime 执行 agent handler。
 

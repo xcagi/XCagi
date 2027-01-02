@@ -9,7 +9,7 @@ from app.domain.task_lifecycle.results import (
     execution_result_outcome_unknown,
     execution_result_proven_not_executed,
 )
-from app.domain.task_lifecycle.runtime_read_failures import _declined_read
+from app.domain.task_lifecycle.runtime_read_failures import _declined_read, read_diagnostic
 from app.domain.task_lifecycle.runtime_receipts import receipt_state, receipt_verified
 
 
@@ -114,6 +114,8 @@ def recovery_choices(call: dict[str, Any]) -> dict[str, Any]:
         diagnostic["parameter_correction"] = True
     if stage in ("dispatch", "execution_unknown", "receipt_readback"):
         diagnostic = {"failure_stage": stage, **failure_classification(receipt.get("failure_kind"))}
+    if read_only and (detail := read_diagnostic(call)):
+        diagnostic["read_diagnostic"] = detail
     return {
         **diagnostic,
         "result_state": state,

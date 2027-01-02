@@ -9,7 +9,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from xcagi_core import employee_handler_receipt, employee_handlers_conflict, employee_local_actions
 
@@ -398,6 +398,7 @@ def _actions_fhd(
     skill_manifest: dict[str, Any] | None = None,
     agent_tools: list[dict[str, Any]] | None = None,
     agent_gate: Any = None,
+    completion_mode: Literal["auto", "business"] = "auto",
     runtime_context: dict[str, Any] | None = None,
     on_event: Any = None,
     settings: Any = None,
@@ -438,7 +439,7 @@ def _actions_fhd(
         return run_agent_handler(
             actions_cfg, reasoning, task, employee_id, workspace_root=workspace_root,
             tools=agent_tools, gate=agent_gate, runtime_context=runtime_context,
-            on_event=on_event, settings=settings,
+            on_event=on_event, settings=settings, completion_mode=completion_mode,
         )
 
     def direct():

@@ -31,6 +31,7 @@ from app.application.agent_orchestrator.trace_observation import (
 )
 from app.application.agent_runtime.goal_verification_task import (
     begin_verification,
+    blocked_review,
     finish_verification,
     interrupted_verification,
     resumable_verification,
@@ -80,7 +81,11 @@ from app.domain.task_lifecycle.react_progress import (
     review_signature,
 )
 from app.domain.task_lifecycle.results import StepOutputs
-from app.domain.task_lifecycle.runtime_read_failures import recovered_read_candidate
+from app.domain.task_lifecycle.runtime_read_failures import (
+    gap_message,
+    recovered_read_candidate,
+    settled_read_stop,
+)
 from app.infrastructure.xiaox import lifecycle
 from app.infrastructure.xiaox.binding import XiaoxBindingError, XiaoxBindingStore
 from app.infrastructure.xiaox.policy import NATIVE_TRANSPORT
@@ -164,6 +169,15 @@ def _apply_user_feedback(
     from app.application.agent_orchestrator.observation_contract import append_runtime_user_answer
 
     append_runtime_user_answer(run, question=question, answer=task, input_data=input_data, request_key=request_key)
+    if question and question.get("selection"):
+        from app.domain.task_lifecycle.react_progress import input_revision
+
+        metadata.pop("required_selection", None)
+        metadata["selection_resume"] = {
+            "revision": input_revision(run),
+            "preserve": [key for key, call in metadata.get("calls", {}).items()
+                         if call.get("read_only") and call.get("state") == "completed"],
+        }
 
 
 async def run_xiaox_agent(
@@ -307,7 +321,22 @@ async def run_xiaox_agent(
         mutate(checkpoint_review)
         return review
 
-    async def recover_without_review(output, rows, channel, *, hierarchy=None):
+    def read_options(current, rows):
+        from app.infrastructure.xiaox.read_recovery import recovery_view
+        from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+        if not rows:
+            return {}
+        bridge = tool_bridge or XiaoxToolBridge(store, run_id=run_id)
+        return recovery_view(bridge, current, rows)
+
+    def compensation(current, rows):
+        feedback = _compensation_feedback(current, rows)
+        if feedback and (view := read_options(current, rows)):
+            feedback["read_recovery"] = view
+        return feedback
+
+    async def recover_without_review(output, rows, channel, *, hierarchy=None, routes=None):
         decision = ""
 
         def stalled(run: AgentRun, metadata: dict[str, Any]) -> None:
@@ -374,6 +403,7 @@ async def run_xiaox_agent(
         return json.dumps(
             {
                 **(hierarchy or feedback or {}),
+                **({"read_recovery": routes} if routes else {}),
                 "repair_task": (None if new_facts else state.get("repair"))
                 or {
                     "protocol": "xcagi.react-repair.v1",
@@ -513,6 +543,18 @@ async def run_xiaox_agent(
                 evidence=(withhold_runtime_output, inventory, checkpoint),
             )
 
+            planning_stop = (budget_stop and result.get("error_code") == budget_stop
+                             and status == "failed" and runtime_status == "completed")
+            read_stall = (status == "blocked" and result.get("error_code") == "react_no_progress_exhausted")
+            if ((planning_stop or read_stall) and not native_end_missing and native_terminal_observed(native)
+                    and not native_items_missing and not transport_outcome_unknown
+                    and not result.get("reconciliation_required") and not result.get("pending_approval")
+                    and (diagnostics := settled_read_stop(native, rows))):
+                status = "blocked"
+                message = gap_message(diagnostics)
+                withhold_runtime_output(result, status=status, error=message)
+                result.update(read_evidence=diagnostics, output=message, retryable=False, read_stop=True)
+
             def finish(run: AgentRun, metadata: dict[str, Any]) -> None:
                 nonlocal status
                 fold_runtime_time(store.repository, run, metadata)
@@ -554,6 +596,8 @@ async def run_xiaox_agent(
                         result["retryable"] = False
                     if verification.get("terminal_code"):
                         result["terminal_code"] = verification["terminal_code"]
+                    if code := blocked_review(run, result):
+                        result["error_code"] = code
                 result["active_seconds"] = active_seconds
                 result["model_request_attempts"] = len(metadata.get("model_requests") or {})
                 from app.application.agent_orchestrator.trace_payloads import (
@@ -680,6 +724,8 @@ async def run_xiaox_agent(
                         "native_item_completion_missing": native_items_missing,
                         "business_completed": result["business_completed"],
                         "receipt_count": len(rows),
+                        **({"read_stop": result["error_code"], "execution_state": result["execution_state"]}
+                           if result.get("read_stop") else {}),
                     },
                 )
                 record_runtime_exit(run, result, rows)
@@ -857,13 +903,31 @@ async def run_xiaox_agent(
         generation = binding.generation
         if error := run_lifecycle.continuation_conversation_error(binding.run, binding.context):
             raise XiaoxBindingError("conversation_changed", error)
+        owner_choice = (binding.metadata.get("waiting_input") or {}).get("selection")
         if answer_to_waiting_input:
+            if owner_choice:
+                from app.infrastructure.xiaox.read_recovery import check_selection
+                from app.infrastructure.xiaox.tools import XiaoxToolBridge
+
+                bridge = tool_bridge or XiaoxToolBridge(store, run_id=run_id)
+                with store.scope(grant.mcp_token, "mcp") as current:
+                    try:
+                        input_data = check_selection(bridge, current, owner_choice, task=task, input_data=input_data)
+                    except XiaoxBindingError as exc:
+                        if exc.code not in {"invalid_arguments", "permission_denied", "gate_denied",
+                                           "goal_changed", "capability_not_found", "capability_catalog_unavailable"}:
+                            raise
+                        runtime_status = "completed"
+                        result["input_rejection"] = exc.code
+                        return result
 
             def answer(run: AgentRun, metadata: dict[str, Any]) -> None:
                 store._validate_current(run, metadata, generation)
+                if owner_choice and (metadata.get("waiting_input") or {}).get("selection") != owner_choice:
+                    raise XiaoxBindingError("binding_conflict", "原单缺项已变化")
                 _apply_user_feedback(run, metadata, task, input_data)
 
-            mutate(answer)
+            binding = mutate(answer)
 
         if any(
             row.get("state") in {"prepared", "waiting"}
@@ -1101,7 +1165,10 @@ async def run_xiaox_agent(
             result["thread_id"] = binding.thread_id
             runtime_status = "completed"
         else:
-            feedback = _hierarchy_feedback(binding, rows) or _compensation_feedback(binding, rows)
+            read_resume = (binding.metadata.get("read_continuation") or {}).get("generation") == generation - 1
+            feedback = _hierarchy_feedback(binding, rows) or (
+                None if owner_choice or read_resume else compensation(binding, rows)
+            )
             goal_feedback = json.dumps(feedback, ensure_ascii=False) if feedback is not None else None
             remaining = float(binding.run.metadata["xiaox_runtime"]["deadline_at"]) - time.time()
             if remaining <= 0:
@@ -1184,6 +1251,8 @@ async def run_xiaox_agent(
                         ),
                         decomposition_experiences=recalled_patterns,
                     )
+                    if read_resume and (view := read_options(binding, rows)):
+                        text += "\n" + json.dumps({"read_recovery": view}, ensure_ascii=False)
                     result["session_messages"] = [{"role": "user", "content": task}]
                     action_schema = None
                     if frozen := binding.run.metadata.get("subtask_contract"):
@@ -1345,6 +1414,8 @@ async def run_xiaox_agent(
                         if (output := turn.response(completed)) is None:
                             result["native_item_completion_missing"] = True
                             break
+                        if settled_read_stop(completed):
+                            break  # Drain only. No feedback attempt, review, or delivery on this stop.
                         public_text = output
                         rows = store.receipt_snapshot(run_id)
                         with observe_read_completion(run_id):
@@ -1473,10 +1544,15 @@ async def run_xiaox_agent(
                             turn, binding.run, rows, plan_delivery.output if plan_delivery is not None else output,
                             business=completion_mode == "business", structured=structured_plan,
                         ):
+                            routes = None
                             if direct:
-                                break  # A reworded answer without new evidence cannot reopen review.
+                                if not requires_actions(binding.metadata[CONTROL_KEY]):
+                                    break
+                                routes = read_options(binding, rows)
+                                if not routes.get("alternatives"):
+                                    break
                             public_text = ""
-                            goal_feedback = await recover_without_review(output, rows, channel)
+                            goal_feedback = await recover_without_review(output, rows, channel, routes=routes)
                             continue
                         review = await review_candidate(output, rows, plan_delivery=plan_delivery)
                         binding = store.get(run_id)
@@ -1488,7 +1564,7 @@ async def run_xiaox_agent(
                                     or any(row.get("read_only") is not True for row in rows)):
                                 break
                             binding = mutate(reserve_review)
-                        feedback = turn.compensation(review, lambda: _compensation_feedback(binding, rows))
+                        feedback = turn.compensation(review, lambda: compensation(binding, rows))
                         if feedback is None:
                             break
                         feedback["repair_task"] = binding.metadata[CONTROL_KEY]["repair"]

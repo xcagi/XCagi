@@ -26,10 +26,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,79 @@ def _valid_digest(value: Any) -> bool:
     )
 
 
+def _same_run(row, record):
+    return isinstance(row, dict) and all(type(row.get(k)) is type(record[k]) and row[k] == record[k] for k in (
+        "issue_number", "tenant_id", "customer_id", "task_id", "run_id", "version", "build_sha"
+    ))
+
+
+def _host_execution_matches(record, approval, execution):
+    """Match the market's redacted AgentRun projection, never export grant tokens or tool bodies."""
+    run = record.get("host_run")
+    if not _same_run(run, record):
+        return False
+    metadata, calls = run.get("metadata"), run.get("tool_calls")
+    if run.get("status") != "completed" or not isinstance(metadata, dict) or not isinstance(calls, list):
+        return False
+    grant = metadata.get("approval_receipt")
+    if (not isinstance(grant, dict) or grant.get("approved_by") != approval["actor_id"]
+            or grant.get("grant_id") != approval["grant_id"]
+            or not _valid_digest(grant.get("params_sha256"))
+            or grant["params_sha256"] != execution.get("params_sha256")):
+        return False
+    selected = [c for c in calls if isinstance(c, dict) and c.get("call_id") == execution["tool_call_id"]]
+    if len(selected) != 1:
+        return False
+    call = selected[0]
+    meta = call.get("metadata")
+    verification = meta.get("verification") if isinstance(meta, dict) else None
+    return (call.get("status") == "completed" and isinstance(verification, dict)
+            and verification.get("accepted") is True
+            and all(isinstance(grant.get(k), str) and grant[k].strip() and call.get(k) == grant[k]
+                    for k in ("step_id", "tool_id", "action")))
+
+
+def _duties_match(record, stages, actors, action):
+    """Compare original stage bytes to independent grant and tool readbacks from the market."""
+    duties = record.get("duty_receipts")
+    if not isinstance(duties, dict):
+        return False
+    seen = set()
+    previous = None
+    for role, actor in zip(("approval", "execution", "independent_reconciliation"), actors, strict=True):
+        stage, duty = stages[role], duties.get(role)
+        if not _same_run(duty, record):
+            return False
+        digest = hashlib.sha256(json.dumps(stage, sort_keys=True, ensure_ascii=False,
+                                           separators=(",", ":")).encode()).hexdigest()
+        if (duty.get("actor_id") != actor or duty.get("duty") != role
+                or duty.get("action_sha256") != action or duty.get("stage_sha256") != digest
+                or duty.get("receipt_id") != stage["receipt_id"]
+                or duty.get("authorization") != "granted" or duty.get("result") != "succeeded"):
+            return False
+        for key in ("grant_id", "tool_call_id"):
+            value = duty.get(key)
+            if not isinstance(value, str) or not value.strip() or (key, value.strip()) in seen:
+                return False
+            seen.add((key, value.strip()))
+        try:
+            start, event, end = (datetime.fromisoformat(duty[k].replace("Z", "+00:00"))
+                                 for k in ("valid_from", "performed_at", "valid_until"))
+            if (not all(x.tzinfo for x in (start, event, end)) or not start <= event < end
+                    or event > datetime.now(event.tzinfo)
+                    or previous is not None and event < previous):
+                return False
+            previous = event
+        except (KeyError, AttributeError, TypeError, ValueError):
+            return False
+    try:
+        confirmed = datetime.fromisoformat(stages["customer_confirmation"]["confirmed_at"])
+        return (previous <= confirmed <= datetime.now(confirmed.tzinfo)
+                and _host_execution_matches(record, duties["approval"], duties["execution"]))
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def _business_receipts_complete(
     issue: dict[str, Any], acceptance: dict[str, Any], version: str, build_sha: str
 ) -> bool:
@@ -59,22 +134,19 @@ def _business_receipts_complete(
     raw SQL, workbook and customer signoff must be independently checked by
     the producing services, not invented by this closeout script.
     """
-    if LABEL_BUSINESS_REQUIRED not in _label_names(issue):
-        return True
     receipts = acceptance.get("business_receipts")
     record = receipts.get(str(issue["number"])) if isinstance(receipts, dict) else None
+    if record is None and LABEL_BUSINESS_REQUIRED not in _label_names(issue):
+        return True
     if not isinstance(record, dict) or record.get("status") != "accepted":
         return False
     # The market receipt must identify the exact published release itself;
     # checking only its nested stages permits a stale top-level verdict.
-    if record.get("version") != version or record.get("build_sha") != build_sha:
+    if (record.get("version") != version or record.get("build_sha") != build_sha
+            or type(record.get("issue_number")) is not int or record["issue_number"] != issue["number"]):
         return False
-    identity = {
-        "version": version, "build_sha": build_sha,
-        "tenant_id": record.get("tenant_id"), "customer_id": record.get("customer_id"),
-        "task_id": record.get("task_id"), "run_id": record.get("run_id"),
-    }
-    if any(not str(value or "").strip() for value in identity.values()):
+    if any(type(record.get(k)) not in (int, str) or not str(record[k] or "").strip()
+           for k in ("tenant_id", "customer_id", "task_id", "run_id")):
         return False
     if not _valid_digest(record.get("source_sha256")) or not _valid_digest(
         record.get("artifact_sha256")
@@ -90,14 +162,12 @@ def _business_receipts_complete(
     receipt_ids = set()
     for name in required:
         stage = stages.get(name)
-        if not isinstance(stage, dict):
+        if not _same_run(stage, record):
             return False
         receipt_id = stage.get("receipt_id")
-        if not isinstance(receipt_id, str) or not receipt_id.strip() or receipt_id in receipt_ids:
+        if not isinstance(receipt_id, str) or not receipt_id.strip() or receipt_id.strip() in receipt_ids:
             return False
-        receipt_ids.add(receipt_id)
-        if any(stage.get(key) != value for key, value in identity.items()):
-            return False
+        receipt_ids.add(receipt_id.strip())
         if stage.get("source_sha256") != record["source_sha256"]:
             return False
         expected = "accepted" if name == "customer_confirmation" else "verified"
@@ -116,6 +186,7 @@ def _business_receipts_complete(
     if (
         not _valid_digest(action)
         or action != execution.get("approved_action_sha256")
+        or not _duties_match(record, stages, actors, action)
         or artifact.get("artifact_sha256") != record["artifact_sha256"]
         or confirmation.get("artifact_sha256") != record["artifact_sha256"]
         or not confirmation.get("confirmed_at")
@@ -402,9 +473,9 @@ def run(args: argparse.Namespace) -> int:
             row = platforms.get(platform)
             if (
                 not isinstance(row, dict)
-                or not isinstance(row.get("installed"), int)
+                or type(row.get("installed")) is not int
                 or row["installed"] < 1
-                or row.get("failed") != 0
+                or type(row.get("failed")) is not int or row["failed"] != 0
             ):
                 logger.error("accepted verdict has incomplete %s evidence", platform)
                 return 1
@@ -414,18 +485,19 @@ def run(args: argparse.Namespace) -> int:
         return 1 if verdict == "rejected" else 0
 
     if args.dry_run:
-        logger.info("[dry-run] would write back verdict=%s to issues %s", verdict, issues)
-        return 0
+        logger.info("[dry-run] installation=%s, business acceptance not evaluated", verdict)
+        return int(verdict == "rejected")
 
-    _ensure_label(args.repo, args.token, LABEL_FAILED, "d73a4a", "客户机验收失败，工单已自动重开")
-    _ensure_label(args.repo, args.token, LABEL_ACCEPTED, "0e8a16", "双平台客户机回执健康，验收通过")
+    labels_ready = False
 
     failures = 0
     for number in issues:
         issue = _http(
             "GET", f"https://api.github.com/repos/{args.repo}/issues/{number}", args.token
         )
-        if not isinstance(issue, dict) or issue.get("_error") or issue.get("number") != number:
+        if (not isinstance(issue, dict) or issue.get("_error") or type(issue.get("number")) is not int
+                or issue["number"] != number or not isinstance(issue.get("labels"), list)
+                or any(not isinstance(label, dict) or not label.get("name") for label in issue["labels"])):
             logger.error("fetch issue #%d failed or returned wrong identity", number)
             failures += 1
             continue
@@ -448,6 +520,10 @@ def run(args: argparse.Namespace) -> int:
         ):
             failures += 1
             continue
+        if not labels_ready:
+            _ensure_label(args.repo, args.token, LABEL_FAILED, "d73a4a", "客户机验收失败，工单已自动重开")
+            _ensure_label(args.repo, args.token, LABEL_ACCEPTED, "0e8a16", "双平台客户机回执健康，验收通过")
+            labels_ready = True
         ok = (
             _accept_issue(args.repo, args.token, issue, acceptance)
             if verdict == "accepted"
@@ -460,9 +536,9 @@ def run(args: argparse.Namespace) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
-    parser.add_argument("--token", default=os.environ.get("GITHUB_TOKEN", ""))
+    parser.add_argument("--token")
     parser.add_argument("--market-base", default=os.environ.get("XCAGI_MARKET_BASE_URL", ""))
-    parser.add_argument("--market-token", default=os.environ.get("MARKET_ADMIN_TOKEN", ""))
+    parser.add_argument("--market-token")
     parser.add_argument(
         "--release-config", default="",
         help="Explicit published pointer snapshot for offline testing; default fetches public pointer",
@@ -472,10 +548,18 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
+    if args.dry_run == args.apply:
+        parser.error("specify exactly one of --dry-run and --apply")
+    if args.version and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", args.version):
+        parser.error("invalid release version")
+    if args.dry_run and (args.token is not None or args.market_token is not None):
+        parser.error("read-only mode uses only MARKET_ACCEPTANCE_READ_TOKEN")
+    if args.apply and args.token is None:
+        args.token = os.environ.get("GITHUB_TOKEN", "")
+    if args.market_token is None:
+        name = "MARKET_ACCEPTANCE_READ_TOKEN" if args.dry_run else "MARKET_ADMIN_TOKEN"
+        args.market_token = os.environ.get(name, "")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    if not args.dry_run and not args.apply:
-        logger.error("specify --dry-run or --apply")
-        raise SystemExit(2)
     if not args.repo or not args.market_base:
         logger.error("--repo and --market-base are required")
         raise SystemExit(2)

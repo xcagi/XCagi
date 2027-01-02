@@ -4,8 +4,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .customer_service_ports import DeliveryServices, Environment, Payload, PipelineRepository
-from .messaging import send_once
+from app.domain.shared_services.wechat_delivery import notice_status, send_once
+
+from .customer_service_ports import (
+    DeliveryServices,
+    Environment,
+    Payload,
+    PipelineRepository,
+)
 from .models import (
     DeliveryPaymentBody,
     DeliveryPlanBody,
@@ -126,37 +132,23 @@ class DeliveryHandlers:
         out = notify_software_delivery(
             int(body.market_user_id), username=body.username, force=force
         )
-        if out.get("success") is not True:
-            return {"success": False, "error": out.get("error") or "发送失败", "data": out}
-        return {"success": True, "data": out}
+        return {"success": out.get("success") is True, "data": out,
+                "error": out.get("error", ""), **notice_status(out)}
 
     def user_cs_delivery_check_payment(self, body: DeliveryPaymentBody) -> Payload:
-        ensure_delivery_on_doc = self.services.ensure_delivery_on_doc
-        load_pipeline = self.records.load_pipeline
-        save_pipeline = self.records.save_pipeline
-        try_confirm_payment_and_invoice = self.services.try_confirm_payment_and_invoice
         uid = int(body.market_user_id)
-        doc = ensure_delivery_on_doc(load_pipeline(uid, username=body.username))
-        outcome = try_confirm_payment_and_invoice(
-            uid,
-            doc,
-            message_texts=[],
-            force=body.force_confirm,
-            payment_reference=body.payment_reference,
-        )
-        doc["payment"] = outcome.get("payment") or doc.get("payment")
-        if outcome.get("invoice"):
-            doc["invoice"] = outcome.get("invoice")
-            doc["crm_invoice_id"] = outcome.get("invoice", {}).get("id")
-        doc = save_pipeline(doc)
-        return {
-            "success": True,
-            "data": {
-                "pipeline": doc,
-                "payment_detected": outcome.get("payment_detected"),
-                "invoice_created": outcome.get("invoice_created"),
-                "invoice": outcome.get("invoice"),
-                "market_payment": outcome.get("market_payment"),
-                "error": outcome.get("error") or "",
-            },
-        }
+        outcome = {}
+
+        def check(current):
+            outcome.update(self.services.try_confirm_payment_and_invoice(
+                uid, current, payment_reference=body.payment_reference
+            ))
+            if outcome.get("payment_detected"):
+                current.update(invoice=outcome["invoice"], crm_invoice_id=outcome["invoice"]["id"])
+            elif not outcome.get("payment"):
+                return False
+            current["payment"] = outcome["payment"]
+            return True
+
+        doc, _ = self.records.mutate_pipeline(uid, check, username=body.username)
+        return {"success": True, "data": {**outcome, "pipeline": _public_pipeline(doc)}}

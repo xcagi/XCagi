@@ -474,6 +474,15 @@ def read_current_support_origin(
         return None
 
 
+def support_review_evidence(run) -> dict[str, Any]:
+    reason = run.metadata.get("support_review")
+    evidence = {"support_origin_id": run.run_id, "reason": reason, "customer_binding": "unverified"}
+    topic = run.metadata.get("support_topic")
+    if reason == "customer_scope_required" and isinstance(topic, str) and topic in PRIVATE_TOPICS:
+        evidence["topic"] = topic
+    return evidence
+
+
 async def take_over_support(context: dict, origin_id: str) -> str:
     """Only a durable host decision may open a scoped, internal review, never an external action."""
     from app.application.agent_runtime.gateway import run_runtime_task_async
@@ -502,10 +511,7 @@ async def take_over_support(context: dict, origin_id: str) -> str:
     task = repo.get_task(user_id=scope["owner"], tenant_id=scope["tenant"], task_id=task_id)
     if not task or task.archived_at or repo.latest_task_control(origin_id):
         return "held"
-    evidence = {"support_origin_id": origin_id, "reason": reason, "customer_binding": "unverified"}
-    topic = run.metadata.get("support_topic")
-    if reason == "customer_scope_required" and isinstance(topic, str) and topic in PRIVATE_TOPICS:
-        evidence["topic"] = topic
+    evidence = support_review_evidence(run)
     if task.active_run_id == origin_id:
         case = task.metadata.get("support_case")
         if (task.attempt != 1 or task.status != run.status
@@ -523,13 +529,23 @@ async def take_over_support(context: dict, origin_id: str) -> str:
         task = repo.get_task(user_id=scope["owner"], tenant_id=scope["tenant"], task_id=task_id)
     current = repo.get(task.active_run_id) if task else None
     if (not current or current.intent != "xiaox.runtime" or str(current.user_id) != scope["owner"]
-            or current.metadata.get("_xiaox_input_data") != evidence
+            or not same_support_actor(run, current) or current.metadata.get("_xiaox_input_data") != evidence
             or current.metadata.get("runtime_allowed_actions") != []
             or current.metadata["task_context"]["task_id"] != task_id
             or str(current.metadata["runtime_context"].get("tenant_id")) != scope["tenant"]
             or repo.latest_task_control(current.run_id)):
         return "reconcile"
     return task.metadata["support_case"]["state"]
+
+
+def same_support_actor(parent, child):
+    bound = parent.metadata["support_origin"]
+    context = child.metadata.get("runtime_context") or {}
+    return (str(child.user_id) == str(context.get("user_id")) == bound["owner"]
+            and str(context.get("actor_id") or child.user_id) == bound["owner"]
+            and str(context.get("tenant_id")) == bound["tenant"]
+            and context.get("turn_id") == f"support-review-{bound['correlation_id']}"
+            and _canonical(context.get("_actor_authorization")) == bound["authorization_sha256"])
 
 
 def lock_support_review(repo, db, run, projected):
@@ -540,7 +556,9 @@ def lock_support_review(repo, db, run, projected):
     task = repo._lock_task_record(db, projected, create=False)
     expected = {"origin": origin_id, "reason": evidence.get("reason"),
                 "accepted": False, "state": "review_due"}
-    if (not record or record.intent != INTENT or task.active_run_id != origin_id
+    parent = repo._record_to_run(record) if record else None
+    if (not parent or evidence != support_review_evidence(parent) or not same_support_actor(parent, run)
+            or record.intent != INTENT or task.active_run_id != origin_id
             or task.archived_at or task.attempt != 1 or projected.attempt != 2
             or repo._latest_control_record(db, origin_id) or task.status != record.status
             or json.loads(task.metadata_json).get("support_case") != expected

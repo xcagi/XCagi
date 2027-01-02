@@ -98,7 +98,7 @@ async def douyin_tools_poll(body: dict[str, Any], request: Request):
     if await reception_level(request) < 5:
         raise HTTPException(status_code=403, detail="自动接待需要 L5 或以上")
     try:
-        return await receive_poll(request_runtime_context(request), body)
+        return await receive_poll(request_runtime_context(request), body, request=request)
     except (PermissionError, ValueError) as exc:
         return {"error": str(exc)}
 
@@ -179,6 +179,37 @@ async def wechat_groups(request: Request, body: dict[str, Any] | None = None):
     )
 
 
+async def _outbox_host(request: Request, context: dict[str, Any]) -> str:
+    """A particular desktop activation, login and tenant own the claim and all evidence."""
+    import hmac
+    import json
+    import re
+
+    generation = getattr(request, "headers", {}).get("x-xcagi-outbox-generation", "")
+    actor = context.get("_actor_authorization") or {}
+    session = desktop_consent._session(actor)
+    shell = getattr(request, "headers", {}).get("x-xcmax-client-shell")
+    if (not re.fullmatch("[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", generation)
+            or not session or shell not in ("admin", "enterprise")
+            or actor["user_id"] != context.get("user_id") or actor["tenant_id"] != context.get("tenant_id")
+            or actor.get("mod_id", "") != context.get("mod_id", "")):
+        return ""
+    key = desktop_consent._host_key()
+    if not key:
+        return ""
+    prefix = f"xcagi-outbox-v2:{request.method}:{request.url.path}:{generation}:"
+    requested = request.headers.get("x-xcagi-outbox-item", "")
+    if requested:
+        if request.method != "GET" or not re.fullmatch("wxactive-[0-9a-f]{16}", requested):
+            return ""
+        prefix += requested + ":"
+    proof = hmac.digest(key, prefix.encode() + await request.body(), "sha256").hex()
+    if not hmac.compare_digest(proof, request.headers.get("x-xcagi-outbox-proof", "")):
+        return ""
+    scope = [generation, session, actor["session_row_id"], actor["user_id"], actor["tenant_id"], context.get("mod_id"), shell]
+    return hmac.digest(key, json.dumps(scope).encode(), "sha256").hex()
+
+
 @router.get("/wechat-outbox")
 async def wechat_outbox_claim(request: Request):
     from app.application.desktop_consent import reception_level
@@ -194,6 +225,8 @@ async def wechat_outbox_claim(request: Request):
     except Exception:  # noqa: BLE001 - keep original outbox available; never replay a message
         import logging
         logging.getLogger(__name__).warning("客服接管待核对原任务")
+    context["_outbox_host"] = await _outbox_host(request, context)
+    context["_outbox_item"] = getattr(request, "headers", {}).get("x-xcagi-outbox-item", "")
     return await campus_outbox_claim(context)
 
 
@@ -205,7 +238,11 @@ async def wechat_outbox_ack(body: dict[str, Any], request: Request):
     _check_campus_desktop(request)
     if await reception_level(request) < 5:
         raise HTTPException(status_code=403, detail="自动回复需要 L5 或以上")
-    return await campus_outbox_ack(request_runtime_context(request), body)
+    context = request_runtime_context(request)
+    context["_outbox_host"] = await _outbox_host(request, context)
+    if not context["_outbox_host"]:
+        raise HTTPException(status_code=403, detail="无法核实外发原会话")
+    return await campus_outbox_ack(context, body)
 
 
 @router.post("/campus-sales")

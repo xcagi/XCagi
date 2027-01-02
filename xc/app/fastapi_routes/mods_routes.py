@@ -257,6 +257,10 @@ def _register_mods_endpoints(router) -> None:
                     continue
                 routes = [entry for entry in routes if entry.get("mod_id") != mid]
                 routes.append({"mod_id": mid, "routes_path": "", "runtime": runtime})
+                from app.application.mod_delivery_receipt_outbox import observe_employee
+
+                if runtime.get("package_sha256") and any(r.get("path") == f"/mod/{mid}/employee" for r in runtime.get("routes", [])):
+                    observe_employee(request, mid, "directory_visible", digest=runtime["package_sha256"])
             return route_success(data=routes)
         except RECOVERABLE_ERRORS:
             logger.exception("list_routes failed")

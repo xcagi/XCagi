@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from .wechat_delivery import send_notice
 
 
 def _record_delivery(doc: dict[str, Any]) -> bool:
@@ -37,13 +37,7 @@ def maybe_send_connected_welcome(
         f"{contact}，您好！我是修茈 AI 客服助理，已为您建立专属服务通道。\n"
         "后续需求采集、合同与交付进度都会在此群同步，请随时 @ 我。"
     )
-    try:
-        from app.domain.shared_services import wechat_delivery
-
-        result = wechat_delivery.get_wechat_sender().send_wechat_message(contact, text)
-        ok = wechat_delivery.message_was_sent(result)
-    except RECOVERABLE_ERRORS as exc:
-        return {"sent": False, "error": str(exc)[:300]}
-    if ok:
+    out = send_notice(uid, username, contact, text, "connected_welcome")
+    if out["sent"]:
         mutate_pipeline(uid, _record_delivery, username=username)
-    return {"sent": ok, "message": text, "send_result": result}
+    return out

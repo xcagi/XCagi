@@ -28,6 +28,7 @@ from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant
 from app.application.agent_orchestrator.tool_spec import validate_tool_call
 from app.application.agent_runtime.verification_budget import budget_exceeded_payload
 from app.application.workflow.workflow_types import plan_from_dict
+from app.domain.task_lifecycle.runtime_read_failures import read_diagnostic
 from app.infrastructure.xiaox.binding import XiaoxBindingError, canonical_digest
 
 
@@ -61,6 +62,8 @@ def recovery_context(bridge: Any, binding: Any, call_id: str) -> dict[str, Any]:
     from app.infrastructure.xiaox.receipts import _safe_output
 
     recovery = build_redecomposition_context(child)
+    if detail := read_diagnostic(_call):
+        recovery["read_diagnostic"] = detail
     recovery["learned_strategy"] = effective_recovery_strategy(bridge.store.repository, child)
     return {
         "success": True,
@@ -100,6 +103,7 @@ def preflight_revision(
     from app.application.tenant_workspace_prefs import workspace_execution_level
     from app.domain.task_lifecycle.execution_mode import CONTEXT_KEY, deny_reason
     from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
+    from app.infrastructure.xiaox.read_recovery import stopped_origin
 
     candidate = prepare_plan_revision(child, revision, selection_id=selection_id)
     graph = plan_from_dict(candidate.metadata["plan"])
@@ -149,6 +153,10 @@ def preflight_revision(
         ):
             raise XiaoxBindingError("execution_mode_plan_blocked", "方案模式不能激活业务写入")
         safe_read = spec.is_read_only_call(parameters)
+        if safe_read and stopped_origin(
+            binding.metadata.get("calls") or {}, spec.tool_id, spec.action, binding.context
+        ):
+            raise XiaoxBindingError("read_origin_closed", "原来源受限，不能通过修订计划重复访问")
         if not safe_read and binding.run.metadata.get("runtime_completion_mode") == "reply":
             raise XiaoxBindingError("goal_mismatch", "回复任务不能申请业务写入")
         if not safe_read and workspace_execution_level(binding.context, business_write=True) in {1, 2}:

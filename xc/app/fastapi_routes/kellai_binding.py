@@ -259,14 +259,19 @@ def cancel_binding(body: CancelBindingBody, request: Request):
 
 @router.post("/disconnect")
 def disconnect_binding(request: Request):
-    _require_xcmax_client(request, revoke_only=True)
     _require_pairing_request(request)
-
     try:
-        kellai_binding_app.purge_all(actor=_client_actor(request))
-    except kellai_binding_app.KellaiCopilotError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    result = kellai_binding_app.disconnect()
+        if request.headers.get("X-XCMAX-Client-Shell") == "admin":
+            from app.fastapi_routes.domains.agent.route_support import request_runtime_context
+
+            owner = kellai_binding_app.reception_owner(request_runtime_context(request))
+            result = kellai_binding_app.disconnect(reception_owner=(owner.id, str(owner.tenant_id)))
+        else:
+            _require_xcmax_client(request, revoke_only=True)
+            kellai_binding_app.purge_all(actor=_client_actor(request))
+            result = kellai_binding_app.disconnect()
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="无权解除此委托") from exc
     if result["system_credential"] != "deleted" or not result["audit_persisted"]:
         raise HTTPException(status_code=503, detail=result)
     return route_success(data=result)

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { lookupControlRequest, readFleet, readTask, submitControlTask } from './macControl'
+import { usageReported, lookupControlRequest, readFleet, readTask, submitControlTask } from './macControl'
 
 const fetchMock = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/apiBase', () => ({ apiFetch: fetchMock }))
@@ -52,4 +52,16 @@ describe('Mac control management contract', () => {
       ['/api/xcmax/admin/mac-control/tasks/task%20%2F%20id?after=200&event_limit=1', { signal: controller.signal }],
     ])
   })
+})
+
+it('reads only events from the current ticket installation and signed version', () => {
+  const key = 'a'.repeat(64)
+  const install = { receipt_id: key + ':installed', stage: 'installed', version: '1', package_sha256: 'b'.repeat(64), verified: false }
+  const used = { ...install, receipt_id: key + ':first_used', stage: 'first_used' }
+  expect(usageReported(install, [install, used], 'first_used')).toBe(true)
+  for (const other of [{ ...used, version: '2' }, { ...used, receipt_id: 'c'.repeat(64) + ':first_used' },
+    { ...used, package_sha256: 'd'.repeat(64) }, { ...used, stage: 'opened' }]) {
+    expect(usageReported(install, [install, other], 'first_used')).toBe(false)
+  }
+  expect(usageReported(install, [install], 'opened')).toBe(false)
 })

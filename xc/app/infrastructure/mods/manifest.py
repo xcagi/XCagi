@@ -237,6 +237,7 @@ def is_host_dependency(dependency_id: str) -> bool:
 
 
 _HOST_WORKSPACE_APIS = {
+    "host:reviewed-calculation": ("app.mod_sdk.reviewed_calculation", "API_VERSION"),
     "host:bi-sales": ("app.mod_sdk.bi_sales", "BI_SALES_API_VERSION"),
     "host:pms-workspace": ("app.mod_sdk.technology_workspace", "PMS_WORKSPACE_API_VERSION"),
     "host:workspace-permissions": (

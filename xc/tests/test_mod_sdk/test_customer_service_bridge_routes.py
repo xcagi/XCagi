@@ -59,7 +59,7 @@ def client(bridge_app, monkeypatch):
     class _Automation:
         @staticmethod
         def send_wechat_message(contact: str, text: str) -> dict:
-            return {"success": True, "message_sent": True, "contact": contact, "text": text}
+            return {"success": True, "status": "sent", "message_sent": True, "contact": contact, "text": text}
 
     monkeypatch.setattr(host, "get_desktop_automation_service", _Automation)
 

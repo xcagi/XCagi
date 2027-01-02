@@ -34,7 +34,7 @@ from app.domain.task_lifecycle.execution_mode import (
     CONVERSATION_KEY,
     ExecutionModeError,
     normalize_mode,
-    tighten,
+    requested_mode_from_text,
     turn_mode,
 )
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -129,7 +129,12 @@ def apply_turn_execution_mode(
     except ExecutionModeError as exc:
         raise ConversationRevisionError(str(exc)) from exc
     data[CONVERSATION_KEY] = mode
-    context[CONTEXT_KEY] = mode
+    # A conversation default is not an explicit mode change on the bound task.
+    if (context.get("agent_runtime_run_id") and mode == "execute"
+            and context.get(CONTEXT_KEY) in (None, "") and requested_mode_from_text(text) is None):
+        context.pop(CONTEXT_KEY, None)
+    else:
+        context[CONTEXT_KEY] = mode
     return mode
 
 
@@ -149,12 +154,8 @@ def set_execution_mode(context: MutableMapping[str, Any], mode: str) -> str:
 def attach_execution_mode(context: MutableMapping[str, Any]) -> str:
     """Read-only binding for entry points that do not persist a chat turn."""
     key = conversation_key(context)
-    if not key:
-        context[CONTEXT_KEY] = "execute"
-        return "execute"
-    mode = tighten(_read(key, context).get(CONVERSATION_KEY), context.get(CONTEXT_KEY))
-    context[CONTEXT_KEY] = mode
-    return mode
+    data = _read(key, context) if key else {}
+    return apply_turn_execution_mode(dict(data), context)
 
 
 def prepare_chat_turn(

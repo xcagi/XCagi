@@ -283,7 +283,11 @@ def test_host_wechat_bridge_does_not_override_campus_or_steal_unbound(monkeypatc
     assert out_campus == {"action": "send", "reply": "校园优先"}
 
 
-def test_host_outbox_claim_ack_routes_bridge_and_campus(monkeypatch):
+def test_host_outbox_claim_ack_routes_bridge_and_campus(monkeypatch, tmp_path):
+    from tests.test_application.outbox_fixture import ack, prepare, CONTEXT
+
+    monkeypatch.setattr(wechat_reception, "_wechat_data_dir", lambda: tmp_path)
+    (tmp_path / "wechat-allowlist.json").write_text('["张三"]')
     events = []
 
     class FakeCampus:
@@ -313,9 +317,13 @@ def test_host_outbox_claim_ack_routes_bridge_and_campus(monkeypatch):
     monkeypatch.setattr(wechat_reception, "_campus_module", lambda: FakeCampus)
     monkeypatch.setattr(wechat_reception, "_wechat_bridge_modules", lambda: [FakeBridge])
 
-    claimed = asyncio.run(wechat_reception.campus_outbox_claim({"user_id": 1}))
+    claimed = asyncio.run(wechat_reception.campus_outbox_claim(CONTEXT))
     assert claimed["item"]["id"] == "wx-1"
-    ack_b = asyncio.run(wechat_reception.campus_outbox_ack({"user_id": 1}, {"id": "wx-1", "ok": True}))
-    assert ack_b["from"] == "bridge" and events[-1] == ("bridge", "wx-1", True)
-    ack_c = asyncio.run(wechat_reception.campus_outbox_ack({"user_id": 1}, {"id": "campus-9", "ok": False}))
-    assert ack_c["from"] == "campus" and events[-1] == ("campus", "campus-9")
+    assert not ack({"id": "wx-1", "ok": True})["ok"] and not events
+    ack_b = ack(prepare(claimed["item"]))
+    assert ack_b["ok"] and events[-1] == ("bridge", "wx-1", True)
+    assert not ack({"id": "campus-9", "ok": False})["ok"] and len(events) == 1
+    monkeypatch.setattr(FakeCampus, "outbox_claim", lambda uid: {"id": "campus-9", "kind": "moment"})
+    item = asyncio.run(wechat_reception.campus_outbox_claim(CONTEXT))["item"]
+    ack_c = ack(dict(item, ok=False))
+    assert ack_c["ok"] and events[-1] == ("campus", "campus-9")

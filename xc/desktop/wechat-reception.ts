@@ -1,6 +1,6 @@
 import { app, dialog, type Session, type WebContents } from 'electron'
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHash, createHmac, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, promises as fs } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { join } from 'node:path'
@@ -351,9 +351,85 @@ export function idleReceptionRecoveryAllowed(error: unknown, now: number, since:
     idleRecoveryTimeValid(now, since)
 }
 
-function callBackend(method: 'GET' | 'POST', path: string, body: Data, cookie: string, csrf: string, activeModId: string, timeoutMs: number, shell: ReceptionShell): Promise<Data> {
+type Transcript = { target: string; peer: string; window: string; rows: string[] }
+const sha256 = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
+const digest = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+function transcript(value: unknown, target: string): Transcript {
+  const t = value as Transcript
+  if (!t || t.target !== target || !digest(t.peer) || !digest(t.window) || !Array.isArray(t.rows) ||
+      t.rows.length > 4096 || !t.rows.every(digest) || new Set(t.rows).size !== t.rows.length) {
+    throw new Error('无法核实完整会话')
+  }
+  return t
+}
+
+async function dispatchClaim(item: Data, current: () => Promise<Buffer>, agent: AgentClient,
+                             ack: (body: Data) => Promise<Data>): Promise<boolean> {
+  const { id, claim_id, binding, order_id, target, text, files, authorization } = item
+  const scope: Data = { id, claim_id, binding, order_id }
+  const active = async () => {
+    const raw = await current()
+    const names = JSON.parse(raw.toString('utf8'))
+    if (sha256(raw) !== authorization || !Array.isArray(names) || !names.every(n => typeof n === 'string') ||
+        typeof target !== 'string' || !target || /…|\.\.\.|[\p{C}]/u.test(target) ||
+        !names.includes(target) || names.filter(n => n.trim().normalize('NFKC').toLowerCase() ===
+          target.normalize('NFKC').toLowerCase()).length !== 1) throw new Error('授权目标已变更或不唯一')
+  }
+  let submitted = false
+  try {
+    if (!digest(binding) || !claim_id || !order_id || item.kind !== 'chat' || item.status !== 'sending' ||
+        typeof target !== 'string' || typeof text !== 'string' || !Array.isArray(files) ||
+        (!text && !files.length) || !files.every(f => typeof f === 'string' && f.startsWith('/'))) return false
+    const parts = [...(text ? [{ kind: 'text', value: text }] : []), ...files.map(value => ({ kind: 'file', value }))]
+    await active()
+    const capture = await agent.request('outboxInspect', [JSON.stringify(scope), target])
+    if (capture.ok !== true || capture.status !== 'identified' || capture.claim_id !== claim_id) throw new Error()
+    const before = transcript(capture.before, target)
+    if (before.rows.length + parts.length > 4096) throw new Error()
+    await active()
+    const expected = parts.map(({ kind, value }) => ({ kind, sha256: sha256(value) }))
+    const ready = await ack({ ...scope, status: 'prepare', before, parts: expected })
+    if (ready.ok !== true || ready.id !== id || ready.status !== 'prepared' ||
+        typeof ready.dispatch_id !== 'string' || !/^[a-f0-9]{32}$/.test(ready.dispatch_id)) throw new Error()
+    scope.dispatch_id = ready.dispatch_id
+    let after = before
+    const results = []
+    for (const [index, part] of parts.entries()) {
+      await active()
+      if (part.kind === 'file') {
+        const stat = await fs.lstat(part.value, { bigint: true })
+        const versions = item.file_versions
+        if (!stat.isFile() || !Array.isArray(versions) ||
+            versions[index - Number(Boolean(text))] !== [stat.dev, stat.ino, stat.size, stat.mtimeNs].join(':')) throw new Error()
+      }
+      const observed = await agent.request('outboxSend', [JSON.stringify(scope), String(index), part.kind, part.value])
+      const next = transcript(observed.after, target)
+      const fields = ['id', 'ok', 'status', 'claim_id', 'dispatch_id', 'direction', 'kind', 'value', 'row', 'after']
+      if (Object.keys(observed).some(key => !fields.includes(key)) ||
+          observed.ok !== true || observed.status !== 'observed' ||
+          observed.claim_id !== claim_id || observed.dispatch_id !== ready.dispatch_id ||
+          observed.direction !== 'outbound' || observed.value !== part.value || observed.kind !== part.kind ||
+          next.peer !== before.peer || next.window !== before.window || next.rows.length !== after.rows.length + 1 ||
+          !after.rows.every((row, i) => row === next.rows[i]) || observed.row !== next.rows.at(-1)) throw new Error()
+      results.push({ row: observed.row, kind: observed.kind, direction: observed.direction, sha256: sha256(observed.value as string) })
+      after = next
+    }
+    await active()
+    submitted = true
+    const saved = await ack({ ...scope, status: 'sent', ok: true, message_sent: true, after, results })
+    return saved.ok === true && saved.id === id && saved.status === 'sent' && saved.message_sent === true &&
+      saved.recipient_received === false && saved.recipient_confirmed === false
+  } catch {
+    // No replay of a part, even when the last ACK response was lost.
+    if (!submitted) await ack({ ...scope, status: 'unknown', ok: false, message_sent: false }).catch(() => {})
+    return false
+  }
+}
+
+function callBackend(method: 'GET' | 'POST', path: string, body: Data, cookie: string, csrf: string, activeModId: string, timeoutMs: number, shell: ReceptionShell, generation = ''): Promise<Data> {
   return new Promise((resolve, reject) => {
     const payload = method === 'POST' ? Buffer.from(JSON.stringify(body)) : undefined
+    const requested = method === 'GET' && path === OUTBOX_PATH && typeof body.request_id === 'string' ? body.request_id : ''
     const signature = createHmac('sha256', desktopWorkspaceToken)
       .update(`xcagi-admin-v1:${method}:${path}`).digest('hex')
     const req = httpRequest({
@@ -361,6 +437,12 @@ function callBackend(method: 'GET' | 'POST', path: string, body: Data, cookie: s
       headers: {
         ...(method === 'POST' && payload ? { 'Content-Type': 'application/json', 'Content-Length': payload.length } : {}),
         'X-XCAGI-Local-Admin': signature,
+        ...(generation ? {
+          'X-XCAGI-Outbox-Generation': generation,
+          ...(requested ? { 'X-XCAGI-Outbox-Item': requested } : {}),
+          'X-XCAGI-Outbox-Proof': createHmac('sha256', desktopWorkspaceToken)
+            .update(`xcagi-outbox-v2:${method}:${path}:${generation}:`).update(requested ? requested + ':' : '').update(payload ?? '').digest('hex'),
+        } : {}),
         ...(method === 'POST' ? { 'X-CSRF-Token': csrf } : {}),
         'X-XCMAX-Client-Shell': shell,
         'Cookie': cookie,
@@ -395,6 +477,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   let busy = false
   let starting = false
   let cancelStart: (() => void) | undefined
+  let generation = ''
   let activation: symbol | undefined
   let loopTimer: NodeJS.Timeout | undefined
   let buildPromise: Promise<string> | undefined
@@ -456,6 +539,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   function releaseIfDrained() {
     if (running || busy || starting) return
     receptionLease.release(activation)
+    generation = ''
     activation = undefined
     ownerLink = undefined
     boundOwner = undefined
@@ -583,7 +667,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
   async function callBackendAuthed(method: 'GET' | 'POST', path: string, body: Data, modId: string, timeoutMs = 100_000): Promise<Data> {
     const drainingAck = path === OUTBOX_ACK_PATH
     const auth = await sessionAuth(drainingAck)
-    const result = await callBackend(method, path, body, auth.cookie, auth.csrf, modId, timeoutMs, shell)
+    const result = await callBackend(method, path, body, auth.cookie, auth.csrf, modId, timeoutMs, shell,
+      drainingAck || path === OUTBOX_PATH ? generation : '')
     if (!drainingAck) await sessionAuth()
     return result
   }
@@ -1006,22 +1091,30 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     return `已自动回复 ${title}：${reply.slice(0, 18)}`
   }
 
-  async function pumpOutbox(allow: string[]): Promise<string | null> {
+  async function pumpOutbox(direct?: Data) {
+    const run = generation, sid = verifiedSid
     const modId = await activeModId()
-    const res = await callBackendAuthed('GET', OUTBOX_PATH, {}, modId, 25_000)
+    const res = await callBackendAuthed('GET', OUTBOX_PATH, direct ?? {}, modId, 25_000)
     const item = (res.item && typeof res.item === 'object') ? res.item as Data : null
     if (!item || !item.id) return null
     const id = String(item.id)
-    const target = String(item.target || '').trim()
+    const target = String(item.target || '')
     const text = String(item.text || '')
     const files = Array.isArray(item.files) ? item.files.map(String).filter(Boolean) : []
-    if (String(item.kind || 'chat') === 'moment') {
+    const assertCurrent = async () => {
+      if (direct && (item.id !== direct.request_id || item.kind !== 'chat' ||
+          item.target !== direct.target || item.text !== (direct.text ?? '') ||
+          JSON.stringify(item.files) !== JSON.stringify(direct.files ?? []))) throw new Error('原单不匹配')
+      await assertSendOwner()
+      if (await activeModId() !== modId || !run || generation !== run || !sid || verifiedSid !== sid) throw new Error('领取会话已变更')
+    }
+    if (item.kind === 'moment') {
       const visibility = String(item.visibility || 'public') === 'private' ? 'private' : 'public'
       const label = visibility === 'private' ? '仅自己可见' : '公开'
       setStatus(`正在发表朋友圈（${label}）…`, `朋友圈任务出队（文案${text ? '有' : '无'}、图片${files.length}张）`)
       let out = { ok: false, detail: '', error: '' }
       try {
-        await assertSendOwner()
+        await assertCurrent()
         const r = await agent.request<Data>('postMoment', [JSON.stringify({ text, images: files, visibility })], 120_000)
         out = r.ok
           ? { ok: true, detail: String(r.detail || '已发表'), error: '' }
@@ -1029,25 +1122,22 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
       } catch (e) {
         out = { ok: false, detail: '', error: (e instanceof Error ? e.message : '发朋友圈异常').slice(0, 200) }
       }
-      await callBackendAuthed('POST', OUTBOX_ACK_PATH, { id, ok: out.ok, detail: out.detail, error: out.error }, modId, 25_000)
+      await callBackendAuthed('POST', OUTBOX_ACK_PATH, { id, claim_id: item.claim_id, binding: item.binding, order_id: item.order_id, ok: out.ok, detail: out.detail, error: out.error }, modId, 25_000)
       addLog(out.ok ? `朋友圈发表成功（${label}）` : `朋友圈发表未成功：${out.error.slice(0, 50)}`)
       lastOpenCheckAt = Date.now()
-      return out.ok ? `已发表朋友圈（${label}）` : `发朋友圈未成功：${out.error.slice(0, 24)}`
+      return { ok: out.ok, detail: out.ok ? `已发表朋友圈（${label}）` : `发朋友圈未成功：${out.error.slice(0, 24)}` }
     }
-    if (!target || !allowMatch(target, allow)) {
-      await callBackendAuthed('POST', OUTBOX_ACK_PATH, { id, ok: false, error: `目标「${target}」不在微信接待名单内，已拦截`, detail: '' }, modId, 25_000)
-      addLog(`拦截非名单外发目标：${target}`)
-      return `已拦截非名单外发目标：${target}`
-    }
-    setStatus(`校园业务员正在给「${target}」发送消息/文件…`, `外发队列出队给「${target}」（文字${text ? '1' : '0'}条、文件${files.length}个）`)
-    const out = await deliverTextAndFiles(target, text, files)
-    await callBackendAuthed('POST', OUTBOX_ACK_PATH, { id, ok: out.ok, detail: out.detail, error: out.error }, modId, 25_000)
-    if (out.ok) {
-      setStatus(`已主动发送给「${target}」`, `给「${target}」主动发送成功：${out.detail.slice(0, 40)}`)
-      return `已主动发送给「${target}」：${out.detail.slice(0, 24)}`
-    }
-    setStatus(`给「${target}」外发未完全成功`, `给「${target}」外发异常（已回执记录，不自动重发）：${out.error.slice(0, 50)}`)
-    return `给「${target}」外发未完全成功：${out.error.slice(0, 30)}`
+    const sent = await dispatchClaim(item, async () => {
+      await assertCurrent()
+      return fs.readFile(allowFile())
+    }, agent, async body => {
+      await assertCurrent()
+      return callBackendAuthed('POST', OUTBOX_ACK_PATH, body, modId, 25_000)
+    })
+    lastOpenCheckAt = Date.now()
+    const status = sent ? `已发送给「${target}」，送达和客户确认待核实` : `给「${target}」的发送结果未知，已停止自动重发`
+    setStatus(status, status)
+    return { ok: sent, detail: status }
   }
 
   async function pollLocalInbox(allow: string[], csCfg: CsImConfig): Promise<string | null> {
@@ -1230,8 +1320,8 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
     if (nowMs - lastOutboxAt > 2000) {
       lastOutboxAt = Date.now()
       try {
-        const ob = await pumpOutbox(allow)
-        if (ob) return ob
+        const ob = await pumpOutbox()
+        if (ob) return ob.detail
       } catch (error) {
         const msg = error instanceof Error ? error.message.slice(0, 100) : '外发队列异常'
         if (!note) note = `外发队列检查异常：${msg}`
@@ -1297,22 +1387,17 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         return await callBackendAuthed('POST', path, body, await activeModId(), 20_000)
       }
       if (action === 'send_to') {
-        const target = String(data.target || '').trim()
-        const text = String(data.text || '')
-        const files = Array.isArray(data.files) ? data.files.map(String).filter(Boolean) : []
-        const allow = await readAllowlist()
-        if (!target || !allowMatch(target, allow)) return { ok: false, error: `目标「${target}」不在微信接待名单内，已拒绝主动发送` }
-        if (!running) return { ok: false, error: '微信自动回复未开启，无法通过接待通道主动发送' }
-        if (busy) return { ok: false, error: '微信接待正在处理其他动作，请稍后重试' }
+        if (!running || busy || typeof data.request_id !== 'string' || !/^wxactive-[0-9a-f]{16}$/.test(data.request_id)) {
+          return { ok: false, message_sent: false, error: '需要已开启且空闲的接待和原业务单外发编号' }
+        }
         busy = true
         try {
-          const out = await deliverTextAndFiles(target, text, files)
-          addLog(out.ok ? `主动指令发送给「${target}」成功` : `主动指令发送给「${target}」未完全成功：${out.error}`)
-          return out
+          const out = await pumpOutbox(data)
+          if (out?.ok) return { ...out, message_sent: true, recipient_received: false, recipient_confirmed: false }
+          return { ok: false, message_sent: false, error: out?.detail ?? '原单未领取，勿重复发送' }
         } finally {
           busy = false
           releaseIfDrained()
-          lastOpenCheckAt = Date.now()
         }
       }
       if (action === 'post_moment') {
@@ -1353,6 +1438,7 @@ export function wechatReception(admin: WebContents, live: () => boolean, recover
         if (running) return { status: lastStatus, running, logs }
         if (busy || starting || activation) return { error: '原接待正在停止或初始化，请稍后重试' }
         activation = receptionLease.claim()
+        generation = randomUUID()
         const startToken = activation
         starting = true
         // stop() marks a pending start as canceled without releasing until it drains.

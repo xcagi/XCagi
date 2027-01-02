@@ -1,7 +1,7 @@
 import { BrowserWindow, app, dialog, net, session } from 'electron'
 import { comments } from './reception-comments'
 import { follow, inspectFollow } from './douyin-follow'
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
@@ -632,10 +632,11 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       req.end()
     })
   }
-  async function captureAuth(ses: Electron.Session) {
+  async function captureAuth(ses: Electron.Session, verifyOnly = false) {
     try {
       const cookies = await ses.cookies.get({ url: `http://127.0.0.1:${DEFAULT_PORT}/` })
       const sid = cookies.find(c => c.name === 'admin_session_id')?.value || ''
+      if (verifyOnly) return !!sid && sid === cachedSid
       const csrf = decodeURIComponent(cookies.find(c => c.name === 'csrf_token')?.value || '')
       if (sid) {
         cachedSid = sid
@@ -643,6 +644,7 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
         void fs.writeFile(authFile(), JSON.stringify({ sid: cachedSid, csrf: cachedCsrf }), { mode: 0o600 }).catch(() => {})
       }
     } catch { /* 会话尚未就绪 */ }
+    return false
   }
   async function apiPost(path: string, body: Data, timeoutMs = 120_000): Promise<Data> {
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -970,14 +972,29 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       }
     }
   }
+  // Full approval only lives in the active chat. Ask again at the click boundary.
+  let approval: {id: string; resolve: (mode: string) => void} | undefined
+  async function followMode() {
+    if (!cachedSid || approval) return ''
+    const id = randomUUID()
+    try {
+      return await new Promise<string>(resolve => {
+        approval = {id, resolve}
+        for (const s of senders) if (!s.isDestroyed()) s.send('xcagi:reception-event', {followApproval: id})
+        setTimeout(() => resolve(''), 1500)
+      })
+    } finally { approval = undefined }
+  }
   async function followWorker(id: number, b: LoopBinding) {
     while (loopActive && id === loopGen) {
       try {
+        const sid = cachedSid
         const call = await apiReception({ ...b, action: 'follow_wait' })
         if (!loopActive || id !== loopGen) return
+        if (!sid || sid !== cachedSid) continue
         if (call.action === 'busy') { await delay(500); continue }
         if (call.action !== 'douyin_follow') { await delay(call.action === 'idle' ? 50 : 3000); continue }
-        const result = await handle({ ...call, ...approvalCtx() })
+        const result = await handle(call)
         if (result.action !== 'follow_result') throw Error(result.error || '未取得关注回执')
         await apiReception({ ...b, ...result })
       } catch {
@@ -1105,10 +1122,6 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
       try { readGuests(await apiReception({ action: 'open' })) } catch { /* 保留现有名单 */ }
       return { success: true, guests: guestsList, count: guestsList.length }
     }
-    if (tool === 'follow') {
-      if (!listening) return { success: false, message: '抖音接待未在运行，请先 douyin_start' }
-      return await handle({ action: 'douyin_follow', payload: String(p.payload || ''), signature: String(p.signature || '') })
-    }
     return { success: false, message: `未知桌面工具指令：${tool}` }
   }
   async function runToolPoller() {
@@ -1179,12 +1192,13 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     if (!self || self.isDestroyed()) return {error:'独立窗口已关闭'}
     const current = self
     if (data.action === 'douyin_follow' && listening) {
+      const sid = cachedSid
       return follow(data, scope, service, url => site(current.webContents.session, url, false),
-        () => current===self && listening && !current.isDestroyed() && live(),
+        () => sid===cachedSid && current===self && listening && !current.isDestroyed() && live(),
         () => inspect(current, 'identify'), followed, async name => {
           await notifications(current)
           return inspect(current,'comment:fan',name)
-        })
+        }, followMode)
     }
     if (data.action==='guest_latest') {
       const info = guestInfo.get(data.guest)
@@ -1618,6 +1632,12 @@ export function reception(main: BrowserWindow, admin: Electron.WebContents, live
     sender.once('destroyed', () => { senders.delete(sender) })
     sender.ipc.handle('xcagi:reception', async (e, payload: Data): Promise<Data> => {
       if (e.senderFrame !== sender.mainFrame) return { error: '管理窗口已关闭' }
+      if (payload?.action === 'follow_approval') {
+        const pending = approval
+        if (pending && pending.id === payload.id && await captureAuth(sender.session, true))
+          pending.resolve(payload.chat_approval_mode || '')
+        return {}
+      }
       await captureAuth(sender.session)
       return handle(payload || {})
     })

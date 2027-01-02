@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import importlib.util
 from pathlib import Path
 
@@ -178,6 +180,7 @@ def test_rejected_reopens_accepted_issue(monkeypatch):
 
 def _business_evidence():
     identity = {
+        "issue_number": 42,
         "version": "1.0.0.7",
         "build_sha": SHA,
         "tenant_id": "tenant1",
@@ -230,8 +233,25 @@ def _business_evidence():
         inventory_and_accounting=True,
         approval_scope=True,
     )
+    duties = {}
+    for i, (role, field) in enumerate((("approval", "approved_by"), ("execution", "executed_by"),
+                                       ("independent_reconciliation", "verifier_id"))):
+        stage = stages[role]
+        duties[role] = dict(actor_id=stage[field], duty=role, **identity,
+            receipt_id=stage["receipt_id"], grant_id=f"grant-{i}", tool_call_id=f"call-{i}",
+            authorization="granted", result="succeeded", action_sha256="2"*64,
+            valid_from="2026-11-25T09:00:00Z", valid_until="2026-11-25T12:00:00Z",
+            performed_at=f"2026-11-25T10:0{i}:00Z",
+            stage_sha256=hashlib.sha256(json.dumps(stage, sort_keys=True, ensure_ascii=False,
+                                                  separators=(",", ":")).encode()).hexdigest())
+    binding = dict(step_id="step1", tool_id="fixture", action="commit")
+    duties["execution"]["params_sha256"] = "8"*64
+    grant = dict(**binding, approved_by="approver1", grant_id="grant-0", params_sha256="8"*64)
+    call = dict(**binding, call_id="call-1", status="completed", metadata={"verification": {"accepted": True}})
     return {
-        **identity,
+        **identity, "duty_receipts": duties,
+        "host_run": dict(**identity, status="completed",
+                         metadata={"approval_receipt": grant}, tool_calls=[call]),
         "source_sha256": "0" * 64,
         "artifact_sha256": "1" * 64,
         "status": "accepted",
@@ -350,6 +370,37 @@ def test_business_receipts_fail_closed_on_missing_or_mismatched_stage(drift):
     )
 
 
+@pytest.mark.parametrize("role", ["approval", "execution", "independent_reconciliation"])
+@pytest.mark.parametrize("key,value", [
+    ("authorization", "revoked"), ("stage_sha256", "0"*64), ("result", "pending"),
+    ("valid_until", "2026-11-25T10:00:00Z"), ("tool_call_id", ""), ("actor_id", "other"),
+])
+def test_independent_role_readback(role, key, value):
+    record = _business_evidence()
+    record["duty_receipts"][role][key] = value
+    issue = {"number": 42, "labels": [{"name": "business-acceptance-required"}]}
+    assert not load()._business_receipts_complete(issue, {"business_receipts": {"42": record}}, "1.0.0.7", SHA)
+
+
+@pytest.mark.parametrize("damage", ["missing", "grant", "step", "result", "duplicate"])
+def test_original_host_run_required(damage):
+    record = _business_evidence()
+    run = record["host_run"]
+    call = run["tool_calls"][0]
+    if damage == "missing":
+        del record["host_run"]
+    elif damage == "grant":
+        run["metadata"]["approval_receipt"]["grant_id"] = "foreign"
+    elif damage == "step":
+        call["step_id"] = "another-step"
+    elif damage == "result":
+        call["metadata"]["verification"]["accepted"] = False
+    else:
+        run["tool_calls"].append(call)
+    issue = {"number": 42, "labels": [{"name": "business-acceptance-required"}]}
+    assert not load()._business_receipts_complete(issue, {"business_receipts": {"42": record}}, "1.0.0.7", SHA)
+
+
 def test_complete_business_identity_contract_is_distinct_from_installer_status():
     m = load()
     issue = {"number": 42, "labels": [{"name": "business-acceptance-required"}]}
@@ -427,31 +478,40 @@ def test_root_scheduled_reconciliation_preserves_manual_dry_run_and_inputs(tmp_p
     events = workflow.get("on", workflow.get(True))
     assert events["schedule"]
     assert events["workflow_dispatch"]["inputs"]["dry_run"]["default"] is True
-    job = workflow["jobs"]["closeout"]
-    assert "refs/heads/main" in job["if"]
-    step = job["steps"][-1]
-    assert step["working-directory"] == "xc"
-    for event, dry, version, token, expected in [
-        ("schedule", "", "", "test", "--apply"),
-        ("workflow_dispatch", "true", "1.0.0.7", "test", "--dry-run"),
-        ("workflow_dispatch", "false", "1.0.0.7", "test", "--apply"),
-        ("workflow_dispatch", "false", "1.0.0.7; exit 0", "test", None),
-        ("schedule", "", "", "", None),
-    ]:
-        result = subprocess.run(
-            ["bash", "-c", 'python() { printf "%s\\n" "$@"; };\n' + step["run"]],
-            cwd=tmp_path, capture_output=True, text=True,
-            env={**os.environ, "GITHUB_EVENT_NAME": event,
-                 "GITHUB_REPOSITORY": "xcagi/XCagi", "DRY_RUN": dry,
-                 "RELEASE_VERSION": version, "RELEASE_CHANNEL": "stable",
-                 "MARKET_BASE": "https://xiu-ci.com", "MARKET_ADMIN_TOKEN": token},
-        )
-        if expected is None:
-            assert result.returncode != 0
-            assert "release_acceptance_closeout.py" not in result.stdout
-        else:
-            assert result.returncode == 0, result.stderr
-            assert expected in result.stdout.splitlines()
+    assert workflow["permissions"] == {"contents": "read"}
+    assert not any("TOKEN" in k for k in workflow["env"])
+    for name, key, mode in (("readback", "MARKET_ACCEPTANCE_READ_TOKEN", "--dry-run"),
+                            ("closeout", "MARKET_ADMIN_TOKEN", "--apply")):
+        job = workflow["jobs"][name]
+        read = name == "readback"
+        assert ("toJSON(inputs.dry_run) == 'true'" if read else "toJSON(inputs.dry_run) == 'false'") in job["if"]
+        assert ("schedule" in job["if"]) == (not read)
+        assert all(s in job["if"] for s in ("42433422/XCagi", "1484367460", "refs/heads/main"))
+        assert job.get("permissions", workflow["permissions"]).get("issues") == (None if read else "write")
+        assert job["steps"][0]["with"] == {"ref": "${{ github.sha }}", "persist-credentials": False}
+        step = job["steps"][-1]
+        assert step["working-directory"] == "xc"
+        assert set(step["env"]) == ({key} if read else {key, "GITHUB_TOKEN"})
+        assert step["env"][key] == "${{ secrets." + key + " }}"
+        for token in ("", "fixture"):
+            env = dict(PATH=os.defpath, MARKET_BASE="https://market.invalid", RELEASE_VERSION="1.0.0.7",
+                       RELEASE_CHANNEL="stable", **{key: token})
+            result = subprocess.run(["bash", "-c", 'python() { printf "%s\\n" "$@"; };\n' + step["run"]],
+                                    cwd=tmp_path, capture_output=True, text=True, env=env)
+            if token:
+                assert result.returncode == 0 and mode in result.stdout.splitlines()
+                assert "--version=1.0.0.7" in result.stdout.splitlines()
+            else:
+                assert result.returncode != 0 and key in result.stderr and not result.stdout
+
+
+def test_invalid_workflow_version_stops_before_request(monkeypatch):
+    import sys
+    m = load()
+    monkeypatch.setattr(sys, "argv", ["cli", "--apply", "--version=1.0.0.7; exit 0"])
+    monkeypatch.setattr(m, "run", lambda *_: pytest.fail("unexpected lookup"))
+    with pytest.raises(SystemExit, match="2"):
+        m.main()
 
 
 @pytest.mark.parametrize("verdict,code", [("accepted", 0), ("pending", 0), ("rejected", 1)])
@@ -484,3 +544,33 @@ def test_native_soak_aggregator_resolves_current_repository_path():
         for step in job["steps"]:
             if "retention-days" in step.get("with", {}):
                 assert step["with"]["retention-days"] <= 90
+
+@pytest.mark.parametrize("location", ["record", "stage", "host", "duty"])
+def test_foreign_issue_cannot_supply_closeout_evidence(location):
+    record = _business_evidence()
+    rows = dict(record=record, stage=record["stages"]["database"], host=record["host_run"],
+                duty=record["duty_receipts"]["execution"])
+    rows[location]["issue_number"] += 1
+    issue = {"number": 42, "labels": [{"name": "business-acceptance-required"}]}
+    assert not load()._business_receipts_complete(issue, {"business_receipts": {"42": record}}, "1.0.0.7", SHA)
+
+
+@pytest.mark.parametrize("read_token,code", [("", 2), ("fixture-read", 0)])
+def test_dry_run_uses_only_read_scope(monkeypatch, read_token, code):
+    import sys
+
+    m = load()
+    monkeypatch.setenv("MARKET_ADMIN_TOKEN", "fixture-write")
+    monkeypatch.setenv("MARKET_ACCEPTANCE_READ_TOKEN", read_token)
+    monkeypatch.setattr(sys, "argv", ["cli", "--dry-run", "--repo=test/repo", "--market-base=https://fixture.invalid"])
+    monkeypatch.setattr(m, "_fetch_published_release", lambda _: config())
+    calls = []
+    def read(method, url, token):
+        calls.append((method, token))
+        assert "/receipts/acceptance?" in url and SHA in url
+        return receipt()
+    monkeypatch.setattr(m, "_http", read)
+    with pytest.raises(SystemExit) as result:
+        m.main()
+    assert result.value.code == code
+    assert calls == ([("GET", read_token)] if read_token else [])

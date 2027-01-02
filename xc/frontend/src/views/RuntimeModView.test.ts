@@ -9,14 +9,14 @@ import { loadRuntimeMod, type RuntimeModMetadata, type RuntimeModSdk } from '@/u
 vi.mock('@/utils/apiBase', () => ({ apiFetch: vi.fn() }))
 vi.mock('@/utils/runtimeModSdk', async (original) => ({ ...await original<typeof import('@/utils/runtimeModSdk')>(), loadRuntimeMod: vi.fn() }))
 const metadata = (): RuntimeModMetadata => ({ mod_id: 'independent-ui', package_version: '1.0.0', package_sha256: 'a'.repeat(64), owner_scope: 'tenant:1', sdk_version: 1, entry_url: '/verified.js', routes: [], requires_restart: false, runtime_status: 'running' })
-async function setup() {
+async function setup(page = "home") {
   const pinia = createPinia()
   setActivePinia(pinia)
   const account = useAccountProfileStore()
   account.tenantId = 1
   account.localUserId = 1
-  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/mod/independent-ui/home', component: { template: '<div />' } }] })
-  await router.push('/mod/independent-ui/home')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/mod/independent-ui/' + page, component: { template: '<div />' } }] })
+  await router.push('/mod/independent-ui/' + page)
   const wrapper = mount(RuntimeModView, { props: { modId: 'independent-ui' }, global: { plugins: [pinia, router] } })
   await flushPromises()
   return { wrapper, account, router }
@@ -125,4 +125,28 @@ it('does not import a stale metadata response after account switch', async () =>
   await flushPromises()
   expect(loadRuntimeMod).toHaveBeenCalledOnce()
   wrapper.unmount()
+})
+
+it.each([true, false])('reports only a completed nonempty employee mount (%s)', async ready => {
+  vi.mocked(apiFetch).mockImplementation(async () => new Response(JSON.stringify({
+    success: true, data: { ...metadata(), employee_delivery: 'fixture-grant' },
+  })))
+  vi.mocked(loadRuntimeMod).mockResolvedValue({ mount(el) {
+    if (!ready) throw new Error('failed mount')
+    el.append(document.createElement('section'))
+    return () => el.replaceChildren()
+  } })
+  const { wrapper } = await setup('employee')
+  const calls = vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/mod-store/receipts/retry')
+  expect(calls).toHaveLength(ready ? 1 : 0)
+  if (ready) expect(JSON.parse(String(calls[0][1]?.body))).toEqual({
+    mod_id: metadata().mod_id, sha: metadata().package_sha256, grant: 'fixture-grant',
+  })
+  const retries = () => vi.mocked(apiFetch).mock.calls.filter(([path]) => path === '/api/mod-store/receipts/retry')
+  window.dispatchEvent(new Event('online'))
+  await flushPromises()
+  expect(retries()).toHaveLength(ready ? 2 : 0)
+  wrapper.unmount()
+  window.dispatchEvent(new Event('online'))
+  expect(retries()).toHaveLength(ready ? 2 : 0)
 })

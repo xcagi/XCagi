@@ -235,7 +235,8 @@ async def run_runtime_task_async(
         context, owner = _trusted_context(runtime_context)
         from app.domain.task_lifecycle import execution_mode
 
-        mode = execution_mode.normalize_mode(context.get(execution_mode.CONTEXT_KEY))
+        requested_mode = context.get(execution_mode.CONTEXT_KEY)
+        mode = execution_mode.normalize_mode(requested_mode)
         # Tighten only the authenticated task copy, before sealing the request,
         # workspace and queue. Never change the persisted conversation mode.
         if _interactive_chat and execution_mode.requests_read_only_turn(task):
@@ -257,6 +258,15 @@ async def run_runtime_task_async(
                 _request_run_id(repository, resolved_id.split("_", 2)[2], resolved_id)
             if parent.intent != "xiaox.runtime" or parent.metadata.get("runtime_type") != "xiaox":
                 raise XiaoxBindingError("runtime_changed", "不能把其他引擎的任务恢复为 Xiaox")
+            # Inherit only a stricter bound mode, after owner/session checks. The
+            # native request contract still rejects any explicit or policy conflict.
+            if _interactive_chat and parent.metadata.get(execution_mode.METADATA_KEY) == "plan":
+                if requested_mode == "execute" or execution_mode.requested_mode_from_text(task) == "execute":
+                    raise XiaoxBindingError("runtime_changed", "原任务的执行模式不能改变")
+                original = parent.metadata.get("runtime_context") or {}
+                if (context.get("agent_runtime_run_id") == parent.run_id
+                        and original.get(execution_mode.CONTEXT_KEY) == "plan"):
+                    mode = context[execution_mode.CONTEXT_KEY] = "plan"
             previous = parent.metadata.get("runtime_route") or (
                 parent.metadata.get("xiaox_runtime") or {}
             ).get("runtime_config")
@@ -572,6 +582,8 @@ async def run_runtime_task_async(
 
             if queued:
                 parent = queued_runtime.enqueue_resume(store, parent, claim)
+                if parent.status == "blocked":
+                    return dict(public_runtime_result(parent.final_output["xiaox_result"]))
                 admitted = True
             else:
                 claimed = store.update(resolved_id, claim)

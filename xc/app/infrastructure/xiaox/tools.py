@@ -153,11 +153,13 @@ _EMPLOYEE_ASSIGNMENT_HINT = (
 
 
 def _scoped_office_assignment_root(employee_id: str) -> bool:
-    """Match the trusted actor's real office executor route, not a separate roster."""
+    """Exclude office executors and storefront skills that cannot own assignments."""
     from app.application.employee_runtime.loader import candidate_pack_ids
+    from app.application.employee_runtime.tool_scope import store_skill
     from app.application.office_parse_app_service import employee_office_execution_route
 
-    return any(employee_office_execution_route(candidate_pack_ids(employee_id), actor_bound=True))
+    ids = candidate_pack_ids(employee_id)
+    return bool(store_skill(ids)) or any(employee_office_execution_route(ids, actor_bound=True))
 
 
 def _assignment_root_hint(employees: list[dict[str, Any]]) -> str:
@@ -342,6 +344,9 @@ class XiaoxToolBridge:
         from app.application.agent_orchestrator.subtask_contracts import check_subtask_execution
         from app.domain.task_lifecycle.subtask_contract import SubtaskContractError
 
+        resume = binding.run.metadata["xiaox_runtime"].get("read_continuation")
+        if resume and (not host_read_eligible(spec) or spec.tool_id in resume["origins"]):
+            raise XiaoxBindingError("read_origin_closed", "原单仅可切换至不同的低风险只读来源")
         if "management_dispatch_sha256" in binding.run.metadata and (
             (spec.tool_id, spec.action) != ("employee", "execute")
             or canonical_digest(params) != binding.run.metadata["management_dispatch_sha256"]
@@ -767,9 +772,14 @@ class XiaoxToolBridge:
                 from app.infrastructure.xiaox.plan_migrations import resume_pending_plan_migration
 
                 binding = resume_pending_plan_migration(self, binding)
-            binding = self.store.admit_tool_invocation(
-                binding.run_id, name, arguments, generation=binding.generation
-            )
+            try:
+                binding = self.store.admit_tool_invocation(
+                    binding.run_id, name, arguments, generation=binding.generation
+                )
+            except XiaoxBindingError as exc:
+                if exc.code != "read_path_exhausted":
+                    raise
+                return tool_refusal(exc.code, str(exc), retryable=False, duplicate_suppressed=True)
 
             def observe(tool, result):
                 self.store.observe_tool_result(
@@ -832,6 +842,11 @@ class XiaoxToolBridge:
                         **observed,
                         "next_step": feedback["reason"] + " 原调用未执行。请按提示修正参数，使用新的 call_id，勿原样重放。",
                     }
+                if name == "execute_action" and (observed.get("call_id") or observed.get("error_code") == "read_path_exhausted"):
+                    from app.infrastructure.xiaox.read_recovery import recovery_view
+
+                    if view := recovery_view(self, self.store.get(binding.run_id)):
+                        observed = {**observed, "read_recovery": view}
                 budget = execution_headroom(binding.metadata)
                 if budget and budget["execution_calls_left"] <= 5:
                     return {
@@ -989,13 +1004,20 @@ class XiaoxToolBridge:
             question = arguments.get("question")
             if not isinstance(question, str) or not question.strip() or len(question) > 4000:
                 raise XiaoxBindingError("invalid_arguments", "请提供明确的待补充问题")
-            self.store.update(
-                binding.run_id,
-                lambda run, metadata: metadata.update(
-                    waiting_input={"question": question.strip(), "created_at": utc_now_iso()}
-                ),
-                generation=binding.generation,
-            )
+            from app.infrastructure.xiaox.read_recovery import input_request
+
+            request = input_request(self, binding, question.strip())
+            if request.get("error_code"):
+                return request
+            question = request["question"]
+
+            def park(run, metadata):
+                if (metadata.get("calls") != binding.metadata.get("calls")
+                        or metadata.get("required_selection") != binding.metadata.get("required_selection")):
+                    raise XiaoxBindingError("binding_conflict", "原任务条件变化，请重新核对")
+                metadata["waiting_input"] = {**request, "created_at": utc_now_iso()}
+
+            self.store.update(binding.run_id, park, generation=binding.generation)
             return {
                 "success": False,
                 "needs_user_input": True,
@@ -1283,6 +1305,11 @@ class XiaoxToolBridge:
             )
         with _pre_dispatch():
             self._check_schema(spec, args)
+        if isinstance(params, dict) and binding.run.metadata.get("runtime_goal_contract"):
+            from app.infrastructure.xiaox.read_recovery import selection_guard
+
+            if refusal := selection_guard(self, binding, spec, params):
+                return refusal
         validation = validate_tool_call(
             spec.tool_id, spec.action, params, resolved_spec=spec, require_exact_input=True
         )
@@ -1297,7 +1324,7 @@ class XiaoxToolBridge:
             and "assignments" in params["input"]
             and _scoped_office_assignment_root(params.get("employee_id", ""))
         ):
-            denial = "批次顶层 employee_id 不可使用专用办公文件员工。" + _EMPLOYEE_ASSIGNMENT_HINT
+            denial = "批次顶层 employee_id 不可使用专用办公文件员工或商店技能员工。" + _EMPLOYEE_ASSIGNMENT_HINT
             if validation.ok:
                 return tool_refusal("employee_assignment_scope_denied", denial)
         if not validation.ok:
@@ -1405,6 +1432,22 @@ class XiaoxToolBridge:
         if safe_read and (reuse := reusable_read(binding.run, spec, params, args, call_id)):
             original_id, hints = reuse
             return {**self._evidence(binding, original_id), **hints, "duplicate_suppressed": True}
+        from app.infrastructure.xiaox.read_recovery import (
+            exhausted_query,
+            free_query,
+            stopped_origin,
+        )
+
+        if safe_read:
+            history = binding.run.metadata["xiaox_runtime"].get("calls", {})
+            if call_id not in history and (
+                stopped_origin(history, spec.tool_id, spec.action, binding.context)
+                or exhausted_query(binding, spec, params, args.get("goal_node_id") or "")
+            ):
+                return tool_refusal(
+                    "read_path_exhausted", "该来源已受限或未产生新证据，本次未派发，需使用不同获准路径。",
+                    retryable=False, duplicate_suppressed=True,
+                )
         call, created = self.store.claim_call(
             binding.run_id,
             call_id,
@@ -1416,6 +1459,7 @@ class XiaoxToolBridge:
             cost_units=spec.cost_units,
             isolated_artifact=isolated_artifact,
             parallel_read=parallel_read_eligible(spec, binding.run.metadata),
+            free_query=safe_read and free_query(spec, params),
             goal_node_id=args.get("goal_node_id", ""),
             schema_digest=args.get("schema_digest"),
         )

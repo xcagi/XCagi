@@ -68,6 +68,7 @@ describe('downloadResumable', () => {
     const payload = randomBytes(300_000)
     const { destination, partFile } = await tempPaths()
     const ranges: string[] = []
+    const onTransfer = vi.fn()
     let interrupted: ServerResponse | undefined
 
     await withServer((request, response) => {
@@ -92,7 +93,7 @@ describe('downloadResumable', () => {
         destination,
         partFile,
         sha512: sha512(payload),
-        attempts: 3,
+        onTransfer, attempts: 3,
         retryDelayMs: 10,
         onProgress: () => {
           interrupted?.destroy()
@@ -102,6 +103,14 @@ describe('downloadResumable', () => {
       })
     })
 
+    const start = Number(ranges[0].slice(6, -1))
+    const transfer_id = sha512(payload)
+    expect(onTransfer.mock.calls).toEqual([
+      ['download_interrupted', { transfer_id, saved_bytes: start }],
+      ['download_resumed_verified', { transfer_id, range_start: start, status: 206,
+        content_range: `bytes ${start}-${payload.length - 1}/${payload.length}`,
+        installer_sha256: createHash('sha256').update(payload).digest('hex') }],
+    ])
     expect(ranges).toHaveLength(1)
     expect(ranges[0]).toMatch(/^bytes=\d+-$/)
     expect((await fs.readFile(destination)).equals(payload)).toBe(true)

@@ -273,6 +273,7 @@ def available_employees(
     )
     from app.application.employee_runtime.tool_scope import (
         catalog_action_names,
+        read_schema,
         host_employee_denial,
     )
     from app.infrastructure.auth.agent_mod_scope import _bound_actor, employee_admin
@@ -328,12 +329,15 @@ def available_employees(
             config = parse_employee_config_v2(manifest)
             projected["allowed_actions"] = catalog_action_names(registry, manifest, config)
             projected["actions_status"] = "observed"
+            # Declared input schema describes the original action; it grants no new permission.
+            contract = None
             if pack:
-                # Declared input schema describes the original action; it grants no new permission.
                 direct = (config.get("actions") or {}).get("direct_python") or {}
                 contract = direct.get("input_schema")
-                if isinstance(contract, dict):
-                    projected["employee_input_schema"] = clone_contract(contract)
+            elif manifest.get("id") == employee_id and pack_has_direct_python_runtime(pack_dir):
+                contract = read_schema(config)
+            if isinstance(contract, dict):
+                projected["employee_input_schema"] = clone_contract(contract)
         except RECOVERABLE_ERRORS:
             pass
         employees.append(projected)
@@ -521,7 +525,7 @@ def _employee_execution_facts(
                 item["history"]["verified_completed" if verified else "unverified_completed"] += 1
                 if verified:
                     item["history"]["status"] = "observed"
-            elif run.status in {"failed", "rejected", "timed_out"}:
+            elif not uncertain and run.status in {"failed", "timed_out"}:
                 item["history"]["failed"] += 1
             if uncertain:
                 item["workload"]["unknown"] += 1
@@ -539,10 +543,33 @@ def _employee_execution_facts(
     return facts
 
 
+def _verified_business_history(report: dict) -> bool:
+    """A checked output contract proves receipt, not the facts within it."""
+    from app.domain.task_lifecycle.results import verification_supports_business_completion
+
+    if not verification_supports_business_completion(report):
+        return False
+    pending = [report]
+    while pending:
+        row = pending.pop()
+        if "steps" in row:
+            pending.extend(row["steps"])
+            continue
+        if row.get("code") == "read_only_output_contract_checked" or all(
+            check.get("check_id") == "output_schema" or check.get("source") == "host_tool_contract"
+            for check in row["checks"]
+        ):
+            return False
+        for check in row["checks"]:
+            evidence = check["evidence"]
+            if "business_fact_verified" in evidence and evidence["business_fact_verified"] is not True:
+                return False
+    return True
+
+
 def _limited_completion_reports(run: Any) -> bool:
     """An intact admission/transport report is not verified business history."""
     from app.application.agent_orchestrator.run_state_dimensions import _child_receipts
-    from app.domain.task_lifecycle.results import verification_supports_business_completion
 
     latest = latest_by_step(run.tool_calls)
     reports = [
@@ -555,7 +582,7 @@ def _limited_completion_reports(run: Any) -> bool:
         for row in _child_receipts(run)
         for report in ((row.get("receipt") or {}).get("verification") or {}).get("steps", [])
     )
-    return bool(reports) and not verification_supports_business_completion(
+    return bool(reports) and not _verified_business_history(
         {"status": "verified", "steps": reports}
     )
 
@@ -572,10 +599,7 @@ def capability_history_rates(
     from app.application.agent_orchestrator.run_repository import get_agent_run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.agent_orchestrator.task_models import mod_id_of_run, tenant_id_of_run
-    from app.domain.task_lifecycle.results import (
-        execution_result_outcome_unknown,
-        verification_supports_business_completion,
-    )
+    from app.domain.task_lifecycle.results import execution_result_outcome_unknown
 
     scope = (
         str(context.get("user_id") or ""),
@@ -619,13 +643,12 @@ def capability_history_rates(
                     identity, {"status": "observed", "verified_completed": 0, "failed": 0}
                 )
                 report = call.metadata.get("verification") or {}
-                contract = call.metadata.get("verification_contract") or {}
                 if (
                     step.status == "completed" and call.status == "completed"
                     and call.output.get("success") is True
                     and _accepted_report_valid(run, step, call)
-                    and verification_supports_business_completion(report)
-                    and (report.get("status") == "verified" or contract.get("read_only") is True)
+                    and report.get("status") == "verified"
+                    and _verified_business_history(report)
                 ):
                     bucket["verified_completed"] += 1
                 elif step.status == "failed" and call.status == "failed":

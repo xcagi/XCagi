@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from app.domain.shared_services.user_cs_intake_notice import (
     _now_iso,
     _primary_contact_name,
@@ -79,6 +81,10 @@ class TestBuildIntakeFormNoticeMessage:
 
 
 class TestMaybeSendIntakeFormNotice:
+    @pytest.fixture(autouse=True)
+    def isolate_receipts(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_already_sent_skips(self, mock_load: MagicMock) -> None:
         mock_load.return_value = {"intake_form_notice_sent": True}
@@ -106,7 +112,7 @@ class TestMaybeSendIntakeFormNotice:
         mock_load.return_value = {"intake_form_notice_sent": False}
         mock_url.return_value = "http://form"
         auto = MagicMock()
-        auto.send_wechat_message.return_value = {"success": True, "message_sent": True}
+        auto.send_wechat_message.return_value = {"success": True, "status": "sent", "message_sent": True}
         mock_da.return_value = auto
         result = maybe_send_intake_form_notice(1, contact_name="张三")
         assert result["sent"] is True

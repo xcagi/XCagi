@@ -164,7 +164,10 @@ class TestBuildIntakeFormUrl:
 class TestVerifyWebhookSecret:
     def test_no_secret_set(self, monkeypatch):
         monkeypatch.delenv("INTAKE_WEBHOOK_SECRET", raising=False)
-        assert verify_webhook_secret("anything") is True
+        monkeypatch.delenv("XCAGI_CS_INTAKE_WEBHOOK_SECRET", raising=False)
+        assert not verify_webhook_secret("anything") and not verify_webhook_secret(None)
+        monkeypatch.setenv("XCAGI_CS_INTAKE_WEBHOOK_SECRET", "test-webhook")
+        assert verify_webhook_secret("test-webhook")
 
     def test_matching_secret(self, monkeypatch):
         monkeypatch.setenv("INTAKE_WEBHOOK_SECRET", "mysecret")
@@ -347,6 +350,10 @@ class TestApplyLandingSubmissionToFunnel:
 
 
 class TestNotifySoftwareDelivery:
+    @pytest.fixture(autouse=True)
+    def isolate_receipts(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     def test_already_sent(self, mock_contact, mock_load):
@@ -372,6 +379,7 @@ class TestNotifySoftwareDelivery:
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
             "success": True,
+            "status": "sent",
             "message_sent": True,
         }
         result = notify_software_delivery(1)

@@ -177,6 +177,24 @@ def _node_checks(directory: Path) -> list[list[str]]:
     return [["npm", "run", script] for script in ("test", "build") if script in scripts]
 
 
+_CARGO_TEST = ["cargo", "test", "--frozen"]
+_WEB = set(".js .mjs .cjs .ts .tsx .jsx .css .html .vue .json .scss .svelte .yaml .yml".split())
+
+
+def _rust_project(directory: Path) -> bool:
+    manifest = directory / "Cargo.toml"
+    if manifest.is_symlink():
+        raise ValueError("Cargo 清单不能是链接")
+    return manifest.is_file()
+
+
+def _rust_passed(log: Path) -> bool:
+    import re
+
+    with log.open("rb") as stream:
+        return any(re.match(rb"test result: ok[.] [1-9][0-9]* passed; 0 failed;", line) for line in stream)
+
+
 def _checks(worktree: Path, paths: list[str] | None) -> list[tuple[Path, list[str]]]:
     custom = _verify_command()
     if custom:
@@ -187,13 +205,15 @@ def _checks(worktree: Path, paths: list[str] | None) -> list[tuple[Path, list[st
     if paths is None:
         # Run the root project, or its top-level projects for a container-only monorepo.
         directories = [worktree]
-        if not _python_project(worktree) and not (worktree / "package.json").is_file():
+        if not (_python_project(worktree) or (worktree / "package.json").is_file() or _rust_project(worktree)):
             directories = [
                 path
                 for name in _git(worktree, "ls-tree", "-d", "--name-only", "-z", "HEAD").split("\0")
                 if name and (path := worktree / name).is_dir() and not path.is_symlink()
             ]
         for directory in directories:
+            if _rust_project(directory):
+                checks.append((directory, _CARGO_TEST.copy()))
             if _python_project(directory):
                 checks.append((directory, pytest))
             checks.extend((directory, command) for command in _node_checks(directory))
@@ -206,22 +226,9 @@ def _checks(worktree: Path, paths: list[str] | None) -> list[tuple[Path, list[st
                     raise ValueError("项目测试目录越出登记的工作树")
                 if path.suffix == ".py":
                     commands = [pytest] if _python_project(parent) else []
-                elif path.suffix in {
-                    ".js",
-                    ".mjs",
-                    ".cjs",
-                    ".ts",
-                    ".tsx",
-                    ".jsx",
-                    ".css",
-                    ".html",
-                    ".vue",
-                    ".json",
-                    ".scss",
-                    ".svelte",
-                    ".yaml",
-                    ".yml",
-                }:
+                elif path.suffix == ".rs" or path.name in {"Cargo.toml", "Cargo.lock"}:
+                    commands = [_CARGO_TEST.copy()] if _rust_project(parent) else []
+                elif path.suffix in _WEB:
                     commands = _node_checks(parent)
                     if not commands and (parent / "package.json").is_file():
                         raise ValueError(missing)
@@ -261,6 +268,10 @@ def _verify_process(cli: str, cwd: Path, command: list[str], output) -> int:
             "TEMP": scratch,
             "TMP": scratch,
         }
+        if command == _CARGO_TEST:
+            from app.application.super_employee.engineering_cargo import cargo_environment
+
+            cargo_environment(cwd, scratch, config, env)
         return subprocess.run(
             args,
             cwd=cwd,
@@ -473,6 +484,8 @@ def run_engineering(
             )
             if code:
                 raise ValueError(f"项目验证失败（退出码 {code}）")
+            if command == _CARGO_TEST and not _rust_passed(log):
+                raise ValueError("Cargo 没有可核验的通过用例")
         # The original index identifies the verified sources. Do not add files emitted by tests.
         _git(worktree, "diff", "--quiet", "--no-ext-diff", "--")
         if _git(worktree, "write-tree") != tree:
@@ -613,6 +626,7 @@ def verify_engineering(
         for index, check in enumerate(result["verification"]):
             if (
                 check["exit_code"] != 0
+                or (check["command"] == _CARGO_TEST and not _rust_passed(record / f"check-{index}.log"))
                 or _log_digest(record / f"check-{index}.log") != check["log_sha256"]
             ):
                 return False

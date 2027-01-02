@@ -60,8 +60,8 @@ def register_fastapi_routes(app, mod_id: str) -> None:
 
     @router.get("/lead-screenings/{screening_id}")
     def screening_receipt(screening_id: str, request: Request):
-        with workspace(request) as (crm, _):
-            return {"success": True, "data": read_screening(crm, screening_id)}
+        with workspace(request, EDIT) as (crm, _):
+            return {"success": True, "data": read_screening(request, crm, screening_id)}
 
     @router.get("/{resource}")
     def records(
@@ -127,14 +127,14 @@ def register_fastapi_routes(app, mod_id: str) -> None:
             return {"success": True, **crm.list_quotes(record_id)}
 
     @router.get("/opportunities/{record_id:int}/quote")
-    def current_quote(record_id: int, request: Request):
-        with workspace(request) as (crm, _):
-            return {"success": True, "data": crm.get_quote(record_id)}
+    def current_quote(record_id: int, request: Request, settlement: bool = False):
+        with workspace(request, *([QUOTE] if settlement else [])) as (crm, _):
+            return {"success": True, "data": crm.get_quote(record_id, settlement=settlement)}
 
     @router.post("/opportunities/{record_id:int}/quotes/{version:int}/confirm")
-    def confirm(record_id: int, version: int, request: Request):
+    def confirm(record_id: int, version: int, request: Request, payload: dict = Body(...)):
         with workspace(request, EDIT, QUOTE) as (crm, _):
-            return {"success": True, "data": crm.confirm_quote(record_id, version)}
+            return {"success": True, "data": crm.confirm_quote(record_id, version, binding=payload)}
 
     @router.post("/opportunities/{record_id:int}/quote")
     def quote(record_id: int, request: Request, payload: dict = Body(...)):

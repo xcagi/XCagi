@@ -68,7 +68,10 @@ def test_landing_submission_preserves_intake_fields_and_finalizes(tmp_path, monk
     assert saved["intake_form"]["audit_code"] == "XC-007788"
     assert saved["intake_submitted_at"] == "2026-07-27T12:00:00+00:00"
     assert saved["landing_contact_id"] == 7788
-    assert saved["crm_opportunity_id"] == 9101
+    from app.domain.shared_services.user_cs_crm_store import get_opportunity_by_market_user
+
+    assert not saved["erp_customer_id"]
+    assert saved["crm_opportunity_id"] == get_opportunity_by_market_user(9101)["id"]
     assert saved["crm_funnel_synced_at"]
 
 
@@ -194,3 +197,64 @@ def test_demand_intake_draft_preserves_delivery_record(tmp_path, monkeypatch, st
     assert body["data"]["items"][0]["message_text"]
     assert body["data"]["ready_for_send"] and body["data"]["side_effects"] == []
     assert saved == before
+
+
+@pytest.mark.parametrize("uid,lead,company", [(45, 18, "虚构北方设备"), (81, 27, "虚构南方书店")])
+def test_intake_replay_keeps_original_stage_and_never_infers_contact(
+    tmp_path, monkeypatch, uid, lead, company
+):
+    from types import SimpleNamespace
+    from app.domain.shared_services import user_cs_demand_form, user_cs_intake_notice
+    from app.domain.shared_services.user_cs_pipeline import set_pipeline_stage
+    from app.mod_sdk.customer_service.intake import IntakeHandlers
+
+    monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("INTAKE_WEBHOOK_SECRET", "offline-only")
+    notices = []
+    monkeypatch.setattr(
+        user_cs_intake_notice, "maybe_send_intake_form_notice", lambda *a, **k: notices.append(a)
+    )
+    services = SimpleNamespace(
+        verify_webhook_secret=user_cs_demand_form.verify_webhook_secret,
+        apply_landing_submission_to_funnel=apply_landing_submission_to_funnel,
+    )
+    app = FastAPI()
+    app.post("/user-cs/demand-form/sync")(
+        IntakeHandlers(services, None, None, None).user_cs_demand_form_sync
+    )
+    payload = dict(
+        market_user_id=uid,
+        landing_contact_id=lead,
+        company=company,
+        desktop_os=None,
+        message="仅在原会话核对订单",
+        audit_code=f"XC-{lead:06d}",
+        intake_source="solutions",
+        privacy_agreed=True,
+        privacy_version="fixture",
+        privacy_agreed_at="2026-08-01T12:00:00Z",
+        submitted_at="2026-08-01T12:00:00Z",
+    )
+    with TestClient(app) as client:
+
+        def submit(**change):
+            return client.post(
+                "/user-cs/demand-form/sync",
+                headers={"x-intake-webhook-secret": "offline-only"},
+                json={**payload, **change},
+            ).json()
+
+        first = submit()
+        assert first["success"] and not notices
+        form = first["data"]["pipeline"]["intake_form"]
+        assert (
+            form["company"] == company
+            and form["privacy_agreed"]
+            and form["audit_code"] == payload["audit_code"]
+        )
+        original = set_pipeline_stage(uid, "negotiating")
+        assert submit()["data"]["pipeline"] == original
+        assert submit(message="更换范围")["success"] is False
+        assert submit(landing_contact_id=None)["success"] is False
+        assert submit(landing_contact_id=lead + 1)["success"] is False
+        assert load_pipeline(uid) == original and not notices

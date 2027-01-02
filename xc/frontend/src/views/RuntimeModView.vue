@@ -63,15 +63,24 @@ watch(() => [element.value, props.modId, route.fullPath, getAuthSessionEpoch(), 
       cleanup = unmount
       // The host owns the durable retry and actual business probe. Mount alone
       // never declares a delivery complete and receipt failures leave the UI usable.
-      void apiFetch('/api/mod-store/receipts/retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}', signal: controller.signal })
+      const grant = body.data.employee_delivery
+      const opened = grant && route.path === base + '/employee' && mountPoint.childElementCount
+        ? { mod_id: metadata.mod_id, sha: metadata.package_sha256, grant } : {}
+      const retry = () => apiFetch('/api/mod-store/receipts/retry', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(opened), signal: controller.signal,
+      })
         .then(async (reply) => {
           const receipt = await reply.json()
           if (current !== generation || controller.signal.aborted) return
+          receiptStatus.value = ''
           if (!reply.ok || receipt.success !== true || receipt.data?.pending > 0) receiptStatus.value = '交付验证待确认，可在交付页重试'
         })
         .catch(() => {
           if (current === generation && !controller.signal.aborted) receiptStatus.value = '交付回执暂未确认，可在交付页重试'
         })
+      if (grant) window.addEventListener('online', retry, { signal: controller.signal })
+      void retry()
     }
   } catch (cause) {
     if (current === generation && !controller.signal.aborted) {

@@ -16,38 +16,30 @@ class DemandIntakeBody(BaseModel):
     market_user_id: Optional[int] = Field(default=None, description="关联企业客户 ID")
 
 
-class DemandFormSyncBody(BaseModel):
-    market_user_id: int = Field(..., gt=0)
-    landing_contact_id: Optional[int] = None
-    name: str = Field(default="", max_length=128)
-    email: str = Field(default="", max_length=256)
-    phone: str = Field(default="", max_length=64)
-    company: str = Field(default="", max_length=256)
-    message: str = Field(default="", max_length=8000)
-    desktop_os: str = Field(default="", max_length=16)
-    need_mobile: bool = Field(default=True)
-    submitted_at: str = Field(default="", max_length=64)
-    campaign: str = Field(default="", max_length=128)
-    medium: str = Field(default="", max_length=64)
-    content: str = Field(default="", max_length=128)
-
-
 class LandingFunnelSyncBody(BaseModel):
-    market_user_id: Optional[int] = Field(default=None, description="无账户时仅写 CRM 线索")
-    landing_contact_id: Optional[int] = None
+    market_user_id: Optional[int] = Field(default=None, gt=0, strict=True)
+    landing_contact_id: Optional[int] = Field(default=None, gt=0, strict=True)
     audit_code: str = Field(default="", max_length=32)
     name: str = Field(default="", max_length=128)
     email: str = Field(default="", max_length=256)
     phone: str = Field(default="", max_length=64)
     company: str = Field(default="", max_length=256)
-    message: str = Field(default="", max_length=8000)
-    desktop_os: str = Field(default="", max_length=16)
+    message: str = Field(default="", max_length=32000)
+    desktop_os: Optional[str] = Field(default=None, max_length=16)
     need_mobile: bool = Field(default=True)
     submitted_at: str = Field(default="", max_length=64)
     intake_source: str = Field(default="", max_length=64)
     campaign: str = Field(default="", max_length=128)
     medium: str = Field(default="", max_length=64)
     content: str = Field(default="", max_length=128)
+    privacy_agreed: bool = Field(default=False, strict=True)
+    privacy_version: str = Field(default="", max_length=32)
+    privacy_url: str = Field(default="", max_length=256)
+    privacy_agreed_at: str = Field(default="", max_length=64)
+
+
+class DemandFormSyncBody(LandingFunnelSyncBody):
+    market_user_id: int = Field(gt=0, strict=True)
 
 
 class ChangeRequestCreateBody(BaseModel):

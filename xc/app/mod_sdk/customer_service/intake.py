@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
+from .pipeline import _public_pipeline
 from .customer_service_ports import (
     Employee,
     Environment,
@@ -57,16 +58,22 @@ class IntakeHandlers:
         )
         return result
 
-    async def user_cs_demand_form_sync(self, body: DemandFormSyncBody, request: Request) -> Payload:
-        apply_landing_submission_to_funnel = self.services.apply_landing_submission_to_funnel
-        verify_webhook_secret = self.services.verify_webhook_secret
-        if not verify_webhook_secret(request.headers.get("x-intake-webhook-secret")):
+    def _receive(self, body, request):
+        if not self.services.verify_webhook_secret(request.headers.get("x-intake-webhook-secret")):
             return {"success": False, "error": "unauthorized"}
-        doc = apply_landing_submission_to_funnel(body.model_dump(), notify_wechat=True)
+        # An intake receipt authorizes CRM sync only. Channel consent belongs to reception.
+        return self.services.apply_landing_submission_to_funnel(
+            body.model_dump(exclude_none=True), notify_wechat=False
+        )
+
+    async def user_cs_demand_form_sync(self, body: DemandFormSyncBody, request: Request) -> Payload:
+        doc = await run_in_threadpool(self._receive, body, request)
+        if doc.get("success") is False:
+            return doc
         return {
             "success": True,
             "data": {
-                "pipeline": doc,
+                "pipeline": _public_pipeline(doc),
                 "finalize": {
                     "erp_linked": bool(doc.get("erp_customer_id")),
                     "erp_customer_id": doc.get("erp_customer_id"),
@@ -82,20 +89,16 @@ class IntakeHandlers:
     async def user_cs_landing_funnel_sync(
         self, body: LandingFunnelSyncBody, request: Request
     ) -> Payload:
-        apply_landing_submission_to_funnel = self.services.apply_landing_submission_to_funnel
-        verify_webhook_secret = self.services.verify_webhook_secret
-        if not verify_webhook_secret(request.headers.get("x-intake-webhook-secret")):
-            return {"success": False, "error": "unauthorized"}
-        payload = body.model_dump(exclude_none=True)
-        doc = apply_landing_submission_to_funnel(
-            payload, notify_wechat=bool(payload.get("market_user_id"))
-        )
+        doc = await run_in_threadpool(self._receive, body, request)
+        if doc.get("success") is False:
+            return doc
         return {
             "success": True,
             "data": {
-                "pipeline": doc if int(payload.get("market_user_id") or 0) > 0 else None,
+                "pipeline": _public_pipeline(doc) if body.market_user_id else None,
                 "crm_opportunity_id": doc.get("crm_opportunity_id"),
                 "anonymous_lead": bool(doc.get("anonymous_lead")),
+                "landing_contact_id": doc.get("landing_contact_id"),
             },
         }
 
@@ -133,14 +136,16 @@ class IntakeHandlers:
                 "intake_source": "manual_card",
             }
         )
-        return {"success": True, "data": {"pipeline": doc}}
+        return {"success": True, "data": {"pipeline": _public_pipeline(doc)}}
 
     async def user_cs_demand_form_by_audit_code(
         self, audit_code: str, market_user_id: int | None = None
     ) -> Payload:
         fetch_submission_by_audit_code = self.services.fetch_submission_by_audit_code
         try:
-            submission = await fetch_submission_by_audit_code(audit_code)
+            if not market_user_id:
+                raise ValueError("缺少客户归属")
+            submission = await fetch_submission_by_audit_code(audit_code, market_user_id)
         except ValueError:
             return {"success": False, "error": "请求参数无效"}
         except self.environment.boundary_errors():
@@ -159,19 +164,22 @@ class IntakeHandlers:
         except self.environment.boundary_errors():
             self.environment.logger().exception("redeem intake audit code failed")
             return {"success": False, "error": "校验审核码失败，请稍后重试"}
-        return {"success": True, "data": {"pipeline": doc}}
+        return {"success": True, "data": {"pipeline": _public_pipeline(doc)}}
 
     async def user_cs_demand_form_status(self, market_user_id: int, username: str = "") -> Payload:
         finalize_intake_submission = self.services.finalize_intake_submission
         sync_intake_from_market_if_newer = self.services.sync_intake_from_market_if_newer
         uid = int(market_user_id)
-        doc = await sync_intake_from_market_if_newer(uid, username=username)
+        try:
+            doc = await sync_intake_from_market_if_newer(uid, username=username)
+        except ValueError:
+            return {"success": False, "error": "请复核需求归属及原始内容"}
         if doc is None:
             load_pipeline = self.records.load_pipeline
             doc = load_pipeline(uid, username=username)
         elif doc.get("intake_submitted_at") and (not doc.get("crm_funnel_synced_at")):
             doc, _ = finalize_intake_submission(uid, doc, username=username, notify_wechat=False)
-        return {"success": True, "data": {"pipeline": doc}}
+        return {"success": True, "data": {"pipeline": _public_pipeline(doc)}}
 
     async def user_cs_demand_form_finalize(self, body: PipelineBody) -> Payload:
         finalize_intake_submission = self.services.finalize_intake_submission
@@ -186,4 +194,4 @@ class IntakeHandlers:
         doc, meta = await run_in_threadpool(
             finalize_intake_submission, uid, doc, username=body.username, notify_wechat=True
         )
-        return {"success": True, "data": {"pipeline": doc, "finalize": meta}}
+        return {"success": True, "data": {"pipeline": _public_pipeline(doc), "finalize": meta}}

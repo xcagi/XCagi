@@ -327,10 +327,16 @@ async def mod_store_install_private_delivery_request(
         owner = resolve_workspace_owner_id(request, get_logged_in_user(request))
         if not owner:
             raise HTTPException(status_code=401, detail="无法确定当前工作空间")
+        from app.application.mod_delivery_receipt_outbox import employee_receipt_identity
+
+        identity = employee_receipt_identity(request)
+        if artifact_kind == "employee" and (not identity or identity[0] != owner):
+            raise HTTPException(status_code=403, detail="请用原工单绑定的市场账号安装员工")
         data = await install_custom_delivery_artifact(
             token,
             ticket_id,
             artifact_kind,
+            **({"market_id": identity[1]} if identity and identity[0] == owner else {}),
             owner_scope=owner,
             artifact_id=artifact_id,
         )

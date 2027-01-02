@@ -48,6 +48,12 @@ def _tool_description(manifest: dict[str, Any], pack_id: str, handlers: list[str
 
 
 def _tool_parameters(manifest: dict[str, Any], handlers: list[str]) -> dict[str, Any]:
+    from xcagi_core import clone_contract
+
+    from app.application.employee_runtime.tool_scope import read_schema
+
+    if handlers == ["direct_python"] and (schema := read_schema(parse_employee_config_v2(manifest))):
+        return clone_contract(schema)
     props: dict[str, Any] = {
         "file_path": {
             "type": "string",
@@ -81,6 +87,11 @@ def _cached_tool_rows(_enterprise: bool, _roots: tuple[Path, ...]) -> tuple[dict
         pdir = loader.resolve_pack_dir(pack_id)
         runtime_ok = loader.pack_has_direct_python_runtime(pdir) if pdir else False
         handlers = manifest_actions_handlers(manifest)
+        if "direct_python" in handlers:
+            runtime_ok = bool(
+                runtime_ok and manifest.get("id") == pack_id
+                and loader.verify_direct_python_pack_trust(pdir)[0]
+            )
         rows.append(
             {
                 "pack_id": pack_id,
@@ -108,7 +119,7 @@ def build_employee_pack_tool_definitions() -> list[dict[str, Any]]:
     return [
         {"type": "function", "function": dict(row["function"])}
         for row in _tool_rows()
-        if row.get("function")
+        if row.get("function") and ("direct_python" not in row["handlers"] or row["runtime_ok"])
     ]
 
 
@@ -270,6 +281,10 @@ def execute_employee_tool(
     if not pack_id:
         return json.dumps({"success": False, "error": "unknown employee tool"}, ensure_ascii=False)
     task = str(args.get("user_request") or args.get("task") or f"执行员工 {pack_id}")
+    args = dict(args)
+    args.pop("_employee_data_source", None)
+    if "source" in args:
+        args["_employee_data_source"] = args["source"]
     result = execute_employee_task_local(
         pack_id,
         task,

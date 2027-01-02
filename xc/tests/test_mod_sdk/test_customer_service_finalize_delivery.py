@@ -53,7 +53,7 @@ def test_finalize_records_only_one_local_delivery_and_preserves_concurrent_evide
             pipelines.save_pipeline(doc)
             with mailbox.open("a", encoding="utf-8") as stream:
                 stream.write("delivered\n")
-            return {"success": True, "message_sent": True}
+            return {"success": True, "status": "sent", "message_sent": True}
 
     monkeypatch.setattr(
         "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox
@@ -156,7 +156,7 @@ def test_confirmed_external_effect_with_failed_local_settlement_is_not_replayed(
             assert contact == "__local_fixture__" and message
             with mailbox.open("a", encoding="utf-8") as stream:
                 stream.write("confirmed\n")
-            return {"success": True, "message_sent": True}
+            return {"success": True, "status": "sent", "message_sent": True}
 
     monkeypatch.setattr(
         "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox
@@ -234,7 +234,7 @@ def test_parallel_finalizers_send_once_and_never_hold_customer_lock_during_deliv
             assert release.wait(10)
             with mailbox.open("a", encoding="utf-8") as stream:
                 stream.write("received\n")
-            return {"success": True, "message_sent": True}
+            return {"success": True, "status": "sent", "message_sent": True}
 
     monkeypatch.setattr(
         "app.domain.shared_services.wechat_delivery.get_wechat_sender", PausedMailbox

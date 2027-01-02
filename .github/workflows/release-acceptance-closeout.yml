@@ -27,42 +27,53 @@ concurrency:
 
 permissions:
   contents: read
-  issues: write
+
+env:
+  PYTHONUTF8: '1'
+  MARKET_BASE: ${{ vars.XCAGI_MARKET_BASE_URL || 'https://xiu-ci.com' }}
+  RELEASE_VERSION: ${{ inputs.version }}
+  RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
 
 jobs:
-  closeout:
-    if: github.repository == '42433422/XCagi' && github.repository_id == '1484367460' && github.ref == 'refs/heads/main'
+  readback:
+    if: github.repository == '42433422/XCagi' && github.repository_id == '1484367460' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - &python
+        uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Read installation counts only
+        working-directory: xc
+        env:
+          MARKET_ACCEPTANCE_READ_TOKEN: ${{ secrets.MARKET_ACCEPTANCE_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${MARKET_ACCEPTANCE_READ_TOKEN:?MARKET_ACCEPTANCE_READ_TOKEN is required for read-only acceptance}"
+          python scripts/dev/release_acceptance_closeout.py --dry-run --market-base "$MARKET_BASE" --channel "$RELEASE_CHANNEL" --version="$RELEASE_VERSION"
+
+  closeout:
+    if: github.repository == '42433422/XCagi' && github.repository_id == '1484367460' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && toJSON(inputs.dry_run) == 'false'))
+    permissions:
+      contents: read
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *python
       - name: Reconcile published device and independent business receipts
         working-directory: xc
         env:
-          PYTHONUTF8: '1'
           GITHUB_TOKEN: ${{ github.token }}
           MARKET_ADMIN_TOKEN: ${{ secrets.MARKET_ADMIN_TOKEN }}
-          MARKET_BASE: ${{ vars.XCAGI_MARKET_BASE_URL || 'https://xiu-ci.com' }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          : "${MARKET_ADMIN_TOKEN:?MARKET_ADMIN_TOKEN is required for authenticated installation evidence}"
-          args=(--repo "$GITHUB_REPOSITORY" --market-base "$MARKET_BASE" --channel "$RELEASE_CHANNEL")
-          if [[ -n "$RELEASE_VERSION" ]]; then
-            [[ "$RELEASE_VERSION" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || exit 1
-            args+=(--version "$RELEASE_VERSION")
-          fi
-          if [[ "$GITHUB_EVENT_NAME" == schedule || "$DRY_RUN" == false ]]; then
-            args+=(--apply)
-          else
-            args+=(--dry-run)
-          fi
-          python scripts/dev/release_acceptance_closeout.py "${args[@]}"
+          : "${MARKET_ADMIN_TOKEN:?MARKET_ADMIN_TOKEN is required for writeback}"
+          python scripts/dev/release_acceptance_closeout.py --apply --market-base "$MARKET_BASE" --channel "$RELEASE_CHANNEL" --version="$RELEASE_VERSION"

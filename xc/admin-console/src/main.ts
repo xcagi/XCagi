@@ -9,6 +9,10 @@ installStabilityClient()
 document.documentElement.classList.add('xcmax-admin-shell')
 void document.fonts?.load('14px FontAwesome').catch(() => undefined)
 void mountApplication()
+  .then(() => {
+    void import('./solutionIntake').then(m => m.startIntake())
+      .catch(() => console.warn('[admin] 自动接待未启动'))
+  })
   .catch(error => {
     console.error('[admin] Could not start the console', error)
     window.dispatchEvent(new Event('xcagi:admin-bootstrap-failed'))

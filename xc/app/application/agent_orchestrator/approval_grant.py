@@ -192,6 +192,10 @@ def execution_scope_claims(context: dict[str, Any], tool_id: str, action: str) -
         from app.application.kellai_binding_app_service import connection_identity_sha256
 
         claims["kellai_connection_sha256"] = connection_identity_sha256()
+    if (tool_id, action) == ("douyin", "follow"):
+        from app.application.tools.douyin_follow import approval_scope
+
+        claims["external_authorization_sha256"] = _approval_digest(approval_scope(context))
     if tool_id == "kellai":
         from app.application.tools.kellai import connection_scope
 

@@ -115,7 +115,7 @@ def test_local_delivery_receipt_updates_only_current_customer_fields(
             assert not writer.is_alive() and not worker_errors
             with mailbox.open("x", encoding="utf-8") as stream:
                 stream.write(message)
-            return {"success": True, "message_sent": mailbox.read_text(encoding="utf-8") == message}
+            return {"success": True, "status": "sent", "message_sent": mailbox.read_text(encoding="utf-8") == message}
 
     monkeypatch.setattr(
         "app.domain.shared_services.wechat_delivery.get_wechat_sender", LocalMailbox

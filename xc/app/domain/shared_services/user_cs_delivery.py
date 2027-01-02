@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-import re
+import httpx
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -54,18 +54,26 @@ def apply_contract_snapshot_to_doc(doc: dict[str, Any], values: dict[str, Any]) 
     doc = dict(doc)
     fields = dict(doc.get("contract_fields") or {})
     fields.update({k: str(v) for k, v in values.items() if v is not None})
-    doc["contract_fields"] = fields
     raw_amount = values.get("total_amount_number")
-    if raw_amount is not None and str(raw_amount).strip():
+    if doc.get("payment"):
+        previous = dict(doc.get("payment") or {})
+        if previous.get("status") == "paid" and any(
+            key in values and str(values[key]) != str((doc.get("contract_fields") or {}).get(key))
+            for key in ("expected_out_trade_no", "out_trade_no", "total_amount_number", "currency")
+        ):
+            previous.update(status="review_required", confirmed_at=None)
+            doc["payment"] = previous
+    if raw_amount is not None:
         payment = dict(doc.get("payment") or {})
         try:
             amount = Decimal(str(raw_amount).strip().replace(",", ""))
-            if amount.is_finite():
-                integral_cents = amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN).scaleb(2)
-                payment["contract_amount_cents"] = int(integral_cents)
-        except InvalidOperation:
-            pass
+            if not amount.is_finite() or amount < 0 or amount != amount.quantize(Decimal(".01")):
+                raise ValueError("合同金额无效")
+            payment["contract_amount_cents"] = int(amount * 100)
+        except InvalidOperation as exc:
+            raise ValueError("合同金额无效") from exc
         doc["payment"] = payment
+    doc["contract_fields"] = fields
     return doc
 
 
@@ -96,37 +104,60 @@ def try_confirm_payment_and_invoice(
 ) -> dict[str, Any]:
     doc = ensure_delivery_on_doc(doc)
     payment = dict(doc.get("payment") or {})
-    ref = (payment_reference or "").strip()
-    detected = force
-    if not detected and ref:
-        detected = True
-    if not detected and message_texts:
-        pattern = re.compile(r"(已付|到账|转账|支付成功|payment)", re.I)
-        detected = any(pattern.search(str(t)) for t in message_texts)
-    outcome: dict[str, Any] = {
-        "payment_detected": detected,
-        "invoice_created": False,
-        "payment": payment,
-        "invoice": doc.get("invoice"),
-        "market_payment": None,
-        "error": "",
-    }
-    if not detected:
+    fields = doc.get("contract_fields") or {}
+    ref = str(fields.get("expected_out_trade_no") or fields.get("out_trade_no") or "").strip()
+    cents = payment.get("contract_amount_cents")
+    outcome = {"payment_detected": False, "invoice_created": False, "payment": payment,
+               "invoice": doc.get("invoice"), "market_payment": None, "error": ""}
+    if (not ref or type(cents) is not int or cents <= 0 or doc.get("market_user_id") != market_user_id
+            or not doc.get("crm_opportunity_id")
+            or (fields.get("out_trade_no") and fields["out_trade_no"] != ref)):
+        if payment.get("status") == "paid":
+            payment.update(status="review_required", confirmed_at=None)
+        outcome["error"] = "缺少原客户合同订单或应收金额"
         return outcome
-    payment["confirmed_at"] = _now_iso()
-    payment["status"] = "paid"
-    if ref:
-        payment["reference"] = ref
-    outcome["payment"] = payment
-    if not doc.get("invoice"):
-        try:
-            from app.domain.shared_services.tax_invoice_provider import (
-                issue_crm_invoice_for_pipeline,
-            )
+    if payment_reference.strip() and payment_reference.strip() != ref:
+        outcome["error"] = "请核对原合同订单"
+        return outcome
+    try:
+        row = _paid_order(market_user_id, ref)
+        if (not isinstance(row, dict) or row.get("out_trade_no") != ref
+                or str(row.get("user_id")) != str(market_user_id)
+                or row.get("order_kind") != "custom_delivery" or row.get("status") != "paid"
+                or row.get("currency", "CNY") != "CNY" or fields.get("currency", "CNY") != "CNY"
+                or row.get("refunded", False) is not False or row.get("refund_status") not in ("none", "rejected")
+                or Decimal(str(row.get("refunded_amount"))) != 0
+                or Decimal(str(row.get("total_amount"))) != Decimal(cents).scaleb(-2)):
+            raise ValueError("未取得同单足额付款凭据")
+        if Decimal(str(fields.get("total_amount_number", "")).replace(",", "")) != Decimal(cents).scaleb(-2):
+            raise ValueError("合同金额已变化")
+        original = payment.get("reference")
+        if (original and original != ref) or (doc.get("invoice") and doc["invoice"].get("payment_reference") != ref):
+            raise ValueError("历史收款或发票需要复核")
+        from app.domain.shared_services.tax_invoice_provider import issue_crm_invoice_for_pipeline
 
-            doc = issue_crm_invoice_for_pipeline(doc)
-            outcome["invoice"] = doc.get("invoice")
-            outcome["invoice_created"] = bool(outcome["invoice"])
-        except RECOVERABLE_ERRORS as exc:
-            outcome["error"] = str(exc)[:300]
+        payment.update(status="paid", reference=ref, confirmed_at=payment.get("confirmed_at") or _now_iso())
+        invoice = issue_crm_invoice_for_pipeline({**doc, "payment": payment})["invoice"]
+        outcome.update(payment_detected=True, invoice=invoice, invoice_created=not doc.get("invoice"),
+                       market_payment={"out_trade_no": ref, "amount_cents": cents})
+    except (InvalidOperation, *RECOVERABLE_ERRORS):
+        payment.update(status="review_required", confirmed_at=None)
+        outcome["error"] = "无法核实客户、原订单、金额、退款或发票，暂停交付"
     return outcome
+
+
+def _paid_order(uid, ref):
+    from app.application.modstore_local_client import internal_auth_headers, modstore_base_url
+
+    headers = internal_auth_headers()
+    if not headers:
+        return None
+    response = httpx.get(
+        f"{modstore_base_url()}/api/internal/payment/summary", headers=headers,
+        params={"market_user_id": uid, "expected_out_trade_no": ref}, timeout=8, trust_env=False,
+    )
+    response.raise_for_status()
+    data = response.json()
+    if isinstance(data, dict) and data.get("ok") is True and data.get("payment_verified") is True:
+        return data.get("matched_order")
+    return None

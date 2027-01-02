@@ -41,7 +41,7 @@ const total = computed(() => items.reduce((v, line) => v + (Number(line.quantity
 const stageOptions = computed(() => {
   const all = Object.keys(stages)
   const choices = all.slice(all.indexOf(props.row.stage) + 1)
-  return props.row.quote_id ? choices.filter(key => key !== 'won' && (key !== 'lost' || props.canQuote)) : choices
+  return choices.filter(key => key !== 'won' && (key !== 'lost' || !props.row.quote_id || props.canQuote))
 })
 const requestId = formRequestId()
 const busy = ref(false)
@@ -68,7 +68,7 @@ async function save() {
       body.stage = values.stage
     } else if (action === 'quote') {
       path = '/opportunities/' + row.id + '/quote'
-      body = { currency: values.currency, items: items.map(line => ({ ...line })) }
+      body = { opportunity_id: row.id, customer_id: row.customer_id, currency: values.currency, items: items.map(line => ({ ...line })) }
       if (props.previousQuote) body.base_version = props.previousQuote.version
     } else {
       for (const [key] of fields[resource] || []) {

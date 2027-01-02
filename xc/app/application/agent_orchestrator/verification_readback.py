@@ -15,9 +15,7 @@ from xml.etree.ElementTree import ParseError
 
 from xcagi_core import employee_payload, readback_routes, requested_employee
 
-from app.application.agent_orchestrator.verification_management_documents import (
-    _management_documents,
-)
+from app.application.agent_orchestrator.verification_management_documents import _management_documents
 from app.domain.task_lifecycle.verification_receipt_shape import _report as _report
 from app.domain.workbook_write_contract import WORKBOOK_READER
 from app.utils.operational_errors import RECOVERABLE_ERRORS
@@ -48,10 +46,13 @@ def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.application.employee_runtime.engineering_ticket import engineering_ticket_action
     from app.application.employee_runtime.security_clearance import clearance_action
-    from app.application.super_employee.engineering_candidate import engineering_candidate_action
+    from app.application.super_employee.engineering_candidate import proposal_action
     from app.domain.task_lifecycle.agent_runtime_contract import canonical_digest
 
+    from app.application.agent_orchestrator.verification_multitask import canonical_employee_request
+
     selection = step.params.get("input") or {}
+    native = step.params.get("employee_id") == "top-architect" and not selection
     if (
         (step.tool_id, step.action) != ("employee", "execute")
         or not isinstance(selection, dict)
@@ -59,7 +60,8 @@ def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str
                 or reception_action(step.params.get("employee_id"), selection)
                 or cooperation_action(step.params.get("employee_id"), selection)
                 or engineering_ticket_action(step.params.get("employee_id"), selection)
-                or engineering_candidate_action(step.params.get("employee_id"), selection)
+                or native or proposal_action(step.params.get("employee_id"), selection)
+                or step.params.get("employee_id") == "top-architect" and canonical_employee_request(step.params)
                 or clearance_action(step.params.get("employee_id"), selection))
     ):
         return False
@@ -107,6 +109,15 @@ def _management_employee_scope(run: Any, step: Any, call: Any, context: dict[str
         )
     ):
         return False
+    if native:
+        from app.application.agent_orchestrator.subtask_contracts import _architect_dependencies
+
+        if not any(
+            (runtime := repo.get(key)) and runtime.metadata.get("runtime_type") == "xiaox"
+            and _architect_dependencies(runtime, child, repo.get)
+            for key in child.metadata.get("child_results") or {}
+        ):
+            return False
     return any(
         row.get("child_run_id") == child.run_id
         and row.get("child_task_id") == original.get("task_id")
@@ -435,60 +446,47 @@ def _employee_admission(run, step, call, output, context) -> dict[str, Any]:
 
 def _verify_douyin_readback(step: Any, output: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
     """Independent read-only readback for Douyin tools; never replays a write action."""
-    from app.application.tools import douyin_tools
-
-    if step.action in {"send", "follow"}:
-        return _report("inconclusive", "result_verifier_unavailable", "host_registry")
-    if step.action == "contacts":
-        from app.application.douyin_reception import account
-        from app.domain.shared_services import kellai_binding_store as wallet
-
-        try:
-            scope, binding = account(context)
-            saved = wallet.chat_contacts(scope, binding)
-        except PermissionError:
-            return _report("inconclusive", "result_read_permission_unavailable", "douyin_contacts_store")
-        if step.params.get("operation") not in (None, "list"):
-            want = str(step.params.get("operation") or "")
-            try:
-                slugs = douyin_tools._slugs(dict(step.params or {}))
-            except ValueError:
-                slugs = []
-            ok = bool(slugs) and (
-                all(s in saved for s in slugs) if want == "add" else all(s not in saved for s in slugs)
-            )
-            if ok:
-                return _report("verified", "result_verified", "douyin_contacts_store", count=len(saved))
-            return _report("inconclusive", "result_readback_mismatch", "douyin_contacts_store")
-        observed = output.get("guests")
-        if isinstance(observed, list) and set(observed) == set(saved):
-            return _report("verified", "result_verified", "douyin_contacts_store", count=len(saved))
-        return _report("inconclusive", "result_readback_mismatch", "douyin_contacts_store")
-
-    try:
-        binding = _douyin_binding(context)
-    except PermissionError:
-        return _report("inconclusive", "result_read_permission_unavailable", "douyin_desktop_status")
-    ack = douyin_tools._invoke_desktop(binding, "status", {}, 20.0, context)
-    if ack.get("success") is not True:
-        return _report("inconclusive", "verification_source_unavailable", "douyin_desktop_status")
-    if step.action == "status":
-        return _report("verified", "result_verified", "douyin_desktop_status", running=ack.get("running"))
-    if step.action == "start":
-        if ack.get("running") is True:
-            return _report("verified", "result_verified", "douyin_desktop_status", running=True)
-        return _report("inconclusive", "result_readback_mismatch", "douyin_desktop_status")
-    if step.action == "stop":
-        if ack.get("running") is False and ack.get("listening") is False:
-            return _report("verified", "result_verified", "douyin_desktop_status", running=False)
-        return _report("inconclusive", "result_readback_mismatch", "douyin_desktop_status")
-    return _report("inconclusive", "result_verifier_unavailable", "host_registry")
-
-
-def _douyin_binding(context: dict[str, Any]) -> str:
     from app.application.douyin_reception import account
+    from app.application.tools import douyin_follow, douyin_tools
 
-    return account(context)[1]
+    action = step.action
+    if action not in {"contacts", "follow", "start", "stop", "status"}:
+        return _report("inconclusive", "result_verifier_unavailable", "host_registry")
+    source = {"contacts": "douyin_contacts_store", "follow": "douyin_follow"}.get(action, "douyin_desktop_status")
+    try:
+        scope, binding = account(context)
+        if action == "follow":
+            ack = douyin_follow.invoke_approved(binding, context, step.params, readback=True)
+            state = output.get("state")
+            if ack.get("success") and state and ack.get("state") == ("already" if state == "followed" else state):
+                return _report("verified", "result_verified", source, state=ack["state"])
+        elif action == "contacts":
+            from app.domain.shared_services import kellai_binding_store as wallet
+
+            saved = wallet.chat_contacts(scope, binding)
+            operation = step.params.get("operation")
+            if operation in (None, "list"):
+                observed = output.get("guests")
+                ok = isinstance(observed, list) and set(observed) == set(saved)
+            else:
+                try:
+                    slugs = douyin_tools._slugs(step.params)
+                except ValueError:
+                    slugs = []
+                ok = bool(slugs) and all((s in saved) == (operation == "add") for s in slugs)
+            if ok:
+                return _report("verified", "result_verified", source, count=len(saved))
+        else:
+            ack = douyin_tools._invoke_desktop(binding, "status", {}, 20.0, context)
+            if ack.get("success") is not True:
+                return _report("inconclusive", "verification_source_unavailable", source)
+            running = ack.get("running")
+            if (action == "status" or action == "start" and running is True
+                    or action == "stop" and running is False and ack.get("listening") is False):
+                return _report("verified", "result_verified", source, running=running)
+    except PermissionError:
+        return _report("inconclusive", "result_read_permission_unavailable", source)
+    return _report("inconclusive", "result_readback_mismatch", source)
 
 
 def verify_independent_result(
@@ -559,42 +557,38 @@ def verify_independent_result(
         from app.application.super_employee.canonical import verify_receipt
 
         return verify_receipt(run=run, step=step, call=call, output=output, context=context)
+    from app.application.agent_orchestrator import verification_multitask as multitask
+    from app.application.agent_orchestrator import verification_surface as surface
     from app.application.agent_orchestrator import verification_transactions as transactions
     from app.application.agent_orchestrator.verification_development import development_action
-    from app.application.agent_orchestrator.verification_multitask import (
-        OPERATIONS,
-        canonical_employee_request,
-    )
-    from app.application.agent_orchestrator.verification_surface import (
-        supports_surface_verification,
-    )
     from app.domain.workbook_write_contract import WORKBOOK_WRITER
 
     # Keep the declared tool and its execution alias distinct. A verifier
     # selected by either identity must still pass the same host scope below.
     declared, resolved = readback_routes((step.tool_id, step.action), action)
+    calculation = step.tool_id.startswith("mod__calc-") and step.action == "query_calculation"
     transaction = {
         "sales": (transactions.SALES_ACTIONS, transactions.verify_sales_result),
         "purchase": (transactions.PURCHASE_ACTIONS, transactions.verify_purchase_result),
         "finance": (transactions.FINANCE_ACTIONS, transactions.verify_finance_result),
     }.get(step.tool_id)
     transaction_reader = transaction[1] if transaction and step.action in transaction[0] else None
-    surface_action = supports_surface_verification(step.tool_id, step.action)
+    surface_action = surface.supports_surface_verification(step.tool_id, step.action)
     employee = ""
     development = employee_completion = employee_canonical = employee_assignments = False
     if action == ("employee", "execute"):
         employee = requested_employee(step.params)
         development = bool(development_action(step.params)[1])
         continuity = employee_payload(step.params).get("continuity_action")
-        employee_completion = str(continuity or "").strip() in OPERATIONS
-        employee_canonical = canonical_employee_request(step.params)
+        employee_completion = str(continuity or "").strip() in multitask.OPERATIONS
+        employee_canonical = multitask.canonical_employee_request(step.params)
         employee_assignments = (
             isinstance(step.params.get("input"), dict) and "assignments" in step.params["input"]
         )
     if not (
-        declared or resolved or transaction_reader or surface_action or employee
+        declared or resolved or calculation or transaction_reader or surface_action or employee
         or development or employee_assignments or employee_canonical or employee_completion
-        or step.tool_id == "douyin"
+        or step.tool_id == "douyin" or action == ("kellai", "request_reception")
     ):
         return _report("inconclusive", "result_verifier_unavailable", "host_registry")
     if not _scope_matches(run, step, call, context):
@@ -616,6 +610,14 @@ def verify_independent_result(
             actor = _bound_actor(context)
         except AgentModAuthorizationError:
             return _report("inconclusive", "result_read_permission_unavailable", "task_scope")
+        if calculation:
+            from app.mod_sdk.reviewed_calculation import verify_calculation
+
+            return verify_calculation(step, call, output, context)
+        if action == ("kellai", "request_reception"):
+            from app.application.agent_orchestrator.verification_kellai import verify_application
+
+            return verify_application(output, context)
         if declared == "mod":
             from app.application.tools.mod_tool_registry import verify_mod_effect
 
@@ -631,46 +633,41 @@ def verify_independent_result(
             verify_ticket_receipt,
         )
 
+        def original_management_call():
+            return output == call.output and _management_employee_scope(run, step, call, context)
+
         if employee and engineering_ticket_action(employee, step.params.get("input")):
-            fact = verify_ticket_receipt(step.params, output, context) if (
-                output == call.output and _management_employee_scope(run, step, call, context)
-            ) else None
+            fact = verify_ticket_receipt(step.params, output, context) if original_management_call() else None
             if fact is not None:
                 return _report("verified", "engineering_ticket_read", "assigned_customer_ticket",
                                ticket_id=fact["ticket_id"], ticket_no=fact["ticket_no"],
                                lock_version=fact["lock_version"], ticket_status=fact["status"])
             return _report("failed", "engineering_ticket_receipt_mismatch", "assigned_customer_ticket")
         from app.application.super_employee.engineering_candidate import (
-            engineering_candidate_action,
+            proposal_action,
             verified_candidate,
         )
 
-        if employee and engineering_candidate_action(employee, step.params.get("input")):
-            proposal = verified_candidate(step.params, output) if (
-                output == call.output and _management_employee_scope(run, step, call, context)
-            ) else None
+        if employee and proposal_action(employee, step.params.get("input")):
+            proposal = verified_candidate(step.params, output) if original_management_call() else None
             if proposal is not None:
                 return _report(
                     "verified", "engineering_candidate_prepared", "management_original_receipt",
-                    employee_id=employee, ticket_id=proposal["ticket_id"],
+                    employee_id=employee, ticket_id=proposal.get("ticket_id"),
                     operation=proposal["operation"], draft_only=True,
                 )
             return _report("failed", "engineering_candidate_receipt_mismatch", "management_original_receipt")
         from app.application.employee_runtime.security_clearance import clearance_action, verify_clearance_receipt
 
         if employee and clearance_action(employee, step.params.get("input")):
-            fact = verify_clearance_receipt(step.params, output, context) if (
-                output == call.output and _management_employee_scope(run, step, call, context)
-            ) else None
+            fact = verify_clearance_receipt(step.params, output, context) if original_management_call() else None
             if fact is not None:
                 return _report("verified", "security_review_todo_readback", "official_security_review",
                     employee_id=employee, release_sha=fact["release_sha"],
                     security_status=fact["status"], release_authorized=False)
             return _report("failed", "security_review_receipt_mismatch", "official_security_review")
         if employee and cooperation_action(employee, step.params.get("input")):
-            fact = checked_cooperation_output(step.params, output) if (
-                output == call.output and _management_employee_scope(run, step, call, context)
-            ) else None
+            fact = checked_cooperation_output(step.params, output) if original_management_call() else None
             if fact is not None:
                 return _report("verified", "cooperation_employee_receipt", "management_original_receipt",
                                employee_id=employee, cooperation_model=fact["model"], draft_only=True)

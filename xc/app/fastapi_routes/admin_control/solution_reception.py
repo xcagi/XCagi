@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -47,7 +49,8 @@ async def _market(sid: int, body: dict) -> dict:
 
 
 @router.post("/local/solution-receptions/{sid}/advance")
-async def advance(sid: int, request: Request, review: ScopeReview | None = None, parallel_intake: bool = False):
+async def advance(sid: int, request: Request, review: ScopeReview | None = None, parallel_intake: bool = False,
+                  auto_intake: bool = False, public_contact: bool = False):
     require_execution_host(request)
     context = request_runtime_context(request)
     if not platform_employee_actor(context):
@@ -55,30 +58,63 @@ async def advance(sid: int, request: Request, review: ScopeReview | None = None,
     if sid <= 0:
         raise HTTPException(400, "需求单号无效。")
     actor = canonical_digest([desktop_installation_id(), context["user_id"], context.get("tenant_id") or ""])
+    if (auto_intake and (review is not None or parallel_intake)) or (public_contact and not auto_intake):
+        raise HTTPException(409, "自动接待只允许核对原需求。")
     body = {"actor": actor}
-    if parallel_intake:
+    if parallel_intake or (auto_intake and not public_contact):
         body["include_intake"] = True
+    if public_contact:
+        body["public_contact"] = True
+    if review is not None:
+        body["review"] = review.model_dump()
+
+    def check_actor():
+        now = request_runtime_context(request)
+        if not platform_employee_actor(now) or any(
+            now.get(k) != context.get(k) for k in ("user_id", "tenant_id", "_actor_authorization")
+        ):
+            raise HTTPException(403, "当前员工调度身份已变化。")
+
+    async def progress(**receipt):
+        check_actor()
+        row = await _market(sid, {**body, **receipt})
+        check_actor()
+        if (type(row.get("landing_contact_id")) is not int or row["landing_contact_id"] != sid
+                or not re.fullmatch(r"WO-[0-9a-f]{12}", str(row.get("work_order_id")))
+                or not re.fullmatch(r"[0-9a-f]{64}", str(row.get("requirements_sha256")))
+                or row.get("status") not in {"service", "partner", "assessed", "awaiting_review"}):
+            raise HTTPException(409, "原咨询与交接记录不一致。")
+        return row
 
     async def advance_task(state):
-        if not platform_employee_actor(request_runtime_context(request)):
-            raise HTTPException(403, "当前员工调度权限已变化。")
+        check_actor()
         result = await run_in_threadpool(dispatch_or_read, selected_task(state), context)
+        check_actor()
         if result["status"] != "employee_read":
             return result, state
-        if not platform_employee_actor(request_runtime_context(request)):
-            raise HTTPException(403, "当前员工调度权限已变化。")
         receipt = {k: result[k] for k in ("employee_id", "parent_run_id", "child_run_id", "requirements_sha256", "assessment")}
         for key in ("missing_fields", "questionnaire_sha256"):
             if key in result:
                 receipt[key] = result[key]
-        return result, await _market(sid, {**body, **receipt})
+        if (receipt["requirements_sha256"] != state["requirements_sha256"]
+                or result.get("work_order_id") != state["work_order_id"]):
+            raise HTTPException(409, "员工核对的需求已变更。")
+        updated = await progress(**receipt)
+        if any(updated[key] != state[key] for key in ("work_order_id", "requirements_sha256")):
+            raise HTTPException(409, "原工单已变更。")
+        return result, updated
 
-    if review is not None:
-        state = await _market(sid, {**body, "review": review.model_dump()})
-    else:
-        state = await _market(sid, body)
-    if state["status"] not in {"service", "partner", "assessed", "awaiting_review"}:
-        raise HTTPException(409, "待交接状态无法核对。")
+    state = await progress()
+    body.pop("review", None)
+    if auto_intake:
+        if state["status"] == "service":
+            result, updated = await advance_task(state)
+            if result["status"] != "employee_read":
+                return {"status": result["status"]}
+            if updated["status"] == "service" or updated.get("customer_service_run_id") != result["child_run_id"]:
+                raise HTTPException(409, "未读回原客服任务。")
+            state = updated
+        return {"status": state["status"]}
     intake = None
     if parallel_intake:
         if state.get("intake_receipt"):

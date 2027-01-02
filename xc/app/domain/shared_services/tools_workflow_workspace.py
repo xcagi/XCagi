@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any, cast
 
 from xcagi_core import employee_payload, requested_employee
@@ -383,11 +384,9 @@ def _registered_router_settings(
 def _registered_router_employee(
     action: str, params: dict, runtime_context: dict, profile: str, user_message: str
 ) -> dict:
-    from app.mod_sdk.employee_tool_registry import build_employee_tools_status
+    from app.application.capability_catalog import available_employees
 
     if action in ("list", "query"):
-        from app.application.capability_catalog import available_employees
-
         employees = available_employees(runtime_context)
         return service_success(
             message=f"已发现 {len(employees)} 个员工" if employees else "未返回可用员工记录，请核对目录和授权。",
@@ -403,27 +402,21 @@ def _registered_router_employee(
         if transferred is not None:
             return transferred
     employee_id = requested_employee(params)
-    status = build_employee_tools_status()
-    installed = status.get("employee_pack_tools") or []
-    if not employee_id and user_message:
-        for item in installed:
-            if not isinstance(item, dict):
-                continue
-            candidate = str(item.get("pack_id") or item.get("tool_name") or "").strip()
-            if candidate and candidate in user_message:
-                employee_id = candidate
-                break
     if not employee_id:
-        return service_failure(
-            message="缺少 employee_id，请先用 employee.list 查看可用员工，或明确指定员工包 ID。",
-            data={
-                "available_employee_ids": [
-                    str(x.get("pack_id") or "")
-                    for x in installed
-                    if isinstance(x, dict) and x.get("pack_id")
-                ][:80]
-            },
-        )
+        if "_actor_authorization" in runtime_context:
+            rows = available_employees(runtime_context, include_execution_facts=False)
+        else:
+            from app.mod_sdk.employee_tool_registry import build_employee_tools_status
+
+            rows = build_employee_tools_status().get("employee_pack_tools") or []
+        names = [row.get("pack_id") or row.get("tool_name") for row in rows if isinstance(row, dict)]
+        matches = set(names).intersection(re.findall(r"[A-Za-z0-9_.-]+", user_message or ""))
+        if len(matches) != 1:
+            return service_failure(
+                message="缺少 employee_id，请先用 employee.list 查看可用员工，或明确指定员工包 ID。",
+                data={"available_employee_ids": list(filter(None, names))[:80]},
+            )
+        employee_id = matches.pop()
     task = str(
         params.get("task")
         or params.get("user_request")
@@ -457,10 +450,16 @@ def _registered_router_employee(
         runtime_context = dict(runtime_context)
         runtime_context["employee_collaboration_run"] = True
         payload.update(collaboration_input(runtime_context))
+    # A declared source field is data, never an invocation origin.
+    payload.pop("_employee_data_source", None)
+    if action == "execute" and isinstance(params.get("input"), dict) and "source" in params["input"]:
+        payload["_employee_data_source"] = params["input"]["source"]
     payload.setdefault("source", "workflow_tool.employee")
     payload.setdefault("user_message", user_message)
     workspace_root = str(runtime_context.get("workspace_root") or "").strip() or None
-    raw_user_id = params.get("user_id") or runtime_context.get("user_id") or 0
+    raw_user_id = runtime_context.get("user_id") or 0
+    if "_actor_authorization" not in runtime_context:
+        raw_user_id = params.get("user_id") or raw_user_id
     try:
         numeric_user_id = int(raw_user_id)
     except (TypeError, ValueError):

@@ -1,4 +1,5 @@
 import Cocoa
+import CryptoKit
 import CoreGraphics
 import ScreenCaptureKit
 import Vision
@@ -1095,9 +1096,205 @@ private func ownerCount(_ type: CGEventType) -> UInt32 {
     CGEventSource.counterForEventType(.combinedSessionState, eventType: type)
 }
 
+// Active delivery uses accessibility identities. No search results, OCR titles or list previews.
+private func outboxHash(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+}
+
+private func uniquePeer(_ entries: [(String, String)], _ target: String) throws -> Int {
+    func key(_ name: String) -> String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCompatibilityMapping
+            .folding(options: [.caseInsensitive, .widthInsensitive], locale: nil)
+    }
+    let hits = entries.indices.filter { key(entries[$0].0) == key(target) }
+    for (name, _) in entries {
+        let label = key(name)
+        if let cut = label.range(of: "..."), key(target).hasPrefix(String(label[..<cut.lowerBound])) {
+            throw fail("会话名称被截断")
+        }
+    }
+    guard !target.isEmpty, !target.contains("…"), !target.contains("..."), hits.count == 1,
+          let i = hits.first, entries[i].0.utf8.elementsEqual(target.utf8),
+          entries.allSatisfy({ !$0.0.isEmpty && !$0.1.isEmpty && $0.0 != $0.1 }),
+          Set(entries.map { $0.1 }).count == entries.count else { throw fail("无法唯一核实接收人") }
+    return i
+}
+
+private struct OutboxView: Equatable {
+    let target: String, peer: String, window: String, rows: [String]
+    var json: [String: Any] { ["target": target, "peer": peer, "window": window, "rows": rows] }
+    func appended(to old: Self) -> Bool {
+        peer == old.peer && window == old.window && target == old.target &&
+            rows.count == old.rows.count + 1 && rows.starts(with: old.rows) && Set(rows).count == rows.count
+    }
+}
+
+private func outboxNodes(_ root: AXUIElement, _ depth: Int = 0) throws -> [AXUIElement] {
+    guard depth < 15 else { throw fail("无法核实界面层次") }
+    if axAttr(root, "AXRows") != nil { return [root] }
+    let children = axAttr(root, "AXChildren") as? [AXUIElement] ?? []
+    return [root] + (try children.flatMap { try outboxNodes($0, depth + 1) })
+}
+
+private func fileURLs(_ root: AXUIElement) throws -> [String] {
+    try outboxNodes(root).compactMap { node in
+        guard let url = axAttr(node, "AXURL") as? URL, url.isFileURL else { return nil }
+        return url.path
+    }
+}
+
+private struct ChatSurface {
+    let pid: pid_t, window: AXUIElement, input: AXUIElement, pane: CGRect
+    let view: OutboxView, messages: [AXUIElement]
+    let clicks: UInt32, keys: UInt32
+
+    init(_ target: String, select: Bool = false) throws {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.tencent.xinWeChat")
+        guard apps.count == 1, let app = apps.first, app.isActive,
+              let (win, frame) = mainAXWindow(), axBool(win, "AXMain"), axBool(win, "AXFocused"),
+              wechatAXWindows(app.processIdentifier).filter({ axTitle($0) == "微信" }).count == 1,
+              axTitle(win) == "微信" else { throw fail("微信前台窗口不唯一") }
+        let nodes = try outboxNodes(win)
+        let lists = nodes.filter { axAttr($0, "AXRows") != nil }.sorted { axFrame($0).minX < axFrame($1).minX }
+        guard lists.count == 2, axFrame(lists[0]).maxX <= axFrame(lists[1]).minX,
+              let contacts = axAttr(lists[0], "AXRows") as? [AXUIElement],
+              let rows = axAttr(lists[1], "AXRows") as? [AXUIElement],
+              contacts.count == axAttr(lists[0], "AXRowCount") as? Int,
+              rows.count == axAttr(lists[1], "AXRowCount") as? Int else { throw fail("无法核实完整会话列表") }
+        let entries = contacts.map { (axTitle($0), axId($0)) }
+        let index = try uniquePeer(entries, target)
+        let peer = contacts[index]
+        let selected = axAttr(lists[0], "AXSelectedRows") as? [AXUIElement] ?? []
+        if select && (selected.count != 1 || !CFEqual(selected[0], peer)) {
+            let expected = outboxHash(axId(peer))
+            guard AXUIElementPerformAction(peer, kAXPressAction as CFString) == .success else { throw fail("无法定位目标") }
+            usleep(400_000)
+            let opened = try ChatSurface(target)
+            guard CFEqual(opened.window, win), opened.view.peer == expected else { throw fail("目标已切换") }
+            self = opened
+            return
+        }
+        let area = axFrame(lists[1])
+        let titles = nodes.filter {
+            let rect = axFrame($0)
+            return axRole($0) == "AXStaticText" && rect.minX >= area.minX && rect.maxY <= area.minY &&
+                frame.contains(rect) && (axAttr($0, "AXValue") as? String) == target
+        }
+        let fields = nodes.filter { axRole($0) == "AXTextArea" && axFrame($0).minY >= area.maxY }
+        let ids = rows.map(axId)
+        guard selected.count == 1, CFEqual(selected[0], peer), titles.count == 1, fields.count == 1,
+              !area.isEmpty, !ids.contains(""), Set(ids).count == ids.count else { throw fail("未核实目标或消息标识") }
+        clicks = ownerCount(.leftMouseDown)
+        keys = ownerCount(.keyDown)
+        pid = app.processIdentifier
+        window = win
+        input = fields[0]
+        pane = area
+        messages = rows
+        view = OutboxView(target: target, peer: outboxHash(axId(peer)),
+                          window: outboxHash("\(pid):\(CFHash(win)):\(CFHash(lists[1]))"), rows: ids.map(outboxHash))
+    }
+
+    func unchanged(_ next: Self, focus: Bool = false) -> Bool {
+        CFEqual(window, next.window) && CFEqual(input, next.input) && pid == next.pid &&
+            pane == next.pane && view == next.view && clicks == ownerCount(.leftMouseDown) &&
+            keys == ownerCount(.keyDown) && (!focus || axBool(input, "AXFocused"))
+    }
+
+    func trigger(_ kind: String, _ value: String) throws {
+        guard unchanged(try ChatSurface(view.target)), (axAttr(input, "AXValue") as? String) == "",
+              try fileURLs(input).isEmpty,
+              AXUIElementSetAttributeValue(input, kAXFocusedAttribute as CFString, kCFBooleanTrue) == .success,
+              unchanged(try ChatSurface(view.target), focus: true) else { throw fail("输入区或会话已变更") }
+        func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) throws {
+            guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false) else { throw fail("无法操作") }
+            down.flags = flags
+            up.flags = flags
+            down.postToPid(pid)
+            up.postToPid(pid)
+        }
+        if kind == "text" {
+            guard AXUIElementSetAttributeValue(input, kAXValueAttribute as CFString, value as CFString) == .success,
+                  (axAttr(input, "AXValue") as? String)?.utf8.elementsEqual(value.utf8) == true else { throw fail("正文无法核实") }
+        } else {
+            let pb = NSPasteboard.general
+            guard kind == "file", FileManager.default.fileExists(atPath: value) else { throw fail("附件无效") }
+            let saved = pb.pasteboardItems ?? []
+            pb.clearContents()
+            guard pb.writeObjects([NSURL(fileURLWithPath: value)]) else { throw fail("附件无法放入输入区") }
+            let stamp = pb.changeCount
+            defer { if pb.changeCount == stamp { pb.clearContents(); pb.writeObjects(saved) } }
+            try key(9, .maskCommand)
+            usleep(500_000)
+            guard pb.changeCount == stamp, try fileURLs(input) == [value] else { throw fail("未核实附件草稿") }
+        }
+        guard unchanged(try ChatSurface(view.target), focus: true),
+              try kind == "text" ? (axAttr(input, "AXValue") as? String)?.utf8.elementsEqual(value.utf8) == true
+                                 : fileURLs(input) == [value] else { throw fail("发送前会话或草稿已变更") }
+        try key(36)
+    }
+
+    func observed(_ original: Self, kind: String, value: String) throws -> String {
+        guard CFEqual(original.window, window), CFEqual(original.input, input), pane == original.pane,
+              original.clicks == clicks, view.appended(to: original.view), let row = messages.last else {
+            throw fail("未发现本次新增消息")
+        }
+        let nodes = try outboxNodes(row)
+        let avatars = nodes.filter { axRole($0) == "AXImage" && axFrame($0).midX > pane.maxX - pane.width * 0.12 }
+        let matches = nodes.filter {
+            if kind == "text" { return axRole($0) == "AXStaticText" && axAttr($0, "AXValue") as? String == value }
+            return (axAttr($0, "AXURL") as? URL)?.isFileURL == true && (axAttr($0, "AXURL") as? URL)?.path == value
+        }
+        guard !nodes.contains(where: { ["AXProgressIndicator", "AXButton", "AXBusyIndicator"].contains(axRole($0)) }),
+              avatars.count == 1, matches.count == 1, pane.contains(axFrame(avatars[0])), pane.contains(axFrame(matches[0])),
+              axFrame(matches[0]).midX > pane.midX, axFrame(matches[0]).maxX <= axFrame(avatars[0]).minX,
+              let observed = kind == "text" ? axAttr(matches[0], "AXValue") as? String : (axAttr(matches[0], "AXURL") as? URL)?.path
+              else { throw fail("无法核实己方新增结果") }
+        return observed
+    }
+}
+
+private struct OutboxRun {
+    let scope: [String: String], surface: ChatSurface, index: Int, expires: TimeInterval
+}
+private var outboxRun: OutboxRun?
+
+private func outboxCommand(_ command: String, _ args: [String]) throws -> [String: Any] {
+    let previous = outboxRun
+    outboxRun = nil  // consume before any UI effect, including on timeout or mismatch
+    guard let json = args.first, let scope = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: String],
+          let claim = scope["claim_id"], !claim.isEmpty else { throw fail("缺少领取标识") }
+    let now = ProcessInfo.processInfo.systemUptime
+    if command == "outboxInspect", args.count == 2 {
+        let surface = try ChatSurface(args[1], select: true)
+        outboxRun = OutboxRun(scope: scope, surface: surface, index: 0, expires: now + 90)
+        return ["ok": true, "status": "identified", "claim_id": claim, "before": surface.view.json]
+    }
+    guard let run = previous, args.count == 4, now < run.expires, Int(args[1]) == run.index,
+          let dispatch = scope["dispatch_id"], !dispatch.isEmpty,
+          run.scope.merging(["dispatch_id": dispatch], uniquingKeysWith: { old, _ in old }) == scope
+          else { throw fail("发送授权已失效") }
+    let kind = args[2], value = args[3], chat = run.surface
+    try chat.trigger(kind, value)
+    usleep(900_000)
+    let next = try ChatSurface(chat.view.target)
+    let observed = try next.observed(chat, kind: kind, value: value)
+    usleep(400_000)
+    let final = try ChatSurface(chat.view.target)
+    guard next.unchanged(final), try final.observed(chat, kind: kind, value: value) == observed else {
+        throw fail("无法确认稳定结果")
+    }
+    outboxRun = OutboxRun(scope: scope, surface: final, index: run.index + 1, expires: run.expires)
+    return ["ok": true, "status": "observed", "direction": "outbound", "kind": kind, "value": observed,
+            "claim_id": claim, "dispatch_id": dispatch, "after": final.view.json, "row": final.view.rows.last!]
+}
+
 func runCommand(_ cmd: String, _ args: [String]) async -> [String: Any] {
     do {
         switch cmd {
+        case "outboxInspect", "outboxSend":
+            return try outboxCommand(cmd, args)
         case "request":
             let screen = CGRequestScreenCaptureAccess()
             return ["ok": true, "screenPreflight": screen, "axTrusted": AXIsProcessTrusted()]

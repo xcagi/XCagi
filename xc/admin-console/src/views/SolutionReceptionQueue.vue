@@ -20,7 +20,7 @@ import { ref } from 'vue'
 import api from '@/api/core'
 
 type Stage = 'received' | 'assigned' | 'service_reviewed' | 'assessed' | 'approved' | 'awaiting_quote_review'
-type Item = { audit_code: string; stage: Stage }
+type Item = { audit_code: string; stage: Stage; public_contact?: boolean }
 defineEmits<{ select: [code: string] }>()
 const labels: Record<Stage, string> = {
   received: '待小X接单', assigned: '接待处理中', service_reviewed: '客服已核对', assessed: '生态伙伴已评估', approved: '方案已批准，待授权', awaiting_quote_review: '原报价已变更，待复核',
@@ -36,7 +36,8 @@ async function load(before: number) {
   error.value = ''
   try {
     const page = await api.get<{items: Item[]; next: number}>(`/api/xcmax/market-proxy/enterprise-solutions/queue/${before}`)
-    items.value = before ? [...items.value, ...page.items] : page.items
+    const solutions = page.items.filter(item => !item.public_contact)
+    items.value = before ? [...items.value, ...solutions] : solutions
     next.value = page.next
     loaded.value = true
   } catch (cause) {

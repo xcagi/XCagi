@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { app, net } from 'electron'
 import { autoUpdater } from 'electron-updater'
+import { appendUpdaterEvent } from './update-install-receipts.js'
 
 const MAX_ATTEMPTS = 8
 const IDLE_TIMEOUT_MS = 60_000
@@ -47,6 +48,7 @@ export interface ResumableDownloadOptions {
   onProgress?: (progress: ResumableProgress) => void
   cancellationToken?: { onCancel: (listener: () => void) => { dispose: () => void } }
   createRequest: ResumableRequestFactory
+  onTransfer?: typeof appendUpdaterEvent
   attempts?: number
   retryDelayMs?: number
 }
@@ -67,20 +69,13 @@ async function fileSize(file: string): Promise<number> {
   }
 }
 
-async function fileSha512(file: string): Promise<string> {
+async function fileSha512(file: string, secondary?: ReturnType<typeof createHash>): Promise<string> {
   const hash = createHash('sha512')
   for await (const chunk of createReadStream(file)) {
     hash.update(chunk as Buffer)
+    secondary?.update(chunk as Buffer)
   }
   return hash.digest('base64')
-}
-
-function totalSizeFromRange(value: string | undefined, start: number): number {
-  const match = /^bytes\s+\d+-\d+\/(\d+)$/i.exec(value || '')
-  if (match) {
-    return Number(match[1])
-  }
-  return start
 }
 
 async function sleep(ms: number): Promise<void> {
@@ -109,12 +104,18 @@ export async function downloadResumable(options: ResumableDownloadOptions): Prom
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      await downloadAttempt(options)
+      const range = await downloadAttempt(options)
       if (options.sha512) {
-        const actual = await fileSha512(options.partFile)
+        const digest = range && options.onTransfer ? createHash('sha256') : undefined
+        const actual = await fileSha512(options.partFile, digest)
         if (actual !== options.sha512) {
           await fs.rm(options.partFile, { force: true })
           throw new Error('更新包 sha512 校验失败，已丢弃分片后重试')
+        }
+        if (digest && range && await fileSize(options.partFile) === Number(range.content_range.split('/')[1])) {
+          options.onTransfer?.('download_resumed_verified', {
+            ...range, transfer_id: actual, installer_sha256: digest.digest('hex'),
+          })
         }
       }
       await fs.mkdir(path.dirname(options.destination), { recursive: true })
@@ -131,7 +132,8 @@ export async function downloadResumable(options: ResumableDownloadOptions): Prom
   throw lastError ?? new Error('更新包下载失败')
 }
 
-async function downloadAttempt(options: ResumableDownloadOptions): Promise<void> {
+async function downloadAttempt(options: ResumableDownloadOptions) {
+  let range: { range_start: number; status: number; content_range: string } | undefined
   const start = await fileSize(options.partFile)
   const headers: Record<string, string> = {}
   for (const [name, value] of Object.entries(options.headers || {})) {
@@ -164,7 +166,14 @@ async function downloadAttempt(options: ResumableDownloadOptions): Promise<void>
       if (error) {
         if (writer && !writer.destroyed) {
           // Flush the bytes already received so the next attempt can resume from them.
-          writer.end(() => reject(error))
+          writer.end(() => {
+            if (writer && writer.bytesWritten && options.sha512) {
+              options.onTransfer?.('download_interrupted', {
+                transfer_id: options.sha512, saved_bytes: (range ? start : 0) + writer.bytesWritten,
+              })
+            }
+            reject(error)
+          })
         } else {
           reject(error)
         }
@@ -210,14 +219,23 @@ async function downloadAttempt(options: ResumableDownloadOptions): Promise<void>
             finish(new Error(`更新包下载失败：HTTP ${response.statusCode}`))
             return
           }
-          const resume = start > 0 && response.statusCode === 206
-          const append = resume
-          const total = resume
-            ? totalSizeFromRange(headerValue(response.headers, 'content-range'), start)
-            : start + Number(headerValue(response.headers, 'content-length') || 0)
-          writer = createWriteStream(options.partFile, { flags: append ? 'a' : 'w' })
+          const resume = response.statusCode === 206
+          let total = Number(headerValue(response.headers, 'content-length') || 0)
+          if (resume) {
+            const value = headerValue(response.headers, 'content-range') || ''
+            const size = Number(value.split('/')[1])
+            if (!start || !Number.isSafeInteger(size) || size <= start ||
+                value !== `bytes ${start}-${size - 1}/${size}` || (total && total !== size - start)) {
+              response.stream.resume()
+              finish(new Error('更新包分片与本地断点不匹配'))
+              return
+            }
+            total = size
+            range = { range_start: start, status: response.statusCode, content_range: value }
+          }
+          writer = createWriteStream(options.partFile, { flags: resume ? 'a' : 'w' })
           const output = writer
-          let transferred = append ? start : 0
+          let transferred = resume ? start : 0
           let lastTick = Date.now()
           let lastTransferred = transferred
 
@@ -240,6 +258,7 @@ async function downloadAttempt(options: ResumableDownloadOptions): Promise<void>
           }
 
           response.stream.on('data', (chunk: Buffer) => {
+            if (settled) return
             armIdleTimer()
             transferred += chunk.length
             if (!output.write(chunk)) {
@@ -249,7 +268,7 @@ async function downloadAttempt(options: ResumableDownloadOptions): Promise<void>
             report()
           })
           response.stream.on('end', () => {
-            output.end(() => finish())
+            if (!settled) output.end(() => finish())
           })
           response.stream.on('error', (error: Error) => finish(error))
           output.on('error', (error: Error) => finish(error))
@@ -261,6 +280,7 @@ async function downloadAttempt(options: ResumableDownloadOptions): Promise<void>
       finish(error instanceof Error ? error : new Error(String(error)))
     }
   })
+  return range
 }
 
 function electronRequestFactory(): ResumableRequestFactory {
@@ -285,7 +305,7 @@ function electronRequestFactory(): ResumableRequestFactory {
 
 /**
  * Route Electron-updater's full installer downloads through Range resume.
- * Falls back to the original executor for non-Windows targets or non-installer files.
+ * Keep the upstream transport for other files and downloads without a signed digest.
  */
 export function installResumableUpdaterDownload(): boolean {
   const updater = autoUpdater as unknown as {
@@ -299,9 +319,6 @@ export function installResumableUpdaterDownload(): boolean {
   const original = executor.download.bind(executor)
   executor.download = async (url: unknown, destination: unknown, options: unknown) => {
     const urlText = String(url)
-    if (process.platform !== 'win32' || !/\.exe(?:$|\?)/i.test(urlText)) {
-      return original(url, destination, options)
-    }
     const downloadOptions = (options || {}) as {
       sha512?: string
       headers?: Record<string, string | string[] | undefined>
@@ -309,6 +326,9 @@ export function installResumableUpdaterDownload(): boolean {
       cancellationToken?: { onCancel: (listener: () => void) => { dispose: () => void } }
     }
     const sha512 = String(downloadOptions.sha512 || '')
+    const installer = (process.platform === 'win32' && /\.exe(?:$|[?#])/i.test(urlText)) ||
+      (process.platform === 'darwin' && /\.zip(?:$|[?#])/i.test(urlText))
+    if (!installer || !/^[A-Za-z0-9+/]{86}==$/.test(sha512)) return original(url, destination, options)
     const partName = sha512.slice(0, 24).replace(/[^A-Za-z0-9]/g, '') || 'installer'
     await downloadResumable({
       url: urlText,
@@ -319,6 +339,7 @@ export function installResumableUpdaterDownload(): boolean {
       onProgress: downloadOptions.onProgress,
       cancellationToken: downloadOptions.cancellationToken,
       createRequest: electronRequestFactory(),
+      onTransfer: appendUpdaterEvent,
     })
     return String(destination)
   }

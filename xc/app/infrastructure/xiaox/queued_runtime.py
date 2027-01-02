@@ -437,7 +437,7 @@ def enqueue_resume(
     model_checkpoint: str | None = None,
     released_route: tuple[str, str] | None = None,
 ) -> AgentRun:
-    """Publish a continuation and its queue row in the same host transaction."""
+    """Publish atomically, or return the unchanged blocked parent at a verified read ceiling."""
     from app.application.agent_orchestrator.task_models import task_from_run
     from app.db.models.agent import AgentTaskExecutionRecord
     from app.domain.task_lifecycle.control import SessionBook, remember
@@ -493,6 +493,7 @@ def enqueue_resume(
                 raise XiaoxBindingError("binding_conflict", "原任务仍有执行权或已经结束")
             if not lock_queue_snapshot(db, parent.run_id, execution):
                 raise XiaoxBindingError("binding_conflict", "任务执行权已变化")
+        read_resume = None
         if current.status == "blocked":
             from app.infrastructure.xiaox.model_checkpoint import settled_model_checkpoint
 
@@ -504,7 +505,14 @@ def enqueue_resume(
                 ):
                     raise XiaoxBindingError("reconciliation_required", "原检查点尚无已核验响应")
             elif not released_route and result.get("retryable") is not True:
-                raise XiaoxBindingError("run_inactive", "原任务尚不满足安全续跑条件")
+                from app.application.agent_runtime.goal_verification_task import blocked_review
+                from app.infrastructure.xiaox.read_recovery import resume_read_stop
+
+                if mutation is not None and not receipt_continuation and not model_checkpoint and execution is not None:
+                    read_resume = ("blocked" if blocked_review(current, result)
+                                   else resume_read_stop(current, metadata, result))
+                if not read_resume:
+                    raise XiaoxBindingError("run_inactive", "原任务尚不满足安全续跑条件")
             # Explicit new request admission and the durable queue claim share
             # this CAS. Preserve all original goals, receipts and budget use;
             # existing pause/cancel, parent controls and unknown-effect guards
@@ -547,11 +555,15 @@ def enqueue_resume(
         expected, first_admission = parent, False
         if canonicalize("agent", parent.status) == "running":
             first_admission = stage_continuation_checkpoint(db, queue, current, execution)
-        if first_admission or receipt_continuation:
+        if first_admission or receipt_continuation or read_resume:
             # Parent queue -> child queue/run -> parent run. Existing and first
             # queues must both settle exact original effects before admitting
             # another decision turn; a final parent CAS rolls all changes back.
             validate_synchronous_continuation_receipts(db, parent, first_admission=first_admission)
+            if read_resume == "blocked":
+                if execution.state != "blocked":
+                    raise XiaoxBindingError("binding_conflict", "原任务队列与停止原因不一致")
+                return parent  # No admission, mutation, new lease or budget replenishment.
         if canonicalize("agent", parent.status) == "running":
             if not repository.save_if_unchanged_in_session(db, current, parent):
                 raise XiaoxBindingError("binding_conflict", "原任务状态已变化，请重新读取")
@@ -562,6 +574,11 @@ def enqueue_resume(
         if not released_route:
             assert mutation is not None
             mutation(current, metadata)
+            if read_resume:
+                request = current.metadata.get("_xiaox_queued_request") or {}
+                if (request.get("answer_to_waiting_input") is not True or request.get("state") != "queued"
+                        or request.get("request_key") == pending.get("request_key")):
+                    raise XiaoxBindingError("run_inactive", "读取续办需要原会话的新请求")
         if not repository.save_if_unchanged_in_session(
             db, current, expected, allow_verified_xiaox_recovery=bool(released_route),
             require_uncontrolled=bool(released_route),

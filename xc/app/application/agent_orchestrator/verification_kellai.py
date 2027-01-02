@@ -43,6 +43,20 @@ def delivery_verification_contract(run) -> dict:
     }
 
 
+def verify_application(output, context):
+    """Verify only the request or existing delegation. It proves no provider action."""
+    from app.application.tools.kellai import _reception_requester
+    from app.domain.shared_services.kellai_binding_store import read_reception_application
+
+    _reception_requester(context)
+    fact = read_reception_application(context["_actor_authorization"])
+    source = "kellai_reception_application"
+    if not fact or output.get("success") is not True or output.get("data") != fact:
+        return _report("inconclusive", "kellai_application_unconfirmed", source)
+    return _report("verified", "kellai_application_read_back", source,
+                   application_id=fact["application_id"], state=fact["status"])
+
+
 def verify_kellai_delivery(run, step, call, context: dict) -> dict:
     from app.application import kellai_binding_app_service as binding
     from app.application.tools.kellai import delivery_request_id

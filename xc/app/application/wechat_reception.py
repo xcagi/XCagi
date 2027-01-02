@@ -5,14 +5,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
-import json
 import logging
 import os
 import re
-import threading
 import time
 import uuid
 from typing import Any, Awaitable, Callable
+
+from app.application.wechat_outbox import WeChatOutbox, _bound, _outbound_error, _verified
+from app.application.wechat_outbox import _parts as _parts
 
 _CAMPUS_EMPLOYEE_ID = "campus-sales-employee"
 _CAMPUS_MODULE: Any = None
@@ -159,9 +160,6 @@ def _wechat_bridge_modules() -> list[Any]:
     return mods
 
 
-_ACTIVE_OUTBOX_LOCK = threading.Lock()
-
-
 def _wechat_data_dir():
     from pathlib import Path
 
@@ -173,166 +171,65 @@ def _wechat_data_dir():
     return Path(explicit).expanduser() if explicit else Path.home() / ".xcagi"
 
 
-def _active_outbox_path():
-    return _wechat_data_dir() / "wechat-active-outbox.json"
+def _bridge_owner(uid, origin, identifier):
+    owners = [m for m in _wechat_bridge_modules() if m.__name__ == origin
+              and callable(getattr(m, "outbox_owns", None)) and m.outbox_owns(uid, identifier)]
+    return owners[0] if len(owners) == 1 else None
 
 
-def _load_active_outbox() -> list[dict[str, Any]]:
-    try:
-        raw = json.loads(_active_outbox_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
-    items = raw.get("items") if isinstance(raw, dict) else raw
-    return [dict(it) for it in items if isinstance(it, dict)] if isinstance(items, list) else []
-
-
-def _save_active_outbox(items: list[dict[str, Any]]) -> None:
-    p = _active_outbox_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps({"items": items}, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, p)
-
-
-def _active_target_allowed(target: str) -> bool:
-    try:
-        raw = json.loads((_wechat_data_dir() / "wechat-allowlist.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = []
-    allow = [str(x).strip() for x in raw if str(x).strip()] if isinstance(raw, list) else []
-    a = str(target or "").strip()
-    if not a:
-        return False
-    for g in allow:
-        b = str(g or "").strip()
-        if not b:
-            continue
-        if a == b or (len(b) >= 2 and a.startswith(b)) or (len(a) >= 2 and b.startswith(a)):
-            return True
-    return False
-
-
-def enqueue_wechat_active(target: str, text: str, files: list[str] | None = None, *, source: str = "wechat_delivery") -> dict[str, Any]:
-    from pathlib import Path
-
-    target = str(target or "").strip()
-    text = str(text or "").strip()
-    raw_files = files if isinstance(files, list) else []
-    clean_files: list[str] = []
-    for raw in raw_files:
-        raw_path = str(raw or "").strip()
-        if not raw_path:
-            continue
-        if len(clean_files) >= 8:
-            return {"ok": False, "error": "附件最多 8 个"}
-        fp = Path(raw_path).expanduser()
-        if not fp.is_file():
-            return {"ok": False, "error": f"附件不存在：{raw_path}"}
-        if fp.stat().st_size <= 0:
-            return {"ok": False, "error": f"附件是空文件：{fp.name}"}
-        clean_files.append(str(fp.resolve()))
-    if not target:
-        return {"ok": False, "error": "缺少接收人/群名称"}
-    if not text and not clean_files:
-        return {"ok": False, "error": "缺少发送内容或附件"}
-    if len(text) > 2000:
-        return {"ok": False, "error": "消息内容不能超过 2000 字"}
-    if not _active_target_allowed(target):
-        return {"ok": False, "error": f"目标「{target}」不在微信接待名单内，已拦截"}
-    if re.search(r"<\s*/?\s*(?:tool_call|function|parameter)\b", text, re.I):
-        return {"ok": False, "error": "外发文本含工具标记，已安全拦截"}
-    item = {
-        "id": f"wxactive-{uuid.uuid4().hex[:16]}",
-        "kind": "chat",
-        "target": target,
-        "text": text,
-        "files": clean_files,
-        "source": str(source or ""),
-        "status": "pending",
-        "created_at": time.time(),
-        "updated_at": time.time(),
-    }
-    with _ACTIVE_OUTBOX_LOCK:
-        items = _load_active_outbox()
-        # Never evict an original outstanding/unknown send to make space.
-        items = [it for it in items if it.get("status") in ("pending", "sending", "uncertain")
-                 or time.time() - float(it.get("updated_at") or 0) < 86_400]
-        if len(items) >= 2000:
-            return {"ok": False, "error": "外发队列需要人工核对归档，未创建新原单"}
-        items.append(item)
-        _save_active_outbox(items)
-    return {"ok": True, "id": item["id"], "target": target}
-
-
-def claim_wechat_active() -> dict[str, Any] | None:
-    now = time.time()
-    with _ACTIVE_OUTBOX_LOCK:
-        items = _load_active_outbox()
-        dirty = False
-        for it in items:
-            if it.get("status") == "sending" and now - float(it.get("updated_at") or 0) > 180:
-                # A lost acknowledgement does not establish that sending did
-                # not happen. Preserve the original request; never re-claim it.
-                it["status"] = "uncertain"
-                it["updated_at"] = now
-                dirty = True
-        picked = next((it for it in items if it.get("status") == "pending"), None)
-        if picked is not None:
-            picked["status"] = "sending"
-            picked["updated_at"] = now
-            dirty = True
-        if dirty:
-            _save_active_outbox(items)
-        return dict(picked) if picked is not None else None
-
-
-def ack_wechat_active(item_id: str, ok: bool, detail: str = "", error: str = "") -> dict[str, Any] | None:
-    if not str(item_id or "").startswith("wxactive-"):
-        return None
-    now = time.time()
-    with _ACTIVE_OUTBOX_LOCK:
-        items = _load_active_outbox()
-        found = None
-        for it in items:
-            if str(it.get("id") or "") == item_id:
-                if it.get("status") not in ("sending", "uncertain"):
-                    return None
-                it["status"] = "sent" if ok else "uncertain"
-                it["detail"] = str(detail or "")[:500]
-                it["error"] = str(error or "")[:500]
-                it["updated_at"] = now
-                found = dict(it)
-                break
-        if found is not None:
-            _save_active_outbox(items)
-        return found
+_outbox = WeChatOutbox(lambda: _wechat_data_dir(), _bridge_owner)
+enqueue_wechat_active = _outbox.enqueue_wechat_active
+claim_wechat_active = _outbox.claim_wechat_active
+ack_wechat_active = _outbox.ack_wechat_active
+_load_active_outbox = _outbox._load_active_outbox
+_save_active_outbox = _outbox._save_active_outbox
 
 
 class DesktopQueueWeChatSender:
     """Active WeChat sender backed by the desktop reception outbox queue."""
 
+    def customer_message_error(self, contact: str, text: str) -> str:
+        return _outbound_error(contact, text, _outbox._authorized_target(contact))
+
     def send_wechat_message(self, contact: str, text: str) -> dict[str, Any]:
-        queued = enqueue_wechat_active(contact, text, source="host_delivery")
+        return {"success": False, "message_sent": False, "error": "缺少原业务单，未发送"}
+
+    def send_customer_message(self, uid: int | None, contact: str, text: str, order_id: str) -> dict[str, Any]:
+        queued = enqueue_wechat_active(contact, text, source="host_delivery", market_user_id=uid, order_id=order_id)
         if not queued.get("ok"):
-            return {
-                "success": False,
-                "message_sent": False,
-                "error": str(queued.get("error") or "提交微信外发队列失败"),
-            }
-        return {
-            "success": True,
-            "message_sent": True,
-            "queued": True,
-            "id": str(queued.get("id") or ""),
-            "detail": "已提交本机微信外发队列，等待桌面端发送",
-        }
+            return {"success": False, "message_sent": False, "error": str(queued.get("error") or "提交微信外发队列失败")}
+        return {"success": True, "status": "queued", "message_sent": False, "queued": True, "id": queued["id"], "binding": queued["binding"],
+                "detail": "已提交本机微信外发队列，等待桌面端发送"}
+
+    def reconcile_customer_message(self, uid: int, contact: str, text: str, item_id: str, order_id: str) -> dict[str, Any]:
+        with _outbox._outbox_lock():
+            matches = [it for it in _load_active_outbox() if it.get("id") == item_id]
+        if len(matches) == 1 and matches[0].get("order_id") == order_id and _bound(matches[0]):
+            item = matches[0]
+            binding = (item.get("source"), item.get("market_user_id"), item.get("target"), item.get("text"))
+            if (not item.get("files") and type(item.get("market_user_id")) is int
+                    and binding == ("host_delivery", uid, contact, text)
+                    and _outbox._original_receipt(item, ("queued", "unknown"))):
+                state = item.get("status")
+                if state == "sent" and _verified(item):
+                    return {"success": True, "status": "sent", "message_sent": True, "id": item_id}
+                if (item["authorization"] == _outbox._authorized_target(contact)
+                        and (state == "pending" or (state == "sending" and time.time() - item.get("claimed_at", 0) <= 180))):
+                    return {"success": True, "queued": True, "id": item_id}
+        return {"success": False, "id": item_id, "error": "原微信发送回执缺失或未核实，勿重发"}
 
 
 async def campus_outbox_claim(context: dict[str, Any]) -> dict[str, Any]:
     uid = int(context.get("user_id") or 0)
-    item = await asyncio.to_thread(claim_wechat_active)
-    if item:
+    host = context.get("_outbox_host", "")
+    if not host:
+        return {"item": None, "status": "unverified"}
+    requested = context.get("_outbox_item", "")
+    caller = [str(uid), str(context.get("tenant_id") or "")]
+    item = await asyncio.to_thread(claim_wechat_active, host, caller, requested)
+    if item or requested:
         return {"item": item}
+    origin = "campus"
     try:
         item = await asyncio.to_thread(_campus_module().outbox_claim, uid)
     except Exception as exc:  # noqa: BLE001 - 校园包不可用时仍允许其它已声明桥接的员工包出队
@@ -342,33 +239,30 @@ async def campus_outbox_claim(context: dict[str, Any]) -> dict[str, Any]:
             if hasattr(mod, "outbox_claim"):
                 item = await asyncio.to_thread(mod.outbox_claim, uid)
                 if item:
+                    origin = mod.__name__
                     break
-    return {"item": item}
+    if not item:
+        return {"item": None}
+    return {"item": await asyncio.to_thread(_outbox._bridge_claim, host, uid, origin, item)}
 
 
 async def campus_outbox_ack(context: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     uid = int(context.get("user_id") or 0)
     item_id = str(body.get("id") or "")
-    ok_flag = bool(body.get("ok"))
-    detail = str(body.get("detail") or "")
-    error = str(body.get("error") or "")
-    active = await asyncio.to_thread(ack_wechat_active, item_id, ok_flag, detail, error)
-    if active is not None:
-        return {"ok": True, "id": item_id, "status": active.get("status"), "detail": active.get("detail"), "error": active.get("error"), "recipient_confirmed": False}
-    if item_id.startswith("wxactive-"):
-        return {"ok": False, "id": item_id, "status": "unverified"}
-    for mod in _wechat_bridge_modules():
-        owns_fn = getattr(mod, "outbox_owns", None)
-        if callable(owns_fn) and await asyncio.to_thread(owns_fn, uid, item_id):
-            return await asyncio.to_thread(mod.outbox_ack, uid, item_id, ok_flag, detail, error)
-    return await asyncio.to_thread(
-        _campus_module().outbox_ack,
-        uid,
-        item_id,
-        ok_flag,
-        detail,
-        error,
-    )
+    host = context.get("_outbox_host", "")
+    result = await asyncio.to_thread(ack_wechat_active, host, body)
+    if item_id.startswith("wxactive-") or result.get("status") not in ("sent", "moment"):
+        return result
+    origin = result.pop("source")
+    if origin == "campus":
+        mod = _campus_module()
+    else:
+        mod = await asyncio.to_thread(_bridge_owner, uid, origin, item_id)
+        if mod is None:
+            return {**result, "ok": False, "status": "unverified"}
+    saved = await asyncio.to_thread(mod.outbox_ack, uid, item_id, result["message_sent"],
+                                    str(body.get("detail") or ""), str(body.get("error") or ""))
+    return {**result, "ok": saved.get("ok") is True}
 
 
 MOMENT_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".gif"}

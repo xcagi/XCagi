@@ -17,7 +17,7 @@ from .test_customer_service_bridge_routes import bridge_app as bridge_app
 PREFIX = "/api/mod/xcagi-customer-service-bridge/user-cs/"
 CONTACT = "合成客户甲"
 UID = 910011
-SENT = {"success": True, "message_sent": True}
+SENT = {"success": True, "status": "sent", "message_sent": True}
 QUEUE = {**SENT, "queued": True, "id": "synthetic-queue-1"}
 
 
@@ -72,6 +72,7 @@ def test_repeated_queue_receipt_is_not_a_business_send(mailbox, kind):
     ("receipt", "state"),
     [
         ({"success": True}, "accepted"),
+        ({"success": True, "message_sent": True}, "unknown"),
         ({**SENT, "status": "accepted"}, "accepted"),
         ({**SENT, "status": "queued", "request_id": "sample-1"}, "queued"),
         ({**SENT, "status": "clicked"}, "unknown"),
@@ -224,3 +225,38 @@ def test_progress_receipt_preserves_concurrent_updates(mailbox):
     assert doc["stage"] == "delivering"
     assert doc["delivery"]["status"] == "in_progress"
     assert doc["delivery"]["last_progress_notice_at"]
+
+
+def test_desktop_denial_then_authorized_retry_and_revoke(mailbox, monkeypatch, tmp_path):
+    import json
+    from app.application import wechat_reception as queue
+
+    post, _ = mailbox
+    monkeypatch.setattr(host, "get_desktop_automation_service", queue.DesktopQueueWeChatSender)
+    path = pipelines._pipeline_file(UID)
+    allow = tmp_path / "wechat-allowlist.json"
+    for names in ([], [CONTACT[:-1]], [CONTACT + "分组"], [CONTACT, CONTACT]):
+        allow.write_text(json.dumps(names))
+        rejected = post()
+        assert rejected["delivery_state"] == "rejected" and rejected["error"] == rejected["data"]["error"]
+        assert rejected["error"] and not rejected["replayed"] and not rejected["reconciliation_required"]
+        assert not path.exists() and not queue._load_active_outbox()
+    allow.write_text(json.dumps([CONTACT]))
+    first = post()
+    assert first["delivery_state"] == "queued" and not first["data"]["message_sent"]
+    allow.write_text("[]")
+    again = post()
+    assert again["replayed"] and again["data"]["id"] == first["data"]["id"]
+    assert again["delivery_state"] == "unknown" and again["reconciliation_required"]
+    allow.write_text(json.dumps([CONTACT]))
+    assert post()["delivery_state"] == "unknown" and queue.claim_wechat_active("synthetic-host") is None
+    assert len(queue._load_active_outbox()) == 1 and pipelines.load_pipeline(UID)["stage"] == "idle"
+
+
+def test_failed_channel_keeps_original_reason_and_never_resubmits(mailbox):
+    post, send = mailbox
+    send.return_value = {"success": False, "message_sent": False, "error": "合成通道响应中断"}
+    for response in (post(), post()):
+        assert response["delivery_state"] == "unknown" and response["reconciliation_required"]
+        assert response["error"] == response["data"]["error"] == send.return_value["error"]
+    assert send.call_count == 1 and pipelines.load_pipeline(UID)["stage"] == "idle"

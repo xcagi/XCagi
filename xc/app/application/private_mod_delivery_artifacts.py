@@ -95,6 +95,7 @@ async def install_custom_delivery_artifact(
     *,
     owner_scope: str = "",
     artifact_id: str = "",
+    market_id: int | None = None,
 ) -> dict[str, Any]:
     """下载已验收的账号私有产物，安装成功后再回写交付回执。"""
     token = str(market_token or "").strip()
@@ -209,6 +210,7 @@ async def install_custom_delivery_artifact(
             version=installed_version,
             package_sha256=package_sha256,
             receipt_token=receipt_token,
+            employee_market_id=market_id if manifest.get("private_employee_runtime") else None,
         )
         ok, message, metadata = get_mod_manager().install_mod_package(
             str(tmp_path), verify_signature=True, activate=True, owner_scope=owner_scope
@@ -227,6 +229,9 @@ async def install_custom_delivery_artifact(
 
         if installed_version != expected_version:
             raise RuntimeError("定制产物版本与下载凭证不匹配")
+        from app.application.mod_delivery_receipt_outbox import bind_employee_delivery
+
+        bind_employee_delivery(owner_scope, market_id, manifest, receipt_id, ticket_id)
         return service_success(
             artifact_kind=kind,
             artifact_id=artifact_id,
@@ -372,6 +377,7 @@ async def update_private_mod_from_library(
             version=manifest_version,
             package_sha256=expected_digest,
             receipt_token=receipt_token,
+            employee_market_id=int(remote.get("owner_user_id") or 0) if manifest.get("private_employee_runtime") else None,
         )
         ok, message, metadata = manager.install_mod_package(
             str(tmp_path), verify_signature=True, activate=True, owner_scope=owner_scope
@@ -381,6 +387,10 @@ async def update_private_mod_from_library(
         from app.infrastructure.mods.install_receipts import read_verified_install
 
         receipt = read_verified_install(mid, mods_root=manager.mods_root)
+        from app.application.mod_delivery_receipt_outbox import bind_employee_delivery
+
+        if receipt and receipt.get("package_sha256") == expected_digest:
+            bind_employee_delivery(owner_scope, remote.get("owner_user_id"), manifest, receipt_id, ticket_id)
         restart = bool(receipt and receipt.get("requires_restart"))
         try:
             from app.infrastructure.mods.mod_manager import ensure_mod_api_ready

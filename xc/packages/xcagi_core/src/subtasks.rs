@@ -694,6 +694,33 @@ mod python {
         )
     }
 
+    // SQL checks the live actor, parent approval, call and exact release graph.
+    // A dependency contract cannot describe a second employee execution.
+    fn architect_dependencies(contract: &Value<'_>) -> PyResult<bool> {
+        let input = contract.getattr("input_data")?;
+        let plan = input.field("plan_id")?;
+        let nodes = input.field("nodes")?;
+        let (Some(id), Some(nodes)) = (plan.string(), nodes.list()) else {
+            return Ok(false);
+        };
+        if contract.getattr("employee_id")?.ne("top-architect")?
+            || !id
+                .strip_prefix("emp-collab-")
+                .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            || contract.getattr("task_id")?.ne(format!("task_{id}"))?
+            || input.field("assignments")?.is_truthy()?
+            || nodes.len() == 0
+        {
+            return Ok(false);
+        }
+        for node in nodes {
+            if node.field("tool_id")?.ne("employee")? || node.field("action")?.ne("context")? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     // Check the child against its declared parent before linking revisions.
     // As in Codex agent/control/resume, identity validation grants no authority.
     #[pyfunction]
@@ -718,10 +745,11 @@ mod python {
                 && (relation.ne("subtask")?
                     || contract.getattr("mod_id")?.is_truthy()?
                     || allowed.len()? != 1
-                    || !matches!(
-                        allowed.get_item(0)?.string(),
-                        Some("super_employee.develop" | "employee.execute")
-                    )
+                    || match allowed.get_item(0)?.string() {
+                        Some("super_employee.develop" | "employee.execute") => false,
+                        Some("employee.context") => !architect_dependencies(contract)?,
+                        _ => true,
+                    }
                     || contract.getattr("required_capabilities")?.ne(&allowed)?))
         {
             return invalid(

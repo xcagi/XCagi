@@ -46,7 +46,10 @@ class ContractsHandlers:
             self.services.save_field_overrides(uid, body.values, username=body.username)
             return True
 
-        self.records.mutate_pipeline(uid, apply_fields, username=body.username)
+        try:
+            self.records.mutate_pipeline(uid, apply_fields, username=body.username)
+        except ValueError:
+            return {"success": False, "error": "合同金额或字段无效"}
         return {
             "success": True,
             "data": self.services.build_merged_fields(uid, username=body.username),

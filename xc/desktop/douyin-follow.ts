@@ -134,7 +134,8 @@ export function following(names:string[], service:string, opened:boolean):Data {
 }
 
 export async function follow(data:Data, scope:string, service:string, open:(url:string)=>BrowserWindow,
-  live:()=>boolean, account:()=>Promise<Data>, used:Set<string>, fan:(name:string)=>Promise<Data>):Promise<Data> {
+  live:()=>boolean, account:()=>Promise<Data>, used:Set<string>, fan:(name:string)=>Promise<Data>,
+  approvalMode:()=>Promise<string>):Promise<Data> {
   const raw=data.payload || '', actual=Buffer.from(data.signature || ''), expected=Buffer.from(sign(raw))
   if (!scope || !live() || actual.length!==expected.length || !timingSafeEqual(actual,expected)) return {error:'关注指令无效'}
   const cmd:Command=JSON.parse(raw)
@@ -219,7 +220,7 @@ export async function follow(data:Data, scope:string, service:string, open:(url:
     const me=await account()
     if (!active() || me.role!=='self' || me.number!==service || before.number===service) return finish('changed')
     if (before.state!=='available' || cmd.check) return finish(before.state,before.number)
-    if (data.chat_approval_mode!=='full' || Date.now()-cmd.issued>30000) return finish('manual')
+    if (await approvalMode()!=='full' || !active() || Date.now()-cmd.issued>30000) return finish('manual')
     number=before.number
     if (!number) return finish('unavailable')
     attempted=true

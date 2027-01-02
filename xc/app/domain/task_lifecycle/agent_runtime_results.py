@@ -32,6 +32,8 @@ from app.domain.task_lifecycle.runtime_hierarchy_feedback import (
 )
 from app.domain.task_lifecycle.runtime_read_failures import (
     READ_FAILURE_MESSAGE,
+    gap_message,
+    read_diagnostics,
     read_failure_message,
     terminal_read_failure,
 )
@@ -110,6 +112,20 @@ def _unknown_message(result, rows, notice):
     return "\n".join(lines)
 
 
+def _read_outcome(status: ClassifiedRunStatus, result: dict, rows: list[dict]) -> ClassifiedRunStatus:
+    """Keep settled evidence gaps distinct from user, approval and uncertain-effect waits."""
+    if ((status, result.get("error_code")) in {
+            ("failed", "business_read_failed"), ("blocked", "react_no_progress_exhausted"),
+        }
+            and not result.get("reconciliation_required") and not result.get("pending_approval")
+            and not result.get("needs_user_input") and (diagnostics := read_diagnostics(rows))):
+        message = gap_message(diagnostics)
+        result.update(execution_state="blocked", exit_status="blocked", read_evidence=diagnostics,
+                      error=message, output=message, retryable=False)
+        return "blocked"
+    return status
+
+
 def classify_runtime_result(
     result: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -124,7 +140,7 @@ def classify_runtime_result(
         (READ_FAILURE_MESSAGE, read_failure_message, _unknown_message),
     )
     if status is not None:
-        return status
+        return _read_outcome(status, result, rows)
     report = metadata.get("goal_verification")
     if not isinstance(report, dict):
         report = {}
@@ -139,8 +155,9 @@ def classify_runtime_result(
     if not hierarchy_report_verified(metadata, rows, report):
         coverage = {**coverage, "completed": False}
     result["goal_coverage"] = coverage
-    return publish_runtime_goal(
+    status = publish_runtime_goal(
         result, rows, runtime_status, report, reviewed_output,
         (execution_result_proven_not_executed, withhold_runtime_output,
          read_failure_message, INCOMPLETE_GOAL_MESSAGE),
     )
+    return _read_outcome(status, result, rows)

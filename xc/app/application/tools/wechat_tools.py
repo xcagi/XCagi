@@ -95,7 +95,6 @@ WECHAT_WORKFLOW: dict[str, Any] = {
 
 def run_tool_sync(action: str, params: dict[str, Any] | None, context: dict[str, Any]) -> dict[str, Any]:
     """执行微信只读名单工具；由 AI Open MCP 与工作流共用。"""
-    from app.application.wechat_local_db import list_chats, list_groups
     from app.infrastructure.aiopen.principal_context import current_screen_principal
     from app.utils.deployment import is_desktop_mode
 
@@ -118,35 +117,48 @@ def run_tool_sync(action: str, params: dict[str, Any] | None, context: dict[str,
             return {"success": False, "code": "INVALID_PARAMS", "message": "缺少接收人或群名称 target。"}
         if not text and not files:
             return {"success": False, "code": "INVALID_PARAMS", "message": "缺少发送内容 text 或附件 files。"}
-        queued = enqueue_wechat_active(target, text, files, source="wechat_tool")
-        if not queued.get("ok"):
-            return {"success": False, "code": "WECHAT_SEND_REJECTED", "message": str(queued.get("error") or "提交主动发送失败")}
+        import hashlib
+        import json
+
+        principal = current_screen_principal()
+        requester = (principal.principal_id, principal.tenant_id) if principal else (
+            str(context.get("user_id") or ""), str(context.get("tenant_id") or "")
+        )
+        call_id = context.get("tool_call_id") or context.get("idempotency_key") or context.get("call_id")
+        identity = [requester, call_id] if call_id else [
+            requester, context.get("turn_id") or context.get("task_id"), target, text, files
+        ]
+        order = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        queued = enqueue_wechat_active(target, text, files, source="wechat_tool", requester=requester, order_id=order)
         request_id = str(queued.get("id") or "").strip()
-        if not request_id:
-            return {
-                "success": False, "tool": "wechat_send", "queued": True,
-                "execution_state": "unknown", "outcome": "unknown",
-                "reconciliation_required": True, "retryable": False,
-                "message": "外发队列反馈已受理但未返回可关联回执，结果待核实；不要重复发送。",
-            }
+        if not queued.get("ok") and not queued.get("reconciliation_required"):
+            error = str(queued.get("error") or "提交主动发送失败")
+            return {"success": False, "message_sent": False, "code": "WECHAT_SEND_REJECTED",
+                    "retryable": False, "error": error, "message": error}
+        replayed = queued.get("replayed") is True
+        state = queued.get("delivery_state", "queued") if request_id else "unknown"
+        sent = state == "sent" and replayed
+        pending = state == "queued"
+        unknown = not (sent or pending)
+        detail = ("已核验原单渠道发送，尚未核实送达或对方确认。" if sent else
+                  "仅队列受理，未核验渠道发送、送达或对方确认，请保留原回执、不要重复发送。" if pending else
+                  "原发送结果待核实，请核对原回执、不要重复发送。")
         return {
-            "success": True,
-            "tool": "wechat_send",
-            "queued": True,
-            "id": request_id,
-            "request_id": request_id,
-            "execution_state": "pending",
-            "retryable": False,
+            "success": not unknown, "tool": "wechat_send", "replayed": replayed,
+            "queued": pending, "message_sent": sent, "delivery_state": state,
+            "id": request_id, "request_id": request_id, "retryable": False,
+            "execution_state": "completed" if sent else "pending" if pending else "unknown",
+            "reconciliation_required": unknown,
             "delivery_evidence": {
-                "queue_accepted": True,
-                "channel_sent": "unverified",
-                "recipient_received": "unverified",
-                "recipient_confirmed": "unverified",
+                "queue_accepted": queued.get("ok") is True,
+                "channel_sent": "verified" if sent else "unverified",
+                "recipient_received": "unverified", "recipient_confirmed": "unverified",
             },
-            "target": target,
-            "files": len(files),
-            "message": f"已提交主动发送给「{target}」（文字{1 if text else 0}条、附件{len(files)}个），仅队列受理，未核验渠道发送、送达或对方确认，请保留原回执、不要重复发送。",
+            "target": target, "files": len(files), "message": detail,
+            **({"outcome": "unknown", "error": detail} if unknown else {}),
         }
+
+    from app.application.wechat_local_db import list_chats, list_groups
 
     query = str(params.get("q") or "").strip()
     if len(query) > 100:

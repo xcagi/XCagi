@@ -163,13 +163,18 @@ def notify_contract_expiry_items(
         try:
             from app.domain.shared_services import wechat_delivery
 
-            svc = wechat_delivery.get_wechat_sender()
-            result = svc.send_wechat_message(contact, f"合同将于 {end_date} 到期，请及时续签。")
-            if wechat_delivery.message_was_sent(result):
+            out = wechat_delivery.send_notice(
+                uid, username, contact, f"合同将于 {end_date} 到期，请及时续签。", "contract_expiry"
+            )
+            if out["sent"]:
+                if not out["settled_now"]:
+                    continue
                 push_status = "success"
                 pushed += 1
+            elif out["delivery_state"] != "rejected":
+                continue
             else:
-                error_message = "push failed"
+                error_message = "push rejected"
                 failed += 1
         except RECOVERABLE_ERRORS:
             logger.exception("contract renewal notification failed")

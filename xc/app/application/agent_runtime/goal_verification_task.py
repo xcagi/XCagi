@@ -17,6 +17,7 @@ from xcagi_core import (
     goal_report_intact,
     goal_report_matches,
     goal_review_active,
+    goal_span_errors,
     response_terminal_status,
     review_outcome,
     verification_delay,
@@ -71,6 +72,31 @@ def _review_policy():
 
 def report_intact(report: dict) -> bool:
     return goal_report_intact(report, canonical_digest)
+
+
+def blocked_review(run, result):
+    """Keep an unavailable review observable without granting a new execution."""
+    job = run.metadata.get(JOB_KEY) or {}
+    report = run.metadata.get("runtime_goal_verification") or {}
+    if not (job.get("state") == result.get("verification_state") == result.get("execution_state") == "blocked"
+            and result.get("run_id") == run.run_id and result.get("ok") is False
+            and not any(result.get(k) for k in ("reconciliation_required", "pending_approval", "needs_user_input"))
+            and job.get("report_digest") == report.get("report_digest")
+            and goal_report_matches(job, report, VERIFIER_VERSION, canonical_digest) is True):
+        return None
+    code = job.get("error_code")
+    if (code in {"goal_verification_invalid_gap", "goal_verification_format_invalid"}
+            and result.get("exit_status") in {"goal_verification_required", code}
+            and report.get("status") == "unavailable" and report.get("error_code") == code):
+        return code
+    if (job.get("terminal_code") == result.get("error_code") == "react_repair_budget_exhausted"
+            and report.get("status") == "needs_work" and report.get("accepted") is False):
+        from app.domain.task_lifecycle.runtime_read_failures import read_diagnostics, read_rows
+
+        rows = result.get("business_receipts") or []
+        if rows == read_rows(run.metadata.get("xiaox_runtime") or {}) and read_diagnostics(rows):
+            return job["terminal_code"]  # Observe only. The queue must not reopen a repair slot.
+    return None
 
 
 def terminal_stream_response(stream: Any) -> dict[str, Any]:
@@ -283,7 +309,28 @@ def _evidence_repairs(review, defects, snapshot=None):
     return targets
 
 
-def review_repair_fields(review, defects, snapshot=None):
+def _span_repair(review, defects, batch):
+    """A missing reference is repairable only for an unambiguous, already verbatim goal."""
+    expected = {s["span_id"]: (s["source_id"], s["text"]) for s in batch}
+    if goal_span_errors(expected, GoalReview.model_validate(review).goals) != defects:
+        return False
+    covered = set()
+    for goal in review["goals"]:
+        matches = [key for key, (source, text) in expected.items()
+                   if source == goal["source_id"] and goal["source"] in text]
+        if len(matches) != 1:
+            return False
+        covered.update(matches)
+    return covered == expected.keys()
+
+
+def review_repair_fields(review, defects, snapshot=None, *, source_batch=None):
+    if source_batch and defects and _span_repair(review, defects, source_batch):
+        if snapshot is not None:
+            verified = _verified_evidence(snapshot)
+            if not verified or any(row["read_only"] is not True for row in snapshot["evidence"]):
+                return []
+        return ["source_span_ids"]
     if defects and all(error.startswith(REPAIRABLE_GOAL_REVIEW_ERRORS) for error in defects):
         return _SOURCE_FIELDS.copy()
     return sorted(set(_evidence_repairs(review, defects, snapshot).values()))
@@ -294,19 +341,25 @@ def preserves_review(context, review, snapshot, sources):
     if wire["allowed_fields"] == _SOURCE_FIELDS:
         return (review_judgments(review) == review_judgments(previous)
                 and preserves_source_bindings(previous, review, sources))
-    targets = _evidence_repairs(previous, wire["errors"], snapshot)
+    if wire["allowed_fields"] == ["source_span_ids"]:
+        targets = {goal["goal_id"]: "source_span_ids" for goal in previous["goals"]}
+    else:
+        targets = _evidence_repairs(previous, wire["errors"], snapshot)
     if not targets or len(previous["goals"]) != len(review["goals"]):
         return False
     expected = copy.deepcopy(previous)
     for old, new in zip(expected["goals"], review["goals"], strict=True):
         field = targets.get(old["goal_id"])
+        if not field:
+            continue
+        if field not in new:
+            return False
         if field == "evidence_ids":
             # A constraint can discard only failed reads. Keep every verified ID.
             keep = set(old[field]) & (_verified_evidence(snapshot).keys() | {"response"})
             if set(new[field]) != keep or len(new[field]) != len(keep):
                 return False
-        if field:
-            old[field] = new[field]
+        old[field] = new[field]
     return expected == review
 
 
@@ -370,7 +423,7 @@ def restore_review_repair(
         or not wire["errors"]
         or not all(isinstance(error, str) for error in wire["errors"])
         or not wire["allowed_fields"]
-        or wire["allowed_fields"] != review_repair_fields(normalized, wire["errors"])
+        or wire["allowed_fields"] != review_repair_fields(normalized, wire["errors"], source_batch=source_batch)
     ):
         raise ValueError("Original source repair prompt is invalid")
     return copy.deepcopy(context)
@@ -665,7 +718,7 @@ def finish_verification(
             report_digest=review.get("report_digest"),
             finished_at=time.time(),
             next_attempt_at=time.time() + verification_delay(int(job["attempts"]), goal=True),
-            completed_goals=[
+            completed_goals=[] if review.get("status") == "unavailable" else [
                 goal["goal_id"]
                 for goal in goals
                 if goal.get("status") in {"satisfied", "not_applicable"}

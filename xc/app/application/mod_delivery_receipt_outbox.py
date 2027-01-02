@@ -7,6 +7,7 @@ import hashlib
 import inspect
 import json
 import logging
+import os
 import re
 from bisect import bisect_right
 from pathlib import Path
@@ -67,6 +68,7 @@ def record_installed_delivery(
     version: str,
     package_sha256: str,
     receipt_token: str,
+    employee_market_id: int | None = None,
 ) -> str:
     """Persist the signed grant before mutation; sending requires installed proof."""
     from app.application.desktop_delivery_receipt import desktop_installation_id
@@ -89,7 +91,7 @@ def record_installed_delivery(
             package_sha256=package_sha256,
             receipt_token=receipt_token,
             client=client,
-            host_sha=build_identity()["git_sha"],
+            host_sha=build_identity()["git_sha"], employee_market_id=employee_market_id,
         )
 
 
@@ -118,7 +120,7 @@ def _record_delivery_grant(
     package_sha256: str,
     receipt_token: str,
     client: str,
-    host_sha: str,
+    host_sha: str, employee_market_id: int | None = None,
 ) -> str:
     path = directory / (identity + ".json")
     if path.exists():
@@ -154,6 +156,7 @@ def _record_delivery_grant(
         path,
         {
             "owner": owner,
+            **({"employee_market_id": employee_market_id} if employee_market_id else {}),
             "ticket_id": ticket_id,
             "payload": payload,
             "installed_reported": False,
@@ -191,6 +194,11 @@ async def _runtime_payload(request: Request, row: dict[str, Any]) -> dict[str, A
         return None
     from app.build_identity import build_identity
 
+    if row.get("employee_market_id"):
+        key = installed["receipt_id"].removesuffix(":installed")
+        if observe_employee(request, mid, digest=installed["package_sha256"]) != key:
+            return None
+        observe_employee(request, mid, "activated", key, installed["package_sha256"])
     host_sha = build_identity()["git_sha"]
     saved = row.get("runtime_payload")
     if (
@@ -481,7 +489,11 @@ async def _retry_owner_receipts(
         except (OSError, ValueError, KeyError):
             summary["pending"] += 1
             continue
-        if row.get("owner") != owner or row.get("runtime_reported") or row.get("failure_reported"):
+        if row.get("owner") != owner or row.get("failure_reported"):
+            continue
+        market = row.get("employee_market_id")
+        if market and observe_employee(request, row["payload"].get("artifact_id"), inventory=True) != path.stem:
+            summary["pending"] += 1
             continue
         if row["payload"].get("artifact_kind") != "module":
             # Legacy global employee installs never had owner-scoped installed
@@ -514,29 +526,33 @@ async def _retry_owner_receipts(
                 row["installed_reported"] = True
                 _save(path, row)
                 summary["installed_reported"] += 1
-            runtime = await _runtime_payload(request, row)
-            if runtime is None:
-                summary["pending"] += 1
-                continue
-            # Save the probe result before sending, so response loss doesn't change
-            # observed_at or evidence under the same idempotency key.
-            row["runtime_payload"] = runtime
-            _save(path, row)
-            response = await custom_delivery_remote_json(
-                market_token,
-                endpoint,
-                method="POST",
-                payload=runtime,
-            )
-            record = _confirmed_record(response, runtime)
-            row["runtime_reported"] = record.get("verified") is True
-            row["failure_reported"] = record.get("failure_recorded") is True
-            row["runtime_response"] = response
-            row.pop("last_error", None)
-            _save(path, row)
-            if row["runtime_reported"]:
-                summary["runtime_reported"] += 1
-            elif not row["failure_reported"]:
+            if not row.get("runtime_reported"):
+                runtime = await _runtime_payload(request, row)
+                if runtime is None:
+                    summary["pending"] += 1
+                    continue
+                row["runtime_payload"] = runtime
+                _save(path, row)
+                response = await custom_delivery_remote_json(
+                    market_token,
+                    endpoint,
+                    method="POST",
+                    payload=runtime,
+                )
+                record = _confirmed_record(response, runtime)
+                row["runtime_reported"] = record.get("verified") is True
+                row["failure_reported"] = record.get("failure_recorded") is True
+                row["runtime_response"] = response
+                row.pop("last_error", None)
+                _save(path, row)
+                if row["runtime_reported"]:
+                    summary["runtime_reported"] += 1
+                elif not row["failure_reported"]:
+                    summary["pending"] += 1
+            try:
+                if market and row.get("runtime_reported") and not await _report_usage(request, market_token, path, row, endpoint):
+                    summary["pending"] += 1
+            except _DELIVERY_ERRORS + (OSError, KeyError, ValueError, TypeError):
                 summary["pending"] += 1
         except asyncio.CancelledError:
             # Only the scheduling hint changes. Remote side effects remain unknown;
@@ -571,3 +587,127 @@ async def retry_delivery_receipts_for_session(session_id: str, market_token: str
         except TimeoutError:
             pass  # The next authenticated refresh can report outstanding issue identities.
     return summary
+
+
+_USAGE = ("activated", "directory_visible", "opened", "first_used")
+
+
+def _usage_file(owner, mid):
+    return _directory(owner) / "employee-use" / (_digest(mid) + ".json")
+
+
+def bind_employee_delivery(owner, market, manifest, receipt_id, ticket):
+    """Only an actual successful ticket installation selects the active grant."""
+    if not manifest.get("private_employee_runtime") or not market:
+        return
+    try:
+        mid = manifest["id"]
+        path = _usage_file(owner, mid)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        _save(path, {"market": int(market), "grant": receipt_id, "ticket": ticket})
+    except (OSError, KeyError, TypeError, ValueError):
+        logger.warning("Employee delivery binding unavailable")
+
+
+def _save_observation(path, row, stage, run_id=""):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    if path.exists():
+        return
+    if (stage == "first_used") != bool(run_id):
+        raise ValueError("Missing execution identity")
+    signer = Ed25519PrivateKey.from_private_bytes(Path(os.environ["XCAGI_USAGE_SIGNING_KEY_FILE"]).read_bytes())
+    proof = {"at": utc_now_iso_z(timespec="microseconds"), "run_sha256": _digest(run_id) if run_id else ""}
+    market = row["employee_market_id"]
+    signed = ["employee-usage/v1", row["ticket_id"], market, row["payload"], stage, proof]
+    proof["signature"] = signer.sign(bytes.fromhex(_digest(signed))).hex()
+    _save(path, {"market": market, "proof": proof})
+
+
+def observe_employee(request, mid, stage="", grant="", digest="", *, inventory=False, run_id=""):
+    from app.mod_sdk.runtime_frontend import authorized_install
+
+    try:
+        identity = employee_receipt_identity(request)
+        if not identity:
+            return
+        owner, market = identity
+        path = _usage_file(owner, mid)
+        if not path.is_file():
+            return
+        binding = json.loads(path.read_text())
+        key = binding["grant"]
+        if binding["market"] != market or not re.fullmatch("[a-f0-9]{64}", key):
+            return
+        install, manifest, scope = authorized_install(request, mid, inventory=inventory)
+        row = json.loads((path.parent.parent / (key + ".json")).read_text())
+        payload = row["payload"]
+        if (scope != owner or row["owner"] != owner or row["ticket_id"] != binding["ticket"]
+                or row.get("employee_market_id") != market or not manifest.get("private_employee_runtime")
+                or not install.get("signature_verified") or install.get("owner_scope") != owner or manifest.get("scope") != "account"
+                or payload["artifact_id"] != mid or payload["receipt_id"] != key + ":installed"
+                or payload["package_sha256"] != install["package_sha256"]
+                or payload["installed_version"] != install["package_version"]):
+            return
+        if inventory:
+            return key
+        if digest != install["package_sha256"] or install.get("runtime_status") != "running":
+            return
+        if not stage:
+            return key
+        if stage != "directory_visible" and grant != key:
+            return
+        active = path.parent / (key + ".activated")
+        _save_observation(active, row, "activated")
+        index = _USAGE.index(stage)
+        event = path.parent / (key + "." + stage)
+        if index and not (path.parent / (key + "." + _USAGE[index - 1])).is_file():
+            return
+        _save_observation(event, row, stage, run_id)
+        return key
+    except _DELIVERY_ERRORS + (OSError, KeyError, TypeError, ValueError):
+        logger.warning("Employee usage observation unavailable")
+
+
+async def _report_usage(request, token, path, row, endpoint):
+    from app.application.private_mod_delivery_artifacts import custom_delivery_remote_json
+
+    key = path.stem
+    for stage in _USAGE:
+        event = path.parent / "employee-use" / (key + "." + stage)
+        if not event.is_file():
+            break
+        if stage in row.get("usage_reported", []):
+            continue
+        observation = json.loads(event.read_text())
+        market = observation["market"]
+        original = row["payload"]
+        if (employee_receipt_identity(request) != (row["owner"], market)
+                or observe_employee(request, original["artifact_id"], digest=original["package_sha256"]) != key):
+            return False
+        payload = {k: original[k] for k in ("artifact_kind", "artifact_id", "installed_version",
+                   "package_sha256", "host", "host_sha", "client_instance_id", "receipt_token")}
+        payload.update(stage=stage, receipt_id=key + ":" + stage, usage_proof=observation["proof"])
+        reply = await custom_delivery_remote_json(token, endpoint, method="POST", payload=payload)
+        record = _confirmed_record(reply, payload)
+        if (record.get("owner_user_id") != market or record.get("install_id") != original["receipt_id"]
+                or record.get("observed_at") != observation["proof"]["at"]
+                or record.get("run_sha256") != observation["proof"]["run_sha256"]
+                or record.get("id") != original["artifact_id"] or record.get("version") != original["installed_version"]
+                or any(record.get(k) != original[k] for k in ("package_sha256", "client_instance_id"))):
+            return False
+        row.setdefault("usage_reported", []).append(stage)
+        _save(path, row)
+    return True
+
+
+async def flush_employee_usage(request: Request) -> None:
+    from app.application.private_mod_delivery_context import _private_delivery_market_token
+
+    try:
+        async with asyncio.timeout(_INTERACTIVE_RETRY_SECONDS):
+            token = await _private_delivery_market_token(request)
+            if token:
+                await retry_delivery_receipts_best_effort(request, token)
+    except _DELIVERY_ERRORS + (TimeoutError,):
+        logger.info("Employee usage sync deferred")

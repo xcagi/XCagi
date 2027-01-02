@@ -142,6 +142,12 @@ def matches_reserved_engineering_child(run: Any, parent: Any) -> bool:
         or (run.steps[0].tool_id, run.steps[0].action) != ("super_employee", "develop")
     ):
         return False
+    owner = parent.metadata.get("runtime_context") or {}
+    if owner.get("employee_id") == "top-architect" and owner.get("source") == "employee_runtime":
+        from app.application.super_employee.engineering_candidate import local_development
+
+        if not local_development(run.steps[0].params):
+            return False
     calls = (parent.metadata.get("xiaox_runtime") or {}).get("calls") or {}
     return any(
         row.get("child_task_id") == context.get("task_id")
@@ -454,8 +460,15 @@ def _approved_request(params: dict[str, Any], context: dict[str, Any]) -> dict[s
         "scope_sha256": canonical_digest(scope),
         "grant_id": run.metadata["approval_receipt"].get("grant_id"),
     }
+    parent = repository.get(str(parent_id or "")) if parent_id else None
+    owner = (parent.metadata.get("runtime_context") or {}) if parent else {}
+    if any(c.get("employee_id") == "top-architect" and c.get("_employee_gate_contract")
+           for c in (run.metadata.get("runtime_context") or {}, owner)):
+        from app.application.super_employee.engineering_candidate import architect_patch_scope
+
+        if not architect_patch_scope(params, scope["workspace"]["root"]):
+            return _denied("engineering_employee_scope_changed", "原岗位工作区范围不包含本次变更")
     if "ticket_id" in params:
-        parent = repository.get(str(parent_id or ""))
         if (
             parent is None
             or not matches_reserved_engineering_child(run, parent)

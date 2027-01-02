@@ -83,6 +83,12 @@ def _not_started(code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {**_NOT_STARTED, "error_code": code, "message": message, **extra}
 
 
+def tool_rate_window(context, tool_id, action):
+    """Shared admission identity and quota for the executor and read-only availability checks."""
+    tenant = context.get("tenant_id") or context.get("user_id") or "shared"
+    return str(tenant), f"agent-tool:{tool_id}.{action}", 120, 60
+
+
 def _guard_refusal(code: str, message: str, **extra: Any) -> dict[str, Any]:
     return _pre_dispatch_refusal(_not_started(code, message, **extra))
 
@@ -377,11 +383,10 @@ class AgentToolExecutor:
         if blocked:
             # Plan mode is enforced here, not by the model, so no other entry can bypass it.
             return _not_started("execution_mode_plan_blocked", blocked)
-        tenant = context_for_limit.get("tenant_id") or context_for_limit.get("user_id") or "shared"
-        endpoint = f"agent-tool:{step.tool_id}.{step.action}"
+        window = tool_rate_window(context_for_limit, step.tool_id, step.action)
         try:
             ensure_rate_limit_backend()
-            admission = check_rate_limit(str(tenant), endpoint, max_requests=120, window_seconds=60)
+            admission = check_rate_limit(*window)
         except RateLimitBackendError:
             return _guard_refusal(
                 "tool_rate_limit_backend_unavailable", "工具限流服务暂不可用，本次操作未执行。", retryable=True
@@ -627,6 +632,10 @@ class AgentToolExecutor:
                         )
         except agent_mod_scope.AgentModAuthorizationError as exc:
             return _tool_failure("mod_authorization_invalid", message=str(exc), tool_id=tool, action=action)
+        if call_read_only:
+            from app.domain.task_lifecycle.runtime_read_failures import read_execution_envelope
+
+            result = read_execution_envelope(result)
         output = executor_output(
             result, tool, action, call_read_only, StepOutputs, _UNKNOWN,
             (recovery_decision, validate_tool_result, invocation_requires_reconciliation),

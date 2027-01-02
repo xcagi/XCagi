@@ -72,17 +72,19 @@ async def recover_enterprise_cs_messages() -> None:
             logger.exception("Enterprise CS recovery failed for message %s", message_id)
 
 
-def start_enterprise_cs_scheduler():
+def start_enterprise_cs_scheduler(*, internal=True, desktop=False):
     from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
     scheduler = AsyncIOScheduler()
-    scheduler.add_job(
-        recover_enterprise_cs_messages,
-        "interval",
-        seconds=10,
-        coalesce=True,
-        max_instances=1,
-        next_run_time=datetime.now(UTC),
-    )
+    jobs = [recover_enterprise_cs_messages] if internal else []
+    if desktop:
+        from app.application.kellai_reception import recover_reception
+
+        jobs.append(recover_reception)
+    for job in jobs:
+        scheduler.add_job(
+            job, "interval", seconds=10, coalesce=True, max_instances=1,
+            next_run_time=datetime.now(UTC),
+        )
     scheduler.start()
     return scheduler

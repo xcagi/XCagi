@@ -514,6 +514,13 @@ class XiaoxBindingStore:
         self._validate_authority(run, metadata, read_only=True)
         fold_runtime_time(self.repository, run, metadata, initialize=False)
         self._validate_grant(run, metadata, None)
+        # Polling the already admitted SDK stream must not lose its terminal event.
+        # Authentication for new model calls and all MCP admissions remain fenced.
+        if metadata.get("tool_call_limit"):
+            from app.domain.task_lifecycle.runtime_read_failures import settled_read_stop
+
+            if tool_start_denial(metadata, None)[0] in {"tool_loop_detected", "tool_call_budget_exhausted"} and settled_read_stop(metadata):
+                return metadata
         self.check_tool_start(metadata)
         return metadata
 
@@ -555,6 +562,16 @@ class XiaoxBindingStore:
             denied, emit = tool_start_denial(
                 metadata, generation, (name, _MAX_TOOL_INVOCATIONS, steps, run.metadata.get(INTERACTIVE_BUDGET_KEY))
             )
+            if not denied and metadata.get("calls"):
+                from app.infrastructure.xiaox.read_recovery import closed_request
+
+                cap = (run.metadata.get(INTERACTIVE_BUDGET_KEY) or {}).get("tool_calls")
+                last = metadata.get("tool_invocation_count") in (_MAX_TOOL_INVOCATIONS, steps, cap)
+                if closed_request(metadata, name, arguments, last_slot=last, message=run.message or "",
+                                  context=run.metadata.get("runtime_context")):
+                    # Raise inside the SQL mutation. A closed path never obtains a slot,
+                    # and no admitted operation is refunded or granted a higher ceiling.
+                    raise XiaoxBindingError("read_path_exhausted", "来源已受限或读取路径已用尽，请复用前次导航")
             if denied == "invalid_count":
                 raise XiaoxBindingError("invalid_budget", "原任务工具调用计数无效")
             if denied == "invalid_query":
@@ -600,6 +617,11 @@ class XiaoxBindingStore:
         def observe(run: AgentRun, metadata: dict[str, Any]) -> None:
             from app.domain.task_lifecycle.agent_runtime_contract import goal_answers
 
+            if name == "capability_describe" and metadata.get("calls"):
+                from app.infrastructure.xiaox.read_recovery import prepare_alternate_read
+
+                if prepare_alternate_read(run, metadata, arguments, result):
+                    return
             receipt = None
             if polling:
                 call = (metadata.get("calls") or {}).get(arguments.get("call_id")) or {}

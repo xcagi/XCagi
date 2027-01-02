@@ -150,6 +150,7 @@ def test_explicit_continuation_is_not_silently_replanned_after_switch_off(entry)
     assert reply["execution_state"] == "blocked"
     assert reply["runtime_context_update"]["agent_runtime_run_id"] == "parent"
     assert reply["runtime_context_update"]["status"] == "waiting_user"
+    assert reply["needs_user_input"] is False
 
 
 def test_invalid_qualification_never_falls_back_or_creates_an_approval(entry):
@@ -320,6 +321,24 @@ def test_incomplete_retryable_goal_keeps_chat_on_original_task():
     )
     assert result["runtime_context_update"]["agent_runtime_run_id"] == "original"
     assert result["runtime_context_update"]["status"] == "waiting_user"
+    assert result["needs_user_input"] is False
+
+
+@pytest.mark.parametrize(("stored", "requested", "effective"), [
+    ("execute", None, None), ("execute", "execute", "execute"),
+    ("execute", "plan", "plan"), ("plan", None, "plan"),
+])
+def test_bound_followup_does_not_invent_a_mode_change(stored, requested, effective):
+    from app.application.ai_chat.dialogue_memory import apply_turn_execution_mode
+    from app.domain.task_lifecycle.execution_mode import CONTEXT_KEY
+
+    context = {"agent_runtime_run_id": "original"}
+    if requested:
+        context[CONTEXT_KEY] = requested
+    data = {"execution_mode": stored}
+    apply_turn_execution_mode(data, context, "")
+    assert context.get(CONTEXT_KEY) == effective
+    assert data["execution_mode"] == (requested or stored)
 
 
 def test_no_retired_planner_compatibility_entry_is_exposed():

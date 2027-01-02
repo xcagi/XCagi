@@ -262,10 +262,14 @@ async def _application_lifespan(app: FastAPI):
     cs_scheduler = None
     # The company API also serves the enterprise SKU. Only its active node
     # may resume support turns. Private enterprise installations stay excluded.
-    if not passive_node_enabled() and (not is_enterprise_client_plane() or company_platform_host()):
+    if not passive_node_enabled():
+        from app.desktop_runtime.desktop_runtime_paths import is_desktop_mode
         from app.fastapi_app.enterprise_cs_scheduler import start_enterprise_cs_scheduler
 
-        cs_scheduler = start_enterprise_cs_scheduler()
+        internal = not is_enterprise_client_plane() or company_platform_host()
+        desktop = is_desktop_mode() and not company_platform_host()
+        if internal or desktop:
+            cs_scheduler = start_enterprise_cs_scheduler(internal=internal, desktop=desktop)
 
     if not passive_node_enabled():
         try:

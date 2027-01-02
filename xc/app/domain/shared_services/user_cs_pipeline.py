@@ -277,7 +277,21 @@ def mutate_pipeline(
     uid = int(market_user_id)
     if uid <= 0:
         raise ValueError("pipeline 缺少 market_user_id")
-    path = _pipeline_file(uid)
+    return _mutate_customer_file(_pipeline_file(uid), uid, change, username)
+
+
+class NoticeReceipts:
+    """Keep unresolved notices out of the customer profile until actual submission."""
+    @staticmethod
+    def mutate_pipeline(uid: int, change: Callable[[dict[str, Any]], bool], *, username: str = ""):
+        path = _pipeline_file(uid)
+        root = path.parent / "notice_receipts"
+        root.mkdir(exist_ok=True)
+        return _mutate_customer_file(root / path.name, uid, change, "")
+
+
+def _mutate_customer_file(path: Path, uid: int, change: Callable[[dict[str, Any]], bool],
+                          username: str) -> tuple[dict[str, Any], bool]:
     with FileLock(str(path) + ".lock"):
         existing = _read_pipeline_file(path, strict=True)
         if existing is None:

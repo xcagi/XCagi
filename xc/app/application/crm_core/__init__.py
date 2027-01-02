@@ -432,14 +432,13 @@ class CrmCore:
             opportunity.stage
         ):
             raise CrmError("商机阶段不能回退", 409)
-        if opportunity.quote_id is not None:
-            if stage == "won":
-                raise CrmError("请选择并确认成交报价版本", 409)
-            if stage == "lost":
-                if not allow_quote_cancellation:
-                    raise CrmError("作废关联报价需要销售订单权限", 403)
-                with self.db.begin_nested():
-                    self._cancel_other_quotes(opportunity, selected=None)
+        if stage == "won":
+            raise CrmError("请选择并确认成交报价版本", 409)
+        if opportunity.quote_id is not None and stage == "lost":
+            if not allow_quote_cancellation:
+                raise CrmError("作废关联报价需要销售订单权限", 403)
+            with self.db.begin_nested():
+                self._cancel_other_quotes(opportunity, selected=None)
         opportunity.stage = stage
         self.db.flush()
         return _view(opportunity)
@@ -447,26 +446,85 @@ class CrmCore:
     def _versions(self, opportunity):
         return self._query(CrmQuoteVersion).filter_by(opportunity_id=opportunity.id)
 
-    def _quote_view(self, version, *, detail=False, lock=False):
+    def _quote_view(self, opportunity, version, *, detail=False, lock=False, seal=False):
         order = self._get(SalesOrder, version.order_id, lock=lock)
-        result = {**order.to_dict(), "version": version.version}
+        rows = sorted(order.items, key=lambda line: line.id)
+        if (version.opportunity_id != opportunity.id or not order.customer_id or not rows
+                or order.total_amount is None
+                or any(line.unit_price is None or line.amount is None for line in rows)
+                or any(line.tenant_id != self.tenant_id or line.order_id != order.id for line in rows)):
+            raise CrmError("订单与报价来源不一致", 409)
+        signature = digest([
+            self.tenant_id, opportunity.id, opportunity.lead_id, opportunity.customer_id,
+            version.version, version.request_digest, order.id, order.order_no, order.customer_id,
+            order.customer_name, order.currency, format(order.total_amount, ".2f"),
+            [[line.id, line.product_id, line.product_name, line.unit, line.specification,
+              format(line.quantity, ".4f"), format(line.unit_price, ".4f"), format(line.amount, ".2f")]
+             for line in rows],
+        ])
+        book = SessionBook(self.db)
+        key = ("crm.quote", str(self.tenant_id), str(version.id))
+        if seal:
+            book.put(*key, {"digest": signature})
+        saved = book.get(*key).get("digest")
+        if (saved and saved != signature) or (lock and not saved):
+            raise CrmError("原报价与商机或订单不符，须复核", 409)
+        result = {**order.to_dict(), "version": version.version, "quote_digest": saved}
         if detail:
-            result["items"] = [
-                item.to_dict() for item in sorted(order.items, key=lambda item: item.id)
-            ]
+            result["items"] = [line.to_dict() for line in rows]
         return result
 
     def list_quotes(self, identity):
         opportunity = self._get(CrmOpportunity, identity)
         versions = self._versions(opportunity).order_by(CrmQuoteVersion.version.desc()).all()
-        return {"data": [self._quote_view(version) for version in versions], "total": len(versions)}
+        return {"data": [self._quote_view(opportunity, v) for v in versions], "total": len(versions)}
 
-    def get_quote(self, identity):
+    def get_quote(self, identity, *, settlement=False):
         opportunity = self._get(CrmOpportunity, identity)
         version = self._versions(opportunity).filter_by(order_id=opportunity.quote_id).one_or_none()
         if version is None:
             raise CrmError("此商机暂无报价", 404)
-        return self._quote_view(version, detail=True)
+        quote = self._quote_view(opportunity, version, detail=True)
+        if settlement:
+            quote["settlement"] = self._settlement(opportunity, quote)
+        return quote
+
+    def _settlement(self, opportunity, quote):
+        from app.application.sales.payment_verification import verified_sales_payment_total
+        from app.db.models import ReceivableAllocation
+        from sqlalchemy import func
+
+        def paid(deal, receipt):
+            if not receipt["quote_digest"] or deal.stage != "won":
+                return False
+            order = self._get(SalesOrder, deal.quote_id)
+            return (order.state == STATE_CONFIRMED and order.total_amount == deal.amount > 0
+                    and order.currency == quote["currency"] and order.customer_id == quote["customer_id"]
+                    and verified_sales_payment_total(self.db, self.tenant_id, order) == deal.amount)
+
+        verified = paid(opportunity, quote)
+        previous = None
+        if verified:
+            # Order numbers and draft creation order are not a chronology of payments.
+            receipts = self._query(ReceivableAllocation).filter_by(reference_type="payment", status="paid")
+            last = func.max(ReceivableAllocation.allocated_at)
+            current = receipts.filter_by(sales_order_id=opportunity.quote_id).with_entities(last).scalar()
+            if not current:
+                raise CrmError("回款缺少原始时间", 409)
+            prior = receipts.with_entities(
+                ReceivableAllocation.sales_order_id.label("order_id"), last.label("paid_at")
+            ).group_by(ReceivableAllocation.sales_order_id).subquery()
+            earlier = self._query(CrmOpportunity).filter_by(
+                customer_id=opportunity.customer_id, stage="won"
+            ).join(prior, prior.c.order_id == CrmOpportunity.quote_id).filter(
+                prior.c.paid_at < current
+            ).order_by(prior.c.paid_at.desc(), CrmOpportunity.id.desc())
+            for deal in earlier:
+                if paid(deal, self.get_quote(deal.id)):
+                    previous = deal.quote_id
+                    break
+        return {"payment_verified": verified, "previous_paid_order_id": previous,
+                "repurchase_verified": previous is not None}
 
     def quote_opportunity(self, identity, payload):
         fields = quote_fields(payload)
@@ -476,6 +534,12 @@ class CrmCore:
         if base >= 2**31 - 1:
             raise CrmError("基础报价版本超出范围")
         opportunity = self._get(CrmOpportunity, identity, lock=True)
+        links = {"customer_id": opportunity.customer_id, "lead_id": opportunity.lead_id,
+                 "opportunity_id": opportunity.id}
+        if set(payload) - links.keys() - {"items", "currency", "base_version"} or any(
+            k in payload and record_id(payload[k]) != value for k, value in links.items()
+        ):
+            raise CrmError("报价对象与商机不符", 409)
         versions = self._versions(opportunity)
         version = versions.filter_by(version=base + 1).one_or_none()
         if version is not None:
@@ -483,7 +547,7 @@ class CrmCore:
                 raise CrmError("此版本的报价内容已变化，请刷新后修订", 409)
             return {
                 "opportunity": _view(opportunity),
-                "quote": self._quote_view(version, detail=True),
+                "quote": self._quote_view(opportunity, version, detail=True, lock=True),
             }
         if opportunity.stage in _CLOSED_STAGES:
             raise CrmError("商机已关闭", 409)
@@ -510,29 +574,33 @@ class CrmCore:
         )
         opportunity.quote_id, opportunity.stage = order_id, "proposal"
         self.db.flush()
-        return {"opportunity": _view(opportunity), "quote": self._quote_view(version, detail=True)}
+        return {"opportunity": _view(opportunity), "quote": self._quote_view(opportunity, version, detail=True, seal=True)}
 
     def _cancel_other_quotes(self, opportunity, selected):
         lifecycle = SalesLifecycleService(self.db, tenant_id=self.tenant_id)
         for version in self._versions(opportunity).order_by(CrmQuoteVersion.version).all():
             if version.order_id == selected:
                 continue
-            order = self._get(SalesOrder, version.order_id, lock=True)
-            if order.state == "confirmed":
+            order = self._quote_view(opportunity, version, lock=True)
+            if order["state"] == STATE_CONFIRMED:
                 raise CrmError("另一报价版本已在 ERP 确认，请核对成交单", 409)
             try:
-                lifecycle.cancel(order.id)
+                lifecycle.cancel(order["id"])
             except SalesLifecycleError as exc:
                 raise CrmError(str(exc), 409) from exc
 
-    def confirm_quote(self, identity, version):
+    def confirm_quote(self, identity, version, *, binding=None):
         opportunity = self._get(CrmOpportunity, identity, lock=True)
         selected = self._versions(opportunity).filter_by(version=record_id(version)).one_or_none()
         if selected is None:
             raise CrmError("报价版本不存在", 404)
+        quote = self._quote_view(opportunity, selected, detail=True, lock=True)
+        if binding is not None and (type(binding.get("order_id")) is not int or binding != {
+            "order_id": selected.order_id, "quote_digest": quote["quote_digest"]
+        }):
+            raise CrmError("确认内容不属于此报价版本", 409)
         if opportunity.stage == "won" and opportunity.quote_id == selected.order_id:
             # Serialize the current-state receipt with ERP cancellation in the caller's transaction.
-            quote = self._quote_view(selected, detail=True, lock=True)
             if quote["state"] != STATE_CONFIRMED:
                 raise CrmError(
                     "已保留历史成交记录，关联销售单当前未确认，请核对原订单",
@@ -549,7 +617,6 @@ class CrmCore:
         if opportunity.stage in _CLOSED_STAGES:
             raise CrmError("商机已关闭", 409)
         with self.db.begin_nested():
-            self._get(SalesOrder, selected.order_id, lock=True)
             self._cancel_other_quotes(opportunity, selected.order_id)
             result = SalesAppService().confirm(selected.order_id, db=self.db)
             if not result.get("success"):
@@ -561,4 +628,4 @@ class CrmCore:
                 order.total_amount,
             )
             self.db.flush()
-        return {"opportunity": _view(opportunity), "quote": self._quote_view(selected, detail=True)}
+        return {"opportunity": _view(opportunity), "quote": self._quote_view(opportunity, selected, detail=True)}

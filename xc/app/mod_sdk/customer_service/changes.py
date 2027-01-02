@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.domain.shared_services.wechat_delivery import send_once
 from fastapi import Request
 
-from .customer_service_ports import ChangesServices, Environment, Payload, PipelineRepository
-from .messaging import send_once
+from .customer_service_ports import (
+    ChangesServices,
+    Environment,
+    Payload,
+    PipelineRepository,
+)
 from .models import (
     ChangeRequestCreateBody,
     ChangeRequestNotifyBody,
@@ -164,6 +169,6 @@ class ChangesHandlers:
             text,
             purpose=f"change:{ticket_id}",
         )
-        if out["success"] and not out["replayed"]:
+        if out.get("settled_now"):
             mark_change_request_wechat_notified(uid, ticket_id, username=body.username)
         return {**out, "data": {"message": text, "send_result": out["data"]}}

@@ -15,6 +15,7 @@ from xcagi_core import employee_cognition, employee_failure, summarize_employee_
 
 from app.application.agent_runtime.pipeline import memory_capture_enabled
 from app.application.employee_runtime import executor as _ex
+from app.application.employee_runtime import tool_scope
 from app.application.employee_runtime.chat_results import conversation_flags
 from app.application.employee_runtime.loader import (
     EmployeePackNotFound,
@@ -246,6 +247,9 @@ class EmployeeAgent:
 
         payload = dict(input_data or {})
         payload.pop("workspace_root", None)
+        source_data = {}
+        if "_employee_data_source" in payload:
+            source_data["source"] = payload.pop("_employee_data_source")
         trusted_context = dict(runtime_context or {})
         trusted_context.pop("_management_skill_id", None)
         if user_id:
@@ -264,10 +268,7 @@ class EmployeeAgent:
         except (ValueError, TypeError, OSError) as exc:
             return service_failure(error_code="management_dispatch_required", error=str(exc))
 
-        from app.application.admin_control.solution_reception import (
-            cooperation_action,
-            reception_action,
-        )
+        from app.application.admin_control.solution_reception import reception_action
 
         solution_task = bool(management_input and reception_action(employee_id, management_input))
         if session_id:
@@ -308,7 +309,7 @@ class EmployeeAgent:
                     # Pack lookup happens before any model, tool or business side effect.
                     missing = isinstance(exc, EmployeePackNotFound)
                     detail = str(exc) if missing else "员工运行失败，请查看服务日志"
-                    if missing and (hints := available_pack_summaries(limit=8)):
+                    if missing and (hints := available_pack_summaries(context=trusted_context)):
                         detail += f"。当前可用员工包（ID（名称））：{'、'.join(hints)}"
                     code = "employee_pack_not_found" if missing else "employee_pack_load_failed"
                     logger.info("employee pack pre-execution refusal %s", code)
@@ -317,9 +318,7 @@ class EmployeeAgent:
                         execution_state="failed", execution={"outcome": "not_executed", "committed": False},
                         effect="none",
                     ))
-            from app.application.employee_runtime.tool_scope import store_employee_denial
-
-            if denial := store_employee_denial(
+            if denial := tool_scope.store_employee_denial(
                 [str(pack.get("pack_id") or employee_id)], payload, trusted_context
             ):
                 return denial
@@ -378,48 +377,20 @@ class EmployeeAgent:
 
                 record_employee_run(employee_id, success=False, blocked=True, task=task, summary=summary)
 
-            gate = gate_action_or_block(employee_id, manifest, handler_list, trusted_context)
-            if not gate.get("ok"):
-                record_block(str(gate.get("reason") or gate.get("message") or ""))
-                return self._blocked_result(pack, task, handler_list, gate, t0)
+            def blocked_action():
+                gate = gate_action_or_block(employee_id, manifest, handler_list, trusted_context)
+                if not gate.get("ok"):
+                    record_block(str(gate.get("reason") or gate.get("message") or ""))
+                    return self._blocked_result(pack, task, handler_list, gate, t0)
+                return None
 
-            # A sealed cooperation proposal is deterministic and read-only. The
-            # original admission/gate is already enforced; do not execute an
-            # unrelated upstream agent for supplied scenario arithmetic.
-            cooperation_draft = bool(
-                management_input
-                and cooperation_action(employee_id, management_input)
-                and not skill_id and not pack_entry
-                and handler_list == ["direct_python"]
-                and (actions_cfg.get("direct_python") or {}).get("read_only") is True
-            )
+            if blocked := blocked_action():
+                return blocked
 
-            from app.application.employee_runtime.engineering_ticket import (
-                engineering_ticket_action,
-            )
-            from app.application.super_employee.engineering_candidate import (
-                engineering_candidate_action,
-            )
-
-            # Reading the original assigned ticket is itself a bounded host
-            # read, not architecture review or a new engineering task. The
-            # original SQL admission and risk gate remain mandatory.
-            engineering_ticket_read = bool(
-                management_input
-                and (
-                    engineering_ticket_action(employee_id, management_input)
-                    or engineering_candidate_action(employee_id, management_input)
-                )
-                and not skill_id and not pack_entry
-                and handler_list == ["direct_python"]
-                and (actions_cfg.get("direct_python") or {}).get("read_only") is True
-            )
-
-            from app.application.employee_runtime.security_clearance import clearance_action
-
-            clearance_review = bool(
-                management_input and clearance_action(employee_id, management_input)
-                and not skill_id and not pack_entry and handler_list == ["direct_python"]
+            direct = actions_cfg.get("direct_python") or {}
+            single = handler_list == ["direct_python"] and not (skill_id or pack_entry)
+            sealed = single and management_input and tool_scope.bound_management_read(
+                employee_id, management_input, direct
             )
 
             mixed_skill = bool(skill_id) and len(handler_list) > 1
@@ -437,7 +408,6 @@ class EmployeeAgent:
                     or not (pack_root / "backend" / "employees" / f"{entry}.py").is_file()
                 ):
                     return service_failure(error_code="employee_pack_entry_unavailable")
-                direct = actions_cfg.get("direct_python") or {}
                 selected = (
                     payload.get("handler")
                     if payload.get("handler") in handler_list
@@ -564,14 +534,24 @@ class EmployeeAgent:
                     },
                 )
 
-            if (
-                not pack_entry
-                and not scoped_workbook
-                and not solution_task
-                and not cooperation_draft
-                and not engineering_ticket_read
-                and not clearance_review
-                and not (chat or context_reply)
+            read_input = None
+            if single and not (sealed or scoped_workbook or solution_task or chat or context_reply):
+                read_input, denial = tool_scope.read_request(
+                    employee_id, pack, declared_config, trusted_context, payload, management_input, source_data
+                )
+                if denial:
+                    return denial
+            goal = read_input == {}
+            if goal:
+                trusted_context.pop("_tool_approval_scope", None)
+                handler_list = ["agent"]
+                if blocked := blocked_action():
+                    return blocked
+
+            # The single read grants no cross-employee dispatch. Explicit
+            # assignments, skills and collaboration keep their original plans.
+            if read_input is None and not (
+                pack_entry or scoped_workbook or solution_task or sealed or chat or context_reply
             ):
                 upstream = self._run_upstream_collaboration(
                     task,
@@ -646,12 +626,12 @@ class EmployeeAgent:
                 handler_list,
                 (chat, context_reply),
                 (bool(skill_id), payload.get("handler") == "specialized"),
-                bool(pack_entry or solution_task or cooperation_draft or engineering_ticket_read or clearance_review or file_path_fast),
+                bool(pack_entry or solution_task or sealed or read_input or file_path_fast),
                 lambda: is_audit_employee(employee_id) or is_office_pack(employee_id),
             )
             if skip_cognition:
                 reasoning: dict[str, Any] = {
-                    "input": management_input if (mixed_skill or cooperation_draft or engineering_ticket_read or clearance_review) else dict(
+                    "input": management_input if (mixed_skill or sealed) else read_input or dict(
                         (input_data or {}) if pack_entry else payload
                     ),
                     "reasoning": "",
@@ -700,6 +680,10 @@ class EmployeeAgent:
                 }
             else:
                 options: dict[str, Any] = {"pack_request": True} if pack_entry else {}
+                if goal:
+                    # Preserve the original declaration for the live and restored gates.
+                    config = {**config, "actions": {**actions_cfg, "handlers": handler_list}}
+                    options["completion_mode"] = "business"
                 if skill_id:
                     options.update(skill_owner_root=owner_root, skill_id=skill_id, skill_manifest=manifest)
                 result = _ex._actions_fhd(
@@ -831,6 +815,11 @@ def restore_xiaox_employee_gate(
 
         manifest, _ = load_management_skill(employee_id, pack, skill_id, original_runtime_context)
     config = parse_employee_config_v2(manifest)
+    if not original_runtime_context.get("_management_skill_id") and tool_scope.read_schema(config):
+        if tool_scope.host_employee_denial([employee_id], {}, original_runtime_context) or not (
+            tool_scope.trusted_read_pack(employee_id, pack, original_runtime_context)
+        ):
+            raise ValueError("原员工授权或执行包已变化，不能恢复")
     employee = EmployeeAgent(employee_id)
     # Reconstruct the original profile by its frozen digest, never by resume input.
     for build in (None, employee._build_agent_tools, employee._build_chat_tools):

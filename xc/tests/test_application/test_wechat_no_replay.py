@@ -1,4 +1,4 @@
-import asyncio
+from tests.test_application.outbox_fixture import claim, ack
 import json
 from app.application import wechat_reception as reception
 
@@ -10,14 +10,15 @@ def test_original_api_no_replay_and_late_report(tmp_path, monkeypatch):
     monkeypatch.setattr(reception.time, "time", lambda: t[0])
     accepted = reception.enqueue_wechat_active("Synthetic group", "sample", source="wechat_tool")
     assert accepted["ok"]
-    assert reception.claim_wechat_active()["id"] == accepted["id"]
+    item = claim()
+    assert item["id"] == accepted["id"]
     t[0] += 181
-    assert reception.claim_wechat_active() is None
+    assert claim() is None
     assert reception._load_active_outbox()[0]["status"] == "uncertain"
-    report = asyncio.run(reception.campus_outbox_ack({"user_id":1}, {"id":accepted["id"], "ok":True}))
-    assert report["ok"] and report["recipient_confirmed"] is False
-    assert reception.claim_wechat_active() is None
-    assert not asyncio.run(reception.campus_outbox_ack({"user_id":1}, {"id":accepted["id"], "ok":True}))["ok"]
+    report = ack(item["report"])
+    assert report["ok"] and report["message_sent"] and report["recipient_confirmed"] is False
+    assert claim() is None
+    assert not ack(item["report"])["ok"]
 
 
 def test_historical_unresolved_not_silently_pruned(tmp_path, monkeypatch):

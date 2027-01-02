@@ -639,7 +639,9 @@ def _verify_runtime_goal_batch(
                     require_completion=False,
                     source_batch=source_batch,
                 )
-                fields = review_repair_fields(review, defects, snapshot)
+                fields = [] if repair_context and source_batch else review_repair_fields(
+                    review, defects, snapshot, source_batch=source_batch
+                )
                 if not segment_plan and fields and (source_batch is None or "source" not in fields):
                     diagnostic.update(state="invalid_provenance", validation_errors=defects)
                     report.update(
@@ -663,6 +665,9 @@ def _verify_runtime_goal_batch(
                     )
                     format_failure = False
                     continue
+                if source_batch and defects:
+                    # A malformed batch is not a checked prefix or a compensation instruction.
+                    return blocked("goal_verification_invalid_gap", "\n".join(defects))
             if (
                 plan_delivery
                 and plan_delivery.proof

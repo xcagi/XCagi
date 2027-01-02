@@ -46,12 +46,16 @@ async def submit_issue_decision(ticket_id: int, body: IssueDecision, request: Re
 
 
 @router.post("/receipts/retry")
-async def retry_current_delivery_receipts(request: Request):
+async def retry_current_delivery_receipts(request: Request, opened: dict[str, str] | None = None):
     from app.application.mod_delivery_receipt_outbox import retry_delivery_receipts
     from app.application.private_mod_delivery_context import _private_delivery_market_token
     from app.infrastructure.auth.dependencies import get_logged_in_user
 
     get_logged_in_user(request)
+    if opened and opened.get("mod_id") and opened.get("grant"):
+        from app.application.mod_delivery_receipt_outbox import observe_employee
+
+        observe_employee(request, opened["mod_id"], "opened", opened["grant"], opened.get("sha", ""))
     token = await _private_delivery_market_token(request)
     if not token:
         raise HTTPException(401, "请登录市场账号后同步交付回执")

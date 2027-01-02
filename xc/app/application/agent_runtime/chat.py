@@ -264,8 +264,31 @@ def runtime_chat_payload(
         and not result.get("pending_approval")
         and terminal_read_failure(result.get("business_receipts") or [])
     )
-    if read_failed:
-        text = read_failure_message(result["business_receipts"])
+    from app.domain.task_lifecycle.runtime_read_failures import gap_message, read_diagnostics
+
+    code = result.get("error_code")
+    settled = (state in {"blocked", "failed"} and not reconciling
+               and not result.get("needs_user_input") and not result.get("pending_approval"))
+    blocked = settled and state == "blocked"
+    review_blocked = blocked and result.get("verification_state") == "blocked"
+    exhausted = (review_blocked and code == result.get("terminal_code") == "react_repair_budget_exhausted"
+                 and result.get("ok") is False)
+    stopped = blocked and result.get("read_stop") is True and (
+        code == "react_no_progress_exhausted"
+        or code in _PLANNING_STOP_REASONS and code == result.get("planning_stop_reason")
+    )
+    gap = (settled and (exhausted or stopped or (code or result.get("exit_status")) in {
+        "business_read_failed", "goal_verification_required",
+    }) and read_diagnostics(result.get("business_receipts") or []))
+    review_hold = review_blocked and code in {"goal_verification_invalid_gap", "goal_verification_format_invalid"}
+    if review_hold:
+        text = "独立核验未能完整绑定原目标与证据。原单和已有回执已保留，未确认完成，不会重复执行业务。"
+    elif read_failed or gap:
+        text = gap_message(gap) if gap else read_failure_message(result["business_receipts"])
+        if gap and exhausted:
+            text = "原任务修复额度已用尽，已保留原单和读取回执，目标尚未核验完成。"
+        elif gap and result.get("planning_stop_reason") == "tool_call_budget_exhausted":
+            text = "原任务工具额度已用尽，不能继续派发。已保留原单。" + text
     # The parent cannot approve a child action. Reuse only the original frozen
     # child's card; never manufacture an approval from the model's narrative.
     cards = [
@@ -311,14 +334,16 @@ def runtime_chat_payload(
         "needs_user_input": result.get("needs_user_input") is True,
         "runtime_context_update": {
             "agent_runtime_run_id": result.get("run_id")
-            if retained_reconciliation or not reconciling and (waiting or retained)
+            if retained_reconciliation or not reconciling and (waiting or retained or gap or review_hold)
             else None,
             "conversation_id": conversation_id,
             # A verified write keeps its original task pointer for reconciliation,
             # never a continuation. Queued work keeps its id for observation only.
-            "status": "reconciliation_required"
-            if reconciling
-            else ("waiting_user" if retained and not (queued or waiting) else state),
+            # Ordinary retry pointers retain the chat protocol's waiting marker.
+            # Only execution_state and needs_user_input describe an actual input dependency.
+            "status": "reconciliation_required" if reconciling else (
+                "waiting_user" if blocked and retained and not (code or review_blocked or result.get("business_receipts")) else state
+            ),
         },
         "data": {
             "action": "approval_pending" if card else "runtime_reply",

@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 
 from app.application import agent_tool_lifecycle as service
 from app.application.agent_tool_lifecycle import Actor, ToolLifecycleError
+from app.fastapi_routes.agent_tool_reviews import register_reviews
 from app.infrastructure.auth.tenant_context import is_platform_admin, tenant_id_for_user
 from app.infrastructure.tenant_scope import current_tenant_id
 from app.utils.operational_errors import BOUNDARY_ERRORS
@@ -73,6 +74,9 @@ def _run(action: Callable[[], JSONResponse]) -> JSONResponse:
 @router.post("/employees")
 def register_employee(request: Request, body: dict = Body(default_factory=dict)) -> JSONResponse:
     return _run(lambda: _ok(service.register_principal(actor_from_request(request), body), 201))
+
+
+register_reviews(router, actor_from_request, _run, _ok)
 
 
 @router.get("/discovery")

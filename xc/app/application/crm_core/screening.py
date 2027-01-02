@@ -86,10 +86,14 @@ def _inquiry(actor, industry, run_id, call_id):
 _BOOK = "crm.lead_screening"
 
 
-def read_screening(crm, identity):
+def read_screening(crm, identity, actor):
     saved = SessionBook(crm.db).get(_BOOK, str(crm.tenant_id), identity)
     if saved.get("id") != identity:
         raise CrmError("筛选记录不存在", 404)
+    service, action, row = _verified(actor, saved["industry"], saved["run_id"], saved["call_id"])
+    if (digest([service, row.record_id]) != identity or action != saved["action"]
+            or row.event != saved["event"] or row.contact_requested != saved["contact_requested"]):
+        raise CrmError("询盘与原始回执不一致", 409)
     lead = crm.get_record("leads", saved["lead_id"])
     obs = crm.get_record("followups", saved["followup_id"])
     if (
@@ -105,11 +109,15 @@ def read_screening(crm, identity):
     return {**saved, "opportunity_id": obs["opportunity_id"]}
 
 
-def screen_lead(crm, actor, industry, run_id, call_id):
+def _verified(actor, industry, run_id, call_id):
     try:
-        service, action, row = _inquiry(actor, industry, run_id, call_id)
-    except (XiaoxBindingError, ValidationError, KeyError, TypeError, AttributeError) as exc:
+        return _inquiry(actor, industry, run_id, call_id)
+    except (XiaoxBindingError, ValidationError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise CrmError("缺少有效的结构化询盘或任务绑定", 409) from exc
+
+
+def screen_lead(crm, actor, industry, run_id, call_id):
+    service, action, row = _verified(actor, industry, run_id, call_id)
     # A source record is immutable. Only the same company-issued reference can join channels.
     source_key = digest([service, row.record_id])
     tenant, book = str(crm.tenant_id), SessionBook(crm.db)
@@ -120,7 +128,7 @@ def screen_lead(crm, actor, industry, run_id, call_id):
         try:
             prior = book.claim_key(_BOOK, tenant, source_key, digest(row.model_dump()), source_key)
             if prior:
-                return read_screening(crm, prior)
+                return read_screening(crm, prior, actor)
             if row.inquiry_ref:
                 company = " ".join(normalize("NFKC", row.company).split()).casefold()
                 key = digest([industry, company, row.inquiry_ref])
@@ -134,7 +142,7 @@ def screen_lead(crm, actor, industry, run_id, call_id):
         except TaskLifecycleError as exc:
             raise CrmError("同一询盘存在冲突，请核对原始来源", 409) from exc
         if prior:
-            existing = read_screening(crm, prior)
+            existing = read_screening(crm, prior, actor)
             lead = {"id": existing["lead_id"], "source": existing["lead_source"]}
         else:
             lead = crm.create(
@@ -173,4 +181,4 @@ def screen_lead(crm, actor, industry, run_id, call_id):
             "customer_contact_authorized": False,
         }
         book.put(_BOOK, tenant, source_key, saved)
-        return read_screening(crm, source_key)
+        return read_screening(crm, source_key, actor)

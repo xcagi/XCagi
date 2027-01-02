@@ -106,6 +106,7 @@
       ]
     },
     "actions": {
+      "agent": {"tools": ["super_employee.develop"]},
       "handlers": [
         "direct_python"
       ],

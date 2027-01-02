@@ -197,7 +197,8 @@ def test_external_crm_operation_is_awaited_before_serializing(bridge, monkeypatc
             coroutine.close()
 
 
-def test_software_notification_requires_delivery_and_reuses_the_recorded_result(bridge, monkeypatch):
+@pytest.mark.parametrize("accepted", [True, False])
+def test_software_notification_requires_delivery_and_reuses_the_recorded_result(bridge, monkeypatch, accepted):
     from app.domain.shared_services import wechat_delivery
 
     uid = 7425
@@ -205,14 +206,23 @@ def test_software_notification_requires_delivery_and_reuses_the_recorded_result(
     pipelines.save_pipeline(doc)
     sender = Mock()
     sender.send_wechat_message.side_effect = [
-        {"success": True},
-        {"success": True, "message_sent": True},
+        {"success": True} if accepted else {
+            "success": False, "message_sent": False, "status": "rejected",
+            "execution": {"outcome": "not_executed", "committed": False},
+        },
+        {"success": True, "status": "sent", "message_sent": True},
     ]
     monkeypatch.setattr(wechat_delivery, "get_wechat_sender", lambda: sender)
     path = PREFIX + "/user-cs/delivery/notify-software"
     body = {"market_user_id": uid, "username": "local-recipient"}
     assert bridge.client.post(path, json=body).json()["success"] is False
     assert not pipelines.load_pipeline(uid).get("software_delivery_sent_at")
+    if accepted:
+        repeat = bridge.client.post(path, json={**body, "force": True}).json()
+        assert repeat["delivery_state"] == "accepted" and not repeat["success"]
+        assert not pipelines.load_pipeline(uid).get("software_delivery_sent_at")
+        sender.send_wechat_message.assert_called_once()
+        return
     assert bridge.client.post(path, json=body).json()["success"] is True
     assert pipelines.load_pipeline(uid)["software_delivery_sent_at"]
     assert bridge.client.post(path, json=body).json()["data"]["reason"] == "already_sent"
@@ -247,7 +257,7 @@ def test_blank_wechat_message_never_invokes_automation(bridge, monkeypatch):
     class Automation:
         def send_wechat_message(self, contact, text):
             sent.append((contact, text))
-            return {"success": True, "message_sent": True}
+            return {"success": True, "status": "sent", "message_sent": True}
 
     monkeypatch.setattr(host, "get_desktop_automation_service", Automation)
     response = bridge.client.post(
@@ -418,7 +428,7 @@ def test_webhook_secret_is_checked_before_applying_the_submission(bridge, monkey
     assert response.json()["success"] is authorized
     if authorized:
         assert apply.call_args.args[0]["market_user_id"] == 7422
-        assert apply.call_args.kwargs == {"notify_wechat": True}
+        assert apply.call_args.kwargs == {"notify_wechat": False}
     else:
         apply.assert_not_called()
 
@@ -452,8 +462,9 @@ def test_successful_change_dispatch_is_persisted_and_not_dispatched_again(bridge
     [
         ({"success": True}, False),
         ({"success": True, "message_sent": False}, False),
+        ({"success": True, "message_sent": True}, False),
         ({"success": True, "message_sent": "false"}, False),
-        ({"success": True, "message_sent": True}, True),
+        ({"success": True, "status": "sent", "message_sent": True}, True),
     ],
 )
 def test_message_acknowledgement_controls_pipeline_update(bridge, monkeypatch, receipt, sent):
@@ -575,3 +586,20 @@ def test_starting_a_plan_after_prepayment_preserves_the_receipt(bridge):
     stored = pipelines.load_pipeline(uid)
     assert stored["reconciliation"] == receipt["reconciliation"] and stored["stage"] == "delivering"
     assert stored["delivery"]["expected_delivery_at"] == "2026-12-30"
+
+
+@pytest.mark.parametrize("bad_amount", ["1.239", "bad", "-0.01", "NaN"])
+def test_invalid_contract_amount_is_rejected_without_persisting(bridge, monkeypatch, bad_amount):
+    uid = 7491
+    pipelines.save_pipeline({"market_user_id": uid, "payment": {"contract_amount_cents": 765}})
+    before = pipelines._pipeline_file(uid).read_bytes()
+    overrides = Mock(side_effect=AssertionError("invalid amount persisted"))
+    monkeypatch.setattr(host, "save_field_overrides", overrides)
+    response = bridge.client.put(
+        f"{PREFIX}/user-cs/contract/fields",
+        json={"market_user_id": uid, "values": {"total_amount_number": bad_amount}},
+    )
+    assert response.status_code == 200 and response.json()["success"] is False
+    assert response.json().get("error")
+    assert pipelines._pipeline_file(uid).read_bytes() == before
+    overrides.assert_not_called()

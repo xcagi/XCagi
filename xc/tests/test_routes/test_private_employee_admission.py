@@ -14,7 +14,7 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 @pytest.fixture
-def signed_entry(tmp_path, monkeypatch, trusted_actor):
+def signed_entry(tmp_path, monkeypatch, trusted_actor, request):
     from app.application.agent_orchestrator import orchestrator, run_repository
     from app.application.agent_orchestrator.run_sql_repository import SQLAlchemyAgentRunRepository
     from app.db.models.user import Session
@@ -66,13 +66,17 @@ def signed_entry(tmp_path, monkeypatch, trusted_actor):
         "id": mid,
         "name": "Delivered report",
         "version": "1.0.0",
-        "scope": "private",
+        "scope": getattr(request, "param", "private"),
         "private_employee_runtime": {
             "sdk_version": 1,
             "employee_id": "signed-private-worker",
             "run_module": "worker",
         },
     }
+    (source / "frontend/runtime").mkdir(parents=True)
+    (source / "frontend/runtime/main.js").write_text("export function mount() {}")
+    manifest["frontend"] = {"runtime": {"sdk_version": 1, "entry": "frontend/runtime/main.js",
+                                       "routes": [{"path": f"/mod/{mid}/employee"}]}}
     (source / "manifest.json").write_text(json.dumps(manifest))
     (source / "backend" / "worker.py").write_text(
         "from pathlib import Path\n"
@@ -110,7 +114,7 @@ def signed_entry(tmp_path, monkeypatch, trusted_actor):
         repo=repository,
         grant=grant,
         root=owner_workspace(mid, owner_id=owner).root,
-        installed=mods / mid,
+        installed=mods / mid, manifest=manifest, package=package,
     )
 
 
@@ -244,3 +248,86 @@ def test_entitlement_revoked_after_admission_cannot_reach_private_script(signed_
     response = e.client.post(e.base + "/run", headers=e.actor.headers, json={"file_path": source})
     assert response.status_code == 403, response.text
     assert not (e.root / "runs.log").exists()
+
+
+@pytest.mark.parametrize("signed_entry", ["account"], indirect=True)
+def test_usage_chain(signed_entry, tmp_path, monkeypatch):
+    import asyncio
+    import hashlib
+    from app.application import mod_delivery_receipt_outbox as box, private_mod_delivery_artifacts as remote
+    from app.fastapi_routes import issue_runtime_routes, mods_routes
+    from app.infrastructure.mods import mod_manager
+
+    e = signed_entry
+    mid = e.manifest["id"]
+    owner = f"tenant:{e.actor.tenant_id}"
+    user = e.actor.user_id
+    sha = hashlib.sha256(Path(e.package).read_bytes()).hexdigest()
+    monkeypatch.setattr("app.utils.path_io.path_utils.get_app_data_dir", lambda: str(tmp_path))
+    monkeypatch.setattr("app.application.desktop_delivery_receipt.desktop_installation_id", lambda: "fixture-client")
+    manager = mod_manager.ModManager(str(e.installed.parent))
+    monkeypatch.setattr(manager, "list_all_mods", lambda: [e.manifest])
+    monkeypatch.setattr(mod_manager, "get_mod_manager", lambda: manager)
+    signer = tmp_path / "usage.seed"
+    signer.write_bytes(Ed25519PrivateKey.generate().private_bytes_raw())
+    monkeypatch.setenv("XCAGI_USAGE_SIGNING_KEY_FILE", str(signer))
+    key = box.record_installed_delivery(owner=owner, ticket_id=71, artifact_kind="module",
+        artifact_id=mid, version="1.0.0", package_sha256=sha, receipt_token="fixture-only-offline", employee_market_id=user)
+    box.bind_employee_delivery(owner, user, e.manifest, key, 71)
+    app = FastAPI()
+    app.include_router(mods_routes.get_mods_router())
+    app.include_router(issue_runtime_routes.router)
+    client = TestClient(app, headers=e.actor.headers)
+    events = box._directory(owner) / "employee-use"
+    def seen(stage):
+        return (events / (key + "." + stage)).exists()
+
+    async def offline(request):
+        return ""
+    monkeypatch.setattr("app.application.private_mod_delivery_context._private_delivery_market_token", offline)
+    opened = {"mod_id": mid, "sha": sha, "grant": key}
+    assert client.post("/receipts/retry", json=opened).status_code == 401
+    assert not seen("opened")
+    assert client.get("/api/mods/routes").status_code == 200
+    assert seen("activated") and seen("directory_visible")
+    assert client.get("/api/mods/runtime/" + mid).json()["data"]["employee_delivery"] == key
+    for invalid in (dict(opened, sha="0"*64), dict(opened, grant="different")):
+        client.post("/receipts/retry", json=invalid)
+        assert not seen("opened")
+    client.post("/receipts/retry", json=opened, headers=e.other.headers)
+    assert not seen("opened")
+    client.post("/receipts/retry", json=opened)
+    assert seen("opened") and not seen("first_used")
+    payload = {"file_path": upload(e), "value": "do-not-transmit", "idempotency_key": "use"}
+    r = e.client.post(e.base + "/run", headers=e.actor.headers, json=payload).json()
+    assert r["success"] and seen("first_used"), (r.get("execution_state"),r.get("success"))
+    sent = []
+    async def send(token, endpoint, *, method, payload):
+        assert endpoint == "/api/customer-service/custom-deliveries/71/installed"
+        assert "do-not-transmit" not in json.dumps(payload)
+        sent.append(payload)
+        if len(sent) == 2:
+            raise remote.DeliveryRemoteError("response lost")
+        proof = payload.get("usage_proof", {})
+        return {"record": dict(payload, owner_user_id=user, install_id=key+":installed", id=mid,
+                               version="1.0.0", observed_at=proof.get("at"), run_sha256=proof.get("run_sha256"))}
+    monkeypatch.setattr(remote, "custom_delivery_remote_json", send)
+    # A completed probe must not suppress subsequent customer usage.
+    path = box._directory(owner) / (key + ".json")
+    original = json.loads(path.read_text())
+    box._save(path, dict(original, runtime_reported=True, ticket_id=72))
+    asyncio.run(box.retry_delivery_receipts(e.actor.request, "offline"))
+    assert not sent
+    box._save(path, dict(original, runtime_reported=True))
+    e.grant(e.actor, False)
+    asyncio.run(box.retry_delivery_receipts(e.actor.request, "offline"))
+    assert not sent
+    e.grant(e.actor, True)
+    async def restored(request):
+        return "offline"
+    monkeypatch.setattr("app.application.private_mod_delivery_context._private_delivery_market_token", restored)
+    for _ in range(3):
+        assert client.post("/receipts/retry", json={}).status_code == 200
+    assert [p["stage"] for p in sent] == ["installed","activated","activated","directory_visible","opened","first_used"]
+    assert sent[1] == sent[2]
+    assert (e.root / "runs.log").read_text() == "run\n"

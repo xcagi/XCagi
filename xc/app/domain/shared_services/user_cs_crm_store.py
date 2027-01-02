@@ -105,6 +105,10 @@ def _connect():
 def ensure_crm_schema() -> None:
     with sqlite3.connect(str(_crm_db_path())) as conn:
         conn.execute(
+            "CREATE TABLE IF NOT EXISTS cs_crm_intakes "
+            "(landing_contact_id INTEGER PRIMARY KEY, payload_sha256 TEXT NOT NULL)"
+        )
+        conn.execute(
             """
             CREATE TABLE IF NOT EXISTS cs_crm_opportunities (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,7 +145,6 @@ def _now_iso() -> str:
 
 
 def get_opportunity_by_market_user(market_user_id: int) -> dict[str, Any] | None:
-    ensure_crm_schema()
     with _connect() as conn:
         row = conn.execute(
             "SELECT * FROM cs_crm_opportunities WHERE market_user_id = ? ORDER BY id DESC LIMIT 1",
@@ -150,14 +153,19 @@ def get_opportunity_by_market_user(market_user_id: int) -> dict[str, Any] | None
     return dict(row) if row else None
 
 
-def _ensure_opportunity(market_user_id: int, *, username: str = "") -> dict[str, Any]:
-    existing = get_opportunity_by_market_user(market_user_id)
-    if existing:
-        return existing
-    doc = load_pipeline(int(market_user_id), username=username)
+def _ensure_opportunity(market_user_id: int, *, username: str = "", doc=None) -> dict[str, Any]:
+    if doc is None:
+        doc = load_pipeline(int(market_user_id), username=username)
     now = _now_iso()
     company = str(doc.get("erp_customer_name") or doc.get("username") or "")
     with _connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM cs_crm_opportunities WHERE market_user_id = ? ORDER BY id DESC LIMIT 1",
+            (market_user_id,),
+        ).fetchone()
+        if existing:
+            return dict(existing)
         cur = conn.execute(
             """
             INSERT INTO cs_crm_opportunities
@@ -175,6 +183,7 @@ def create_crm_invoice_for_pipeline(
     *,
     opportunity_id: int | None = None,
     amount_cents: int = 0,
+    payment_reference: str = "",
     username: str = "",
 ) -> dict[str, Any]:
     _ = username
@@ -188,14 +197,28 @@ def create_crm_invoice_for_pipeline(
     now = _now_iso()
     invoice_no = f"INV-{int(market_user_id)}-{uuid.uuid4().hex[:8].upper()}"
     with _connect() as conn:
+        if payment_reference:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute(
+                "SELECT * FROM cs_crm_invoices WHERE payment_reference=?", (payment_reference,)
+            ).fetchone()
+            if old:
+                if (old["market_user_id"], old["opportunity_id"], old["amount_cents"], old["status"]) != (
+                    uid, oid, amount_cents, "issued"
+                ):
+                    raise ValueError("原付款与发票不符")
+                return {k: old[k] for k in (
+                    "id", "market_user_id", "opportunity_id", "amount_cents", "status",
+                    "invoice_no", "issued_at", "payment_reference",
+                )} | {"label": old["invoice_no"]}
         cur = conn.execute(
             """
             INSERT INTO cs_crm_invoices
-            (market_user_id, opportunity_id, invoice_no, amount_cents, status, issued_at, created_at)
-            SELECT market_user_id, id, ?, ?, 'issued', ?, ?
+            (market_user_id, opportunity_id, invoice_no, amount_cents, status, issued_at, created_at, payment_reference)
+            SELECT market_user_id, id, ?, ?, 'issued', ?, ?, ?
             FROM cs_crm_opportunities WHERE id = ? AND market_user_id = ?
             """,
-            (invoice_no, int(amount_cents), now, now, oid, uid),
+            (invoice_no, int(amount_cents), now, now, payment_reference, oid, uid),
         )
         if cur.rowcount != 1:
             raise ValueError("商机不存在或与客户不匹配")
@@ -209,6 +232,7 @@ def create_crm_invoice_for_pipeline(
         "status": "issued",
         "issued_at": now,
         "label": invoice_no,
+        "payment_reference": payment_reference,
     }
 
 
@@ -220,7 +244,6 @@ def list_crm_invoices(
     limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    ensure_crm_schema()
     clauses: list[str] = []
     params: list[Any] = []
     if market_user_id:
@@ -273,7 +296,6 @@ def summarize_invoices_for_users(market_user_ids: set[int]) -> tuple[int, int]:
 
 
 def get_crm_invoice_by_id(invoice_id: int) -> dict[str, Any] | None:
-    ensure_crm_schema()
     with _connect() as conn:
         row = conn.execute(
             "SELECT * FROM cs_crm_invoices WHERE id = ?",

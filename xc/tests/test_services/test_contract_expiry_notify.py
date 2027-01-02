@@ -55,6 +55,7 @@ def test_notify_push_success(
     mock_repo_factory.return_value = repo
     mock_desktop.return_value.send_wechat_message.return_value = {
         "success": True,
+        "status": "sent",
         "message_sent": True,
     }
 

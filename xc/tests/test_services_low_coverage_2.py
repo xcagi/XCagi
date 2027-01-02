@@ -21,6 +21,10 @@ from tests.fixtures.backend_ci_isolation import trusted_actor as trusted_actor
 
 
 class TestMaybeSendConnectedWelcome:
+    @pytest.fixture(autouse=True)
+    def isolate_receipts(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("XCAGI_DATA_DIR", str(tmp_path))
+
     @patch("app.domain.shared_services.user_cs_intake_notice._primary_contact_name")
     @patch("app.domain.shared_services.user_cs_pipeline.load_pipeline")
     def test_already_sent(self, mock_load, mock_contact):
@@ -47,6 +51,7 @@ class TestMaybeSendConnectedWelcome:
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
             "success": True,
+            "status": "sent",
             "message_sent": True,
         }
         result = maybe_send_connected_welcome(1)
@@ -82,6 +87,7 @@ class TestMaybeSendConnectedWelcome:
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
             "success": True,
+            "status": "sent",
             "message_sent": True,
         }
         result = maybe_send_connected_welcome(1, force=True)
@@ -96,6 +102,7 @@ class TestMaybeSendConnectedWelcome:
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
             "success": True,
+            "status": "sent",
             "message_sent": True,
         }
         maybe_send_connected_welcome(1)
@@ -114,6 +121,7 @@ class TestMaybeSendConnectedWelcome:
         mock_contact.return_value = "张三"
         mock_auto.return_value.send_wechat_message.return_value = {
             "success": True,
+            "status": "sent",
             "message_sent": True,
         }
         maybe_send_connected_welcome(1)

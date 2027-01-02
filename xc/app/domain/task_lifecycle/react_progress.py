@@ -126,12 +126,21 @@ def output_channel(text: str) -> str:
     return "reply"
 
 
-def receipt_facts(rows: list[dict[str, Any]]) -> list[str]:
+def receipt_facts(rows: list[dict[str, Any]], *, review: bool = False) -> list[str]:
     """Deduplicate verified effects, not call ids, timestamps or tool invocations."""
+    from app.domain.task_lifecycle.runtime_read_failures import read_diagnostic
+
     facts = set()
     excluded_tools = {"memory_v2", "user_memory", "user_memory_rag", "planner", "task_planner"}
     for row in rows:
         if row.get("tool_id") in excluded_tools or not receipt_verified(row):
+            continue
+        if row.get("read_only") and (detail := read_diagnostic(row, rows)) and detail["reason"]:
+            # One reviewable observation per operation, independent of wording or call IDs.
+            # An empty set is neither a delivered fact nor a reset of the stall counter.
+            if review and detail.get("verified_zero"):
+                scope = [row.get(k) for k in ("tool_id", "action", "goal_node_id")]
+                facts.add(canonical_digest({"empty_read": scope}))
             continue
         receipt = row.get("receipt") or {}
         # A repaired leaf can change while its employee's summary stays the
@@ -199,7 +208,7 @@ requires_actions = core.requires_actions
 
 
 def _review_evidence(run: Any, rows: list[dict[str, Any]], output: str | None) -> tuple[str, str, list[str]]:
-    revision, facts = input_revision(run), receipt_facts(rows)
+    revision, facts = input_revision(run), receipt_facts(rows, review=True)
     return canonical_digest({"input": revision, "facts": facts, "reply": output}), revision, facts
 
 
@@ -277,7 +286,7 @@ def bind_repair(
         original_request=run.metadata["runtime_goal_contract"]["request"]["text"],
         review_digest=report["report_digest"],
         tasks=tasks,
-        preserved_receipts=facts,
+        preserved_receipts=receipt_facts(rows, review=True),
         strategy=STRATEGIES[state["strategy"]],
         required_channel=channel,
     ).model_dump()

@@ -11,8 +11,11 @@ import re
 import sqlite3
 import uuid
 from collections.abc import Callable, Mapping
+from contextlib import closing
+from time import perf_counter_ns
 from typing import Any
 
+from app.application import agent_tool_composition as composition
 from app.application.agent_tool_contracts import (
     Actor as Actor,
 )
@@ -173,12 +176,10 @@ def create_tool(actor: Actor, body: Mapping[str, Any]) -> dict[str, Any]:
 def validate_tool_schema(actor: Actor, tool_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
     _require_admin(actor)
     schema = validate_input_schema(body.get("input_schema"))
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         row = _tool_row(conn, actor, tool_id)
         expected = int(row["version_no"])
-    finally:
-        conn.close()
+
     payload = update_tool(actor, tool_id, {"expected_version": expected, "input_schema": schema})
     _audit_outside(actor, "validate", tool_id, {"version_id": payload["current_version_id"]})
     return payload
@@ -568,8 +569,7 @@ def _list_uncached(
         )
         params.extend([like, like, like])
     where = " AND ".join(clauses)
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         total = int(
             conn.execute("SELECT COUNT(*) AS n FROM tools WHERE " + where, params).fetchone()["n"]
         )
@@ -584,67 +584,55 @@ def _list_uncached(
             if actor.role != "admin" and not _can_invoke(conn, actor, row, quiet=True):
                 continue
             items.append(_public_tool(conn, row))
-    finally:
-        conn.close()
+
     return {"page": page, "page_size": page_size, "total": total, "items": items}
 
 
 def get_tool(actor: Actor, tool_id: str, query: Mapping[str, Any] | None = None) -> dict[str, Any]:
     page, page_size, *_ = _list_args({"page_size": 100, **(query or {})})
     _ensure_actor_known(actor)
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         row = _tool_row(conn, actor, tool_id)
         if actor.role != "admin" and (
             row["status"] != "published" or not _can_invoke(conn, actor, row, quiet=True)
         ):
             raise ToolLifecycleError("unknown_tool", "工具不存在", 404)
         return tool_history(conn, actor, row, page, page_size)
-    finally:
-        conn.close()
+
 
 
 def _ensure_actor_known(actor: Actor) -> None:
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         _ensure_principal(conn, actor)
-    finally:
-        conn.close()
+
 
 
 def discovery(actor: Actor) -> dict[str, Any]:
-    _ensure_actor_known(actor)
     key = ("discovery", actor.tenant_id, actor.role, actor.employee_id)
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN")
+        _ensure_principal(conn,actor)
+        if actor.role not in {"employee","admin"}:
+            return {"tools":[]}
+        reviewed=dict(composition.reviewed(conn,actor))
 
-    def build() -> dict[str, Any]:
-        conn = _connect()
-        try:
-            # The cache-hit principal check precedes this connection. Recheck on
-            # the same read snapshot as every tool, permission and version batch.
-            conn.execute("BEGIN")
-            _ensure_principal(conn, actor)
-            if actor.role not in {"employee", "admin"}:
-                return {"tools": []}
-            rows = conn.execute(
-                """SELECT id, tool_key, scope, employee_id FROM tools
-                   WHERE tenant_id = ? AND status = 'published' ORDER BY tool_key ASC""",
-                (actor.tenant_id,),
-            )
-            tools = []
-            while batch := rows.fetchmany(200):
-                if actor.role == "employee":
-                    effects = _discovery_effects(conn, actor, batch)
-                    batch = [
-                        row
-                        for row in batch
-                        if _employee_access(actor, row, effects.__contains__, quiet=True)
-                    ]
-                tools.extend(_discovery_specs(conn, actor, batch))
-            return {"tools": tools}
-        finally:
-            conn.close()
+        def build():
+            rows=conn.execute("""SELECT id,tool_key,scope,employee_id FROM tools
+                WHERE tenant_id=? AND status='published' ORDER BY tool_key""",(actor.tenant_id,))
+            tools=[]
+            while batch:=rows.fetchmany(200):
+                if actor.role=="employee":
+                    effects=_discovery_effects(conn,actor,batch)
+                    batch=[row for row in batch if _employee_access(actor,row,effects.__contains__,quiet=True)]
+                for spec in _discovery_specs(conn,actor,batch):
+                    binding=reviewed.get(spec["tool_id"])
+                    if binding:
+                        spec.update(executable=True,kind="reviewed_composition",source_call_id=binding["source_call_id"])
+                    tools.append(spec)
+            return {"tools":tools}
 
-    return _cached(key, build)
+        # Never serve a cached approval. Employee ACLs can change in another process.
+        return build() if actor.role=="employee" else _cached(key,build)
 
 
 def _can_invoke(conn: sqlite3.Connection, actor: Actor, row: sqlite3.Row, *, quiet: bool) -> bool:
@@ -708,84 +696,89 @@ def invoke_tool(
     body: Mapping[str, Any],
     *,
     by_key: str | None = None,
+    trial: bool = False,
+    reuse: bool = False,
 ) -> dict[str, Any]:
-    args = (
-        body.get("arguments") if isinstance(body.get("arguments"), dict) else body.get("arguments")
-    )
+    started = perf_counter_ns()
+    args = body.get("arguments")
     if args is None:
         args = {}
     if not isinstance(args, dict):
         raise ToolLifecycleError("invalid_arguments", "arguments 必须是对象", 400)
     version_id = str(body.get("version_id") or "").strip() or None
-    conn = _connect()
-    try:
-        with _tx(conn):
-            row = _resolve_invoke_row(conn, actor, tool_id, by_key)
-            version = _version_row(conn, row["id"], version_id or row["current_version_id"])
-            if version["tenant_id"] != actor.tenant_id:
-                raise ToolLifecycleError("unknown_version", "工具版本不存在", 404)
-            _assert_invoke(conn, actor, row, version)
-            schema = json.loads(version["schema_json"])
-            try:
-                validated = apply_arguments(schema, args)
-            except ToolLifecycleError as exc:
-                if version_id and exc.code in {
-                    "type_mismatch",
-                    "unexpected_property",
-                    "field_required",
-                }:
-                    raise ToolLifecycleError(
-                        "incompatible_params",
-                        "参数与指定版本的 Schema 不兼容",
-                        400,
-                        field=exc.extra.get("field", ""),
-                    ) from exc
-                raise
-            spec = function_spec(row["tool_key"], version["description"], schema)
-            call_id = uuid.uuid4().hex
-            at, _at_sh = _now()
-            result = {
-                "ok": True,
-                "success": False,
-                "execution_status": "not_started",
-                "validation_status": "validated",
-                "error_code": "tool_execution_unbound",
-                "retryable": False,
-                "message": "工具定义已校验，但尚未绑定可执行实现，未执行业务操作",
-                "call_id": call_id,
-                "tool_id": row["id"],
-                "version_id": version["id"],
-                "validated": validated,
-                "definition": spec,
-            }
-            conn.execute(
-                """
-                INSERT INTO calls (
-                  id, tenant_id, tool_id, version_id, definition_json, args_json, status,
-                  actor_id, employee_id, started_at, finished_at, result_json
-                ) VALUES (?, ?, ?, ?, ?, ?, 'validated', ?, ?, ?, ?, ?)
-                """,
-                (
-                    call_id,
-                    actor.tenant_id,
-                    row["id"],
-                    version["id"],
-                    _dumps(spec),
-                    _dumps(validated),
-                    actor.actor_id,
-                    actor.employee_id,
-                    at,
-                    at,
-                    _dumps(result),
-                ),
-            )
-    finally:
-        conn.close()
+    with closing(_connect()) as conn, _tx(conn):
+        selected = None
+        if reuse:
+            tool_id, selected = composition.select_reviewed(conn, actor, body)
+        row = _resolve_invoke_row(conn, actor, tool_id, by_key)
+        version = _version_row(conn, row["id"], version_id or row["current_version_id"])
+        if version["tenant_id"] != actor.tenant_id:
+            raise ToolLifecycleError("unknown_version", "工具版本不存在", 404)
+        _assert_invoke(conn, actor, row, version)
+        schema = json.loads(version["schema_json"])
+        try:
+            validated = apply_arguments(schema, args)
+        except ToolLifecycleError as exc:
+            if version_id and exc.code in {
+                "type_mismatch",
+                "unexpected_property",
+                "field_required",
+            }:
+                raise ToolLifecycleError(
+                    "incompatible_params",
+                    "参数与指定版本的 Schema 不兼容",
+                    400,
+                    field=exc.extra.get("field", ""),
+                ) from exc
+            raise
+        spec = function_spec(row["tool_key"], version["description"], schema)
+        call_id = uuid.uuid4().hex
+        at, _at_sh = _now()
+        result = {
+            "ok": True,
+            "success": False,
+            "execution_status": "not_started",
+            "validation_status": "validated",
+            "error_code": "tool_execution_unbound",
+            "retryable": False,
+            "message": "工具定义已校验，但尚未绑定可执行实现，未执行业务操作",
+            "call_id": call_id,
+            "tool_id": row["id"],
+            "version_id": version["id"],
+            "validated": validated,
+            "definition": spec,
+        }
+        status = composition.execute(
+            conn, actor, row, version, body, trial, selected, result, started
+        )
+        finished, _ = _now()
+        conn.execute(
+            """
+            INSERT INTO calls (
+              id, tenant_id, tool_id, version_id, definition_json, args_json, status,
+              actor_id, employee_id, started_at, finished_at, result_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                call_id,
+                actor.tenant_id,
+                row["id"],
+                version["id"],
+                _dumps(spec),
+                _dumps(validated),
+                status,
+                actor.actor_id,
+                actor.employee_id,
+                at,
+                finished,
+                _dumps(result),
+            ),
+        )
     return result
 
 
 def begin_call(actor: Actor, tool_id: str, body: Mapping[str, Any]) -> dict[str, Any]:
-    """A schema-only definition can create a validation receipt, never an inflight run."""
+    """Synchronous execution or a validation receipt, never an inflight run."""
     return invoke_tool(actor, tool_id, body)
 
 
@@ -940,10 +933,7 @@ def calls_for(
 ) -> list[dict[str, Any]]:
     _require_admin(actor)
     page, page_size, *_ = _list_args({"page": page, "page_size": page_size})
-    conn = _connect()
-    try:
+    with closing(_connect()) as conn:
         _tool_row(conn, actor, tool_id)
         calls, _ = read_calls(conn, actor, tool_id, page, page_size)
         return calls
-    finally:
-        conn.close()

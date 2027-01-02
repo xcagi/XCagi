@@ -82,6 +82,8 @@ def _hierarchy_feedback(binding: Any, rows: list[dict[str, Any]]) -> dict[str, A
 
 def _verified_read_progress(rows):
     """Give the next decision the actual identifiers, not just the tool names."""
+    from app.domain.task_lifecycle.runtime_read_failures import read_diagnostics
+
     actions, progress = {}, []
     for row in rows:
         if row.get("read_only") is not True or not receipt_read_complete(row, peers=rows):
@@ -104,7 +106,10 @@ def _verified_read_progress(rows):
                     entry[key] = data[key][:3]
             if entry:
                 progress.append({"evidence_id": row["child_run_id"], "action": row["action"], **entry})
-    return {"completed_read_actions": list(actions)[-12:], "verified_public_reads": progress[-4:]}
+    result = {"completed_read_actions": list(actions)[-12:], "verified_public_reads": progress[-4:]}
+    if diagnostics := read_diagnostics(rows):
+        result["read_evidence"] = {k: v[-8:] for k, v in diagnostics.items()}
+    return result
 
 
 def _compensation_feedback(binding: Any, rows: list[dict[str, Any]]) -> dict[str, Any] | None:

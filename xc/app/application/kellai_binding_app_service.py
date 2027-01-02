@@ -46,16 +46,32 @@ class ScopedConnection(dict):
         self.context = context
 
 
+def reception_owner(context):
+    from app.application.desktop_admin_gate import is_desktop_runtime
+    from app.infrastructure.auth.agent_mod_scope import _bound_actor, primary_admin
+    from app.node_role import company_platform_host, passive_node_enabled
+
+    actor = _bound_actor(context)
+    if (not primary_admin(context) or not is_desktop_runtime() or company_platform_host()
+            or passive_node_enabled() or context.get("employee_id")
+            or str(actor.tenant_id) != str(context.get("tenant_id"))):
+        raise KellaiAuthorizationError("当前账号无权委托接待")
+    return actor
+
+
 def scoped_connection(*, context: dict[str, Any], scope: str) -> dict[str, Any]:
     from app.infrastructure.auth.agent_mod_scope import _bound_actor
 
-    actor = _bound_actor(context)
-    # _bound_actor compares this sealed session metadata against its live row.
-    account = context["_actor_authorization"]["market_authorization"]
-    if actor.account_tier == "personal" or account.get("account_kind") == "personal":
-        raise KellaiAuthorizationError("个人版不开放客来来企业通信能力")
-    if account.get("account_kind") == "admin" or account.get("is_admin"):
-        raise KellaiAuthorizationError("平台管理账号无权读取客户原始会话")
+    if scope == kellai_binding_store.RECEPTION:
+        actor = reception_owner(context)
+    else:
+        actor = _bound_actor(context)
+        # _bound_actor compares this sealed session metadata against its live row.
+        account = context["_actor_authorization"]["market_authorization"]
+        if actor.account_tier == "personal" or account.get("account_kind") == "personal":
+            raise KellaiAuthorizationError("个人版不开放客来来企业通信能力")
+        if account.get("account_kind") == "admin" or account.get("is_admin"):
+            raise KellaiAuthorizationError("平台管理账号无权读取客户原始会话")
     connection = kellai_binding_store.connection_credentials()
     if not connection:
         raise KellaiAuthorizationError("客来来尚未连接", 409)

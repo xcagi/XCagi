@@ -502,6 +502,15 @@ class TestInstallCustomDeliveryArtifact:
         assert "/artifacts/module/download" in delivery.client.get.call_args.args[0]
 
 
+    async def test_employee_binding_follows_verified_ticket_install(self, delivery):
+        from app.application.mod_delivery_receipt_outbox import _usage_file
+
+        delivery.client.get.return_value = delivery.response(delivery.package(kind="employee_module"))
+        result = await _install(7, "employee", market_id=19)
+        binding = _usage_file("tenant:1", result["artifact_id"])
+        assert json.loads(binding.read_text()) == {"market": 19, "grant": result["receipt_id"], "ticket": 7}
+        assert not list(binding.parent.glob("*.activated"))
+
     async def test_employee_wrong_artifact_kind(self, delivery):
         delivery.client.get.return_value = delivery.response(delivery.package())
         with pytest.raises(ValueError, match="账号专属"):

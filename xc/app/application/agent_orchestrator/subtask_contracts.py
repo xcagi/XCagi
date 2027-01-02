@@ -63,11 +63,98 @@ def _scope(run: Any) -> tuple[str, str, str]:
     return str(run.user_id), task_models.tenant_id_of_run(run), task_models.mod_id_of_run(run)
 
 
-def platform_management_child(run: Any, parent: Any) -> bool:
+def _architect_dependencies(run, parent, read):
+    """Match a release dependency graph or a local work order to its original approved SQL call."""
+    saved = run.metadata.get("runtime_context") or {}
+    if saved.get("employee_id") != "top-architect" or not saved.get("step_id"):
+        return False
+    from pathlib import Path
+
+    from app.application.admin_control.duty_dispatch import reserved_employee_child
+    from app.application.agent_orchestrator.approval_grant import approval_scope_matches
+    from app.application.agent_orchestrator.run_repository import get_agent_run_repository
+    from app.application.agent_orchestrator.task_background import task_execution_context
+    from app.application.employee_runtime.orchestrator import (
+        CollaborationGraph, CollaborationPlanError, EmployeeOrchestrator, _add_packs,
+        _assignment_lineage, _bound_plan_id, list_installed_pack_records,
+    )
+    from app.application.workflow.workflow_types import plan_to_dict
+    from app.mod_sdk.employee_pack_locations import admin_employee_pack_root
+
+    original = parent.metadata.get("runtime_context") or {}
+    step, call = saved_employee_call(parent, saved.get("step_id"))
+    registered = ((parent.metadata.get("child_results") or {}).get(run.run_id) or {}).get("contract_digest")
+    if not (call and len(parent.steps) == 1 and step.params.get("employee_id") == saved["employee_id"]
+            and saved.get("call_id") == call.call_id and call.params == step.params
+            and call.node_id == step.node_id == saved.get("node_id") and saved.get("run_id") == parent.run_id
+            and (parent.status == step.status == call.status == "running" or (
+                call.status == step.status == "completed" and registered
+                and registered == (run.metadata.get(CONTRACT_KEY) or {}).get("digest")))
+            and (step.tool_id, step.action) == (call.tool_id, call.action) == ("employee", "execute")
+            and (parent.metadata.get("approval_receipt") or {}).get("approved_by") == parent.user_id
+            and approval_scope_matches(parent, step) and run.message == step.params.get("task")
+            and saved.get("parent_run_id") == parent.run_id
+            and not saved.get("_employee_assignment_plan") and not saved.get("_tool_approval_scope")
+            and xcagi_core.employee_authority_matches(saved, original, False)):
+        return False
+    root = (read or get_agent_run_repository().get)(str(original.get("parent_run_id") or ""))
+    if not (root and _scope(root) == _scope(parent) and reserved_employee_child(parent, root)
+            and any(row.get("child_run_id") == parent.run_id and row.get("params") == step.params
+                    and row.get("child_task_id") == original.get("task_id")
+                    for row in (root.metadata.get("xiaox_runtime") or {}).get("calls", {}).values())
+            and ("management_dispatch_sha256" not in root.metadata
+                 or root.metadata["management_dispatch_sha256"] == goals.canonical_digest(step.params))):
+        return False
+    if saved.get("employee_collaboration_run") is not True:
+        from app.application.super_employee.engineering_candidate import local_engineering_plan, native_engineering_run
+
+        try:
+            if (saved.get("idempotency_key") != task_execution_context(parent, step)["idempotency_key"]
+                    or not xcagi_core.employee_authority_matches(saved, original, True)):
+                return False
+            if run.metadata.get("runtime_type") == "xiaox":
+                return not step.params.get("input") and native_engineering_run(run, saved)
+            return local_engineering_plan(run, saved, xcagi_core.employee_payload(step.params), call)
+        except (ValueError, OSError):
+            return False
+    if run.metadata.get("runtime_type") == "xiaox":
+        return False
+    context = dict(original, **task_execution_context(parent, step), run_id=parent.run_id,
+                   step_id=step.step_id, node_id=step.node_id)
+    try:
+        graph = CollaborationGraph()
+        if directory := admin_employee_pack_root():
+            _add_packs(graph, [pack for pack in list_installed_pack_records()
+                               if Path(pack["pack_dir"]) == directory.resolve() / pack["pack_id"]])
+        plan = EmployeeOrchestrator(graph).build_plan(
+            saved["employee_id"], run.message, include_root=False, runtime_context=context,
+        )
+    except (CollaborationPlanError, ValueError, OSError):
+        return False
+    if not plan or run.plan_id != _bound_plan_id(plan, context):
+        return False
+    snapshot = run.metadata.get("plan") or {}
+    expected = {node.node_id: node for node in plan.nodes}
+    fields = ("tool_id", "action", "params", "depends_on", "risk", "idempotent")
+    return (
+        snapshot.get("plan_id") == run.plan_id and snapshot.get("nodes") == plan_to_dict(plan)["nodes"]
+        and xcagi_core.employee_assignment_scope_matches(
+            saved, context, _assignment_lineage(run.plan_id, parent.run_id, context),
+            snapshot.get("metadata") or {}, plan.metadata,
+        )
+        and len(expected) == len(run.steps) and expected.keys() == {s.node_id for s in run.steps}
+        and all(getattr(s, key) == getattr(expected[s.node_id], key) for s in run.steps for key in fields)
+    )
+
+
+def platform_management_child(run: Any, parent: Any, read=None) -> bool:
     from app.application.admin_control.duty_dispatch import reserved_employee_child
     from app.application.super_employee.engineering_action import matches_reserved_engineering_child
 
-    return matches_reserved_engineering_child(run, parent) or reserved_employee_child(run, parent)
+    return (
+        matches_reserved_engineering_child(run, parent) or reserved_employee_child(run, parent)
+        or _architect_dependencies(run, parent, read)
+    )
 
 
 def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
@@ -78,7 +165,7 @@ def _parent(run: Any, read_run: Callable[[str], Any]) -> Any:
         or parent.run_id == run.run_id
         or _scope(parent) != _scope(run)
         or not run.user_id
-        or (not task_models.tenant_id_of_run(run) and not platform_management_child(run, parent))
+        or (not task_models.tenant_id_of_run(run) and not platform_management_child(run, parent, read_run))
     ):
         raise SubtaskContractError("subtask_parent_unavailable", "子任务缺少同一授权范围的原父任务")
     return parent
@@ -518,7 +605,10 @@ def native_child_result_verified(child: Any, read_run: Callable[[str], Any]) -> 
     """Re-read native child evidence through the original receipt and goal verifier."""
     from types import SimpleNamespace
 
-    from app.application.agent_runtime.goal_verification_task import verify_artifact_bytes
+    from app.application.agent_runtime.goal_verification_task import (
+        verified_goal_checkpoint,
+        verify_artifact_bytes,
+    )
     from app.domain.task_lifecycle import agent_runtime_results as results
     from app.infrastructure.xiaox.binding import XiaoxBinding, XiaoxBindingStore
     from app.infrastructure.xiaox.receipts import read_call_receipt
@@ -544,6 +634,10 @@ def native_child_result_verified(child: Any, read_run: Callable[[str], Any]) -> 
     answers = goals.goal_answers(child)
     snapshot = goals.goal_evidence_snapshot(goal, rows, output, answers)
     report = child.metadata.get("runtime_goal_verification") or {}
+    if report.get("status") == "verified" and not verified_goal_checkpoint(
+        child, binding.metadata, report, output
+    ):
+        return False
     verify_artifact_bytes(rows)
     return (
         not snapshot["conflicts"]
@@ -605,6 +699,8 @@ def verify_native_employee_completion(
         return _report("failed", "employee_native_receipt_changed", source)
     if verdict == "unverified":
         return _report("inconclusive", "employee_native_unverified", source)
+    from app.application.super_employee.engineering_candidate import architect_usage
+
     state = proof.get("status")
     completed = expected is not None
     if expected is not None:
@@ -629,5 +725,6 @@ def verify_native_employee_completion(
         assignment_task_id=step.node_id,
         contract_digest=contract.digest,
         current_child_status=state,
+        **({"architect_usage": architect_usage(child)} if completed and employee == "top-architect" else {}),
         **({"verified_delivery": delivery} if completed else {}),
     )
