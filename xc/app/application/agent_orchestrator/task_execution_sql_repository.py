@@ -6,11 +6,12 @@ import random
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from functools import lru_cache
-from time import monotonic
+from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, cast
 
 from sqlalchemy import and_, bindparam, or_, select
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from xcagi_core import QUEUE_RECORD_FIELDS
 
@@ -62,7 +63,7 @@ from app.domain.task_lifecycle.control import (
     approval_actor_allowed,
     record_queue_event,
 )
-from app.utils.operational_errors import RECOVERABLE_ERRORS
+from app.utils.operational_errors import RECOVERABLE_ERRORS, is_database_lock_error
 
 if TYPE_CHECKING:
     from app.db.models.agent import AgentRunRecord, AgentTaskExecutionRecord
@@ -192,6 +193,24 @@ def _begin_poll_write(db: Session) -> None:
     with poll_write_budget(db, sqlite_only=True) as connection:
         if connection.dialect.name == "sqlite":
             _begin_queue_write(db)
+
+
+def _begin_worker_write(db: Session) -> None:
+    """Bound fresh SQLite writer admission only, never replay the transaction body."""
+    bind = db.get_bind()
+    if not isinstance(bind, Engine) or db.bind is not bind or bind.dialect.name != "sqlite" or db.in_transaction():
+        _begin_queue_write(db)
+        return
+    deadline = monotonic() + _BUSY_SCAN_SECONDS
+    while True:
+        try:
+            _begin_poll_write(db)
+            return
+        except OperationalError as exc:
+            if exc.connection_invalidated or not is_database_lock_error(exc) or monotonic() >= deadline:
+                raise
+            db.rollback()
+            sleep(min(0.005, max(0, deadline - monotonic())))
 
 
 def _queue_history(db: Session, *columns: Any) -> Any:
@@ -797,7 +816,7 @@ class SQLAlchemyTaskExecutionRepository(ExecutionStorage):
             if require_claim:
                 # SQLite ignores FOR UPDATE. A renewal between the read and CAS
                 # would change updated_at and leave the finished worker running.
-                _begin_queue_write(db)
+                _begin_worker_write(db)
             query = db.query(AgentTaskExecutionRecord).filter_by(run_id=str(run_id or ""))
             # Approval expiry locks run before queue. The conditional transition
             # below fences the approval decision against concurrent queue changes.
@@ -895,7 +914,7 @@ class SQLAlchemyTaskExecutionRepository(ExecutionStorage):
 
             # Verify ownership before reading history. Waiting for either row
             # consumes the lease; fence the effect with a fresh clock afterwards.
-            _begin_queue_write(db)
+            _begin_worker_write(db)
             query = owned_claim(
                 db.query(AgentTaskExecutionRecord).filter_by(run_id=str(run_id or "")),
                 owner_id, execution_count,
