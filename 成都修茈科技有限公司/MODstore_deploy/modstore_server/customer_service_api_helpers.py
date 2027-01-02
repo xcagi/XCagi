@@ -38,6 +38,7 @@ class TicketTitleBody(BaseModel, extra="forbid"):
 
 
 class TicketReplyBody(BaseModel, extra="forbid"):
+    expected_support_snapshot: str | None = Field(default=None, pattern="^[0-9a-f]{64}$")
     request_id: str = Field(pattern=r"^[0-9a-fA-F-]{36}$")
     note: str = Field(min_length=4, max_length=2000)
 
@@ -77,9 +78,79 @@ def append_original_assistant_message(
     setattr(session, "updated_at", now)
 
 
+def human_retest_reply_ready(db: Session, ticket: CustomerServiceTicket) -> bool:
+    """Only an independently audited current retest, with no prior/uncertain report."""
+    from modstore_server.customer_ticket_disposition import read_disposition
+
+    evidence = json_loads(ticket.evidence_json, {})
+    if not isinstance(evidence, dict):
+        return False
+    resolution = evidence.get("resolution") or {}
+    handling = evidence.get("handling_result") or {}
+    diagnoses = evidence.get("diagnoses") or []
+    if not (isinstance(resolution, dict) and isinstance(handling, dict)
+            and isinstance(diagnoses, list) and diagnoses and isinstance(diagnoses[-1], dict)):
+        return False
+    if not (
+        ticket.intent == "product_issue" and ticket.status == "awaiting_customer"
+        and not ticket.closed_at and not read_disposition(evidence)
+        and not evidence.get("dispatch_revocation") and evidence.get("fault_remains") is False
+        and resolution.get("state") == "awaiting_customer_verification"
+        and resolution.get("repair_verified") is True and resolution.get("repair_verified_by") == "human_retest"
+        and handling.get("fault_remains") is False and isinstance(handling.get("text"), str) and handling["text"]
+        and type(handling.get("operator_id")) is int and handling["operator_id"] > 0
+        and diagnoses and handling["operator_id"] not in (ticket.assigned_admin_id, diagnoses[-1].get("operator_id"))
+    ):
+        return False
+    try:
+        at = datetime.fromisoformat(resolution["repair_verified_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    if db.query(CustomerServiceSession).filter_by(id=ticket.session_id, user_id=ticket.user_id).first() is None:
+        return False
+    audit_rows = db.query(CustomerServiceAuditLog).filter(
+        CustomerServiceAuditLog.ticket_id == ticket.id,
+        CustomerServiceAuditLog.session_id == ticket.session_id,
+        CustomerServiceAuditLog.actor_user_id == handling["operator_id"],
+        CustomerServiceAuditLog.actor_type == "admin",
+        CustomerServiceAuditLog.event_type == "ticket_result_ready",
+        CustomerServiceAuditLog.created_at >= at,
+    )
+    records = [a for a in audit_rows if (
+        isinstance((detail := json_loads(a.detail_json, {})), dict)
+        and detail.get("reason") == handling["text"][:2000]
+        and detail.get("before_status") == "processing"
+        and detail.get("after_status") == "awaiting_customer"
+        and detail.get("assigned_admin_id") == ticket.assigned_admin_id
+    )]
+    if len(records) != 1:
+        return False
+    return _unreported(db, ticket, at)
+
+
+def _unreported(db, ticket, at):
+    # A missing or uncertain receipt must never be turned into permission to resend.
+    if db.query(CustomerServiceAction).filter(
+        CustomerServiceAction.ticket_id == ticket.id,
+        CustomerServiceAction.action_type == "ticket.reply",
+        CustomerServiceAction.created_at >= at,
+    ).first() is not None:
+        return False
+    return db.query(CustomerServiceMessage).filter(
+        CustomerServiceMessage.ticket_id == ticket.id,
+        CustomerServiceMessage.session_id == ticket.session_id,
+        CustomerServiceMessage.user_id == ticket.user_id,
+        CustomerServiceMessage.role == "assistant",
+        CustomerServiceMessage.created_at >= at,
+    ).first() is None
+
+
 def reply_to_ticket(db: Session, user: User, ticket_id: int, body: TicketReplyBody):
     if not user.is_admin:
         raise HTTPException(403, "需要管理员权限")
+    from modstore_server.customer_service_tools import begin_immediate_write
+
+    begin_immediate_write(db)
     ticket = visible_ticket_or_404(db, user, ticket_id)
     db.refresh(ticket, with_for_update=True)
     note = body.note.strip()
@@ -91,6 +162,21 @@ def reply_to_ticket(db: Session, user: User, ticket_id: int, body: TicketReplyBo
         if json_loads(existing.request_json, {}) != {"note": note}:
             raise HTTPException(409, "同一答复标识不能用于不同内容")
         return {"ticket": ticket_payload(ticket), "replayed": True}
+    if body.expected_support_snapshot:
+        from modstore_server.customer_delivery_receipts import canonical_sha256
+
+        current = ticket_payload(ticket)
+        fields = ("id", "ticket_no", "user_id", "session_id", "intent", "status", "updated_at", "evidence")
+        resolution = (current.get("evidence") or {}).get("resolution") or {}
+        if resolution.get("repair_verified") is True:
+            try:
+                at = datetime.fromisoformat(resolution["repair_verified_at"])
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(409, "缺少本次核验时间") from None
+            if not _unreported(db, ticket, at):
+                raise HTTPException(409, "原单已回告或回执未核清")
+        if canonical_sha256([current[k] for k in fields]) != body.expected_support_snapshot:
+            raise HTTPException(409, "原单归属或验收证据已变更")
     replyable = {
         "open",
         "processing",
@@ -99,6 +185,8 @@ def reply_to_ticket(db: Session, user: User, ticket_id: int, body: TicketReplyBo
         "failed",
         "waiting_user",
     }
+    if body.expected_support_snapshot and human_retest_reply_ready(db, ticket):
+        replyable.add("awaiting_customer")
     if ticket.status not in replyable or ticket.closed_at:
         raise HTTPException(409, "仅可答复未关闭的原工单")
     now = datetime.now(UTC)

@@ -30,7 +30,7 @@
     <div v-if="error" class="notice is-error">{{ error }}</div>
 
     <SolutionIntakeFollowup />
-    <EnterpriseSolutionOffers />
+    <EnterpriseSolutionOffers @consultation="selectConsultation" />
 
     <section class="create-card">
       <header>
@@ -38,7 +38,7 @@
           <h2>提交定制交付</h2>
           <p>按已购权益判断是否包含首次交付；独立定制确认报价并付款后开始。</p>
         </div>
-        <button type="button" class="toggle-button" @click="formOpen = !formOpen">{{ formOpen ? '收起' : '新建需求' }}</button>
+        <button type="button" class="toggle-button" :disabled="creating" @click="formOpen = !formOpen; confirmed = false">{{ formOpen ? '收起' : '新建需求' }}</button>
       </header>
       <form v-if="formOpen" @submit.prevent="createDelivery">
         <label
@@ -62,7 +62,12 @@
           ><textarea v-model.trim="form.acceptance_criteria" required minlength="4" rows="3" placeholder="写清可以判定通过或返工的标准。" />
         </label>
         <label><span>建议标识（可选）</span><input v-model.trim="form.suggested_id" maxlength="64" placeholder="contract-review" /></label>
-        <button type="submit" class="primary" :disabled="creating">{{ creating ? '提交中…' : '提交定制需求' }}</button>
+        <label v-if="source" class="is-wide">
+          <input v-model="confirmed" type="checkbox" style="width: auto" required :disabled="creating" />
+          确认将上述需求关联到原咨询 {{ source.order }}。本次费用另行核价，不沿用原报价。
+        </label>
+        <button v-if="source" type="button" :disabled="creating" @click="selectConsultation(null)">取消关联并清空</button>
+        <button type="submit" class="primary" :disabled="creating || (!!source && !confirmed)">{{ creating ? '提交中…' : '提交定制需求' }}</button>
       </form>
     </section>
 
@@ -165,12 +170,12 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { api } from '../api'
 import EnterpriseSolutionOffers from '../components/EnterpriseSolutionOffers.vue'
 import SolutionIntakeFollowup from '../components/SolutionIntakeFollowup.vue'
 import PrivateDeliveryQuoteCard from '@host/components/privateMod/PrivateDeliveryQuoteCard.vue'
-import type { CustomerDeliveryArtifact, CustomerDeliveryTicket } from '../api/delivery'
+import type { DeliveryConsultation, CustomerDeliveryCreateInput, CustomerDeliveryArtifact, CustomerDeliveryTicket } from '../api/delivery'
 
 const tickets = ref<CustomerDeliveryTicket[]>([])
 const loading = ref(false)
@@ -185,13 +190,26 @@ const error = ref('')
 const decisionNotes = reactive<Record<number, string>>({})
 const downloadTokens = reactive<Record<string, string>>({})
 const installVersions = reactive<Record<string, string>>({})
-const form = reactive({
-  kind: 'bundle' as 'module' | 'employee' | 'bundle',
-  title: '',
-  requirements: '',
-  acceptance_criteria: '',
-  suggested_id: '',
-})
+const blank = { kind: 'bundle' as const, title: '', requirements: '', acceptance_criteria: '', suggested_id: '' }
+const form = reactive<Omit<CustomerDeliveryCreateInput, 'landing_contact_id' | 'approval_digest'>>({ ...blank })
+const source = shallowRef<DeliveryConsultation | null>(null)
+const confirmed = ref(false)
+watch(form, () => { confirmed.value = false }, { flush: 'sync' })
+
+function selectConsultation(next: DeliveryConsultation | null) {
+  if (!next && !source.value) return
+  if (next && creating.value) return
+  const hasDraft = form.title || form.requirements || form.acceptance_criteria || form.suggested_id
+  if (next && hasDraft && !window.confirm('用所选原咨询替换当前草稿？')) return
+  confirmed.value = false
+  source.value = next
+  Object.assign(form, blank)
+  if (next) {
+    const { title, requirements, acceptance_criteria } = next
+    Object.assign(form, { title, requirements, acceptance_criteria })
+    formOpen.value = true
+  }
+}
 
 function describeError(value: unknown): string {
   return value instanceof Error ? value.message : String(value)
@@ -217,18 +235,32 @@ async function load() {
 }
 
 async function createDelivery() {
+  if (creating.value || (source.value && !confirmed.value)) return
   creating.value = true
   error.value = ''
   message.value = ''
   try {
-    const created = await api.customerDeliveryCreate({ ...form })
+    const selected = source.value
+    const body: CustomerDeliveryCreateInput = { ...form }
+    if (selected) {
+      const binding = await selected.verify()
+      if (selected !== source.value || !confirmed.value) return
+      if (!binding) {
+        selectConsultation(null)
+        throw new Error('原咨询或报价已变更，请重新选择并确认。')
+      }
+      Object.assign(body, binding)
+    }
+    const created = await api.customerDeliveryCreate(body)
     message.value = created.custom_delivery?.pricing_label || '定制交付已提交'
-    Object.assign(form, { kind: 'bundle', title: '', requirements: '', acceptance_criteria: '', suggested_id: '' })
+    selectConsultation(null)
+    Object.assign(form, blank)
     formOpen.value = false
     await load()
   } catch (value) {
     error.value = describeError(value)
   } finally {
+    confirmed.value = false
     creating.value = false
   }
 }

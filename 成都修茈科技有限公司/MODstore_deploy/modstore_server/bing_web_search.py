@@ -12,6 +12,7 @@ from urllib.parse import quote_plus, urlparse
 import httpx
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.search_provider_status import ProviderFailure, ProviderRows, check_http, finish_paths, http_failure, record_path_failure
 
 BingBrowserMode = Literal["auto", "http", "edge"]
 
@@ -20,11 +21,6 @@ _BING_SEARCH_URL = "https://cn.bing.com/search?q={query}&count={count}&setlang=z
 _BING_SKIP_NETLOCS = frozenset(
     {"www.bing.com", "bing.com", "cn.bing.com", "www2.bing.com", "go.microsoft.com"}
 )
-
-
-def _request_error_fragment(exc: BaseException) -> str:
-    msg = str(exc).strip()
-    return msg if msg else type(exc).__name__
 
 
 def strip_html(value: str) -> str:
@@ -166,9 +162,9 @@ async def _fetch_bing_html(query: str, *, count: int) -> str:
     url = _BING_SEARCH_URL.format(query=quote_plus(query[:500]), count=count)
     headers = _default_headers()
     async with httpx.AsyncClient(follow_redirects=True, timeout=25.0) as client:
-        await client.get("https://cn.bing.com/", headers=headers)
+        check_http(await client.get("https://cn.bing.com/", headers=headers))
         r = await client.get(url, headers=headers)
-        r.raise_for_status()
+        check_http(r)
         return r.text or ""
 
 
@@ -200,7 +196,29 @@ async def _fetch_bing_html_via_edge(
             page = await (
                 await browser.new_context(locale="zh-CN", user_agent=_edge_user_agent())
             ).new_page()
-            await page.goto("https://cn.bing.com/", wait_until="domcontentloaded", timeout=25_000)
+            blocked: ProviderFailure | None = None
+
+            def observe_response(response):
+                nonlocal blocked
+                if response.request.is_navigation_request() and response.frame == page.main_frame:
+                    status = response.status
+                    if status >= 400 or status == 202:
+                        failure = http_failure(status)
+                        if failure.stop:
+                            blocked = failure
+
+            def check_refusal():
+                if blocked is not None:
+                    raise blocked
+
+            async def navigate(url: str):
+                try:
+                    await page.goto(url, wait_until="domcontentloaded", timeout=25_000)
+                finally:
+                    check_refusal()
+
+            page.on("response", observe_response)
+            await navigate("https://cn.bing.com/")
             try:
                 box = page.locator("#sb_form_q, input[name='q']").first
                 await box.wait_for(state="visible", timeout=8_000)
@@ -209,10 +227,13 @@ async def _fetch_bing_html_via_edge(
                 await box.fill(q)
                 await box.press("Enter")
                 await page.wait_for_load_state("domcontentloaded", timeout=25_000)
+                check_refusal()
                 await page.wait_for_selector("li.b_algo, #b_results", timeout=15_000)
             except RECOVERABLE_ERRORS:
-                await page.goto(search_url, wait_until="domcontentloaded", timeout=25_000)
+                check_refusal()
+                await navigate(search_url)
                 await page.wait_for_selector("li.b_algo, #b_results", timeout=15_000)
+            check_refusal()
             return await page.content()
         finally:
             await browser.close()
@@ -251,46 +272,21 @@ async def bing_html_search(
     mode = browser or bing_browser_mode_from_env()
     errors: List[str] = []
 
-    async def _edge_crawl() -> List[Dict[str, Any]]:
-        html = await _fetch_bing_html_via_edge(q, headless=edge_headless, count=max(rn, 10))
-        return _finalize_bing_parsed(q, parse_bing_serp_html(html, max_results=rn), max_results=rn)
+    async def _crawl(engine: str) -> List[Dict[str, Any]]:
+        html = (await _fetch_bing_html_via_edge(q, headless=edge_headless, count=max(rn, 10))
+                if engine == "edge" else await _fetch_bing_html(q, count=max(rn, 10)))
+        parsed = _finalize_bing_parsed(q, parse_bing_serp_html(html, max_results=rn), max_results=rn)
+        if parsed or re.search(r"""class=["'][^"']*\bb_no\b""", html, re.IGNORECASE):
+            return parsed
+        # Unrecognized HTML is not proof of an empty search or a rate limit.
+        raise ProviderFailure("provider_unknown_response")
 
-    async def _http_crawl() -> List[Dict[str, Any]]:
-        html = await _fetch_bing_html(q, count=max(rn, 10))
-        return _finalize_bing_parsed(q, parse_bing_serp_html(html, max_results=rn), max_results=rn)
-
-    if mode == "edge":
+    for engine in ("edge", "http") if mode == "auto" else (mode,):
         try:
-            parsed = await _edge_crawl()
-            if parsed:
-                return parsed
-            errors.append("edge+bing: 无可解析结果")
-        except RECOVERABLE_ERRORS as e:
-            errors.append(f"edge+bing: {_request_error_fragment(e)}"[:160])
-    elif mode == "http":
-        try:
-            parsed = await _http_crawl()
-            if parsed:
-                return parsed
-            errors.append("cn.bing.com: 无可解析结果")
-        except RECOVERABLE_ERRORS as e:
-            errors.append(f"cn.bing.com: {_request_error_fragment(e)}"[:120])
-    else:
-        try:
-            parsed = await _edge_crawl()
-            if parsed:
-                return parsed
-            errors.append("edge+bing: 无可解析结果")
-        except RECOVERABLE_ERRORS as e:
-            errors.append(f"edge+bing: {_request_error_fragment(e)}"[:160])
-        try:
-            parsed = await _http_crawl()
-            if parsed:
-                return parsed
-            errors.append("cn.bing.com: 无可解析结果")
-        except RECOVERABLE_ERRORS as e:
-            errors.append(f"cn.bing.com: {_request_error_fragment(e)}"[:120])
-
-    if errors:
-        raise RuntimeError(" ; ".join(errors)[:320])
-    raise RuntimeError("bing: 无可用结果")
+            rows = await _crawl(engine)
+            if rows:
+                return ProviderRows(rows, errors)
+            errors.append("no_candidates")
+        except RECOVERABLE_ERRORS as error:
+            record_path_failure(error, errors)
+    return finish_paths(errors)

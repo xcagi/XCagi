@@ -132,6 +132,14 @@ def test_digest_redacts_secrets_and_drops_raw_payload():
     assert digest["llm_tokens"] == 0
 
 
+def test_change_request_lineage_is_unambiguous():
+    row = {"handler": "change_request", "output": {"change_request_id": 17}}
+    assert handler_output_digest(_employee_result([row]))["change_request_id"] == 17
+    for ref in (True, "17", 0, 18):
+        digest = handler_output_digest(_employee_result([row], change_request_id=ref))
+        assert handler_output_digest(digest)["conflicting_change_requests"] is True
+
+
 @pytest.mark.parametrize(
     "completed,terminal",
     [
@@ -143,7 +151,8 @@ def test_digest_redacts_secrets_and_drops_raw_payload():
         (False, "reopened"),
     ],
 )
-def test_dispatch_persists_handler_outputs_and_team_ok(fresh_db, monkeypatch, completed, terminal):
+@pytest.mark.parametrize("placement", ["handler", "result"])
+def test_dispatch_persists_handler_outputs_and_team_ok(fresh_db, monkeypatch, completed, terminal, placement):
     monkeypatch.setenv("MODSTORE_INCIDENT_TEAM_HANDLER_FAILED_FOLLOWUP", "0")
     from modstore_server.models_cs import (
         CustomerServiceAction,
@@ -219,6 +228,10 @@ def test_dispatch_persists_handler_outputs_and_team_ok(fresh_db, monkeypatch, co
 
     def fake_execute(employee_id, task, env=None, user_id=0, **kwargs):
         companion = [{"handler": "change_request", "ok": True, "change_request_id": cr_id}]
+        if employee_id == "fix-1" and placement == "result":
+            output = _employee_result([para])
+            output["result"]["change_request_id"] = cr_id
+            return output
         return _employee_result([para, *(INFO if employee_id != "fix-1" else companion)])
 
     monkeypatch.setattr(

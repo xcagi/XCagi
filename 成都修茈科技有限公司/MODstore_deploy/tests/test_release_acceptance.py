@@ -210,6 +210,9 @@ class TestAcceptanceEndpoint:
             db.refresh(admin)
             db.refresh(member)
             for label, uid, scopes, revoked in (
+                ("member_reader", member.id, ["release:acceptance:read"], False),
+                ("mixed", admin.id, ["release:acceptance:read", "release:acceptance"], False),
+                ("reader", admin.id, ["release:acceptance:read"], False),
                 ("ok", admin.id, ["release:acceptance"], False),
                 ("wrong_scope", admin.id, ["catalog:read"], False),
                 ("non_admin", member.id, ["release:acceptance"], False),
@@ -230,6 +233,16 @@ class TestAcceptanceEndpoint:
 
         url = "/api/update-installations/receipts/acceptance"
         body = {"issue_number": 99999999, "release_version": "1.0.2.7", "verdict": "pending"}
+        reader = h("reader")
+        read = client.get(url, params={"version": "1.0.2.7", "build_sha": "a"*40}, headers=reader)
+        assert read.status_code == 200 and set(read.json()) == {"version", "build_sha", "verdict", "per_platform"}
+        params = {"version": "1.0.2.7", "build_sha": "a"*40}
+        for label in ("mixed", "member_reader"):
+            assert client.get(url, params=params, headers=h(label)).status_code == 403
+        assert client.get(url+"?version=2", params={**params, "build_sha": ["a"*40, "b"*40]}, headers=reader).status_code == 403
+        assert client.get(url, params={"version": "1.0.2.7"}, headers=reader).status_code == 403
+        assert client.post("/api/work-orders/acceptance", json=body, headers=reader).status_code == 403
+        assert client.get("/api/update-installations/receipts", headers=reader).status_code == 403
         ok_get = client.get(url, params={"version": "1.0.2.7", "channel": "stable"}, headers=h("ok"))
         assert ok_get.status_code == 200, ok_get.text
         ok_post = client.post("/api/work-orders/acceptance", json=body, headers=h("ok"))

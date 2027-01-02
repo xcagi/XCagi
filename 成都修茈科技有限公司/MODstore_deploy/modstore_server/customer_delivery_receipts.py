@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -38,6 +39,53 @@ def trusted_host_release(host_sha: str) -> dict[str, Any] | None:
     return resolve_host_release(host_sha)
 
 
+USAGE = ("activated", "directory_visible", "opened", "first_used")
+
+
+def _usage(ticket, evidence, body, grant, records, row):
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    stage = row["stage"]
+    key, _, suffix = row["receipt_id"].rpartition(":")
+    proof = body.get("usage_proof") or {}
+    fields = ("kind", "id", "version", "package_sha256")
+    previous = ("installed", *USAGE)[USAGE.index(stage)]
+    host = row["host_sha"]
+    if (not _SHA256.fullmatch(key) or suffix != stage or grant.get("install_id") != key + ":installed"
+            or not row["generation"] or not _SHA1.fullmatch(host) or row["kind"] != "module"
+            or body.get("business_verification") or body.get("runtime_files_sha256")
+            or (stage == "first_used") != bool(proof.get("run_sha256"))
+            or not any(a.get("source_employee_pack_id") == row["id"] and all(a.get(k) == row[k] for k in fields)
+                       for a in evidence.get("delivery_artifacts", []) if isinstance(a, dict))):
+        raise HTTPException(409, "员工使用回执缺少原签包、安装或执行身份")
+    bound = {r["receipt_id"]: r for r in records if r.get("receipt_id") and all(
+        r.get(k) == row[k] for k in (*fields, "owner_user_id", "client_instance_id", "generation", "host_sha"))}
+    prior = bound.get(key + ":" + previous, {})
+    runtime = bound.get(key + ":running:" + host, {})
+    if (prior.get("stage") != previous or runtime.get("verified") is not True or runtime.get("stage") != "running"
+            or runtime.get("runtime_files_sha256") != grant.get("runtime_files_sha256")
+            or runtime.get("verification_case_id") != grant.get("verification_case_id")):
+        raise HTTPException(409, "尚无同一签包的正式运行验证或前序事件")
+    original = {k: body[k] for k in ("artifact_kind", "artifact_id", "installed_version", "package_sha256",
+                                    "host", "host_sha", "client_instance_id", "receipt_token")}
+    original.update(receipt_id=grant["install_id"], stage="installed")
+    try:
+        at = datetime.fromisoformat(proof["at"])
+        since = prior.get("observed_at") or grant["issued_at"]
+        if not datetime.fromisoformat(since) <= at <= datetime.now(UTC):
+            raise ValueError
+        trusted = json.loads(os.environ.get("MODSTORE_USAGE_PUBLIC_KEYS_JSON", "{}"))
+        public = trusted[str(row["owner_user_id"])][row["client_instance_id"]]
+        signed = ["employee-usage/v1", ticket.id, row["owner_user_id"], original, stage,
+                  {k: proof[k] for k in ("at", "run_sha256")}]
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(public)).verify(
+            bytes.fromhex(proof["signature"]), bytes.fromhex(canonical_sha256(signed)))
+    except (InvalidSignature, TypeError, KeyError, ValueError):
+        raise HTTPException(409, "员工使用事件来源或时间不可核验") from None
+    row.update(install_id=grant["install_id"], observed_at=proof["at"], run_sha256=proof["run_sha256"])
+
+
 def record_receipt(
     ticket: Any, evidence: dict[str, Any], body: dict[str, Any], *, owner_id: int
 ) -> dict[str, Any]:
@@ -50,6 +98,8 @@ def record_receipt(
     version = str(body.get("installed_version") or "")
     if not receipt_id or not client_id or not _SHA256.fullmatch(digest) or not version:
         raise HTTPException(409, "回执缺少稳定标识、客户端、实际包摘要或版本")
+    if stage not in USAGE and body.get("usage_proof") is not None:
+        raise HTTPException(409, "非使用阶段不得提交使用证明")
     request_digest = canonical_sha256(body)
     records = [r for r in evidence.get("receipt_events", []) if isinstance(r, dict)]
     prior = next((r for r in records if r.get("receipt_id") == receipt_id), None)
@@ -63,7 +113,8 @@ def record_receipt(
         ):
             return {"replayed": True, "record": prior}
         # A provenance lookup may recover on retry without changing the receipt ID.
-        records = [r for r in records if r.get("receipt_id") != receipt_id]
+        if stage not in USAGE:
+            records = [r for r in records if r.get("receipt_id") != receipt_id]
     generation = str(evidence.get("delivery_generation") or "")
     grants = [r for r in evidence.get("download_grants", []) if isinstance(r, dict)]
     grant = next(
@@ -97,11 +148,16 @@ def record_receipt(
         "client_instance_id": client_id,
         "generation": generation,
         "host": str(body.get("host") or "XCAGI"),
+        "host_sha": str(body.get("host_sha") or ""),
         "received_at": datetime.now(UTC).isoformat(),
         "verified": False,
     }
     installs = [r for r in evidence.get("install_receipts", []) if isinstance(r, dict)]
-    if stage in {"running", "verification_failed"}:
+    if stage in USAGE:
+        _usage(ticket, evidence, body, grant, records, row)
+        if prior:
+            return {"replayed": True, "record": prior}
+    elif stage in {"running", "verification_failed"}:
         if not any(
             all(
                 r.get(k) == row.get(k)
@@ -154,6 +210,9 @@ def record_receipt(
                 blocker="business_verification_failed",
             )
     elif stage == "installed":
+        if grant.get("install_id", receipt_id) != receipt_id:
+            raise HTTPException(409, "授权已绑定其他安装回执")
+        grant["install_id"] = receipt_id
         row["installed_at"] = row["received_at"]
         installs.append(row)
         evidence["install_receipts"] = installs

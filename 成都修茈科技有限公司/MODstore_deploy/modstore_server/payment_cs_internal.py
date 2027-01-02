@@ -190,16 +190,26 @@ def find_matching_paid_order(
         gw = PaymentGatewayService()
         if gw.backend == "java":
             summary = fetch_user_orders_for_cs(market_user_id, status=None, limit=100)
-            for row in summary.get("orders") or []:
-                if (
-                    str(row.get("out_trade_no") or "") == out_no
-                    and str(row.get("status") or "") == "paid"
-                ):
-                    return row
+            if summary.get("ok") is not True:
+                return None
+            matches = [
+                r
+                for r in summary["orders"]
+                if isinstance(r, dict) and r.get("out_trade_no") == out_no
+            ]
+            if len(matches) != 1 or matches[0].get("status") != "paid":
+                return None
+            row = matches[0]
+            if row.get("order_kind") == "custom_delivery" and (
+                str(row.get("user_id")) != str(market_user_id)
+                or not {"refund_status", "refunded_amount"} <= row.keys()
+            ):
+                return None
+            return row
         else:
             doc = payment_orders.find(out_no)
             if doc and str(doc.get("status") or "") == "paid":
-                if int(doc.get("user_id") or 0) in (0, int(market_user_id)):
+                if str(doc.get("user_id")) == str(market_user_id):
                     return doc
         return None
 
@@ -231,12 +241,20 @@ def payment_summary_for_cs(
         expected_out_trade_no=expected_out_trade_no,
         min_amount_cents=min_amount_cents,
     )
+    from modstore_server.customer_delivery_quote_policy import refund_clear
+
     paid_list = fetch_user_orders_for_cs(market_user_id, status="paid", limit=20)
+    verified = bool(
+        match and expected_out_trade_no and match.get("out_trade_no") == expected_out_trade_no
+        and str(match.get("user_id")) == str(market_user_id) and match.get("status") == "paid"
+        and {"refund_status", "refunded_amount"} <= match.keys() and refund_clear(match)
+        and (min_amount_cents is None or _amount_to_cents(match.get("total_amount")) == min_amount_cents)
+    )
     return {
         "ok": True,
         "source": paid_list.get("source") or "unknown",
         "paid_orders": paid_list.get("orders") or [],
         "paid_total": paid_list.get("total") or 0,
         "matched_order": match,
-        "payment_verified": match is not None,
+        "payment_verified": verified,
     }

@@ -17,6 +17,7 @@ from modstore_server.customer_delivery_quote_policy import (
     verified_delivery_amount,
 )
 from modstore_server.customer_delivery_workbench_start import (
+    _paid_delivery_generation,
     _save_delivery_evidence,
     _ticket_revision,
     persist_delivery_update,
@@ -32,6 +33,7 @@ from modstore_server.customer_service_delivery_models import (
     custom_delivery_pricing_mode,
 )
 from modstore_server.customer_service_orchestrator import audit
+from modstore_server.enterprise_solution_api import check_delivery_binding
 from modstore_server.models import User
 from modstore_server.models_cs import CustomerServiceTicket
 from modstore_server.payment_cs_internal import (
@@ -42,6 +44,38 @@ from modstore_server.payment_cs_internal import (
 router: APIRouter = APIRouter()
 _get_current_user = get_current_user
 _custom_delivery_evidence = custom_delivery_evidence
+
+
+def require_current_settlement(db, ticket, evidence):
+    """Re-read the dedicated order at release time, including after a prior paid receipt."""
+    if custom_delivery_pricing_mode(evidence) != "post_delivery_addon":
+        return
+    crm = custom_delivery_crm(evidence)
+    quote, payment = crm["quote"], crm["payment"]
+    number = payment.get("reference")
+    governed = governed_quote_required(evidence, quote)
+    if (
+        not number
+        or payment.get("status") != "paid"
+        or (
+            governed
+            and (
+                not confirmed_quote(ticket, evidence, quote)
+                or not governed_payment_matches(evidence, quote, payment)
+            )
+        )
+    ):
+        raise HTTPException(409, "原工单报价或付款尚未确认")
+    check_delivery_binding(db, ticket, evidence)
+    order = find_matching_paid_order(ticket.user_id, expected_out_trade_no=number)
+    try:
+        actual = verified_delivery_amount(
+            order, quote, ticket.user_id, number, versioned=governed, payment=payment
+        )
+        if actual != payment.get("amount_paid"):
+            raise ValueError
+    except ValueError as exc:
+        raise HTTPException(409, "原订单收款或退款状态待核实，暂停交付") from exc
 
 
 async def reconcile_custom_delivery_payment(db: Session, ticket: CustomerServiceTicket) -> bool:
@@ -66,7 +100,13 @@ async def reconcile_custom_delivery_payment(db: Session, ticket: CustomerService
     ):
         return False
     if str(payment.get("status") or "") == "paid":
-        if versioned and not governed_payment_matches(evidence, quote, payment):
+        if evidence.get("runs") or evidence.get("delivery_generation") != _paid_delivery_generation(
+            ticket, evidence
+        ):
+            return False
+        try:
+            require_current_settlement(db, ticket, evidence)
+        except HTTPException:
             return False
         return await recover_paid_delivery_start(db, ticket)
     attempts = [] if versioned else evidence.get("payment_attempts") or []
@@ -84,7 +124,8 @@ async def reconcile_custom_delivery_payment(db: Session, ticket: CustomerService
         paid_amount = verified_delivery_amount(
             order, quote, ticket.user_id, order_no, versioned=versioned
         )
-    except ValueError:
+        check_delivery_binding(db, ticket, evidence)
+    except (ValueError, HTTPException):
         return False
     now = datetime.now(UTC).isoformat()
     crm["payment"] = {
@@ -146,6 +187,7 @@ async def create_custom_delivery_checkout(
     if str(crm["payment"].get("status") or "") == "paid":
         raise HTTPException(409, "本定制交付已完成付款")
     versioned = governed_quote_required(evidence, quote)
+    check_delivery_binding(db, ticket, evidence)
     if versioned:
         if not confirmed_quote(ticket, evidence, quote):
             raise HTTPException(409, "报价版本尚未经客户确认或范围发生变化")

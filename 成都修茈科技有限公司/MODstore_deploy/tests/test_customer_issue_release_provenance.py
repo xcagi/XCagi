@@ -23,6 +23,10 @@ def test_archive_name_uses_exact_revision_and_trusted_directory(monkeypatch, tmp
 
 @pytest.fixture
 def feed(monkeypatch, tmp_path):
+    return signed_feed(monkeypatch, tmp_path, "a" * 40)
+
+
+def signed_feed(monkeypatch, tmp_path, sha):
     key = Ed25519PrivateKey.generate()
     monkeypatch.setattr(
         provenance,
@@ -34,7 +38,6 @@ def feed(monkeypatch, tmp_path):
         )
         .decode(),
     )
-    sha = "a" * 40
     body = json.dumps(
         {
             "buildSha": sha,
@@ -50,7 +53,7 @@ def feed(monkeypatch, tmp_path):
         }
     )
     text = body + "\nsignature: ed25519:" + base64.b64encode(key.sign(body.encode())).decode()
-    provenance._CACHE.clear()
+    monkeypatch.setattr(provenance, "_CACHE", {})
     monkeypatch.setattr(provenance, "_archive_path", lambda sha: tmp_path / (sha + ".yml"))
     monkeypatch.setattr(provenance, "_fetch_text", lambda url: text)
     return sha, text
@@ -112,10 +115,10 @@ def test_signed_history_survives_feed_advance_but_never_trusts_modified_archive(
         lambda _: {"status": "behind", "merge_base_commit": {"sha": sha}},
     )
     assert provenance.resolve_host_release(sha) is not None
-    provenance._CACHE.clear()
+    monkeypatch.setattr(provenance, "_CACHE", {})
     monkeypatch.setattr(provenance, "_fetch_text", lambda _: "newer release")
     assert provenance.resolve_host_release(sha) is not None
-    provenance._CACHE.clear()
+    monkeypatch.setattr(provenance, "_CACHE", {})
     path = provenance._archive_path(sha)
     path.write_text(path.read_text().replace("standard.zip", "modified.zip"))
     assert provenance.resolve_host_release(sha) is None

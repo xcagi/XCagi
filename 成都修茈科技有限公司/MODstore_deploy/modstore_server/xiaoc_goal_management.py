@@ -531,8 +531,6 @@ def operating_dependency_handoff(
     """Read only predecessor receipt metadata, not executable inputs or current artifact bytes."""
     from modstore_server.strategic_portfolio import PortfolioError, digest
 
-    if not str(opportunity.get("opportunity_id", "")).startswith("life-step-"):
-        return []
     result = []
     for key in opportunity.get("depends_on", []):
         task = tasks.get(key)

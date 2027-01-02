@@ -28,6 +28,7 @@ from modstore_server.strategic_portfolio import (
     mutate_portfolio,
     plan_portfolio,
     portfolio_status,
+    require_active_portfolio_owner,
     require_authorization,
 )
 from modstore_server.strategy_bets import BetHypothesis
@@ -61,8 +62,19 @@ def _claim(decision_id: str, owner_user_id: int | None) -> dict[str, Any] | None
         require_authorization(row, proposal, state, session=session)
         tasks = state["tasks"]
         now = datetime.now(UTC)
-        running = [task for task in tasks.values() if task["status"] in {"running", "waiting"}]
-        if any(_date(task["deadline"]) <= now for task in running):
+        running = {
+            key: task for key, task in tasks.items() if task["status"] in {"running", "waiting"}
+        }
+        expired = [key for key, task in running.items() if _date(task["deadline"]) <= now]
+        if expired:
+            for key in expired:
+                task = tasks[key]
+                task["reason"] = "execution_outcome_unknown_after_deadline"
+                action = session.query(StrategicActionItem).filter_by(
+                    decision_id=decision_id, action_id=_action_id(decision_id, key)
+                ).one()
+                # Preserve the original lease for late readback, never free a slot or replay.
+                action.status, action.block_reason, action.updated_at = "blocked", task["reason"], now
             state.update(halted=True, stop_reason="execution_outcome_unknown_after_deadline")
             return None
         if len(running) >= proposal["limits"]["max_parallel"]:
@@ -115,7 +127,10 @@ def _claim(decision_id: str, owner_user_id: int | None) -> dict[str, Any] | None
                 "lease_token": token,
                 "reservation": reservation,
                 "started_at": now.isoformat(),
-                "deadline": (now + timedelta(seconds=reservation["compute_seconds"])).isoformat(),
+                "deadline": min(
+                    _date(proposal["limits"]["expires_at"]),
+                    now + timedelta(seconds=reservation["compute_seconds"]),
+                ).isoformat(),
                 "calls": {},
             }
             if life_scope is not None:
@@ -139,10 +154,10 @@ def _claim(decision_id: str, owner_user_id: int | None) -> dict[str, Any] | None
                     decision_id=decision_id,
                     description=opportunity["task"],
                     assigned_to=opportunity["employee_id"],
-                    due_at=_date(proposal["limits"]["expires_at"]),
                     created_at=now,
                 )
                 session.add(action)
+            action.due_at = _date(task["deadline"])
             action.status, action.updated_at = "in_progress", now
             action.result_json = _json(
                 {"schema": SCHEMA, "opportunity_id": key, "lease_token": token}
@@ -158,6 +173,30 @@ def _claim(decision_id: str, owner_user_id: int | None) -> dict[str, Any] | None
         return None
 
     return mutate_portfolio(decision_id, apply, owner_user_id=owner_user_id)
+
+
+def _operating_reviews(decision_id, proposal, state):
+    """Project review-only evidence for the same operator. No task text, leases or tool input."""
+    for item in proposal["opportunities"]:
+        key = item["opportunity_id"]
+        task = state.get("tasks", {}).get(key, {})
+        if task.get("status") not in {"failed", "unknown"} and (
+            task.get("status") not in {"running", "waiting"}
+            or task.get("reason") != "execution_outcome_unknown_after_deadline"
+        ):
+            continue
+        yield {
+            "decision_id": decision_id, "action_id": _action_id(decision_id, key),
+            "opportunity_id": key, "employee_id": item["employee_id"],
+            "reason": task.get("reason"), "deadline": task["deadline"],
+            "approval_owner": proposal["owner_user_id"],
+            "task_sha256": digest(item["task"]), "dependency_ids": item["depends_on"],
+            "scope": "original_receipt_review_only",
+            "receipt_sha256": task.get("result_sha256"),
+            "proposal_sha256": proposal["proposal_sha256"],
+            "predecessors": task.get("dependency_handoff", []),
+            "requires_reconciliation": task["status"] != "failed",
+        }
 
 
 async def discover_portfolio_opportunities(
@@ -210,6 +249,7 @@ async def discover_portfolio_opportunities(
     approved_input = validate_input(input_data or {})
     now = datetime.now(UTC)
     with get_session_factory()() as session:
+        require_active_portfolio_owner(owner_user_id, session)
         tickets = (
             session.execute(
                 select(CustomerServiceTicket)
@@ -258,12 +298,20 @@ async def discover_portfolio_opportunities(
             .scalars()
             .all()
         )
-        history = []
+        history, reviews = [], []
         for previous in prior_rows:
             proposal_data = json.loads(str(previous.decision_payload_json or "{}"))
             if proposal_data.get("owner_user_id") == owner_user_id:
                 prior_state = json.loads(str(previous.execution_result_json or "{}"))
                 history.extend(prior_state.get("reviews", [])[-1:])
+                if (
+                    previous.status in {"executing", "approved"}
+                    or prior_state.get("stopped_by") == "scheduler:strategic-portfolio"
+                ):
+                    reviews.extend(_operating_reviews(previous.decision_id, proposal_data, prior_state))
+    from modstore_server.strategic_order_accounting import mask_unverified_reviews
+
+    mask_unverified_reviews(history)
     source = load_authoritative_payment_orders(30)
     own_orders = [
         order
@@ -289,7 +337,23 @@ async def discover_portfolio_opportunities(
         f"account:{owner_user_id}:metrics:{digest(metrics)}",
         *[f"customer_ticket:{ticket.id}" for ticket in tickets],
     ]
-    employees = [row["id"] for row in _load_all_employee_profiles() if row.get("id")]
+    from modstore_server.services.employee import (
+        ManagementDispatchRequired, accessible_employee_pack_ids, require_store_execution_id,
+    )
+
+    profiles = {row["id"]: row for row in _load_all_employee_profiles() if row.get("id")}
+    with get_session_factory()() as session:
+        allowed = accessible_employee_pack_ids(session, owner_user_id, profiles, execute=True)
+    employees = [key for key in profiles if key in allowed]
+    roles = {}
+    for key in employees:
+        try:
+            require_store_execution_id(key)
+            route = "store"
+        except ManagementDispatchRequired:
+            route = "management_review_required"
+        roles[key] = {"route": route, "domain": str(profiles[key].get("domain") or "")[:120],
+                      "skills": [str(s)[:80] for s in (profiles[key].get("skills") or [])[:12]]}
     if not employees:
         return {
             "source": "live_metrics",
@@ -297,6 +361,7 @@ async def discover_portfolio_opportunities(
             "source_refs": source_refs,
             "opportunities": [],
             "reason": "no_registered_executor",
+            "operating_reviews": reviews[:12],
         }
     company_context = await asyncio.to_thread(strategy_planner.collect_context)
     market = await discover_market(
@@ -340,6 +405,8 @@ async def discover_portfolio_opportunities(
         "project_gaps": gaps,
         "observed_metrics": metrics,
         "prior_outcome_reviews": history,
+        "operating_reviews": reviews[:12],
+        "employee_capabilities": roles,
         "proposal_limits_not_yet_authorized": cap.model_dump(),
         "source_refs": source_refs,
         "employees": employees,
@@ -349,7 +416,9 @@ async def discover_portfolio_opportunities(
     plan = await strategy_planner.generate_candidates(
         context, chat=PlatformPlanner() if use_llm else None
     )
-    default_employee = "daily-orchestrator" if "daily-orchestrator" in employees else employees[0]
+    # Missing a requested role or dropping a rejected prerequisite changes the mandate.
+    default_employee = employees[0] if len(employees) == 1 else None
+    aliases, dependencies = {}, {}
     count = max(1, len(plan["candidates"]))
     opportunities, rejected = [], []
     for feature in plan["candidates"]:
@@ -386,18 +455,29 @@ async def discover_portfolio_opportunities(
                 }
             )
             continue
+        role = feature.get("employee_id", default_employee)
+        alias, deps = feature.get("step_id"), feature.get("depends_on", [])
+        if role not in employees:
+            rejected.append({"title": feature["title"], "reason": "unavailable_employee"})
+            continue
+        if (not isinstance(deps, list) or len(deps) > 32 or
+                not all(isinstance(d, str) and d.strip() for d in deps) or len(set(deps)) != len(deps)
+                or (alias is not None and (not isinstance(alias, str) or not alias.strip() or len(alias) > 96))):
+            rejected.append({"title": feature["title"], "reason": "invalid_step"})
+            continue
+        identity = [goal, feature["title"], source_refs, market_binding]
+        if alias:
+            identity.append(alias)
+        key = "op-" + digest(identity)[:20]
+        if key in dependencies or (alias and alias in aliases):
+            raise PortfolioError("ambiguous plan step")
         candidate = Opportunity(
-            opportunity_id="op-"
-            + digest([goal, feature["title"], source_refs, market_binding])[:20],
+            opportunity_id=key,
             title=feature["title"][:200],
             task=f"{feature['title']}\n目的：{feature['hypothesis']}\n验收：{feature['metric_id']} {feature['direction']} {feature['threshold']}\n只在现有审批范围内执行；对外通信、支付和新增资源仍需其原有授权。"[
                 :4000
             ],
-            employee_id=(
-                feature.get("employee_id")
-                if feature.get("employee_id") in employees
-                else default_employee
-            ),
+            employee_id=role,
             value_score=int(feature["expected_value"] * 100 / feature["effort"]),
             confidence_bps=5000 if plan["source"] == "llm" else 2500,
             cost_cents=cap.cost_cents // count,
@@ -429,10 +509,27 @@ async def discover_portfolio_opportunities(
         ).model_dump()
         try:
             opportunities.append(freeze_execution(owner_user_id, candidate))
+            dependencies[key] = deps
+            if alias:
+                aliases[alias] = key
         except RECOVERABLE_ERRORS as exc:
             rejected.append({"title": feature["title"], "reason": str(exc)[:500]})
+    # Resolve only after all rows have survived authorization; ranking can reorder them.
+    from graphlib import CycleError, TopologicalSorter
+
+    if any(dependencies.values()):
+        try:
+            graph = {key: [aliases[d] for d in deps] for key, deps in dependencies.items()}
+            tuple(TopologicalSorter(graph).static_order())
+        except (KeyError, CycleError):
+            rejected.extend({"title": op["title"], "reason": "unresolved_dependency"} for op in opportunities)
+            opportunities.clear()
+        else:
+            for op in opportunities:
+                op["depends_on"] = graph[op["opportunity_id"]]
     return {
         "source": plan["source"],
+        "dispatch_routes": {op["employee_id"]: roles[op["employee_id"]]["route"] for op in opportunities},
         "metrics": metrics,
         "source_refs": source_refs,
         "opportunities": opportunities,
@@ -443,6 +540,7 @@ async def discover_portfolio_opportunities(
             "market": market,
         },
         "prior_review_count": len(history),
+        "operating_reviews": reviews[:12],
         "estimate_basis": "reviewable_equal_resource_slices_not_observed_costs",
     }
 
@@ -838,7 +936,7 @@ def _business_outcome(
         VERIFIED_DELIVERY_ATTRIBUTION,
         customer_delivery_evidence,
     )
-    from modstore_server.strategic_order_accounting import order_accounting
+    from modstore_server.strategic_order_accounting import order_accounting, payment_reconciliation
 
     start, now = window_start or _date(status["started_at"]), window_end or datetime.now(UTC)
     source = load_authoritative_payment_orders(max(1, (datetime.now(UTC) - start).days + 1))
@@ -849,7 +947,8 @@ def _business_outcome(
             "revenue_cents": None,
         }
     evidence = customer_delivery_evidence(status, start=start, end=now)
-    payments: dict[str, dict[str, Any]] = {}
+    refunded = {ref for ref, _ in evidence["refund_refs"]}
+    received: dict[str, dict[str, Any]] = {}
     observed: dict[str, dict[str, Any]] = {}
     conflicts: set[str] = set()
     for order in source.get("orders") or []:
@@ -863,18 +962,25 @@ def _business_outcome(
         if (
             valid
             and order_no
-            and str(order.get("refund_status") or "").lower()
-            not in {"partial_refunded", "partially_refunded"}
             and str(order.get("order_kind") or "").lower() != "wallet"
             and paid_at
             and paid_at <= now
             and str(order.get("currency") or "CNY") == "CNY"
-            and (customer_ref, order_no) in evidence["accepted_orders"]
+            and ((customer_ref, order_no) in evidence["accepted_orders"]
+                 or digest([customer_ref, order_no]) in refunded)
         ):
-            payments[order_no] = order
+            received[order_no] = order
 
-    if conflicts.intersection(payments) or provider_payment_breakdown(payments, now=now) is None:
+    if conflicts.intersection(received) or provider_payment_breakdown(received, now=now) is None:
         return {"status": "unknown", "reason": "ambiguous_order_payment", "revenue_cents": None}
+    flows = payment_reconciliation(received, evidence["refund_refs"], now)
+    bound = {
+        digest([b["customer_ref"], b["order_no"]])
+        for item in status["opportunities"] if item["opportunity_id"] in status.get("tasks", {})
+        for b in item.get("customer_goal_bindings", [])
+    }
+    payments = {n: order for n, order in received.items()
+                if flows[digest([f"paid-user:{order['user_id']}", n])]["refund_status"] == "none_observed"}
     orders = {key: amount_cents(order) for key, order in payments.items()}
     missing = evidence["missing_attribution"]
     return {
@@ -883,6 +989,8 @@ def _business_outcome(
         "source": source.get("source_owner"),
         "revenue_cents": None if missing else sum(orders.values()),
         "verified_attributed_cents": sum(orders.values()),
+        "payment_reconciliation": flows,
+        "unreconciled_order_refs": sorted(bound.difference(flows)),
         "excluded_refunds": [
             {"order_ref": ref, "receipt_id": receipt} for ref, receipt in evidence["refund_refs"]
         ],
@@ -901,6 +1009,36 @@ def _business_outcome(
     }
 
 
+def _operating_cost(outcome, accrued):
+    """Settlement lines exclude model charges. Count all portfolio calls exactly once."""
+    from modstore_server.strategic_order_accounting import _cents, verified_scope
+
+    rows = outcome.get("order_accounting") or []
+    revenue = outcome.get("revenue_cents")
+    if outcome.get("status") != "verified" or not _cents(revenue) or not _cents(accrued):
+        return None
+    # No reversal ledger for delivery/acquisition costs: never count refunded work as free.
+    if outcome.get("excluded_refunds") or outcome.get("unreconciled_order_refs") or any(
+        flow.get("refund_status") != "none_observed"
+        for flow in outcome.get("payment_reconciliation", {}).values()
+    ):
+        return None
+    if not rows:
+        return accrued if revenue == 0 and not outcome.get("paid_order_count") else None
+    amounts = ("revenue_cents", "model_cost_cents", "delivery_cost_cents", "acquisition_cost_cents")
+    if (
+        len(rows) != outcome.get("paid_order_count")
+        or any(not _cents(row.get(field)) for row in rows for field in amounts)
+        or not all(map(verified_scope, rows))
+        or any(not row.get(ref) for row in rows for ref in ("order_ref", "payment_ref"))
+        or any(len({row[ref] for row in rows}) != len(rows) for ref in ("order_ref", "payment_ref"))
+        or sum(row["revenue_cents"] for row in rows) != revenue
+        or sum(row["model_cost_cents"] for row in rows) > accrued
+    ):
+        return None
+    return accrued + sum(row["acquisition_cost_cents"] + row["delivery_cost_cents"] for row in rows)
+
+
 def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> dict[str, Any]:
     from modstore_server.strategic_customer_outcomes import customer_acceptance_outcome
     from modstore_server.strategy_bets import (
@@ -913,6 +1051,9 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
     if not status.get("started_at"):
         raise PortfolioError("portfolio has not started")
     outcome = _business_outcome(status)
+    from modstore_server.strategic_order_accounting import evaluate_adjustments
+
+    evaluate_adjustments(status, outcome)
     hypothesis_business = {}
     for item in status["opportunities"]:
         target, task = item.get("hypothesis"), status.get("tasks", {}).get(item["opportunity_id"])
@@ -937,6 +1078,8 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
     def apply(
         _row: Any, proposal: dict[str, Any], state: dict[str, Any], _session: Any
     ) -> dict[str, Any]:
+        if state.get("tasks") != status.get("tasks"):
+            raise PortfolioError("task evidence changed during review")
         hypotheses = review_hypotheses(proposal, state, hypothesis_business)
         tasks = list(state["tasks"].values())
         cost = sum(_consumed(item, "cost_cents") for item in tasks)
@@ -948,19 +1091,21 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
         revenue = outcome.get("revenue_cents")
         elapsed = (datetime.now(UTC) - _date(state["started_at"])).total_seconds()
         mature = elapsed >= proposal["limits"]["observation_hours"] * 3600
-        roi = (
-            ((revenue - cost) * 10_000 // cost)
-            if type(revenue) is int and cost > 0 and known
-            else None
-        )
+        operating = _operating_cost(outcome, cost) if known else None
+        contribution = revenue - operating if operating is not None else None
+        roi = contribution * 10_000 // operating if operating and contribution is not None else None
+        adjustments = [row["adjustment_result"] for row in outcome.get("order_accounting") or []
+                       if row.get("adjustment_result")]
         stop = ""
         if _date(proposal["limits"]["expires_at"]) <= datetime.now(UTC):
             stop = "authorization_expired"
         elif cost > proposal["limits"]["stop_loss_cents"] and (
             not mature
-            or type(revenue) is not int
+            or contribution is None
             or cost - revenue > proposal["limits"]["stop_loss_cents"]
         ):
+            stop = "stop_loss_budget"
+        elif contribution is not None and -contribution > proposal["limits"]["stop_loss_cents"]:
             stop = "stop_loss_budget"
         elif mature and roi is not None and roi < proposal["limits"]["min_roi_bps"]:
             stop = "business_roi_guardrail"
@@ -969,10 +1114,13 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
         report = {
             "at": datetime.now(UTC).isoformat(),
             "business": outcome,
+            "operating_reviews": list(_operating_reviews(decision_id, proposal, state)),
             "accrued_cost_cents": cost,
             "cost_basis": "approved_tariff_accrual_not_supplier_invoice",
             "usage_complete": known,
             "observation_complete": mature,
+            "operating_cost_cents": operating,
+            "contribution_cents": contribution,
             "attributed_roi_bps": roi,
             "hypotheses": hypotheses,
             "decision": (
@@ -980,7 +1128,8 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
                 if state["halted"]
                 else (
                     "wait_for_measurement"
-                    if not mature or not known or revenue is None
+                    if not mature or contribution is None
+                    else "review_adjustment" if any(a.get("status") != "met" for a in adjustments)
                     else "reallocate_within_approval"
                 )
             ),
@@ -1031,6 +1180,7 @@ def review_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> d
 
 def reallocate_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> dict[str, Any]:
     """Reuse released resources for unexecuted approved opportunities only."""
+    from modstore_server.strategic_order_accounting import _cents
     from modstore_server.strategic_portfolio import optimize_portfolio
 
     def apply(
@@ -1038,7 +1188,13 @@ def reallocate_portfolio(decision_id: str, *, owner_user_id: int | None = None) 
     ) -> dict[str, Any]:
         require_authorization(row, proposal, state)
         latest = (state.get("reviews") or [{}])[-1]
-        if latest.get("decision") != "reallocate_within_approval":
+        if (
+            latest.get("decision") != "reallocate_within_approval"
+            or not _cents(latest.get("operating_cost_cents"))
+            or latest["operating_cost_cents"] != _operating_cost(
+                latest.get("business") or {}, latest.get("accrued_cost_cents")
+            )
+        ):
             raise PortfolioError("reallocation requires a completed outcome review")
         tasks = state["tasks"]
         if any(task["status"] in {"running", "waiting", "unknown"} for task in tasks.values()):
@@ -1102,8 +1258,7 @@ def reallocate_portfolio(decision_id: str, *, owner_user_id: int | None = None) 
                         description=by_id[key]["task"],
                         assigned_to=by_id[key]["employee_id"],
                         status="pending",
-                        due_at=_date(proposal["limits"]["expires_at"]),
-                        result_json=_json({"schema": SCHEMA, "opportunity_id": key}),
+                            result_json=_json({"schema": SCHEMA, "opportunity_id": key}),
                     )
                 )
         state["plan"] = {

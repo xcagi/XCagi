@@ -58,28 +58,6 @@ def _default_landing_funnel_webhook_url() -> str:
     )
 
 
-def _resolve_market_user_id_by_email(email: str) -> int | None:
-    """已注册邮箱 → 自动关联 CRM / Pipeline（无需 cs_intake 签名链接）。"""
-    em = (email or "").strip().casefold()
-    if not em or "@" not in em:
-        return None
-    sf = _facade().get_session_factory()
-    try:
-        with sf() as session:
-            row = (
-                session.query(_facade().User)
-                .filter(_facade().func.lower(_facade().User.email) == em)
-                .filter(_facade().User.deleted_at.is_(None))
-                .order_by(_facade().User.id.desc())
-                .first()
-            )
-            if row:
-                return int(row.id)
-    except RECOVERABLE_ERRORS:
-        _facade().logger.debug("resolve market user by email failed", exc_info=True)
-    return None
-
-
 def _notify_cs_intake_webhook(payload: dict) -> None:
     uid = int(payload.get("market_user_id") or 0)
     url = (
@@ -180,13 +158,13 @@ def api_public_contact_submit(
         body.cs_uid
         and body.cs_t
         and _verify_cs
-        and _verify_cs(int(body.cs_uid), body.cs_t, require_configured=solution_origin)
+        and _verify_cs(int(body.cs_uid), body.cs_t, require_configured=True)
     ):
         market_user_id = int(body.cs_uid)
         if source == "solutions":
             meta["solution_origin"] = True
         source = "cs_intake"
-        meta["market_user_id"] = market_user_id
+        meta["signed_intake_owner"] = meta["market_user_id"] = market_user_id
     row = _facade().LandingContactSubmission(
         name=(body.name or "").strip()[:128],
         email=email[:256],
@@ -238,19 +216,6 @@ def api_public_contact_submit(
             status_code=503, detail="提交服务暂不可用，请稍后重试"
         ) from exc
     audit_code = _facade()._format_contact_audit_code(new_id)
-    if not market_user_id and not solution_origin:
-        resolved = _facade()._resolve_market_user_id_by_email(email)
-        if resolved:
-            market_user_id = resolved
-            meta["market_user_id"] = market_user_id
-            try:
-                with sf() as session:
-                    row2 = session.get(_facade().LandingContactSubmission, new_id)
-                    if row2:
-                        row2.meta_json = _facade().json.dumps(meta, ensure_ascii=False)
-                        session.commit()
-            except _facade().SQLAlchemyError:
-                _facade().logger.debug("bind market_user_id to landing meta failed", exc_info=True)
     webhook_payload = {
         "market_user_id": market_user_id,
         "landing_contact_id": new_id,
@@ -350,6 +315,15 @@ def api_internal_payment_summary(
     }
 
 
+def _owns_intake(meta, uid):
+    return bool(
+        uid and isinstance(meta, dict) and meta.get("privacy_agreed") is True
+        and type(meta.get("market_user_id")) is int and meta["market_user_id"] == uid
+        and any(type(meta.get(key)) is int and meta[key] == uid
+                for key in ("signed_intake_owner", "authenticated_solution_owner"))
+    )
+
+
 @_facade().router.get(
     "/internal/cs-intake/latest",
     summary="客服需求采集最新提交（服务间）",
@@ -372,7 +346,7 @@ def api_internal_cs_intake_latest(market_user_id: int, request: _facade().Reques
                 meta = _facade().json.loads(row.meta_json or "{}")
             except _facade().json.JSONDecodeError:
                 meta = {}
-            if int(meta.get("market_user_id") or 0) != uid:
+            if not _owns_intake(meta, uid):
                 continue
             payload = _facade()._landing_submission_payload(row)
             payload["market_user_id"] = uid
@@ -390,7 +364,7 @@ def api_internal_contact_by_audit_code(
     code: str = _facade().Query(..., min_length=1, max_length=32),
     market_user_id: int | None = _facade().Query(None, gt=0),
     bind: bool = _facade().Query(
-        True, description="true=绑定到 market_user_id；false=仅查询表单内容"
+        False, description="只允许核对已绑定的原始需求"
     ),
 ):
     _facade()._require_internal_api_key(request)
@@ -408,18 +382,8 @@ def api_internal_contact_by_audit_code(
             meta = _facade().json.loads(row.meta_json or "{}")
         except _facade().json.JSONDecodeError:
             meta = {}
-        if market_user_id:
-            bound = int(meta.get("market_user_id") or 0)
-            uid = int(market_user_id)
-            if bound and bound != uid:
-                raise _facade().HTTPException(
-                    status_code=409, detail="该审核码已绑定其他客户，请核对后联系管理员"
-                )
-            if bind and (not bound):
-                meta["market_user_id"] = uid
-                meta["redeemed_at"] = _facade().datetime.now(_facade().timezone.utc).isoformat()
-                row.meta_json = _facade().json.dumps(meta, ensure_ascii=False)
-                session.commit()
+        if bind or not _owns_intake(meta, market_user_id):
+            raise _facade().HTTPException(409, "请核对原需求的客户授权")
         return {"ok": True, "submission": _facade()._landing_submission_payload(row)}
 
 
@@ -618,19 +582,20 @@ def api_internal_contact_link_crm(request: _facade().Request, body: LinkCrmDTO):
     _facade()._require_internal_api_key(request)
     sf = _facade().get_session_factory()
     with sf() as session:
-        row = session.get(_facade().LandingContactSubmission, int(body.landing_contact_id))
+        from modstore_server.customer_service_tools import begin_immediate_write
+
+        begin_immediate_write(session)
+        row = session.get(_facade().LandingContactSubmission, int(body.landing_contact_id), with_for_update=True)
         if not row:
             raise _facade().HTTPException(status_code=404, detail="未找到该联系表单记录")
         try:
             meta = _facade().json.loads(row.meta_json or "{}")
         except _facade().json.JSONDecodeError:
             meta = {}
-        if body.market_user_id:
-            bound = int(meta.get("market_user_id") or 0)
-            uid = int(body.market_user_id)
-            if bound and bound != uid:
-                raise _facade().HTTPException(status_code=409, detail="market_user_id 与记录不一致")
-            meta["market_user_id"] = uid
+        if not _owns_intake(meta, body.market_user_id) or meta.get("crm_opportunity_id") not in (
+            None, body.crm_opportunity_id
+        ):
+            raise _facade().HTTPException(409, "请核对原始客户与商机")
         meta["crm_opportunity_id"] = int(body.crm_opportunity_id)
         meta["crm_linked_at"] = _facade().datetime.now(_facade().timezone.utc).isoformat()
         row.meta_json = _facade().json.dumps(meta, ensure_ascii=False)

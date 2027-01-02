@@ -8,6 +8,9 @@ from __future__ import annotations
 import importlib
 
 from modstore_server.operational_errors import RECOVERABLE_ERRORS
+from modstore_server.search_provider_status import (
+    ProviderFailure, ProviderRows, check_http, failure_codes, finish_paths, json_candidates, record_path_failure,
+)
 
 # --- from research_tools_part01.py ---
 """Implementation extracted from the public facade module."""
@@ -90,25 +93,21 @@ async def _searxng_search_at_base(
     r = await client.get(
         f"{base.rstrip('/')}/search", params=params, timeout=22.0, follow_redirects=True
     )
-    r.raise_for_status()
-    try:
-        data = r.json()
-    except RECOVERABLE_ERRORS:
-        return []
-    raw = data.get("results") if isinstance(data, dict) else None
-    if not isinstance(raw, list):
-        return []
+    raw = json_candidates(r)
     out: _facade().List[_facade().Dict[str, _facade().Any]] = []
     for it in raw:
         if not isinstance(it, dict):
             continue
-        url = str(it.get("url") or "").strip()
-        title = str(it.get("title") or "").strip()
-        content_raw = it.get("content")
-        if isinstance(content_raw, list):
-            content = ", ".join((str(x) for x in content_raw[:6]))
+        url_raw, title_raw, content_raw = it.get("url"), it.get("title"), it.get("content")
+        if not isinstance(url_raw, str) or (title_raw is not None and not isinstance(title_raw, str)):
+            continue
+        url, title = url_raw.strip(), (title_raw or "").strip()
+        if isinstance(content_raw, list) and all(isinstance(x, str) for x in content_raw):
+            content = ", ".join(content_raw[:6])
+        elif content_raw is None or isinstance(content_raw, str):
+            content = (content_raw or "").strip()
         else:
-            content = str(content_raw or "").strip()
+            continue
         if not url or not url.startswith(("http://", "https://")):
             continue
         result = {"title": title or url, "url": url, "content": content}
@@ -119,6 +118,8 @@ async def _searxng_search_at_base(
         out.append(result)
         if len(out) >= max(1, min(max_results, 15)):
             break
+    if raw and not out:
+        raise ProviderFailure("provider_invalid_response")
     return out
 
 
@@ -253,10 +254,7 @@ async def tavily_search(
 
     client = get_external_client()
     r = await client.post("https://api.tavily.com/search", json=body, timeout=30.0)
-    r.raise_for_status()
-    data = r.json()
-    results = data.get("results")
-    return results if isinstance(results, list) else []
+    return json_candidates(r)
 
 
 def strip_html(value: str) -> str:
@@ -361,18 +359,18 @@ async def duckduckgo_html_search(
         url = endpoint_tpl.format(query=encoded_query)
         try:
             r = await client.get(url, headers=headers, timeout=20.0, follow_redirects=True)
-            r.raise_for_status()
-            parsed_results = _parse_ddg_html(r.text or "")
+            check_http(r)
+            html = r.text or ""
+            parsed_results = _parse_ddg_html(html)
             if parsed_results:
-                return parsed_results
-            errors.append(f"{_facade().urlparse(url).netloc} 无可解析结果")
+                return ProviderRows(parsed_results, errors)
+            if _facade().re.search(r"""class=["'][^"']*\bno-results\b""", html, _facade().re.I):
+                errors.append("no_candidates")
+            else:
+                errors.append("provider_unknown_response")
         except RECOVERABLE_ERRORS as e:
-            errors.append(
-                f"{_facade().urlparse(url).netloc}: {_facade()._request_error_fragment(e)}"[:160]
-            )
-    if errors:
-        raise RuntimeError(" ; ".join(errors)[:320])
-    return []
+            record_path_failure(e, errors)
+    return finish_paths(errors)
 
 
 def web_crawl_engines_from_env() -> _facade().List[str]:
@@ -467,7 +465,7 @@ def format_web_results_combined(
 async def _crawl_one_engine(
     engine: str, query: str, *, per_engine: int
 ) -> _facade().Tuple[
-    str, _facade().List[_facade().Dict[str, _facade().Any]], _facade().Optional[str]
+    str, _facade().List[_facade().Dict[str, _facade().Any]], _facade().Optional[_facade().List[str]]
 ]:
     try:
         if engine != "bing":
@@ -475,9 +473,9 @@ async def _crawl_one_engine(
         from modstore_server.bing_web_search import bing_html_search
 
         rows = await bing_html_search(query, max_results=per_engine, browser="http")
-        return (engine, rows or [], None)
+        return (engine, rows, list(getattr(rows, "observed", ())) or None)
     except RECOVERABLE_ERRORS as e:
-        return (engine, [], _facade()._request_error_fragment(e)[:140])
+        return (engine, [], list(failure_codes(e)))
 
 
 async def web_search_crawl_parallel(
@@ -501,7 +499,9 @@ async def web_search_crawl_parallel(
     ] = []
     for engine, rows, err in outcomes:
         if err:
-            err_parts.append(f"{engine}: {err}")
+            err_parts.extend(err)
+        elif not rows:
+            err_parts.append("no_candidates")
         if rows:
             chunks.append((engine, rows))
     if not chunks:
@@ -787,28 +787,31 @@ async def search_company_names_via_web(
 async def _web_search_free_tier(
     query: str, max_results: int
 ) -> _facade().Tuple[
-    _facade().List[_facade().Dict[str, _facade().Any]], _facade().Optional[str], str
+    _facade().List[_facade().Dict[str, _facade().Any]], _facade().Optional[_facade().List[str]], str
 ]:
-    """Tavily 之后：DDG HTML，再可选 SearXNG。返回 (results, error_summary_or_none, via_label)。"""
+    """DDG then configured SearXNG: return candidates and safe outcome codes."""
     err_parts: _facade().List[str] = []
     ddg_results: _facade().List[_facade().Dict[str, _facade().Any]] = []
     try:
         ddg_results = await _facade().duckduckgo_html_search(query, max_results=max_results)
     except RECOVERABLE_ERRORS as e:
-        err_parts.append(f"duckduckgo: {_facade()._request_error_fragment(e)}")
+        err_parts.extend(failure_codes(e))
+        if isinstance(e, ProviderFailure) and e.stop:
+            return ([], list(dict.fromkeys(err_parts)), "")
+    err_parts.extend(getattr(ddg_results, "observed", ()))
     if ddg_results:
-        return (ddg_results, None, "duckduckgo")
+        return (ddg_results, list(dict.fromkeys(err_parts)) or None, "duckduckgo")
     if not err_parts:
-        err_parts.append("duckduckgo: 无可用结果")
+        err_parts.append("no_candidates")
     if _facade().searxng_instance_url():
         try:
             sx = await _facade().searxng_search(query, max_results=max_results)
             if sx:
-                return (sx, None, "searxng")
-            err_parts.append("searxng: 无结果")
+                return (ProviderRows(sx, [*err_parts, *getattr(sx, "observed", ())]), None, "searxng")
+            err_parts.append("no_candidates")
         except RECOVERABLE_ERRORS as e:
-            err_parts.append(f"searxng: {_facade()._request_error_fragment(e)}")
-    return ([], "；".join(err_parts)[:400], "")
+            err_parts.extend(failure_codes(e))
+    return ([], list(dict.fromkeys(err_parts)), "")
 
 
 async def github_repo_meta(owner: str, repo: str, token: str) -> _facade().Dict[str, _facade().Any]:
@@ -873,6 +876,14 @@ async def _web_results_for_llm(
     return await enrich_web_results_with_pages(rows, query=query)
 
 
+def _search_failure(code, message, *, warning=None, **details):
+    return {
+        "ok": False, "context_pack": "", "sources": [], "via": "",
+        "warnings": [warning] if warning else [],
+        "error": code, "web_error": message, **details,
+    }
+
+
 async def fetch_web_search_context_pack(
     *,
     query: str,
@@ -883,55 +894,31 @@ async def fetch_web_search_context_pack(
     rate_limit_bucket: _facade().Optional[str] = None,
 ) -> _facade().Dict[str, _facade().Any]:
     """工作台和员工共用同一检索、正文与引文投影，按调用方计额。"""
-    q = (query or "").strip()
+    from xcagi_common.web_evidence import SEARCH_MESSAGES
+
+    from .web_retrieval import NoEvidence, evidence, project, uncached_evidence
+
+    q = (query or "").strip()[:500]
     if len(q) < 2:
-        return {
-            "ok": False,
-            "context_pack": "",
-            "sources": [],
-            "warnings": [],
-            "via": "",
-            "web_error": "query 过短",
-            "error": "query 过短",
-        }
+        return _search_failure("query 过短", "query 过短")
     ck = _facade()._resolve_counter_key(
         skip_rate_limit=skip_rate_limit,
         rate_limit_bucket=rate_limit_bucket,
         user_id=user_id,
     )
-    if ck is not None:
-        allowed, _ = _facade()._today_allowed(ck)
-        if not allowed:
-            return {
-                "ok": False,
-                "context_pack": "",
-                "sources": [],
-                "warnings": ["今日联网检索次数已达上限，请明日再试。"],
-                "via": "",
-                "web_error": None,
-                "error": "rate_limited",
-            }
-    from .web_retrieval import NoEvidence, evidence, project, uncached_evidence
-
+    if ck is not None and not _facade()._today_allowed(ck)[0]:
+        return _search_failure("rate_limited", None, warning="今日联网检索次数已达上限，请明日再试。")
+    # Shared system buckets do not identify individual callers.
+    fetch = uncached_evidence if ck is None or ck.startswith("bucket:") else evidence
     limit = max(1, min(int(max_results), 12))
     try:
         async with _facade().asyncio.timeout(14):
-            if ck is None or ck.startswith("bucket:"):
-                # Shared system buckets do not identify individual callers.
-                result = await uncached_evidence(ck or "", q[:500], limit)
-            else:
-                result = await evidence(ck, q[:500], limit)
-            return project(*result, cap=max(500, min(int(max_chars), 12000)))
-    except (TimeoutError, NoEvidence):
-        return {
-            "ok": False,
-            "context_pack": "",
-            "sources": [],
-            "warnings": [],
-            "error": "no_evidence",
-            "via": "",
-            "web_error": "未取得可核实的公开网页",
-        }
+            result = await fetch(ck or "", q, limit)
+            return project(*result, cap=max(500, min(int(max_chars), 12000)), query=q)
+    except (TimeoutError, NoEvidence) as exc:
+        reason = "search_timeout" if isinstance(exc, TimeoutError) else str(exc)
+        code = reason if reason in SEARCH_MESSAGES else "no_evidence"
+        return _search_failure(code, SEARCH_MESSAGES[code], provider_outcomes=list(getattr(exc, "observed", ())))
 
 
 async def internet_search_tool(query: str, *, max_results: int = 8) -> dict[str, object]:

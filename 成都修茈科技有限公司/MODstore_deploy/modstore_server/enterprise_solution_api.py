@@ -36,6 +36,7 @@ from modstore_server.production_line_business import (
     BusinessScope,
     MissingEvidence,
     accepted_prospect_quote,
+    bind_prospect_to_customer,
     matches_solution_contact,
 )
 from modstore_server.public_contact_payloads import format_contact_audit_code
@@ -247,7 +248,7 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
             EnterpriseSolution, EnterpriseSolution.landing_contact_id == LandingContactSubmission.id
         )
         .where(
-            LandingContactSubmission.source.in_(("solutions", "cs_intake")),
+            LandingContactSubmission.message != "",
             EnterpriseSolution.redeemed_at.is_(None),
         )
     )
@@ -262,7 +263,10 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
             continue
         if not isinstance(meta, dict) or meta.get("privacy_agreed") is not True or not lead.message:
             continue
-        if lead.source == "cs_intake" and meta.get("solution_origin") is not True:
+        public = lead.source != "solutions" and not (
+            lead.source == "cs_intake" and meta.get("solution_origin") is True
+        )
+        if public and plan is not None:
             continue
         order = derive_wo_id(f"landing-contact:{lead.id}")
         plan_stage = ""
@@ -270,18 +274,18 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
             plan_stage = _view(db, plan)["status"]
             if plan_stage not in {"approved", "awaiting_quote_review"}:
                 continue
-        pending.append((lead.id, order, plan_stage))
+        pending.append((lead.id, order, plan_stage, public))
     events: dict[str, set[str]] = {}
     if pending:
         for order, event in db.execute(
             select(WorkOrderEvent.wo_id, WorkOrderEvent.event).where(
-                WorkOrderEvent.wo_id.in_([order for _, order, _ in pending]),
+                WorkOrderEvent.wo_id.in_([order for _, order, _, _ in pending]),
                 WorkOrderEvent.source == "solution_reception_host",
             )
         ):
             events.setdefault(order, set()).add(event)
     items = []
-    for sid, order, plan_stage in pending:
+    for sid, order, plan_stage, public in pending:
         recorded = events.get(order, set())
         stage = "received"
         for event, name in (
@@ -291,7 +295,9 @@ def reception_queue(before: int, db: MarketDB, admin: Admin):
         ):
             if event in recorded:
                 stage = name
-        items.append({"audit_code": format_contact_audit_code(sid), "stage": plan_stage or stage})
+        if not public or stage in ("received", "assigned"):
+            items.append({"audit_code": format_contact_audit_code(sid), "stage": plan_stage or stage,
+                          **({"public_contact": True} if public else {})})
     return {"items": items, "next": rows[49][0].id if len(rows) > 50 else 0}
 
 
@@ -361,6 +367,77 @@ def admin_solution(sid: int, db: MarketDB, admin: Admin):
     }
 
 
+def _approval_hash(receipt, plan):
+    price = "verified_quote" if "approved_quote" in receipt else "pending_quote"
+    terms = [
+        receipt,
+        plan.market_user_id,
+        plan.enterprise_subject_id,
+        plan.summary,
+        plan.delivery_scope,
+        price,
+    ]
+    return hashlib.sha256(
+        json.dumps(terms, sort_keys=True, ensure_ascii=False).encode()
+    ).hexdigest()
+
+
+def confirmed_delivery_source(db, sid, owner_id):
+    plan = _locked_plan(db, sid, owner_id)
+    target = _check_target(db, owner_id, plan.enterprise_subject_id)
+    view = _view(db, plan, for_update=True)
+    if (
+        view["status"] not in {"issued", "redeemed"}
+        or view["pricing_status"] == "quote_changed"
+        or plan.revoked_at
+        or not all((plan.approved_by, plan.authorized_by, plan.authorized_at, plan.accepted_at))
+    ):
+        raise HTTPException(409, "请先完成正式方案授权及当前版本的客户确认")
+    receipt = verified_solution_reception(db, sid)
+    try:
+        binding = bind_prospect_to_customer(db, target, sid)
+    except MissingEvidence as exc:
+        raise HTTPException(409, "无法核对原需求客户") from exc
+    snapshot = _stored_evidence(plan)
+    terms = snapshot.pop("terms_sha256", plan.approval_digest)
+    if (
+        plan.work_order_no != receipt["work_order_id"]
+        or any(snapshot.get(k) != v for k, v in receipt.items())
+        or _approval_hash(snapshot, plan) != terms
+    ):
+        raise HTTPException(409, "原需求与已确认方案不一致，请复核")
+    approved_quote = snapshot.pop("approved_quote", {})
+    return {
+        **binding,
+        "scope_sha256": _approval_hash(snapshot, plan),
+        "quote_ticket_id": approved_quote.get("ticket_id"),
+        "work_order_id": plan.work_order_no,
+        "approval_digest": plan.approval_digest,
+    }, (plan.delivery_scope, view["acceptance_criteria"])
+
+
+def check_delivery_binding(db, ticket, evidence, *, verified=None):
+    binding = evidence.get("prospect_binding")
+    if binding is None:
+        return
+    if not isinstance(binding, dict) or not binding.get("approval_digest"):
+        raise HTTPException(409, "原线索需要复核正式方案")
+    current, scope = verified or confirmed_delivery_source(
+        db, binding["landing_contact_id"], ticket.user_id
+    )
+    # A verified quote on this exact ticket may have been added after creation.
+    # Keep its signed terms frozen and require fresh consent on the same manifest.
+    expected = dict(current)
+    if current["quote_ticket_id"] == ticket.id:
+        expected.update(approval_digest=binding["approval_digest"], quote_ticket_id=None)
+    if (
+        current["quote_ticket_id"] not in (None, ticket.id)
+        or any(binding.get(k) != v for k, v in expected.items())
+        or scope != (evidence.get("requirements"), evidence.get("acceptance_criteria"))
+    ):
+        raise HTTPException(409, f"请在原工单 {ticket.ticket_no} 复核方案版本及范围")
+
+
 @router.post("/admin/{sid}/approve")
 def approve(
     sid: int,
@@ -417,19 +494,7 @@ def approve(
             receipt["approved_quote"] = accepted_prospect_quote(db, scope, for_update=True)
         except MissingEvidence as exc:
             raise HTTPException(409, "未核实同一客户、同一需求下已确认的原定制工单报价。") from exc
-    content = json.dumps(
-        [
-            receipt,
-            body.market_user_id,
-            body.enterprise_subject_id,
-            body.summary,
-            body.delivery_scope,
-            "verified_quote" if quote_ticket_id else "pending_quote",
-        ],
-        sort_keys=True,
-        ensure_ascii=False,
-    )
-    digest = hashlib.sha256(content.encode()).hexdigest()
+    digest = _approval_hash(receipt, body)
     if plan is None:
         plan = EnterpriseSolution(
             landing_contact_id=sid,

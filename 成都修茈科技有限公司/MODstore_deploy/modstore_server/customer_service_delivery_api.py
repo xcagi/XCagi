@@ -320,6 +320,8 @@ async def decide_custom_delivery(
     if ticket.intent != "custom_delivery":
         raise HTTPException(404, "定制交付工单不存在")
     evidence = _custom_delivery_evidence(ticket)
+    from modstore_server.customer_service_delivery_payment_api import require_current_settlement
+
     if body.action == "rework":
         blockers = custom_delivery_commerce_blockers(evidence)
         if blockers:
@@ -330,6 +332,7 @@ async def decide_custom_delivery(
             for run in evidence.get("runs", [])
         ):
             raise HTTPException(409, "原生产结果尚待回读，请刷新原工单后再返工")
+    require_current_settlement(db, ticket, evidence)
     if body.source_mode:
         from modstore_server.customer_delivery_versioned import (
             select_main_rework_source,
@@ -431,6 +434,9 @@ async def download_custom_delivery_artifact(
     blockers = custom_delivery_commerce_blockers(evidence)
     if blockers:
         raise HTTPException(409, f"商务交付条件未完成：{'、'.join(blockers)}")
+    from modstore_server.customer_service_delivery_payment_api import require_current_settlement
+
+    require_current_settlement(db, ticket, evidence)
     payload = await _custom_delivery_payload(ticket)
     artifacts = payload.get("custom_delivery", {}).get("artifacts", [])
     candidates = [
@@ -555,6 +561,7 @@ async def record_custom_delivery_install(
     ticket = _visible_ticket_or_404(db, user, ticket_id)
     if ticket.intent != "custom_delivery":
         raise HTTPException(404, "定制交付工单不存在")
+    db.refresh(ticket, with_for_update=True)
     evidence = _custom_delivery_evidence(ticket)
     known = any(
         row.get("receipt_id") == body.receipt_id
@@ -563,13 +570,33 @@ async def record_custom_delivery_install(
     )
     if str(evidence.get("acceptance_status") or "") != "accepted" and not known:
         raise HTTPException(409, "定制产物尚未验收")
-    from modstore_server.customer_delivery_receipts import record_receipt
+    from modstore_server.customer_delivery_receipts import USAGE, record_receipt
 
-    outcome = record_receipt(ticket, evidence, body.model_dump(), owner_id=int(user.id))
+    if body.stage in USAGE:
+        from modstore_server.models import UserMod
+
+        if (ticket.user_id != user.id or evidence.get("acceptance_status") != "accepted"
+                or custom_delivery_commerce_blockers(evidence)
+                or not db.query(UserMod).filter_by(user_id=user.id, mod_id=body.artifact_id).first()):
+            raise HTTPException(403, "需要原交付账号和有效员工权益")
+        from modstore_server.customer_service_delivery_payment_api import require_current_settlement
+
+        require_current_settlement(db, ticket, evidence)
+    outcome = record_receipt(ticket, evidence, body.model_dump(exclude_none=True), owner_id=int(user.id))
+    if body.stage in USAGE:
+        if not outcome["replayed"]:
+            ticket.evidence_json = json_dumps(evidence)
+            ticket.updated_at = datetime.now(UTC)
+            db.commit()
+        return {"receipt": outcome}
     if outcome["replayed"]:
         payload = await _custom_delivery_payload(ticket)
         payload["receipt"] = outcome
         return payload
+    if body.stage != "verification_failed":
+        from modstore_server.customer_service_delivery_payment_api import require_current_settlement
+
+        require_current_settlement(db, ticket, evidence)
     if body.stage == "verification_failed":
         from modstore_server.customer_delivery_failure import apply_runtime_failure
 

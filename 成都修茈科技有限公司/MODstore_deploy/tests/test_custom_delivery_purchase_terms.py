@@ -102,6 +102,8 @@ def test_standard_first_customization_requires_quoted_payment(client, customizat
         "status": "pending",
         "total_amount": "4180.00",
         "order_kind": "custom_delivery",
+        "refund_status": "none",
+        "refunded_amount": "0.00",
         "trade_no": "TRADE-1",
     }
 

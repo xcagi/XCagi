@@ -43,7 +43,7 @@ from modstore_server.customer_service_orchestrator import (
     audit,
     enqueue_customer_service_event,
 )
-from modstore_server.customer_service_tools import json_dumps
+from modstore_server.customer_service_tools import json_dumps, json_loads
 from modstore_server.models import Entitlement, User, UserPlan
 from modstore_server.models_cs import (
     CustomerServiceMessage,
@@ -57,62 +57,37 @@ _get_current_user = get_current_user
 
 
 def _active_permanent_purchase(db: Session, user_id: int) -> dict[str, Any] | None:
-    plan_rows = (
-        db.query(UserPlan)
-        .filter(UserPlan.user_id == int(user_id), UserPlan.is_active.is_(True))
-        .order_by(UserPlan.id.desc())
-        .all()
-    )
+    plans = db.query(UserPlan).filter_by(user_id=user_id, is_active=True)
+    plan_rows = plans.order_by(UserPlan.id.desc()).all()
     plan_rows.sort(key=lambda row: account_license_priority(row.plan_id), reverse=True)
     for plan_row in plan_rows:
         plan_id = str(plan_row.plan_id or "")
         plan = account_license_plan(plan_id) or {}
         if str(plan.get("license_type") or "") != "permanent":
             continue
-        entitlements = (
-            db.query(Entitlement)
-            .filter(
-                Entitlement.user_id == int(user_id),
-                Entitlement.entitlement_type == "plan",
-                Entitlement.is_active.is_(True),
-            )
-            .order_by(Entitlement.id.desc())
-            .all()
+        grants = db.query(Entitlement).filter_by(
+            user_id=user_id, entitlement_type="plan", is_active=True
         )
-        entitlement = next(
-            (
-                row
-                for row in entitlements
-                if str(row.source_order_id or "").strip()
-                and _entitlement_matches_plan(row, plan_id)
-            ),
-            None,
-        )
-        purchase_key = (
-            f"entitlement:{int(entitlement.id)}"
-            if entitlement is not None
-            else f"user-plan:{int(plan_row.id)}"
-        )
+        key, grant_id, order = f"user-plan:{plan_row.id}", None, ""
+        for grant in grants.order_by(Entitlement.id.desc()):
+            meta = json_loads(grant.metadata_json, {})
+            if (
+                isinstance(meta, dict)
+                and str(meta.get("plan_id")) == plan_id
+                and (grant.source_order_id or "").strip()
+            ):
+                key, grant_id, order = f"entitlement:{grant.id}", grant.id, grant.source_order_id
+                break
         return {
-            "purchase_key": purchase_key,
-            "user_plan_id": int(plan_row.id),
-            "entitlement_id": int(entitlement.id) if entitlement is not None else None,
-            "source_order_id": (
-                str(entitlement.source_order_id or "") if entitlement is not None else ""
-            ),
+            "purchase_key": key,
+            "user_plan_id": plan_row.id,
+            "entitlement_id": grant_id,
+            "source_order_id": order,
             "plan_id": plan_id,
             "plan_title": str(plan.get("title") or plan_id),
             "account_tier": str(plan.get("account_tier") or "normal"),
         }
     return None
-
-
-def _entitlement_matches_plan(entitlement: Entitlement, plan_id: str) -> bool:
-    try:
-        metadata = json.loads(str(entitlement.metadata_json or "{}"))
-    except (TypeError, ValueError):
-        return False
-    return isinstance(metadata, dict) and str(metadata.get("plan_id") or "") == plan_id
 
 
 @router.post("/custom-deliveries")
@@ -127,72 +102,63 @@ async def create_custom_delivery(
 async def create_delivery_order(
     body: CustomDeliveryCreateBody, db: Session, user: User, *, effort=None
 ):
-    purchase = _active_permanent_purchase(db, int(user.id))
+    sid, mid = body.landing_contact_id, body.source_message_id
+    if (sid and mid) or (body.approval_digest and not sid):
+        raise HTTPException(409, "请按原始来源续办，不可合并两个来源")
+    links: dict[str, dict[str, Any]] = {}
+    if sid:
+        from modstore_server.enterprise_solution_api import (
+            check_delivery_binding,
+            confirmed_delivery_source,
+        )
+
+        binding, approved = confirmed_delivery_source(db, sid, user.id)
+        if binding["approval_digest"] != body.approval_digest:
+            raise HTTPException(409, "请刷新并重新确认原方案版本")
+        links["prospect_binding"] = binding
+    purchase = _active_permanent_purchase(db, user.id)
     if purchase is None:
         raise HTTPException(403, "请先开通软件永久授权，再提交独立定制需求")
-    source_message = None
-    source_link: dict[str, Any] | None = None
-    source_ticket_no = ""
-    if body.source_message_id is not None:
-        # Source must be an actual customer-authored message in their own chat,
-        # never an assistant-generated statement or a different customer's data.
-        source_message = (
+    if mid:
+        message = (
             db.query(CustomerServiceMessage)
+            .filter_by(id=mid, user_id=user.id, role="user")
             .join(
                 CustomerServiceSession,
                 CustomerServiceSession.id == CustomerServiceMessage.session_id,
             )
-            .filter(
-                CustomerServiceMessage.id == body.source_message_id,
-                CustomerServiceMessage.user_id == int(user.id),
-                CustomerServiceSession.user_id == int(user.id),
-                CustomerServiceMessage.role == "user",
-            )
+            .filter(CustomerServiceSession.user_id == user.id)
             .one_or_none()
         )
-        if source_message is None:
+        if message is None:
             raise HTTPException(404, "未找到当前客户的原始需求消息")
-        source_link = {
-            "message_id": int(source_message.id),
-            "session_id": int(source_message.session_id),
-            "message_sha256": hashlib.sha256(source_message.content.encode()).hexdigest(),
-            "request_sha256": hashlib.sha256(
-                json.dumps(
-                    body.model_dump(mode="json"), ensure_ascii=False, sort_keys=True
-                ).encode()
-            ).hexdigest(),
+        links["source_customer_message"] = {
+            "message_id": mid,
+            "session_id": message.session_id,
+            "message_sha256": hashlib.sha256(message.content.encode()).hexdigest(),
         }
-        key = f"{user.id}:{source_message.id}"
-        source_ticket_no = "CDSOURCE" + hashlib.sha256(key.encode()).hexdigest()[:32].upper()
-        existing = (
-            db.query(CustomerServiceTicket)
-            .filter_by(
-                ticket_no=source_ticket_no,
-                user_id=int(user.id),
-                intent="custom_delivery",
-            )
-            .one_or_none()
-        )
-        if existing is not None:
-            if _custom_delivery_evidence(existing).get("source_customer_message") != source_link:
-                raise HTTPException(409, "原需求已生成定制工单，请续办原单")
-            return await _custom_delivery_payload(existing)
-    # Only the retired account bundles include the original first delivery.
-    # The software-only SKU must use the existing quoted-payment workflow.
     includes_initial = is_legacy_account_license_plan_id(purchase["plan_id"])
-    if source_link and includes_initial:
-        raise HTTPException(409, "历史含首次交付权益请从原定制入口继续")
-    prospect_binding = None
-    if body.landing_contact_id:
-        from modstore_server.production_line_business import (
-            MissingEvidence,
-            bind_prospect_to_customer,
-        )
+    source_ticket_no = ""
+    if links:
+        fields = body.model_dump(mode="json", exclude={"approval_digest"})
+        request = json.dumps(fields, ensure_ascii=False, sort_keys=True)
+        for link in links.values():
+            link["request_sha256"] = hashlib.sha256(request.encode()).hexdigest()
+        key = f"{user.id}:{mid}" if mid else f"{user.id}:landing:{sid}"
+        source_ticket_no = "CDSOURCE" + hashlib.sha256(key.encode()).hexdigest()[:32].upper()
 
-        try:
-            prospect_binding = bind_prospect_to_customer(db, user, body.landing_contact_id)
-        except MissingEvidence as exc:
-            raise HTTPException(409, str(exc)) from exc
+    async def replay(ticket):
+        evidence = _custom_delivery_evidence(ticket)
+        if sid:
+            if not evidence.get("prospect_binding"):
+                raise HTTPException(409, "原工单缺失方案凭据，请复核")
+            check_delivery_binding(
+                db, ticket, evidence, verified=(links["prospect_binding"], approved)
+            )
+        elif any(evidence.get(k) != v for k, v in links.items()):
+            raise HTTPException(409, f"请在原工单 {ticket.ticket_no} 复核变更范围")
+        return await _custom_delivery_payload(ticket)
+
     if body.source_mode == "versioned_main":
         from modstore_server.customer_delivery_versioned import (
             MOD_ID,
@@ -209,47 +175,38 @@ async def create_delivery_order(
             raise HTTPException(403, str(exc)) from exc
         except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
             raise HTTPException(409, f"主线私有 Mod 源尚未就绪：{exc}") from exc
-    prior_tickets = (
-        db.query(CustomerServiceTicket)
-        .filter(
-            CustomerServiceTicket.user_id == int(user.id),
-            CustomerServiceTicket.intent == "custom_delivery",
-        )
-        .order_by(CustomerServiceTicket.id.asc())
-        .all()
-    )
-    # The purchased account (user_id) is the delivery SSOT. Plan and entitlement
-    # rows may be replaced by a tier upgrade or commerce reconciliation; that must
-    # not grant the same account a second included initial delivery.
-    account_initial_tickets: list[CustomerServiceTicket] = []
-    legacy_delivered = False
-    for prior_ticket in prior_tickets:
-        prior_evidence = _custom_delivery_evidence(prior_ticket)
-        prior_terms = prior_evidence.get("delivery_terms")
-        prior_terms = prior_terms if isinstance(prior_terms, dict) else {}
-        if str(prior_terms.get("pricing_mode") or "") == "initial_included":
-            account_initial_tickets.append(prior_ticket)
-        if str(prior_ticket.status or "") in {"resolved", "closed", "done"} and not str(
-            prior_terms.get("purchase_key") or ""
+    prior = db.query(CustomerServiceTicket).filter_by(user_id=user.id, intent="custom_delivery")
+    if mid:
+        existing = prior.filter_by(ticket_no=source_ticket_no).one_or_none()
+        if existing is not None:
+            return await replay(existing)
+    active_initial = None
+    consumed = False
+    for ticket in prior.order_by(CustomerServiceTicket.id) if sid or includes_initial else ():
+        evidence = _custom_delivery_evidence(ticket)
+        binding = evidence.get("prospect_binding")
+        if sid and (
+            ticket.ticket_no == source_ticket_no
+            or isinstance(binding, dict)
+            and binding.get("landing_contact_id") == sid
         ):
-            legacy_delivered = True
-
-    active_initial = next(
-        (
-            ticket
-            for ticket in account_initial_tickets
-            if str(ticket.status or "") not in {"resolved", "closed", "done"}
-        ),
-        None,
-    )
+            return await replay(ticket)
+        terms = evidence.get("delivery_terms")
+        terms = terms if isinstance(terms, dict) else {}
+        initial = terms.get("pricing_mode") == "initial_included"
+        if ticket.status in {"resolved", "closed", "done"}:
+            consumed |= initial or not str(terms.get("purchase_key") or "").strip()
+        elif initial and active_initial is None:
+            active_initial = ticket
+    if sid and links["prospect_binding"]["quote_ticket_id"]:
+        raise HTTPException(409, "请核对报价关联的原工单")
+    if links and includes_initial:
+        raise HTTPException(409, "历史含首次交付权益请从原定制入口继续")
+    if sid and (body.requirements.strip(), body.acceptance_criteria.strip()) != approved:
+        raise HTTPException(409, "请按已确认的交付范围和验收标准提交")
     now_iso = datetime.now(UTC).isoformat()
     if includes_initial and active_initial is not None:
         active_evidence = _custom_delivery_evidence(active_initial)
-        if prospect_binding:
-            previous = active_evidence.get("prospect_binding")
-            if previous and previous != prospect_binding:
-                raise HTTPException(409, "原交付需求已绑定另一份客户线索")
-            active_evidence["prospect_binding"] = prospect_binding
         if (
             body.source_mode == "versioned_main"
             or active_evidence.get("source_mode") == "versioned_main"
@@ -350,14 +307,8 @@ async def create_delivery_order(
         db.commit()
         db.refresh(active_initial)
         return await _custom_delivery_payload(active_initial)
-    initial_delivery_consumed = any(
-        str(ticket.status or "") in {"resolved", "closed", "done"}
-        for ticket in account_initial_tickets
-    )
     pricing_mode = (
-        "post_delivery_addon"
-        if not includes_initial or initial_delivery_consumed or legacy_delivered
-        else "initial_included"
+        "initial_included" if includes_initial and not consumed else "post_delivery_addon"
     )
     crm = custom_delivery_crm({})
     crm["assignment"] = {
@@ -366,29 +317,14 @@ async def create_delivery_order(
         "assigned_at": now_iso,
         "note": "按购买账户交付规则自动指派",
     }
-    crm["contract"] = {
-        "status": "waived",
-        "note": "沿用购买账户与原项目约定",
-        "updated_at": now_iso,
-    }
+    waived = {"status": "waived", "updated_at": now_iso}
+    crm["contract"] = {**waived, "note": "沿用购买账户与原项目约定"}
     if pricing_mode == "initial_included":
-        crm["quote"] = {
-            "status": "waived",
-            "amount": 0,
-            "currency": "CNY",
-            "note": "首次交付前开发已包含在购买账户内",
-            "updated_at": now_iso,
-        }
-        crm["payment"] = {
-            "status": "waived",
-            "amount_paid": 0,
-            "currency": "CNY",
-            "note": "首次交付沿用永久账户购买款",
-            "updated_at": now_iso,
-        }
+        waived["currency"] = "CNY"
+        crm["quote"] = {**waived, "amount": 0, "note": "首次交付前开发已包含在购买账户内"}
+        crm["payment"] = {**waived, "amount_paid": 0, "note": "首次交付沿用永久账户购买款"}
     evidence: dict[str, Any] = {
-        **({"prospect_binding": prospect_binding} if prospect_binding else {}),
-        **({"source_customer_message": source_link} if source_link else {}),
+        **links,
         "schema_version": 3,
         "delivery_managed_by": "custom_delivery",
         "kind": body.kind,
@@ -405,18 +341,12 @@ async def create_delivery_order(
             "pricing_mode": pricing_mode,
             "initial_development_free": pricing_mode == "initial_included",
             "requires_new_quote_and_payment": pricing_mode == "post_delivery_addon",
-            **(
-                {"quote_governance": GOVERNED_QUOTE_SCHEMA}
-                if (
-                    pricing_mode == "post_delivery_addon"
-                    and (source_link or company_quote_policy_configured())
-                )
-                else {}
-            ),
             "classified_at": now_iso,
             **purchase,
         },
     }
+    if pricing_mode == "post_delivery_addon" and (links or company_quote_policy_configured()):
+        evidence["delivery_terms"]["quote_governance"] = GOVERNED_QUOTE_SCHEMA
     session = CustomerServiceSession(
         user_id=int(user.id),
         channel="desktop_private_delivery",
@@ -438,11 +368,7 @@ async def create_delivery_order(
         ),
         title=body.title.strip(),
         intent="custom_delivery",
-        subject_type={
-            "module": "custom_module",
-            "employee": "custom_employee",
-            "bundle": "custom_bundle",
-        }[body.kind],
+        subject_type=f"custom_{body.kind}",
         status="processing",
         priority="normal",
         evidence_json=json_dumps(evidence),
@@ -457,21 +383,10 @@ async def create_delivery_order(
         db.rollback()
         if not source_ticket_no:
             raise
-        existing = (
-            db.query(CustomerServiceTicket)
-            .filter_by(
-                ticket_no=source_ticket_no,
-                user_id=int(user.id),
-                intent="custom_delivery",
-            )
-            .one_or_none()
-        )
-        if (
-            existing is None
-            or _custom_delivery_evidence(existing).get("source_customer_message") != source_link
-        ):
-            raise HTTPException(409, "原需求建单待核对，请刷新原工单")
-        return await _custom_delivery_payload(existing)
+        existing = prior.filter_by(ticket_no=source_ticket_no).one_or_none()
+        if existing is None:
+            raise
+        return await replay(existing)
 
     db.add(
         CustomerServiceMessage(
@@ -483,7 +398,7 @@ async def create_delivery_order(
             payload_json=json_dumps({"acceptance_criteria": body.acceptance_criteria.strip()}),
         )
     )
-    if source_link and effort and pricing_mode == "post_delivery_addon":
+    if mid and effort and pricing_mode == "post_delivery_addon":
         try:
             offer = governed_quote(
                 db,
@@ -516,11 +431,7 @@ async def create_delivery_order(
         ticket_id=int(ticket.id),
         actor=user,
         actor_type="user",
-        detail={
-            "kind": body.kind,
-            "source": "desktop_private_delivery",
-            **({"source_customer_message": source_link} if source_link else {}),
-        },
+        detail={"kind": body.kind, "source": "desktop_private_delivery", **links},
     )
     enqueue_customer_service_event(
         db,
@@ -544,9 +455,9 @@ async def create_delivery_order(
             evidence["runs"] = [run]
         except RECOVERABLE_ERRORS as exc:
             evidence["start_error"] = start_failure_message("initial", type(exc).__name__)
-    ticket.evidence_json = json_dumps(evidence)
-    ticket.updated_at = datetime.now(UTC)
-    db.commit()
+        ticket.evidence_json = json_dumps(evidence)
+        ticket.updated_at = datetime.now(UTC)
+        db.commit()
     db.refresh(ticket)
 
     _schedule_customer_ticket_incident(

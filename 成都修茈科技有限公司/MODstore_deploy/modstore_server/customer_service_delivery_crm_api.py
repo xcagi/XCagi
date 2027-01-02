@@ -35,6 +35,7 @@ from modstore_server.customer_service_delivery_models import (
 from modstore_server.customer_service_tools import audit, json_loads
 from modstore_server.models import User
 from modstore_server.models_cs import CustomerServiceAuditLog
+from modstore_server.enterprise_solution_api import check_delivery_binding
 from modstore_server.payment_cs_internal import find_matching_paid_order
 
 router = APIRouter()
@@ -181,6 +182,7 @@ async def propose_custom_delivery_quote(
         raise HTTPException(409, "本工单不适用独立定制报价")
     crm = custom_delivery_crm(evidence)
     quote = crm["quote"]
+    check_delivery_binding(db, ticket, evidence)
     if payment_locked(evidence, crm) or quote.get("status") == "accepted":
         raise HTTPException(409, "已确认或已发起付款的报价不可修改")
     revision = quote.get("revision", 0)
@@ -240,6 +242,8 @@ async def decide_custom_delivery_quote(
     evidence = _custom_delivery_evidence(ticket)
     crm = custom_delivery_crm(evidence)
     quote = crm["quote"]
+    if body.action != "reject":
+        check_delivery_binding(db, ticket, evidence)
     now = datetime.now(UTC)
     if (
         payment_locked(evidence, crm)

@@ -46,7 +46,17 @@ export type CustomerDeliveryTicket = {
   }
 }
 
+export type DeliveryConsultation = {
+  order: string
+  title: string
+  requirements: string
+  acceptance_criteria: string
+  verify: () => Promise<{ landing_contact_id: number; approval_digest: string } | undefined>
+}
+
 export type CustomerDeliveryCreateInput = {
+  landing_contact_id?: number
+  approval_digest?: string
   kind: 'module' | 'employee' | 'bundle'
   title: string
   requirements: string

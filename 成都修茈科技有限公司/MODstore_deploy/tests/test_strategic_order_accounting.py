@@ -90,6 +90,10 @@ def test_order_review_reads_back_costs_repeat_and_refund(database, monkeypatch):
                 key,
                 customer_goal_ids=goals,
                 customer_goal_bindings=load_customer_goal_bindings(user, key, goals),
+                source_refs=[
+                    f"order-cost:{part}:" + portfolio.digest([key, part])
+                    for part in ("delivery", "acquisition")
+                ] if user == 8 else ["incident:1"],
                 cost_cents=25,
                 tokens=20000,
             )
@@ -161,6 +165,7 @@ def test_order_review_reads_back_costs_repeat_and_refund(database, monkeypatch):
     assert current[ref("c")] == initial[ref("c")]
     cost(second, "delivery", 50)
     current = review()
+    assert current[ref(second)]["settlement_scope_verified"]
     assert current[ref(second)]["gross_profit_cents"] == 949
     assert current[ref(second)]["contribution_cents"] == 849
     assert current[ref(first)]["repurchase_contribution_delta_cents"] == 1050
@@ -178,8 +183,16 @@ def test_order_review_reads_back_costs_repeat_and_refund(database, monkeypatch):
     ambiguous = runtime.review_portfolio(decision)["business"]
     assert ambiguous["status"] == "unknown" and ambiguous["revenue_cents"] is None
     orders[second]["provider_trade_no"] = other_trade
+    absent = orders.pop(second)
+    pending = runtime.review_portfolio(decision)
+    orders[second] = absent
+    assert pending["business"]["unreconciled_order_refs"] == [ref(second)]
+    assert pending["contribution_cents"] is None
     orders[second]["refund_status"] = "partial_refunded"
     assert ref(second) not in review()
+    partial = portfolio.portfolio_status(decision)["reviews"][-1]
+    assert partial["contribution_cents"] is None
+    assert partial["business"]["payment_reconciliation"][ref(second)]["refund_status"] == "unresolved"
     del orders[second]["refund_status"]
     at = datetime.now(UTC)
     credit = native_refund_row(user_id=8, order_no=second, now=at)
@@ -203,9 +216,23 @@ def test_order_review_reads_back_costs_repeat_and_refund(database, monkeypatch):
     assert portfolio.portfolio_status(decision)["reviews"][-1]["business"]["excluded_refunds"] == [
         {"order_ref": ref(second), "receipt_id": refund.receipt_id}
     ]
+    reconciled = portfolio.portfolio_status(decision)["reviews"][-1]
+    payment = reconciled["business"]["payment_reconciliation"][ref(second)]
+    assert payment["provider_payment_cents"] == payment["wallet_refund_cents"] == 1000
+    assert payment["refund_status"] == "wallet_credit_verified"
+    assert payment["refund_receipts"] == [refund.receipt_id]
+    assert reconciled["operating_cost_cents"] is None
     assert ref(second) not in after
     assert after[ref(first)]["repurchase_order_ref"] is None
     assert after[ref(first)]["gross_profit_cents"] == -201
     assert after[ref("c")] == initial[ref("c")]
+    # An old decision has genuine total receipts but no approved settlement scope.
+    cost("c", "delivery", 90)
+    cost("c", "acquisition", 0)
+    legacy = review()[ref("c")]
+    assert legacy["revenue_cents"] == 1000 and not legacy["settlement_scope_verified"]
+    assert legacy["delivery_cost_cents"] is legacy["acquisition_cost_cents"] is None
+    assert legacy["gross_profit_cents"] is legacy["contribution_cents"] is None
+    assert "next_order_adjustment" not in legacy
     cost(first, "delivery", 900, line=portfolio.digest("conflicting settlement"))
     assert review()[ref(first)]["gross_profit_cents"] is None

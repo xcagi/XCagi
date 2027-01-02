@@ -164,6 +164,7 @@ def customer_message_payload(payload: Any, role: str = "assistant") -> dict[str,
             "admin_disposition",
             "assistant_disposition",
             "corp_download_verification",
+            "shared_release_available",
         ):
             out["origin"] = payload["origin"]
         if isinstance(payload.get("intake_confirmation"), dict):

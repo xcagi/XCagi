@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from modstore_server import business_acceptance as business
 from modstore_server.api.deps import get_current_user, get_db, require_admin
 from modstore_server.db.work_orders import WorkOrderEvent
 from modstore_server.models import User
@@ -208,6 +209,8 @@ def transition(
     if view is None or not is_valid_wo_id(wo_id):
         return {"ok": False, "reason": "unknown_work_order", "wo_id": wo_id}
     current = str(view.get("status") or "")
+    if target == "closed" and view["context"].get("business_acceptance_required"):
+        return {"ok": False, "reason": "business_acceptance_required"}
     invalid = validate_transition(current, target)
     if invalid == "already_in_state":
         return {
@@ -402,6 +405,12 @@ def record_gate_receipt(
     wo_id = str(body.wo_id or "").strip()
     if not is_valid_wo_id(wo_id) or _view(db, wo_id) is None:
         return {"ok": False, "reason": "unknown_work_order", "wo_id": wo_id}
+    if body.gate.strip() == business.GATE:
+        _lock_order(db, wo_id)
+        view = _view(db, wo_id)
+        if (body.gate_status.strip() != "verified" or not business.project(view, body.evidence)
+                or _find_by_issue(db, view["issue_number"]) != view):
+            return {"ok": False, "reason": "unverified_business_stage"}
     evidence_json = json.dumps(body.evidence or {}, ensure_ascii=False, separators=(",", ":"))
     if len(evidence_json.encode("utf-8")) > 16_384:
         return {"ok": False, "reason": "evidence_too_large", "wo_id": wo_id}
@@ -439,6 +448,23 @@ def acceptance(
         return {"ok": False, "reason": "issue_not_linked", "issue_number": issue_number}
     wo_id = str(view["wo_id"])
     current = str(view.get("status") or "")
+    requires_proof = view["context"].get("business_acceptance_required") or "business_receipt_sha256" in body.evidence
+    if body.verdict == "accepted" and requires_proof:
+        from modstore_server.update_installation_api import get_release_acceptance
+
+        _lock_order(db, wo_id)
+        view = _view(db, wo_id)
+        current = view["status"]
+        record = business.project(view)
+        if (set(body.evidence) != {"build_sha", "business_receipt_sha256", "per_platform"}
+                or not record or record["issue_number"] != issue_number or record["version"] != body.release_version
+                or record["build_sha"] != body.evidence.get("build_sha")
+                or business.canonical_sha256(record) != body.evidence.get("business_receipt_sha256")):
+            return {"ok": False, "reason": "unverified_business_receipt"}
+        actual = get_release_acceptance(body.release_version, "stable", record["build_sha"], db, _user)
+        if (actual["verdict"] != "accepted" or actual.get("business_receipts", {}).get(str(issue_number)) != record
+                or business.canonical_sha256(actual["per_platform"]) != business.canonical_sha256(body.evidence["per_platform"])):
+            return {"ok": False, "reason": "stale_acceptance_evidence"}
     plan = acceptance_plan(
         current=current,
         issue_number=issue_number,
@@ -473,20 +499,48 @@ def acceptance(
             "source": "acceptance",
         },
     )
+    if requires_proof and body.verdict == "accepted" and target != "closed":
+        return {"ok": False, "wo_id": wo_id, "reason": "window_correction", "status": target}
     return {"ok": True, "wo_id": wo_id, "from": current, "to": target}
 
 
-def _find_by_issue(db: Session, issue_number: int) -> dict[str, Any] | None:
-    """按 issue 反查：找携带该 issue_number 的 transition 事件所属工单再折叠。"""
-    for rec in (
-        db.query(WorkOrderEvent)
-        .filter(WorkOrderEvent.event.in_(["transition", "github_linked"]))
-        .all()
+def _lock_order(db, wo_id):
+    db.query(WorkOrderEvent).filter_by(wo_id=wo_id, event="created").with_for_update().one()
+
+
+def _issue_links(db):
+    links = {}
+    for wo_id, ref in db.query(WorkOrderEvent.wo_id, WorkOrderEvent.ref).filter(
+        WorkOrderEvent.event.in_(["transition", "github_linked"])
     ):
-        ref = _loads(rec.ref)
-        if int(ref.get("issue_number") or 0) == int(issue_number):
-            return _view(db, str(rec.wo_id))
+        number = str(_loads(ref).get("issue_number") or "")
+        if number:
+            links.setdefault(number, set()).add(wo_id)
+    return links
+
+
+def _find_by_issue(db: Session, issue_number: int) -> dict[str, Any] | None:
+    matches = _issue_links(db).get(str(issue_number), set())
+    if len(matches) == 1:
+        view = _view(db, matches.pop())
+        if view and view["issue_number"] == issue_number:
+            return view
     return None
+
+
+def business_receipts(db, version, sha):
+    orders = db.query(WorkOrderEvent.wo_id).filter_by(event="gate").filter(
+        WorkOrderEvent.ref.contains(business.GATE))
+    events = db.query(WorkOrderEvent).filter(WorkOrderEvent.wo_id.in_(orders)).order_by(WorkOrderEvent.id)
+    result, links = {}, _issue_links(db)
+    for wo_id, view in fold(events).items():
+        issue = str(view["issue_number"])
+        if view["release_version"] != version or links.get(issue) != {wo_id}:
+            continue
+        record = business.project(view)
+        if record and record["build_sha"] == sha:
+            result[issue] = record
+    return result
 
 
 @router.get("/by-issue/{issue_number}")

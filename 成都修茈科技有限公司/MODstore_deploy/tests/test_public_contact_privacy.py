@@ -49,10 +49,22 @@ def test_public_contact_requires_privacy_agreement(tmp_path, monkeypatch):
     assert "隐私政策" in res.json()["detail"]
 
 
+def _matching_account():
+    from modstore_server.models import User, get_session_factory
+
+    with get_session_factory().begin() as db:
+        db.add(
+            User(
+                username="matching-lead", email=_contact_payload()["email"], password_hash="unused"
+            )
+        )
+
+
 def test_public_contact_records_privacy_metadata(tmp_path, monkeypatch):
     from modstore_server.models import LandingContactSubmission, get_session_factory
 
     client, ma = _contact_client(tmp_path, monkeypatch)
+    _matching_account()
     sent_payloads = []
     monkeypatch.setattr(ma, "_notify_cs_intake_webhook", sent_payloads.append)
 
@@ -81,7 +93,7 @@ def test_public_contact_records_privacy_metadata(tmp_path, monkeypatch):
     assert meta["privacy_url"] == "/privacy.html"
     assert meta["privacy_agreed_at"]
     assert meta["campaign"] == "brand_acquisition_2026"
-    assert sent_payloads
+    assert sent_payloads and sent_payloads[0]["market_user_id"] is None
     assert sent_payloads[0]["privacy_agreed"] is True
     assert sent_payloads[0]["privacy_version"] == "2026-06-20"
     assert sent_payloads[0]["privacy_url"] == "/privacy.html"
@@ -192,10 +204,7 @@ def test_solution_replay_is_atomic_and_plain_email_never_binds_customer(tmp_path
     notifications = []
     monkeypatch.setattr(ma, "_notify_cs_intake_webhook", notifications.append)
 
-    def forbid_email_binding(email):
-        raise AssertionError("public email must not identify a solutions customer")
-
-    monkeypatch.setattr(ma, "_resolve_market_user_id_by_email", forbid_email_binding)
+    _matching_account()
 
     def forbid_request_model_build(*args, **kwargs):
         raise AssertionError("request model fields must be prepared by create_app")

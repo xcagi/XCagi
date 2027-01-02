@@ -404,10 +404,9 @@ def test_original_public_intake_persists_requirement_without_external_send(busin
     consumer, factory, _, _ = business
     monkeypatch.setattr(market_auth_api, "get_session_factory", lambda: factory)
     monkeypatch.setattr(market_auth_api, "_public_contact_rate_allow", lambda *_args: None)
-    monkeypatch.setattr(market_auth_api, "_resolve_market_user_id_by_email", lambda *_args: None)
     body = market_auth_api.PublicContactDTO(
         name="New customer",
-        email="new@example.test",
+        email="owner@example.test",
         message="Generate a weekly stock report",
         privacy_agreed=True,
     )
@@ -424,6 +423,7 @@ def test_original_public_intake_persists_requirement_without_external_send(busin
         tasks,
     )
     assert response["ok"]
+    assert tasks.tasks[0].args[0]["market_user_id"] is None
     with factory() as db:
         event = db.query(WorkOrderEvent).one()
         context = json.loads(event.context)

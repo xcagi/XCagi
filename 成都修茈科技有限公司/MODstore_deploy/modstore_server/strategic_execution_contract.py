@@ -318,7 +318,14 @@ def freeze_execution(owner_user_id: int, opportunity: dict[str, Any]) -> dict[st
     nested_actions = actions.get("actions")
     if isinstance(nested_actions, dict):
         actions = nested_actions
-    if "direct_python" in actions.get("handlers", []) and not pack.get("stored_filename"):
+    from modstore_server.employee_runtime import EXECUTOR_ACTION_HANDLERS
+
+    handlers = actions.get("handlers")
+    if not isinstance(handlers, list) or not handlers or any(
+        not isinstance(handler, str) or handler not in EXECUTOR_ACTION_HANDLERS for handler in handlers
+    ):
+        raise PortfolioError("employee has no supported execution contract")
+    if "direct_python" in handlers and not pack.get("stored_filename"):
         raise PortfolioError("strategic Python handlers require an immutable catalog archive")
     _verify_file_paths(payload, config, owner_user_id)
     binding = {

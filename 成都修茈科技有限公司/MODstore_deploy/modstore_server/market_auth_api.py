@@ -111,7 +111,6 @@ from modstore_server.market_auth_api_merged import (
     _cs_bridge_mod_id as _cs_bridge_mod_id,
     _default_cs_intake_webhook_url as _default_cs_intake_webhook_url,
     _default_landing_funnel_webhook_url as _default_landing_funnel_webhook_url,
-    _resolve_market_user_id_by_email as _resolve_market_user_id_by_email,
     _notify_cs_intake_webhook as _notify_cs_intake_webhook,
     _require_internal_api_key as _require_internal_api_key,
     api_public_contact_submit as api_public_contact_submit,

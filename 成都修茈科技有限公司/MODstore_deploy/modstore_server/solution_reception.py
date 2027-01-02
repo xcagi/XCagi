@@ -87,19 +87,21 @@ class Progress(BaseModel):
     assessment: str = Field(default="", max_length=3500)
     questionnaire_sha256: str = Field(default="", pattern=r"^(?:[a-f0-9]{64})?$")
     include_intake: bool = False
+    public_contact: bool = Field(default=False, strict=True)
     missing_fields: list[IntakeField] | None = Field(default=None, max_length=3)
 
 
-def _original(db, sid):
+def _original(db, sid, *, public_contact=False):
     try:
         lead, original = _lead(db, BusinessScope(landing_contact_id=sid))
     except MissingEvidence as exc:
         raise HTTPException(409, "无法核对已同意的原需求。") from exc
     meta = json.loads(lead.meta_json)
-    if lead.source != "solutions" and not (
-        lead.source == "cs_intake" and meta.get("solution_origin")
-    ):
-        raise HTTPException(409, "此记录没有解决方案来源。")
+    solution = lead.source == "solutions" or (
+        lead.source == "cs_intake" and meta.get("solution_origin") is True
+    )
+    if solution == public_contact:
+        raise HTTPException(409, "原始咨询来源与接待类型不符。")
     wo = derive_wo_id(f"landing-contact:{sid}")
     reason, source, context = _created_facts(db, wo)
     if (source, reason) != ("landing_contact", "prospect_requirement") or any(
@@ -244,7 +246,10 @@ def progress(sid: int, body: Progress, request: Request):
             .where(LandingContactSubmission.id == sid)
             .with_for_update()
         )
-        lead, source, events = _original(db, sid)
+        if body.public_contact and (body.employee_id not in (None, CUSTOMER) or body.review
+                or body.include_intake or body.assessment or body.missing_fields is not None):
+            raise HTTPException(409, "普通咨询仅允许客服核对原需求。")
+        lead, source, events = _original(db, sid, public_contact=body.public_contact)
 
         def record(name: str, ref: dict):
             old = events.get(name)

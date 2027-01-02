@@ -37,8 +37,12 @@ def _pending_control(value: dict[str, Any]) -> bool:
 
 def _control(value: dict[str, Any], source: str) -> ExecutionReceipt | None:
     status = value.get("status")
+    if value.get("needs_help") is True or status in ("needs_help", "help_requested"):
+        return ExecutionReceipt("unknown", "employee_help_requested")
     if isinstance(status, str) and status.strip().lower() in {
         "unknown",
+        "timeout",
+        "timed_out",
         "dispatch_unknown",
         "execution_unknown",
         "outcome_unknown",
@@ -75,8 +79,6 @@ def _control(value: dict[str, Any], source: str) -> ExecutionReceipt | None:
             "rejected",
             "cancelled",
             "canceled",
-            "timeout",
-            "timed_out",
         }:
             return ExecutionReceipt("failed", f"{source}_status_{status}")
         if status in {"pending", "queued", "running", "in_progress"} or status.startswith(
@@ -191,7 +193,13 @@ def evaluate_execution_receipt(result: Any) -> ExecutionReceipt:
                 or not output["handler"].strip()
             ):
                 issues.append(ExecutionReceipt("unknown", "execution_handler_receipt_invalid"))
-            elif (issue := _control(output, f"handler_{index}")) is not None:
+                continue
+            # Native Python handlers have a separate outcome under the envelope.
+            # Examine both even when the outer call failed. Never parse business rows.
+            if output["handler"] == "direct_python" and isinstance(output.get("output"), dict):
+                if issue := _control(output["output"], f"python_{index}"):
+                    issues.append(issue)
+            if issue := _control(output, f"handler_{index}"):
                 issues.append(issue)
             elif not (
                 output.get("ok") is True
@@ -203,6 +211,8 @@ def evaluate_execution_receipt(result: Any) -> ExecutionReceipt:
                 or any(output.get(key) for key in ("output", "response", "answer", "summary"))
             ):
                 issues.append(ExecutionReceipt("unknown", "execution_handler_outcome_missing"))
+    if any(issue.reason == "employee_help_requested" for issue in issues):
+        return ExecutionReceipt("unknown", "employee_help_requested")
     unknown_effect = next(
         (issue for issue in issues if issue.reason.endswith("_outcome_unknown")), None
     )

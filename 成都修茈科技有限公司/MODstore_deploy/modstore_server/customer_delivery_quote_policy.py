@@ -30,16 +30,37 @@ def _money(value: Any) -> Decimal:
     return result
 
 
-def verified_delivery_amount(order, quote, user_id, reference, *, versioned=False) -> float:
+def refund_clear(order):
+    try:
+        return (
+            order.get("refunded", False) is False
+            and order.get("refund_status", "none") in ("none", "rejected")
+            and _money(order.get("refunded_amount", 0)) == 0
+        )
+    except ValueError:
+        return False
+
+
+def verified_delivery_amount(
+    order, quote, user_id, reference, *, versioned=False, payment=None
+) -> float:
     """Legacy lookups may omit identity fields, but must never contradict the lookup."""
     if not isinstance(order, dict) or order.get("order_kind") != "custom_delivery":
         raise ValueError("非定制交付订单")
     amount = _money(order.get("total_amount"))
     currency = str(quote.get("currency") or "CNY").upper()
     if (
-        quote.get("status") != "accepted"
+        order.get("status", "paid") != "paid"
+        or not refund_clear(order)
+        or quote.get("status") != "accepted"
         or str(order.get("user_id", None if versioned else user_id)) != str(user_id)
         or order.get("out_trade_no", None if versioned else reference) != reference
+        or (
+            payment
+            and payment.get("provider_trade_no")
+            and payment["provider_trade_no"]
+            != (order.get("provider_trade_no") or order.get("trade_no"))
+        )
         or amount <= 0
         or amount != amount.quantize(_CENT)
         or amount != _money(quote.get("amount"))
@@ -60,6 +81,11 @@ def scope_digest(ticket: Any, evidence: dict[str, Any]) -> str:
         {
             "owner": int(ticket.user_id),
             "ticket": int(ticket.id),
+            **(
+                {"prospect": evidence["prospect_binding"]}
+                if evidence.get("prospect_binding")
+                else {}
+            ),
             "scope": {
                 key: evidence.get(key)
                 for key in (

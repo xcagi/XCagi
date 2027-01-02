@@ -713,12 +713,130 @@ async def ticket_detail(
         payload = await _custom_delivery_payload(ticket)
         delivery["custom_delivery"] = payload.get("custom_delivery") or {}
 
+    return _ticket_detail_view(db, user, ticket, delivery)
+
+
+@router.get("/tickets/{ticket_id}/product-issue-review")
+async def product_issue_review(
+    ticket_id: int,
+    market_user_id: Annotated[int, Query(gt=0)],
+    ticket_no: Annotated[str, Query(min_length=1, max_length=64)],
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_admin),
+    include_transcript: bool = False,
+):
+    """Pre-filter the bound product issue before reading any associated evidence."""
+    ticket = (
+        db.query(CustomerServiceTicket)
+        .join(CustomerServiceSession, CustomerServiceSession.id == CustomerServiceTicket.session_id)
+        .filter(
+            CustomerServiceTicket.id == ticket_id,
+            CustomerServiceTicket.user_id == market_user_id,
+            CustomerServiceTicket.ticket_no == ticket_no,
+            CustomerServiceTicket.intent == "product_issue",
+            CustomerServiceSession.user_id == market_user_id,
+        )
+        .one_or_none()
+    )
+    if ticket is None:
+        raise HTTPException(404, "客服工单不存在")
+    if include_transcript:
+        return _ticket_transcript(db, user, ticket, None, None)
+    from modstore_server.customer_service_api_helpers import human_retest_reply_ready
+
+    detail = _ticket_detail_view(db, user, ticket, {}, scoped=True)
+    resolution = (detail["ticket"].get("evidence") or {}).get("resolution") or {}
+    target = resolution.get("release_target") or {}
+    if target.get("action_id") and target.get("fix_sha"):
+        from modstore_server.customer_service_tools import json_dumps
+
+        payload = {"origin": "shared_release_available", "action_id": target["action_id"],
+                   "fix_sha": target["fix_sha"]}
+        notices = db.query(CustomerServiceMessage.id).filter_by(
+            ticket_id=ticket.id, session_id=ticket.session_id, user_id=ticket.user_id,
+            role="assistant", payload_json=json_dumps(payload),
+        ).limit(2).all()
+        if len(notices) == 1:
+            detail["shared_notice_id"] = notices[0][0]
+    return {**detail, "human_retest_reply_ready": human_retest_reply_ready(db, ticket)}
+
+
+def _original_admin_reply(db, ticket, action) -> bool:
+    """Match the server's atomic action/audit/original-message write, not a role assertion."""
+    from modstore_server.customer_service_tools import json_loads
+
+    if (
+        action.action_type != "ticket.reply"
+        or action.target_type != "session"
+        or action.target_id != str(ticket.session_id)
+        or action.status != "completed"
+        or action.ticket_id != ticket.id
+    ):
+        return False
+    request = json_loads(action.request_json, {})
+    result = json_loads(action.result_json, {})
+    if not (
+        isinstance(request, dict)
+        and set(request) == {"note"}
+        and isinstance(request["note"], str)
+        and result == {"session_id": ticket.session_id}
+    ):
+        return False
+    note = request["note"]
+    # Admin reply action is committed together with these two original-ticket rows.
+    audits = db.query(CustomerServiceAuditLog).filter_by(
+        ticket_id=ticket.id, session_id=ticket.session_id,
+        actor_user_id=action.user_id, actor_type="admin", event_type="admin_ticket_replied",
+    )
+    matched = 0
+    for audit in audits:
+        detail = json_loads(audit.detail_json, {})
+        if (
+            isinstance(detail, dict) and detail.get("note") == note
+            and isinstance(detail.get("request_id"), str)
+            and action.idempotency_key == f"admin-ticket-reply:{ticket.id}:{detail['request_id'].lower()}"
+        ):
+            matched += 1
+    if matched != 1:
+        return False
+    messages = db.query(CustomerServiceMessage).filter_by(
+        ticket_id=ticket.id, session_id=ticket.session_id,
+        user_id=ticket.user_id, role="assistant", content=note,
+    )
+    return any(
+        json_loads(message.payload_json, {}) == {
+            "origin": "admin_reply", "operator_user_id": action.user_id
+        }
+        for message in messages
+    )
+
+
+def _ticket_detail_view(db, user, ticket, delivery, *, scoped=False):
     def related(model: Any, descending: bool = False) -> list[Any]:
         order = model.id.desc() if descending else model.id.asc()
-        return list(db.query(model).filter(model.ticket_id == ticket.id).order_by(order).all())
+        q = db.query(model).filter(model.ticket_id == ticket.id)
+        if scoped:
+            if model is CustomerServiceAuditLog:
+                q = q.filter(or_(model.session_id == ticket.session_id, model.session_id.is_(None)))
+            elif model is CustomerServiceAction:
+                q = q.filter(or_(
+                    model.user_id == ticket.user_id,
+                    (model.action_type == "ticket.reply") & (model.target_type == "session")
+                    & (model.target_id == str(ticket.session_id)) & (model.status == "completed"),
+                ))
+            else:
+                q = q.filter(model.user_id == ticket.user_id)
+        return list(q.order_by(order).all())
 
     decisions = [decision_payload(d) for d in related(CustomerServiceDecision, True)]
-    actions = [action_payload(a) for a in related(CustomerServiceAction)]
+    actions = []
+    for action in related(CustomerServiceAction):
+        payload = action_payload(action)
+        if scoped and _original_admin_reply(db, ticket, action):
+            payload["support_reply_request_id"] = action.idempotency_key.rsplit(":", 1)[-1]
+        elif scoped and action.user_id != ticket.user_id:
+            continue
+        actions.append(payload)
     from modstore_server.customer_ticket_execution import ticket_execution_overview
 
     return {

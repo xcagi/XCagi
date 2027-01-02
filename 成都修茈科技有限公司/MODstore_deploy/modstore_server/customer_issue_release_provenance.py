@@ -28,6 +28,7 @@ UPDATE_PUBLIC_KEY = (
     "MCowBQYDK2VwAyEAO6AeYJ05qwfSgpGR7+FZiL6cY0uGtSJVRqIiws3P6N8=\n"
     "-----END PUBLIC KEY-----\n"
 )
+REPOSITORY = "42433422/XCagi"
 _PREFIX = "signature: ed25519:"
 _FEEDS = (
     "https://xiu-ci.com/releases/stable/enterprise/latest-mac.yml",
@@ -65,7 +66,7 @@ def _remember_feed(host_sha: str, text: str) -> None:
         Path(temporary).unlink(missing_ok=True)
 
 
-def _signed_release(text: str, host_sha: str, source_url: str) -> dict[str, Any] | None:
+def _signed_release(text: str, host_sha: str | None, source_url: str) -> dict[str, Any] | None:
     lines = text.splitlines()
     signatures = [line[len(_PREFIX) :] for line in lines if line.startswith(_PREFIX)]
     if len(signatures) != 1:
@@ -76,7 +77,10 @@ def _signed_release(text: str, host_sha: str, source_url: str) -> dict[str, Any]
         return None
     key.verify(base64.b64decode(signatures[0], validate=True), signed.encode("utf-8"))
     data = yaml.safe_load(signed)
-    if not isinstance(data, dict) or data.get("buildSha") != host_sha:
+    revision = data.get("buildSha") if isinstance(data, dict) else None
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        return None
+    if host_sha is not None and revision != host_sha:
         return None
     version = str(data.get("productVersion") or data.get("version") or "")
     release_id = str(data.get("releaseId") or "")
@@ -94,7 +98,7 @@ def _signed_release(text: str, host_sha: str, source_url: str) -> dict[str, Any]
             return None
         artifacts.append({"file": item["url"], "sha512": digest, "size": int(item["size"])})
     return {
-        "git_sha": host_sha,
+        "git_sha": revision,
         "source_ref": "main",
         "version": version,
         "release_id": release_id,
@@ -103,6 +107,20 @@ def _signed_release(text: str, host_sha: str, source_url: str) -> dict[str, Any]
         "source_url": source_url,
         "signature_algorithm": "Ed25519",
     }
+
+
+def current_host_revisions() -> list[str]:
+    """Discover signed stable identities only. Binding still requires main and repair proofs."""
+    revisions: list[str] = []
+    for url in _FEEDS:
+        try:
+            text = _fetch_text(url)
+            release = _signed_release(text, None, url)
+            if release and release["git_sha"] not in revisions:
+                revisions.append(release["git_sha"])
+        except (httpx.HTTPError, OSError, ValueError, TypeError, InvalidSignature, yaml.YAMLError):
+            continue
+    return revisions
 
 
 def resolve_host_release(host_sha: str) -> dict[str, Any] | None:
@@ -124,7 +142,7 @@ def resolve_host_release(host_sha: str) -> dict[str, Any] | None:
             if release is None:
                 continue
             comparison = _fetch_json(
-                f"https://api.github.com/repos/42433422/XCMAX/compare/main...{host_sha}"
+                f"https://api.github.com/repos/{REPOSITORY}/compare/main...{host_sha}"
             )
             if comparison.get("status") not in {"behind", "identical"}:
                 continue

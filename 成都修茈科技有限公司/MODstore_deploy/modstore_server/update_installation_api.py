@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -62,28 +62,14 @@ def record_update_installation_receipt(
 ):
     if body.status == "installed" and not installed_receipt_matches_target(body):
         raise HTTPException(422, "成功安装回执必须包含匹配的目标/实际版本及完整实际 SHA")
-    existing = (
-        db.query(UpdateInstallationReceipt)
-        .filter(UpdateInstallationReceipt.idempotency_key == body.idempotency_key)
-        .first()
-    )
-    if existing:
-        if int(existing.user_id) != int(user.id):
-            raise HTTPException(409, "安装回执幂等键已被其他账号使用")
-        return {"ok": True, "duplicate": True, "receipt": _serialize(existing)}
-    received_at = datetime.now(UTC)
-    if body.reported_at is not None:
-        client_time = body.reported_at
-        if client_time.tzinfo is None:
-            raise HTTPException(422, "客户端回执时间必须包含时区")
-        if abs(received_at - client_time.astimezone(UTC)) > timedelta(minutes=15):
-            raise HTTPException(422, "客户端回执时间与服务端相差超过 15 分钟")
-    reported_at = received_at.replace(tzinfo=None)
+    key = body.idempotency_key.strip()
+    if len(key) < 16 or len(body.installation_id.strip()) < 16:
+        raise HTTPException(422, "安装回执标识无效")
     source = body.source.strip() or "desktop_ota"
     row = UpdateInstallationReceipt(
         user_id=int(user.id),
         installation_id=body.installation_id.strip(),
-        idempotency_key=body.idempotency_key.strip(),
+        idempotency_key=key,
         channel=body.channel,
         platform=body.platform.strip(),
         target_version=body.target_version.strip(),
@@ -93,8 +79,29 @@ def record_update_installation_receipt(
         status=body.status,
         error=body.error.strip(),
         source=source,
-        reported_at=reported_at,
     )
+    existing = (
+        db.query(UpdateInstallationReceipt)
+        .filter(UpdateInstallationReceipt.idempotency_key == key)
+        .first()
+    )
+    if existing:
+        if int(existing.user_id) != int(user.id):
+            raise HTTPException(409, "安装回执幂等键已被其他账号使用")
+        if any(getattr(existing, k) != getattr(row, k) for k in (
+            "installation_id", "channel", "platform", "target_version", "target_build_sha",
+            "installed_version", "installed_build_sha", "status", "error", "source",
+        )):
+            raise HTTPException(409, "同一安装回执幂等键不能用于不同内容")
+        return {"ok": True, "duplicate": True, "receipt": _serialize(existing)}
+    received_at = datetime.now(UTC)
+    if body.reported_at is not None:
+        client_time = body.reported_at
+        if client_time.tzinfo is None:
+            raise HTTPException(422, "客户端回执时间必须包含时区")
+        if abs(received_at - client_time.astimezone(UTC)) > timedelta(minutes=15):
+            raise HTTPException(422, "客户端回执时间与服务端相差超过 15 分钟")
+    row.reported_at = received_at.replace(tzinfo=None)
     db.add(row)
     db.commit()
     db.refresh(row)
@@ -120,6 +127,7 @@ def get_release_acceptance(
     build_sha: str = Query(default="", max_length=40, pattern="^$|^[0-9a-fA-F]{40}$"),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
+    request: Request = None,  # type: ignore[assignment]  # Direct in-process calls omit the request.
 ):
     """发布验收判定：双平台安装回执聚合 → accepted / rejected / pending。
 
@@ -165,6 +173,13 @@ def get_release_acceptance(
     # The judge accepts version-only receipts; bind the API response to the
     # exact build used in the database filter before the closeout may act.
     verdict["build_sha"] = build_sha.strip().lower()
+    if request is not None and getattr(request.state, "acceptance_counts_only", False):
+        counts = {k: v for k, v in verdict["per_platform"].items() if k in ("win", "mac")}
+        return {key: verdict[key] for key in ("version", "build_sha", "verdict")} | {"per_platform": counts}
+    if channel == "stable" and verdict["build_sha"]:
+        from modstore_server.work_order_api import business_receipts
+
+        verdict["business_receipts"] = business_receipts(db, verdict["version"], verdict["build_sha"])
     return verdict
 
 

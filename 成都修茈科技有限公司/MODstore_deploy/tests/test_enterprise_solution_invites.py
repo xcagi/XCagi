@@ -955,3 +955,108 @@ def test_workspace_package_access_rechecks_price_refund_and_catalog_pin(
         db.get(CatalogItem, cid).is_public = True
     path.write_bytes(b"changed")
     assert allowed() is False
+
+
+def test_formal_delivery_source(business, monkeypatch):
+    from modstore_server import customer_service_delivery_create_api as create
+    from modstore_server.account_license_plans import STANDARD_PLAN_ID
+    from modstore_server.models_cs import CustomerServiceTicket
+    from tests.test_customer_service_api import _grant_permanent_purchase
+
+    client, sid, auth, sf, receive = business
+    client.app.include_router(create.router, prefix="/api/customer-service")
+    monkeypatch.setattr(create, "_schedule_customer_ticket_incident", lambda _: None)
+    uid, owner = auth["owner"]
+    admin = auth["admin"][1]
+    _grant_permanent_purchase(uid, STANDARD_PLAN_ID)
+    _grant_permanent_purchase(auth["other"][0], STANDARD_PLAN_ID)
+    data = approval(uid)
+    body = dict(
+        landing_contact_id=sid,
+        kind="module",
+        title=data["summary"],
+        requirements=data["delivery_scope"],
+        acceptance_criteria="主管验收",
+    )
+
+    def submit(headers=owner, **changes):
+        return client.post(
+            "/api/customer-service/custom-deliveries", headers=headers, json={**body, **changes}
+        )
+
+    assert submit().status_code in (404, 409)
+    receive()
+    base = f"{ROOT}/admin/{sid}"
+    plan = client.post(base + "/approve", headers=admin, json=data).json()["plan"]
+    assert submit().status_code == 409
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    assert submit().status_code == 409
+    consent = {"accepted": True, "approval_digest": plan["approval_digest"]}
+    assert client.post(f"{ROOT}/{sid}/accept", headers=owner, json=consent).status_code == 200
+    assert submit().status_code == 409
+    assert submit(approval_digest="0" * 64).status_code == 409
+    body.update(approval_digest=plan["approval_digest"])
+    assert submit(auth["other"][1]).status_code in (403, 404, 409)
+    assert submit(requirements="未经授权的额外需求").status_code == 409
+    assert submit(acceptance_criteria="未经批准的验收").status_code == 409
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(lambda _: submit(), range(4)))
+    assert all(r.status_code == 200 for r in results), [r.text for r in results]
+    number = submit().json()["ticket_no"]
+    assert {r.json()["ticket_no"] for r in results} == {number}
+    changed = submit(acceptance_criteria="变更验收标准")
+    assert changed.status_code == 409 and number in changed.text
+    with sf.begin() as db:
+        ticket = db.query(CustomerServiceTicket).filter_by(intent="custom_delivery").one()
+        evidence = json.loads(ticket.evidence_json)
+        assert evidence["prospect_binding"]["approval_digest"] == plan["approval_digest"]
+        assert evidence["delivery_terms"]["quote_governance"] and not evidence["runs"]
+        db.get(LandingContactSubmission, sid).message += "变更"
+    assert submit().status_code == 409
+    with sf.begin() as db:
+        db.get(LandingContactSubmission, sid).message = "交付销售核对清单"
+    assert submit().json()["ticket_no"] == number
+    from types import SimpleNamespace
+    from modstore_server import customer_service_delivery_crm_api as crm
+    from modstore_server import customer_service_delivery_payment_api as payment
+    from tests.test_governed_custom_delivery_quote import BODY, _configure, _decision, _terms
+
+    for router in (crm.router, payment.router):
+        client.app.include_router(router, prefix="/api/customer-service")
+    _configure(monkeypatch, SimpleNamespace(id=auth["admin"][0]))
+    route = f"/api/customer-service/custom-deliveries/{results[0].json()['id']}"
+    quote = _terms(client.post(route + "/quote-proposal", headers=admin, json=BODY))
+    accepted = _terms(
+        client.post(route + "/quote-decision", headers=owner, json=_decision(quote, "accept"))
+    )
+    assert accepted["status"] == "accepted"
+    revised = client.post(
+        base + "/approve", headers=admin, json={**data, "quote_ticket_id": results[0].json()["id"]}
+    )
+    assert revised.status_code == 200, revised.text
+    revision = revised.json()["plan"]
+    assert revision["pricing_status"] == "verified_quote"
+    assert submit().status_code == 409
+    assert client.post(route + "/payment-checkout", headers=owner, json={}).status_code == 409
+    assert client.post(base + "/invite", headers=admin).status_code == 200
+    body.update(approval_digest=revision["approval_digest"])
+    assert submit().status_code == 409
+    consent.update(approval_digest=revision["approval_digest"])
+    assert client.post(f"{ROOT}/{sid}/accept", headers=owner, json=consent).status_code == 200
+    assert submit(approval_digest=plan["approval_digest"]).status_code == 409
+    replay = submit()
+    assert replay.status_code == 200 and replay.json()["ticket_no"] == number, replay.text
+    from unittest.mock import AsyncMock
+
+    checkout = AsyncMock(return_value={"ok": True, "order_id": "offline-only"})
+    monkeypatch.setattr(payment, "create_custom_delivery_payment_order", checkout)
+    for _ in range(2):
+        result = client.post(route + "/payment-checkout", headers=owner, json={})
+        assert result.status_code == 200 and result.json()["order_id"] == "offline-only", (
+            result.text
+        )
+    checkout.assert_awaited_once()
+    assert checkout.await_args.kwargs["ticket_no"] == number
+    assert client.post(base + "/revoke", headers=admin).status_code == 200
+    assert submit().status_code == 409
+    assert client.post(route + "/payment-checkout", headers=owner, json={}).status_code == 409

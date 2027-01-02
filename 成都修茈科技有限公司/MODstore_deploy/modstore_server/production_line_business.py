@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from modstore_server.customer_value_classification import (
     classify_payment_order,
@@ -27,7 +27,13 @@ from modstore_server.customer_value_lifecycle import _receipt_evidence
 from modstore_server.db.db_base import get_session_factory
 from modstore_server.db.identity import LandingContactSubmission, User
 from modstore_server.models import CustomerValueReceipt, Invoice, ReconciliationReport
-from modstore_server.models_cs import CustomerServiceTicket
+from modstore_server.models_cs import CustomerServiceAuditLog, CustomerServiceTicket
+from modstore_server.customer_delivery_quote_policy import (
+    confirmed_quote,
+    governed_payment_matches,
+    governed_quote_required,
+    verified_delivery_amount,
+)
 
 BUSINESS_STEPS = frozenset({"O1", "O2", "O3", "O4", "O5", "O6", "O8", "O9", "O10"})
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -213,17 +219,20 @@ def _order(scope, owner_id, ticket):
     )
     if ticket and terms.get("pricing_mode") != "initial_included":
         quote = (evidence.get("crm") or {}).get("quote") or {}
-        quoted = payment_amount_cents({"total_amount": quote.get("amount")})
-        _require(
-            quote.get("status") == "accepted"
-            and quoted > 0
-            and payment_amount_cents(order) >= quoted,
-            "original_quote_payment_amount_mismatch",
-        )
+        governed = governed_quote_required(evidence, quote)
+        quoted = _accepted_quote_cents(ticket, evidence, quote)
+        _require(payment_amount_cents(order) == quoted, "original_quote_payment_amount_mismatch")
         if terms.get("pricing_mode") == "post_delivery_addon":
-            _require(
-                order.get("order_kind") == "custom_delivery", "dedicated_delivery_payment_missing"
-            )
+            if governed:
+                _require(
+                    governed_payment_matches(evidence, quote, payment), "checkout_terms_mismatch"
+                )
+            try:
+                verified_delivery_amount(
+                    order, quote, owner_id, number, versioned=governed, payment=payment
+                )
+            except ValueError as exc:
+                raise MissingEvidence("dedicated_delivery_payment_missing") from exc
     return (
         order,
         rows,
@@ -394,7 +403,9 @@ def _native_delivery(step_id, ticket):
     }
 
 
-def _accepted_quote_cents(quote):
+def _accepted_quote_cents(ticket, evidence, quote):
+    if governed_quote_required(evidence, quote):
+        _require(confirmed_quote(ticket, evidence, quote), "accepted_quote_terms_changed")
     try:
         cents = payment_amount_cents({"total_amount": quote.get("amount")})
     except (ValueError, ArithmeticError, TypeError) as exc:
@@ -418,7 +429,7 @@ def accepted_prospect_quote(db, scope: BusinessScope, *, for_update=False) -> di
         evidence = json.loads(ticket.evidence_json or "{}")
         _require(isinstance(evidence, dict), "quote_evidence_invalid")
         quote = custom_delivery_crm(evidence)["quote"]
-        cents = _accepted_quote_cents(quote)
+        cents = _accepted_quote_cents(ticket, evidence, quote)
         number = quote.get("quote_no")
         _require(
             isinstance(number, str) and 0 < len(number.strip()) <= 128 and number.isprintable(),
@@ -461,6 +472,14 @@ def _observe(db, step_id, scope):
             "stage": "existing_customer",
             "requirements_sha256": _digest([ticket.title, ticket.summary]),
         }
+    if ticket and ticket.intent == "custom_delivery":
+        from fastapi import HTTPException
+        from modstore_server.enterprise_solution_api import check_delivery_binding
+
+        try:
+            check_delivery_binding(db, ticket, json.loads(ticket.evidence_json or "{}"))
+        except HTTPException as exc:
+            raise MissingEvidence("current_customer_solution_required") from exc
     if step_id == "O3" and ticket:
         from modstore_server.customer_service_delivery_models import custom_delivery_crm
 
@@ -468,7 +487,7 @@ def _observe(db, step_id, scope):
         crm = custom_delivery_crm(evidence)
         quote, contract = crm["quote"], crm["contract"]
         if (evidence.get("delivery_terms") or {}).get("pricing_mode") != "initial_included":
-            _accepted_quote_cents(quote)
+            _accepted_quote_cents(ticket, evidence, quote)
             if (evidence.get("delivery_terms") or {}).get("pricing_mode") == "legacy":
                 _require(
                     contract.get("status") == "signed" and contract.get("reference"),
@@ -485,6 +504,15 @@ def _observe(db, step_id, scope):
     _receipts(db, scope, owner_id, number)  # A native refund invalidates every later step.
     if step_id in {"O1", "O2", "O5", "O6", "O7", "O8"}:
         if ticket and not scope.customer_goal_id:
+            if step_id == "O8":
+                # Admin actions are auditable. An admin identity alone cannot prove human presence.
+                fact["admin_action_count"] = db.scalar(
+                    select(func.count(CustomerServiceAuditLog.id)).where(
+                        CustomerServiceAuditLog.ticket_id == ticket.id,
+                        CustomerServiceAuditLog.actor_type == "admin",
+                        CustomerServiceAuditLog.actor_user_id.is_not(None),
+                    )
+                )
             return {**fact, **_native_delivery(step_id, ticket)}
         return {
             **fact,

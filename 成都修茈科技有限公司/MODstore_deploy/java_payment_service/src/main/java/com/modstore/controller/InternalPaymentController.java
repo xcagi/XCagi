@@ -477,9 +477,16 @@ public class InternalPaymentController {
         return prefix;
     }
 
+    private void addSettlementEvidence(Order order, Map<String, Object> row) {
+        row.put("user_id", order.getUser() == null ? 0 : order.getUser().getId());
+        row.put("refund_status", order.getRefundStatus());
+        row.put("refunded_amount", order.getRefundedAmount() == null ? null : order.getRefundedAmount().toPlainString());
+    }
+
     private Map<String, Object> orderToMap(Order order) {
         Map<String, Object> row = new HashMap<>();
         row.put("out_trade_no", order.getOutTradeNo());
+        addSettlementEvidence(order, row);
         row.put("trade_no", order.getTradeNo());
         row.put("status", order.getStatus());
         row.put("subject", order.getSubject());
@@ -500,11 +507,10 @@ public class InternalPaymentController {
         String payType = order.getPayType() == null ? "" : order.getPayType().trim().toLowerCase();
         String provider = payType.contains("wechat") ? "wechat" :
                 (payType.contains("alipay") || "page".equals(payType) ? "alipay" : "");
-        boolean refunded = order.getRefundStatus() != null
-                && !order.getRefundStatus().isBlank()
-                && !"none".equalsIgnoreCase(order.getRefundStatus());
+        boolean refunded = order.getRefundedAmount() == null || order.getRefundedAmount().signum() != 0
+                || !("none".equalsIgnoreCase(order.getRefundStatus()) || "rejected".equalsIgnoreCase(order.getRefundStatus()));
         row.put("out_trade_no", order.getOutTradeNo());
-        row.put("user_id", order.getUser() == null ? 0 : order.getUser().getId());
+        addSettlementEvidence(order, row);
         row.put(
                 "enterprise_subject_id",
                 order.getEnterpriseSubjectId() == null ? "" : order.getEnterpriseSubjectId()
@@ -524,7 +530,6 @@ public class InternalPaymentController {
         row.put("provider_verification", "java_gateway_verified");
         row.put("provider_test_mode", alipayDebug);
         row.put("payment_environment", normalizedDeployTier());
-        row.put("refund_status", order.getRefundStatus() == null ? "none" : order.getRefundStatus());
         row.put("refunded", refunded);
         row.put("fulfilled", order.isFulfilled());
         row.put("fulfillment_verified", Boolean.TRUE.equals(fulfillment.get("verified")));

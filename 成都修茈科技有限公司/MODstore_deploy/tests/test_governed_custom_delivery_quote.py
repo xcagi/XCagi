@@ -310,13 +310,20 @@ def test_real_quote_counter_confirm_checkout_receipt(client, customization, monk
                 row["custom_delivery"] for row in response.json()["items"] if row["id"] == tid
             )
 
-        order.update(status="paid", total_amount="412.50")  # Wrong stale quote amount.
+        order.update(
+            status="paid", total_amount="412.50", refund_status="none", refunded_amount="0"
+        )  # Wrong stale quote amount.
         assert delivery()["stage"] == "commerce"
         start.assert_not_awaited()
         order.update(total_amount="380.00", user_id=other.id)
         assert delivery()["stage"] == "commerce"
         start.assert_not_awaited()
         order["user_id"] = owner.id
+        for status, amount in (("pending", "0"), ("partial_refunded", "1"), ("rejected", "1")):
+            order.update(refund_status=status, refunded_amount=amount)
+            assert delivery()["stage"] == "commerce"
+            start.assert_not_awaited()
+        order.update(refund_status="none", refunded_amount="0.00")
         paid = delivery()
         assert paid["commerce_ready"] and paid["stage"] == "production"
         assert paid["crm"]["payment"]["amount_paid"] == 380
@@ -365,6 +372,9 @@ def test_real_quote_counter_confirm_checkout_receipt(client, customization, monk
         )
         assert accepted.status_code == 200, accepted.text
         assert accepted.json()["custom_delivery"]["stage"] == "delivering"
+        order["refund_status"] = "pending"
+        assert client.get(route + "/artifacts/module/download").status_code == 409
+        order["refund_status"] = "none"
         downloaded = client.get(route + "/artifacts/module/download")
         assert downloaded.status_code == 200, downloaded.text
         assert downloaded.headers["x-delivery-artifact-sha256"] == record["package_sha256"]
@@ -378,6 +388,9 @@ def test_real_quote_counter_confirm_checkout_receipt(client, customization, monk
             "client_instance_id": "synthetic-quote-client",
             "package_sha256": record["package_sha256"],
         }
+        order["refund_status"] = "refunded"
+        assert client.post(route + "/installed", json=receipt).status_code == 409
+        order["refund_status"] = "none"
         installed = client.post(route + "/installed", json=receipt)
         assert installed.status_code == 200, installed.text
         assert installed.json()["status"] == "processing"
@@ -422,6 +435,47 @@ def test_real_quote_counter_confirm_checkout_receipt(client, customization, monk
             .count()
             == 1
         )
+
+    # Operations must re-read the same evidence even after a successful handoff.
+    from modstore_server import customer_value_payment_source, production_line_business
+
+    settled = dict(
+        order,
+        paid_at=datetime.now(UTC).isoformat(),
+        payment_environment="production",
+        payment_provider="alipay",
+        provider_verification="java_gateway_verified",
+    )
+    monkeypatch.setattr(
+        customer_value_payment_source,
+        "load_authoritative_payment_orders",
+        lambda _: dict(
+            source_available=True,
+            source_authoritative=True,
+            source_owner="offline-fixture",
+            orders=[settled],
+        ),
+    )
+
+    def review():
+        return production_line_business.observe_business_step(
+            "O8", {"business": {"ticket_id": tid}}
+        )["result"]
+
+    initial = review()
+    assert initial["status"] == "completed", initial
+    for field, value in (
+        ("total_amount", "412.50"),
+        ("refund_status", "pending"),
+        ("refunded_amount", "0.01"),
+        ("trade_no", "another-trade"),
+    ):
+        before = settled[field]
+        settled[field] = value
+        assert review()["status"] == "waiting_evidence", field
+        settled[field] = before
+    assert review() == initial
+    assert initial["evidence"]["admin_action_count"] == 3
 
 
 def test_lost_checkout_response_blocks_duplicate(client, customization, monkeypatch):

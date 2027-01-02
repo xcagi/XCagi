@@ -131,3 +131,131 @@ async def test_overview_cannot_substitute_for_named_method(monkeypatch):
     result = {**ROW, "title": "Python pathlib", "content": "Python pathlib tutorial"}
     monkeypatch.setattr(rt, "searxng_search", AsyncMock(return_value=[result]))
     assert not (await rt.fetch_web_search_context_pack(query=Q, user_id=7))["ok"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "reason"), [
+    ([], "no_candidates"),
+    (TimeoutError("not public"), "provider_timeout"),
+    (OSError("do not expose sensitive upstream details"), "provider_unavailable"),
+    (ValueError("unknown origin"), "provider_unknown_response"),
+    ([{"url":"https://elsewhere.test/search", "title":"irrelevant", "content":"irrelevant"}],
+      "no_matching_sources"),
+])
+async def test_search_failure_reason_is_observed_and_safe(monkeypatch, failure, reason):
+    provider = AsyncMock(side_effect=failure if isinstance(failure, Exception) else None,
+                         return_value=failure if isinstance(failure,list) else [])
+    monkeypatch.setattr(rt, "searxng_search", provider)
+    result = await rt.fetch_web_search_context_pack(query="French public archive catalogue site:archives.example", user_id=7)
+    assert not result["ok"] and result["error"] == reason
+    assert not result["sources"] and not result["context_pack"]
+    assert "sensitive" not in str(result) and "not public" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_multi_topic_page_does_not_promote_single_brand(monkeypatch):
+    query = "Arctic permafrost thaw carbon feedback"
+    candidate = {"url":"https://example.org/region", "title":"Arctic permafrost thaw carbon feedback",
+                 "content":"Arctic region and ice."}
+    monkeypatch.setattr(rt,"searxng_search",AsyncMock(return_value=[candidate]))
+    result=await rt.fetch_web_search_context_pack(query=query,user_id=7)
+    assert not result["ok"] and result["error"]=="no_attributable_passage"
+    candidate["content"]="Arctic permafrost thaw increases carbon emissions through a feedback process."
+    assert (await rt.fetch_web_search_context_pack(query=query,user_id=7))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_scoped_subdomain_seed_never_follows_lookalike(monkeypatch):
+    from modstore_server import web_page_fetch as fetch
+    lookup="public museum pottery catalog site:museum.example"
+    seed={"url":"https://www.museum.example/index", "title":"Home", "content":"Welcome"}
+    decoy={**seed,"url":"https://museum.example.invalid/index"}
+    monkeypatch.setattr(rt,"searxng_search",AsyncMock(return_value=[decoy,seed]))
+    monkeypatch.setattr(fetch,"web_fetch_pages_enabled",lambda:True)
+    async def read(url, *, local_links=None, **kwargs):
+        assert url.startswith("https://www.museum.example/")
+        if local_links is not None:
+            local_links.append({"path":"/pottery/catalog","title":"Public museum pottery catalog"})
+        return "Public museum pottery catalog describes the collection.",None
+    monkeypatch.setattr(fetch,"fetch_page_text",read)
+    result=await rt.fetch_web_search_context_pack(query=lookup,user_id=8)
+    assert result["ok"]
+    assert result["sources"][0]["url"] == "https://www.museum.example/pottery/catalog"
+    assert result["sources"][0]["evidence"] == "page"
+
+
+@pytest.mark.asyncio
+async def test_invalid_primary_passage_tries_only_permitted_backup(monkeypatch):
+    monkeypatch.delenv("MODSTORE_SEARXNG_URL")
+    monkeypatch.setattr(rt,"tavily_api_key",lambda:"")
+    query="marine carbonate saturation chemistry"
+    bad={"url":"https://example.org/about","title":query,"content":"Marine region."}
+    good={"url":"https://example.org/chemistry","title":query,"content":"Marine carbonate saturation is measured by ocean chemistry."}
+    monkeypatch.setattr(rt,"web_search_crawl_parallel",AsyncMock(return_value=([bad],"bing",[])))
+    backup=AsyncMock(return_value=([good],None,"duckduckgo"))
+    monkeypatch.setattr(rt,"_web_search_free_tier",backup)
+    result=await rt.fetch_web_search_context_pack(query=query,user_id=7)
+    assert result["ok"] and len(result["sources"])==1 and result["sources"][0]["url"]==good["url"]
+    backup.assert_awaited_once_with(query,8)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "payload", "expected"), [
+    (200, {"results": [], "error_summary": "no usable hits"}, "no_candidates"),
+    (200, {"results": [], "unresponsive_engines": [["provider", "raw detail"]]}, "provider_unknown_response"),
+    (200, {"results": [], "error": "arbitrary raw message"}, "provider_unknown_response"),
+    (200, {"results": "malformed"}, "provider_invalid_response"),
+    (200, {"results": [{"url": {"bad": "shape"}, "title": "bad"}]}, "provider_invalid_response"),
+    (202, {"results": []}, "provider_unknown_response"),
+    (401, {}, "provider_rejected"),
+    (403, {}, "provider_rejected"),
+    (429, {}, "provider_rate_limited"),
+    (503, {}, "provider_unavailable"),
+    (504, {}, "provider_timeout"),
+])
+async def test_provider_http_boundary_diagnostics(monkeypatch, status, payload, expected):
+    import httpx
+    from modstore_server.infrastructure import http_clients
+
+    # The configured aggregator is test-owned; use a real adapter and
+    # synthetic HTTP transport, never an external provider or credentials.
+    def response(request):
+        return httpx.Response(status, json=payload, request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        monkeypatch.setattr(http_clients, "get_external_client", lambda: client)
+        result = await rt.fetch_web_search_context_pack(
+            query="maritime public museum archives", user_id=27, max_results=2
+        )
+    assert result["ok"] is False and result["error"] == expected
+    assert result["provider_outcomes"] == [expected]
+    assert not result["sources"] and not result["context_pack"]
+    assert "raw detail" not in str(result) and "arbitrary raw message" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_provider_mixed_outcomes_without_guessing(monkeypatch):
+    from modstore_server.search_provider_status import ProviderFailure
+
+    query = "marine carbonate saturation chemistry"
+    async def provider(variant, max_results):
+        if variant == query:
+            return []
+        raise ProviderFailure("provider_rate_limited")
+
+    monkeypatch.setattr(rt, "searxng_search", provider)
+    result = await rt.fetch_web_search_context_pack(query=query, user_id=27)
+    assert result["error"] == "provider_mixed_outcomes"
+    assert result["provider_outcomes"] == ["no_candidates", "provider_rate_limited"]
+
+
+@pytest.mark.asyncio
+async def test_successful_alternate_retains_safe_path_observations(monkeypatch):
+    from modstore_server.search_provider_status import ProviderRows
+    monkeypatch.delenv("MODSTORE_SEARXNG_URL")
+    q = "marine collection archive"
+    row = {"url":"https://example.org/reference","title":q,"content":"Public marine collection archive."}
+    monkeypatch.setattr(rt, "web_search_crawl_parallel",
+                        AsyncMock(return_value=(ProviderRows([row], ["no_candidates"]), "bing", ["no_candidates"])))
+    result = await rt.fetch_web_search_context_pack(query=q, user_id=85)
+    assert result["ok"] and result["provider_outcomes"] == ["no_candidates"]

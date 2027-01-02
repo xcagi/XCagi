@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from copy import deepcopy
@@ -20,13 +21,15 @@ from modstore_server.customer_issue_delivery_contract import (
     repair_verification,
     team_succeeded,
 )
+from modstore_server.customer_issue_release_provenance import REPOSITORY, current_host_revisions
 from modstore_server.customer_service_tools import json_dumps, json_loads
+from modstore_server.incident_team_handler_digest import change_request_refs
 from modstore_server.models import EmployeeChangeRequest
 from modstore_server.models_cs import CustomerServiceAction
-from modstore_server.operational_errors import BOUNDARY_ERRORS
+from modstore_server.operational_errors import BOUNDARY_ERRORS, RECOVERABLE_ERRORS
 from modstore_server.release_convergence import _fetch_json
 
-_API = "https://api.github.com/repos/42433422/XCMAX"
+_API = f"https://api.github.com/repos/{REPOSITORY}"
 
 
 class _ReleaseProofBatch:
@@ -62,33 +65,18 @@ def _pulls_for_commit(head: str) -> list[dict[str, Any]]:
     return result if isinstance(result, list) else []
 
 
-def _change_request_reference(value: Any) -> int:
-    if isinstance(value, dict):
-        candidate = value.get("change_request_id")
-        if isinstance(candidate, int) and candidate > 0:
-            return candidate
-        for key in ("result", "results", "outputs", "data"):
-            found = _change_request_reference(value.get(key))
-            if found:
-                return found
-    elif isinstance(value, list):
-        for row in value:
-            found = _change_request_reference(row)
-            if found:
-                return found
-    return 0
-
-
 def record_worker_repair(db: Any, ticket: Any, event_id: int, rows: list[dict[str, Any]]) -> None:
     """Called only by incident execution, never by a customer write endpoint."""
     if not team_succeeded(rows):
         return
-    fix = next((row for row in rows if row.get("role") == "fix"), {})
-    reference = _change_request_reference(fix.get("result")) or _change_request_reference(
-        fix.get("handler_outputs")
-    )
-    if not reference:
+    fixes = [row for row in rows if row.get("role") == "fix"]
+    if len(fixes) != 1:
         return
+    fix = fixes[0]
+    refs = set(change_request_refs([fix.get("result"), fix.get("handler_outputs")]))
+    if len(refs) != 1 or 0 in refs:
+        return
+    reference = refs.pop()
     cr = db.get(EmployeeChangeRequest, reference)
     if cr is None or cr.source_employee_id != fix.get("employee_id"):
         return
@@ -146,10 +134,12 @@ def _merged_repair(
         number = int(hint.get("number") or 0)
         pr = fetch(f"{_API}/pulls/{number}")
         merge_sha = str(pr.get("merge_commit_sha") or "")
+        repo = (pr.get("base") or {}).get("repo") or {}
         if (
-            not pr.get("merged")
+            pr.get("merged") is not True
             or (pr.get("base") or {}).get("ref") != "main"
-            or ((pr.get("base") or {}).get("repo") or {}).get("full_name") != "42433422/XCMAX"
+            or repo.get("full_name") != REPOSITORY
+            or repo.get("id") != 1484367460
             or (pr.get("head") or {}).get("sha") != head
             or not re.fullmatch(r"[0-9a-f]{40}", merge_sha)
         ):
@@ -191,7 +181,10 @@ def bind_shared_release(
     db: Any, ticket: Any, host_sha: str, *, proofs: _ReleaseProofBatch | None = None
 ) -> dict[str, Any] | None:
     evidence = json_loads(ticket.evidence_json, {})
-    if evidence.get("admin_disposition") or evidence.get("corp_download_case"):
+    from modstore_server.customer_ticket_intake_review import intake_dispatch_block_reason
+
+    if (intake_dispatch_block_reason(ticket)
+            or evidence.get("admin_disposition") or evidence.get("corp_download_case")):
         return None
     resolution = issue_resolution(ticket, evidence)
     private_prerequisite = resolution.get("route") == "private_mod" and evidence.get(
@@ -201,6 +194,15 @@ def bind_shared_release(
         "repair_verified"
     ) is not True:
         return None
+    if evidence.get("fault_remains"):
+        from modstore_server.customer_corp_download_reconciliation import _latest_signed_fault_at
+
+        fault = _latest_signed_fault_at(evidence)
+        try:
+            if not fault or datetime.fromisoformat(resolution["repair_verified_at"]) <= fault:
+                return None
+        except (KeyError, ValueError, TypeError):
+            return None
     release = trusted_host_release(host_sha)
     if not release:
         return None
@@ -210,15 +212,6 @@ def bind_shared_release(
         from modstore_server.customer_issue_shared_repairs import active_shared_repair
 
         shared_link = active_shared_repair(db, ticket)
-    if (
-        existing.get("host_sha") == host_sha
-        and existing.get("signed_metadata_sha256") == release.get("signed_metadata_sha256")
-        and (
-            not resolution.get("shared_repair_action_id")
-            or (shared_link and existing.get("action_id") == shared_link["action_id"])
-        )
-    ):
-        return existing
     actions = (
         db.query(CustomerServiceAction)
         .filter_by(
@@ -234,13 +227,24 @@ def bind_shared_release(
         .all()
     )
     for action in actions:
-        if action.action_type == "issue.repair.shared" and (
-            not shared_link or shared_link["action_id"] != action.id
-        ):
-            continue
-        cr = db.get(EmployeeChangeRequest, int(action.target_id))
+        if resolution.get("shared_repair_action_id") or action.action_type == "issue.repair.shared":
+            if not shared_link or shared_link["action_id"] != action.id:
+                continue
         request = json_loads(action.request_json, {})
-        if cr is None or cr.source_employee_id != request.get("worker_id"):
+        if not isinstance(request, dict) or not str(action.target_id).isdigit():
+            continue
+        if action.action_type == "issue.repair.result":
+            result = json_loads(action.result_json, {})
+            event = request.get("incident_event_id")
+            if (
+                type(event) is not int or event <= 0 or event != resolution.get("incident_event_id")
+                or action.target_type != "employee_change_request"
+                or not isinstance(result, dict) or result.get("team_verified") is not True
+                or result.get("change_request_id") != int(action.target_id)
+            ):
+                continue
+        cr = db.get(EmployeeChangeRequest, int(action.target_id))
+        if cr is None or not cr.source_employee_id or cr.source_employee_id != request.get("worker_id"):
             continue
         try:
             repair = (
@@ -253,10 +257,23 @@ def bind_shared_release(
         if not repair:
             continue
         # The release proof can take time. Do not notify from a stale ticket snapshot.
-        original = ticket.evidence_json
+        original = (ticket.user_id, ticket.session_id, ticket.evidence_json)
+        lineage = (action.request_json, action.result_json, action.target_type, action.action_type)
         db.refresh(ticket, with_for_update=True)
-        if ticket.status != "processing" or ticket.evidence_json != original:
+        db.refresh(action, with_for_update=True)
+        db.refresh(cr, with_for_update=True)
+        if (ticket.status != "processing" or ticket.closed_at
+                or original != (ticket.user_id, ticket.session_id, ticket.evidence_json)
+                or lineage != (action.request_json, action.result_json, action.target_type, action.action_type)
+                or action.ticket_id != ticket.id or action.user_id != ticket.user_id
+                or action.status != "completed" or action.target_id != str(cr.id)
+                or cr.source_employee_id != request.get("worker_id") or cr.status != "applied"
+                or cr.staged_commit_sha != repair["head_sha"]):
             raise HTTPException(409, "工单处理状态已变化，请重新获取发布目标")
+        same_fix = all(existing.get(k) == v for k, v in {
+            "ticket_id": ticket.id, "owner_user_id": ticket.user_id, "action_id": action.id,
+            "fix_sha": repair["fix_sha"], "change_request_id": cr.id,
+        }.items())
         target = {
             **repair,
             "host_sha": host_sha,
@@ -269,8 +286,11 @@ def bind_shared_release(
             "action_id": int(action.id),
             "verification_mode": "customer_confirmation",
             "case_id": f"customer-confirmation:{int(ticket.id)}:{repair['fix_sha']}",
-            "bound_at": datetime.now(UTC).isoformat(),
         }
+        if all(existing.get(key) == value for key, value in target.items()):
+            return existing
+        target["bound_at"] = datetime.now(UTC).isoformat()
+        evidence.pop("fault_remains", None)
         resolution.update(state="awaiting_customer_verification", release_target=target)
         evidence["resolution"] = resolution
         if private_prerequisite:
@@ -281,14 +301,15 @@ def bind_shared_release(
         ticket.evidence_json = json_dumps(evidence)
         if private_prerequisite:
             enqueue_issue(db, ticket, revision=f"prerequisite-released:{target['fix_sha']}")
-        else:
+        elif not same_fix:
             from modstore_server.customer_service_api_helpers import append_original_assistant_message
 
             append_original_assistant_message(
                 db, ticket,
                 f"工单 {ticket.ticket_no} 的修复已随版本 {target['version']} 提供。"
                 "请用该版本复测原问题，确认修复后再验收。如仍有问题，请在原工单反馈。",
-                now=datetime.now(UTC), origin="shared_release_available", actor={},
+                now=datetime.now(UTC), origin="shared_release_available",
+                actor={"action_id": action.id, "fix_sha": repair["fix_sha"]},
             )
         db.flush()
         return target
@@ -348,11 +369,70 @@ def record_shared_runtime(
         resolution.update(
             state="resolved",
             resolved_at=ticket.closed_at.isoformat(),
-            verification_mode="customer_confirmation",
+            verification_mode="customer_confirmation", closed_by_user_id=owner_id,
             **repair_verification("customer_runtime_receipt"),
         )
+        from modstore_server.customer_ticket_loop import note_customer_decision
+
+        note_customer_decision(evidence, "resolved")
     else:
         resolution["state"] = "awaiting_customer_verification"
     ticket.evidence_json = json_dumps(evidence)
     db.flush()
     return {"replayed": False, "record": row}
+
+
+def reconcile_shared_releases() -> int:
+    """Notify original sessions without waiting for a customer to install the fix."""
+    from modstore_server.models import get_session_factory
+    from modstore_server.models_cs import CustomerServiceTicket as Ticket
+
+    factory = get_session_factory()
+    with factory() as db:
+        rows = db.query(Ticket.id, Ticket.evidence_json).filter_by(
+            status="processing", intent="product_issue"
+        ).filter(db.query(CustomerServiceAction.id).filter(
+            CustomerServiceAction.ticket_id == Ticket.id,
+            CustomerServiceAction.user_id == Ticket.user_id,
+            CustomerServiceAction.action_type.in_(("issue.repair.result", "issue.repair.shared")),
+            CustomerServiceAction.status == "completed",
+        ).exists())
+        ids = [tid for tid, raw in rows if _waiting(json_loads(raw, {}))]
+    if not ids:
+        return 0
+    proofs = _ReleaseProofBatch()
+    count = 0
+    for sha in current_host_revisions():
+        if not trusted_host_release(sha):
+            continue
+        for tid in ids:
+            with factory() as db:
+                try:
+                    ticket = db.get(Ticket, tid)
+                    if not ticket or ticket.status != "processing" or not _waiting(json_loads(ticket.evidence_json, {})):
+                        continue
+                    if bind_shared_release(db, ticket, sha, proofs=proofs):
+                        db.commit()
+                        count += 1
+                except (HTTPException, *RECOVERABLE_ERRORS):
+                    logging.getLogger(__name__).warning("shared release deferred ticket=%s", tid)
+    return count
+
+
+def _waiting(evidence: dict[str, Any]) -> bool:
+    resolution = evidence.get("resolution") if isinstance(evidence, dict) else None
+    return (
+        isinstance(resolution, dict) and resolution.get("route") == "shared_core"
+        and resolution.get("repair_verified") is True and not resolution.get("release_target")
+        and not evidence.get("admin_disposition") and not evidence.get("corp_download_case")
+    )
+
+
+def register_shared_release_job(scheduler, *, track_job):
+    from apscheduler.triggers.interval import IntervalTrigger
+
+    name = "customer_shared_release_reconciliation"
+    scheduler.add_job(
+        lambda: track_job(name, reconcile_shared_releases), IntervalTrigger(minutes=5),
+        id=name, replace_existing=True, coalesce=True, max_instances=1,
+    )

@@ -43,6 +43,7 @@
         <button v-else type="button" :disabled="busy" @click="accept(plan, true)">换领开通码（原码立即失效）</button>
       </template>
       <p v-else>{{ statusLabels[plan.status] || '等待服务端更新' }}</p>
+      <button v-if="eligible(plan)" data-consultation type="button" :disabled="busy" @click="customize(plan)">带入原咨询新建定制需求</button>
     </article>
   </section>
 </template>
@@ -51,6 +52,7 @@
 import { computed, ref, watch } from 'vue'
 import { signupSecret } from '../infrastructure/storage/tokenStore'
 import QuoteImage from './QuoteImage.vue'
+import type { DeliveryConsultation } from '../api/delivery'
 import { get, post } from '../api/http'
 import { useAuthStore } from '../stores/auth'
 
@@ -62,7 +64,7 @@ type Plan = {
   manifest?: { steps: { action: string; items: { kind: keyof typeof kinds; name: string; status: string; package_id?: string; version?: string }[] }[] }
   configuration_receipt?: { recorded_at?: string; items: { step_index: number; item_index: number; status: string; detail?: string }[] }
   acceptance_criteria?: string; pricing_summary?: string; pricing_status?: string
-  landing_contact_id: number; work_order_no: string; enterprise_subject_id: string
+  market_user_id: number; landing_contact_id: number; work_order_no: string; enterprise_subject_id: string
   summary: string; delivery_scope: string; approval_digest: string; status: string; expires_at?: string
 }
 const statusLabels: Record<string, string> = { awaiting_quote_review: '原报价已变更。顾问重新审批后，请重新确认并领取开通码。', approved: '等待授权领取', expired: '开通码已过期，请联系顾问重新授权。', revoked: '本次开通授权已撤销。', redeemed: '企业开通码已核销，可在桌面小C查看方案。' }
@@ -103,7 +105,42 @@ function configStatus(plan: Plan, step: number, item: number) {
 
 function expiry(value?: string) { return value ? new Date(value).toLocaleString('zh-CN') : '请以服务端回执为准' }
 
+const emit = defineEmits<{ consultation: [source: DeliveryConsultation | null] }>()
+const offers = () => get<{ok: boolean; plans: Plan[]}>('/api/enterprise-solutions/offers')
+
+function eligible(plan: Plan) {
+  return !!auth.user?.id && plan.market_user_id === auth.user.id
+    && Number.isSafeInteger(plan.landing_contact_id) && plan.landing_contact_id > 0
+    && !!plan.work_order_no && !!plan.enterprise_subject_id && /^[a-f0-9]{64}$/.test(plan.approval_digest)
+    && ['issued', 'redeemed'].includes(plan.status)
+    && (plan.pricing_status === 'pending_quote' || (plan.pricing_status === 'verified_quote' && !!plan.pricing_summary))
+    && !!plan.summary?.trim() && !!plan.delivery_scope?.trim() && !!plan.acceptance_criteria?.trim()
+}
+
+function customize(plan: Plan) {
+  const version = generation
+  emit('consultation', {
+    order: plan.work_order_no, title: plan.summary.slice(0, 128),
+    requirements: plan.delivery_scope, acceptance_criteria: plan.acceptance_criteria || '',
+    async verify() {
+      const result = await offers()
+      if (!result.ok || version !== generation || busy.value || !plans.value.includes(plan)) return
+      const matches = result.plans.filter(row => row.landing_contact_id === plan.landing_contact_id)
+      const current = matches[0]
+      if (matches.length === 1 && eligible(current) && current.approval_digest === plan.approval_digest
+        && current.work_order_no === plan.work_order_no && current.enterprise_subject_id === plan.enterprise_subject_id
+        && current.pricing_status === plan.pricing_status && current.pricing_summary === plan.pricing_summary
+        && current.delivery_scope === plan.delivery_scope && current.acceptance_criteria === plan.acceptance_criteria
+        && current.summary === plan.summary && current.status === plan.status) {
+        return { landing_contact_id: current.landing_contact_id, approval_digest: current.approval_digest }
+      }
+      plans.value = result.plans
+    },
+  })
+}
+
 async function load() {
+  emit('consultation', null)
   const version = ++generation
   plans.value = []
   issued.value = null
@@ -111,7 +148,7 @@ async function load() {
   busy.value = false
   if (!auth.user?.id) return
   try {
-    const result = await get<{ok: boolean; plans: Plan[]}>('/api/enterprise-solutions/offers')
+    const result = await offers()
     if (version === generation && result.ok) plans.value = result.plans
   } catch (cause) {
     if (version === generation) error.value = cause instanceof Error ? cause.message : '企业方案读取失败。'

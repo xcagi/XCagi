@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from typing import Any, Callable, Literal, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -148,7 +148,10 @@ def optimize_portfolio(
     graph = {row.opportunity_id: set(row.depends_on) for row in rows}
     if any(dep not in by_id for deps in graph.values() for dep in deps):
         raise PortfolioError("unknown opportunity dependency")
-    order = list(TopologicalSorter(graph).static_order())
+    try:
+        order = list(TopologicalSorter(graph).static_order())
+    except CycleError as exc:
+        raise PortfolioError("cyclic opportunity dependencies") from exc
     model = cp_model.CpModel()
     variables = {key: model.new_bool_var(f"opportunity_{index}") for index, key in enumerate(order)}
     if max_selected is not None:
@@ -570,7 +573,10 @@ def plan_portfolio(decision_id: str, *, owner_user_id: int | None = None) -> dic
 
 def portfolio_status(decision_id: str, *, owner_user_id: int | None = None) -> dict[str, Any]:
     with get_session_factory()() as session:
+        from modstore_server.strategic_order_accounting import mask_unverified_reviews
+
         row, proposal, state = _row(session, decision_id, owner_user_id)
+        mask_unverified_reviews(state.get("reviews", []))
         return {
             "schema": SCHEMA,
             "decision_id": decision_id,

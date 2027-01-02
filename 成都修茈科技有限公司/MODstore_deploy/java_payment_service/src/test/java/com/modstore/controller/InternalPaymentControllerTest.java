@@ -66,6 +66,25 @@ class InternalPaymentControllerTest {
     }
 
     @Test
+    void userOrdersPreserveDeliveryOwnerAndRefund() {
+        User owner = new User();
+        owner.setId(73L);
+        Order order = new Order();
+        order.setUser(owner);
+        order.setOrderKind("custom_delivery");
+        order.setStatus("paid");
+        order.setRefundStatus("partial_refunded");
+        order.setRefundedAmount(new BigDecimal("0.25"));
+        when(userRepository.findById(73L)).thenReturn(java.util.Optional.of(owner));
+        when(orderService.findByUser(owner, "paid", 1, 0)).thenReturn(List.of(order));
+        var page = controller.userOrders("test-internal-key", 73L, "paid", 1, 0);
+        var row = (Map<?, ?>) ((List<?>) page.get("orders")).get(0);
+        assertEquals(73L, row.get("user_id"));
+        assertEquals("partial_refunded", row.get("refund_status"));
+        assertEquals("0.25", row.get("refunded_amount"));
+    }
+
+    @Test
     void walletPaginationPreservesNonAlignedOffsets() {
         when(userRepository.findAll(any(Pageable.class))).thenAnswer(invocation -> {
             Pageable page = invocation.getArgument(0);

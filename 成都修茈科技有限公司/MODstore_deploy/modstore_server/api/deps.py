@@ -30,6 +30,14 @@ def get_current_user(
         ident = resolve_pat_identity(raw[7:])
         if not ident:
             raise HTTPException(401, "API Token 无效、已吊销或已过期")
+        if "release:acceptance:read" in ident.scopes:
+            if (set(ident.scopes) != {"release:acceptance:read"} or not ident.user.is_admin
+                    or request.method != "GET" or request.url.path != "/api/update-installations/receipts/acceptance"
+                    or not request.query_params.get("build_sha", "").strip()
+                    or any(len(request.query_params.getlist(k)) > 1 for k in ("build_sha", "version", "channel"))):
+                raise HTTPException(403, "仅限管理员按构建读取安装验收汇总")
+            request.state.acceptance_counts_only = True
+            return ident.user
         routes = {
             ("GET", "/api/update-installations/receipts/acceptance"),
             ("POST", "/api/work-orders/acceptance"),

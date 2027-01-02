@@ -132,6 +132,20 @@ def _row_digest(row: Any) -> Dict[str, Any]:
     return out
 
 
+def change_request_refs(value: Any):
+    if isinstance(value, dict):
+        if value.get("conflicting_change_requests"):
+            yield 0
+        if "change_request_id" in value:
+            ref = value["change_request_id"]
+            yield ref if type(ref) is int and ref > 0 else 0
+        for key in ("result", "results", "outputs", "output", "data"):
+            yield from change_request_refs(value.get(key))
+    elif isinstance(value, list):
+        for row in value:
+            yield from change_request_refs(row)
+
+
 def handler_output_digest(result: Any) -> Dict[str, Any]:
     """返回 {status, llm_tokens, cognition_error, outputs:[...]}，不含原始 payload 与密钥。"""
     if not isinstance(result, dict):
@@ -147,6 +161,13 @@ def handler_output_digest(result: Any) -> Dict[str, Any]:
     digest: Dict[str, Any] = {
         "outputs": [_row_digest(row) for row in outputs[:12]],
     }
+    # Keep only an unambiguous structured reference, including asynchronous re-projection.
+    refs = set(change_request_refs(result))
+    if refs:
+        if len(refs) == 1 and 0 not in refs:
+            digest["change_request_id"] = refs.pop()
+        else:
+            digest["conflicting_change_requests"] = True
     for key in ("status", "execution_status", "error", "failure_kind", "poll_error"):
         if result.get(key) not in ("", None):
             digest[key] = _scalar(result.get(key))

@@ -11,7 +11,6 @@ import pytest
 from sqlalchemy import select
 
 import modstore_server.strategic_company_planner as planner
-import modstore_server.strategic_company_resources as company
 import modstore_server.strategic_portfolio as portfolio
 import modstore_server.strategic_portfolio_runtime as runtime
 import modstore_server.strategic_portfolio_scheduler as scheduler
@@ -237,9 +236,17 @@ def test_company_choice_reuses_mature_review_without_increasing_original_confide
         lambda _state: {
             "status": "verified",
             "revenue_cents": 1,
+            "paid_order_count": 1,
+            "order_accounting": [
+                dict(order_ref="virtual", payment_ref="virtual-payment", revenue_cents=1,
+                     model_cost_cents=1, delivery_cost_cents=0, acquisition_cost_cents=0,
+                     missing_costs=[], settlement_scope_verified=True,
+                     cost_refs={"delivery":"a", "acquisition":"b", "model":"c"})
+            ],
         },
     )
     report = runtime.review_portfolio(reviewed)
+    assert report["operating_cost_cents"] == 1 and report["contribution_cents"] == 0
     assert report["decision"] == "reallocate_within_approval"
     assert report["reallocation"]["selected"] == ["next"]
     assert runtime._claim(reviewed, 7) is None

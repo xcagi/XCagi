@@ -30,9 +30,30 @@ def make_ticket(client, monkeypatch, *, private=False, schedule=False, accept_fi
         with get_session_factory()() as db:
             db.add(UserMod(user_id=user.id, mod_id="taiyangniao-pro"))
             db.commit()
+    linked = {}
+    if not accept_fixture:
+        import base64
+        import hashlib
+        import io
+        import zipfile
+
+        bundle = io.BytesIO()
+        with zipfile.ZipFile(bundle, "w") as z:
+            z.writestr("manifest.json", '{"redacted":true}')
+        raw = bundle.getvalue()
+        digest = hashlib.sha256(raw).hexdigest()
+        candidate = client.post("/api/work-orders/customer-candidate", json={
+            "dedup_key": uuid.uuid4().hex, "expected": "正确计算", "actual": "计算偏差",
+            "confidence": 0.95, "support_bundle_sha256": digest, "platform": "macOS",
+            "product_version": "1.0.0", "git_sha": "9" * 40, "client_instance_id": "client-1",
+        })
+        assert candidate.status_code == 200, candidate.text
+        linked = {"work_order_id": candidate.json()["wo_id"], "support_bundle_sha256": digest,
+                  "support_bundle_base64": base64.b64encode(raw).decode()}
     response = client.post(
         "/api/customer-service/issues/intake",
         json={
+            **linked,
             "source": "private_mod_rework" if private else "customer_feedback",
             "source_ref": uuid.uuid4().hex,
             "title": "原问题复现",
@@ -89,6 +110,34 @@ def seed_repair(db, ticket):
     return cr
 
 
+def dispatch_repair(monkeypatch, tid, owner):
+    from modstore_server import incident_team_orchestrator as team, models
+
+    with models.get_session_factory().begin() as db:
+        cr = models.EmployeeChangeRequest(source_employee_id="fix-1", change_kind="code_patch",
+                                          status="applied", staged_commit_sha="a" * 40)
+        event = models.IncidentEvent(event_type="ops.intake.customer_ticket", source="customer_ticket",
+            payload_json=json_dumps({"ticket_id": tid, "user_id": owner, "summary": "复现计算偏差"}),
+            dispatched_count=0)
+        db.add_all([cr, event])
+        db.flush()
+        ref, eid = cr.id, event.id
+
+    def execute(employee_id, *args, **kwargs):
+        result = {"ok": True, "status": "completed"}
+        if employee_id == "fix-1":
+            result["result"] = {"change_request_id": ref}
+        return result
+
+    monkeypatch.setattr(team, "execute_employee_task", execute)
+    monkeypatch.setattr(team, "build_incident_team", lambda i: {"event_id": i, "team": [
+        {"employee_id": f"{r}-1", "role": r} for r in ("scout", "fix", "verify")]})
+    monkeypatch.setattr("modstore_server.release_recovery_orchestrator.maybe_execute_recovery",
+                        lambda **kw: {"ok": False, "skipped": True})
+    assert team.dispatch_incident_team(eid)["ok"]
+    return ref
+
+
 def github_fixture(monkeypatch, *, failure=""):
     from modstore_server import customer_issue_shared_release as shared
 
@@ -111,10 +160,10 @@ def github_fixture(monkeypatch, *, failure=""):
             return {
                 "merged": failure != "unmerged",
                 "merge_commit_sha": "b" * 40,
-                "html_url": "https://github.com/42433422/XCMAX/pull/42",
+                "html_url": "https://github.com/42433422/XCagi/pull/42",
                 "base": {
                     "ref": "customer" if failure == "branch" else "main",
-                    "repo": {"full_name": "42433422/XCMAX"},
+                    "repo": {"full_name": "42433422/XCagi", "id": 0 if failure == "repo" else 1484367460},
                 },
                 "head": {"sha": "a" * 40},
             }
@@ -140,7 +189,7 @@ def github_fixture(monkeypatch, *, failure=""):
     monkeypatch.setattr(shared, "_fetch_json", fetch)
 
 
-def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client, monkeypatch):
+def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client, monkeypatch, tmp_path):
     from modstore_server.models import get_session_factory
     from modstore_server.models_cs import CustomerServiceAction, CustomerServiceTicket
 
@@ -161,13 +210,12 @@ def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client
         assert response.status_code == 200, response.text
     _as(user)
     github_fixture(monkeypatch)
+    repair_id = dispatch_repair(monkeypatch, tid, user.id)
     with get_session_factory()() as db:
         ticket = db.get(CustomerServiceTicket, tid)
         sid = ticket.session_id
         assert ticket.assigned_admin_id == admin.id
         assert json.loads(ticket.evidence_json)["diagnoses"]
-        repair = seed_repair(db, ticket)
-        repair_id = repair.id
         assert ticket.status == "processing"
         assert db.query(CustomerServiceAction).filter_by(
             ticket_id=tid, user_id=user.id, action_type="employee.dispatch", status="completed"
@@ -178,14 +226,35 @@ def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client
             .count()
             == 1
         )
+    from modstore_server import customer_issue_release_provenance as provenance
     from modstore_server import customer_issue_shared_release as shared
+    from modstore_server.customer_delivery_receipts import trusted_host_release
+    from modstore_server.scheduler_extensions import register_extensions
+    from tests.test_customer_issue_release_provenance import signed_feed
+    from unittest.mock import Mock
 
+    host, feed = signed_feed(monkeypatch, tmp_path, "c" * 40)
+    monkeypatch.setattr(shared, "trusted_host_release", trusted_host_release)
+    monkeypatch.setattr(provenance, "_fetch_json", lambda url: {
+        "status": "behind", "merge_base_commit": {"sha": host},
+    })
+    scheduler = Mock()
+    register_extensions(scheduler, track_job=lambda name, callback: callback())
+    jobs = {c.kwargs["id"]: c.args[0] for c in scheduler.add_job.call_args_list}
+    tick = jobs["customer_shared_release_reconciliation"]
     with monkeypatch.context() as unavailable:
-        unavailable.setattr(shared, "trusted_host_release", lambda sha: None)
-        waiting = client.get("/api/customer-service/issues/pending-runtime", params={"host_sha": "c" * 40})
-        assert not next(row for row in waiting.json()["items"] if row["id"] == tid)["ready"]
+        unavailable.setattr(provenance, "_fetch_text", lambda url: feed.replace("standard.zip", "other.zip"))
+        assert tick() == 0
         before = client.get(f"/api/customer-service/sessions/{sid}").json()
-        assert all("1.0.1" not in m["content"] for m in before["messages"])
+        assert all("1.0.0.1" not in m["content"] for m in before["messages"])
+    assert tick() == 1
+    assert tick() == 0
+    # No customer-side version poll has run yet.
+    session = client.get(f"/api/customer-service/sessions/{sid}").json()
+    with get_session_factory()() as db:
+        row = db.get(CustomerServiceTicket, tid)
+        assert row.status == "processing" and row.closed_at is None
+        assert json.loads(row.evidence_json)["resolution"]["release_target"]["host_sha"] == host
     pending = client.get(
         "/api/customer-service/issues/pending-runtime", params={"host_sha": "c" * 40}
     )
@@ -197,9 +266,18 @@ def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client
     assert target["fix_sha"] == "b" * 40
     assert item["state"] == "awaiting_customer_verification"
     client.get("/api/customer-service/issues/pending-runtime", params={"host_sha": "c" * 40})
-    session = client.get(f"/api/customer-service/sessions/{sid}").json()
+    assert client.get(f"/api/customer-service/sessions/{sid}").json()["messages"] == session["messages"]
     notices = [m for m in session["messages"] if m["role"] == "assistant" and target["version"] in m["content"]]
     assert len(notices) == 1 and "复测" in notices[0]["content"], notices
+    # Changing the installed standard build must not send another report for this fix.
+    for sha in ("e" * 40, host):
+        with monkeypatch.context() as other:
+            signed_feed(other, tmp_path, sha)
+            other.setattr(provenance, "_fetch_json", lambda url: {
+                "status": "behind", "merge_base_commit": {"sha": sha}})
+            items = client.get("/api/customer-service/issues/pending-runtime", params={"host_sha": sha}).json()["items"]
+            assert next(i["target"] for i in items if i["id"] == tid)["host_sha"] == sha
+    assert client.get(f"/api/customer-service/sessions/{sid}").json()["messages"] == session["messages"]
     body = {
         key: target[key]
         for key in (
@@ -227,6 +305,14 @@ def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client
         "customer_confirmed": True,
         "confirmation_note": "本人复测原问题已修复",
     }
+    # Cached metadata must never bypass revocation of the worker receipt.
+    with get_session_factory()() as db:
+        action = db.get(CustomerServiceAction, target["action_id"])
+        action.status = "failed"
+        db.commit()
+        assert client.post(endpoint, json=confirmed).status_code == 409
+        action.status = "completed"
+        db.commit()
     _as(_user(admin=False))
     assert client.post(endpoint, json=confirmed).status_code == 404
     _as(user)
@@ -238,12 +324,19 @@ def test_shared_release_requires_real_worker_merge_ci_and_customer_action(client
     assert done["status"] == "resolved" and "resolution" not in done["evidence"]
     with get_session_factory()() as db:
         resolution = json.loads(db.get(CustomerServiceTicket, tid).evidence_json)["resolution"]
+        from modstore_server.work_order_api import _view
+
+        work = _view(db, json.loads(db.get(CustomerServiceTicket, tid).evidence_json)["work_order_id"])
+        gates = [item["ref"] for item in work["history"] if (item.get("ref") or {}).get("gate") == "customer_decision"]
+        assert len(gates) == 1 and gates[0]["gate_status"] == "RESOLVED"
+        assert gates[0]["evidence"]["customer_ticket_id"] == tid
+        assert work["status"] != "closed"  # no invented technical transitions
     assert resolution["repair_verified"]
     assert resolution["repair_verified_by"] == "customer_runtime_receipt"
     assert client.post(endpoint, json={**confirmed, "version": "other"}).status_code == 409
 
 
-@pytest.mark.parametrize("failure", ["unmerged", "branch", "ci", "ancestry", "missing_action"])
+@pytest.mark.parametrize("failure", ["unmerged", "branch", "ci", "ancestry", "repo", "wrong_event", "wrong_change", "missing_action"])
 def test_shared_failure_never_binds_or_resolves(client, monkeypatch, failure):
     from modstore_server.models import get_session_factory
     from modstore_server.models_cs import CustomerServiceTicket
@@ -254,6 +347,17 @@ def test_shared_failure_never_binds_or_resolves(client, monkeypatch, failure):
         ticket = db.get(CustomerServiceTicket, tid)
         if failure != "missing_action":
             seed_repair(db, ticket)
+            if failure in {"wrong_event", "wrong_change"}:
+                from modstore_server.models_cs import CustomerServiceAction
+
+                action = db.query(CustomerServiceAction).filter_by(
+                    ticket_id=tid, action_type="issue.repair.result"
+                ).one()
+                if failure == "wrong_event":
+                    action.request_json = json.dumps({**json.loads(action.request_json), "incident_event_id": 992})
+                else:
+                    action.result_json = json.dumps({**json.loads(action.result_json), "change_request_id": 0})
+                db.commit()
     response = client.get(
         "/api/customer-service/issues/pending-runtime", params={"host_sha": "c" * 40}
     )

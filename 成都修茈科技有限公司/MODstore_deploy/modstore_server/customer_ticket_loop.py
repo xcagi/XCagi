@@ -293,6 +293,8 @@ def record_supplement(
     note: str,
     attachment: str = "",
 ) -> dict[str, Any]:
+    from modstore_server.customer_delivery_receipts import canonical_sha256
+
     text = str(note or "").strip()
     name = str(attachment or "").strip()
     if len(text) < 4:
@@ -327,8 +329,9 @@ def record_supplement(
         db,
         event_type="ticket_supplemented",
         ticket_id=ticket.id,
-        actor=user,
-        detail={"employee_id": employee_id, "task_id": loop.get("task_id")},
+        actor=user, actor_type="user", session_id=ticket.session_id,
+        detail={"employee_id": employee_id, "task_id": loop.get("task_id"),
+                "supplement_sha256": canonical_sha256(supplements[-1])},
     )
     db.flush()
     return {"ok": True, "task_id": loop.get("task_id"), "employee_id": employee_id}

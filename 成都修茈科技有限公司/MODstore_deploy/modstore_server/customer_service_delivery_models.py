@@ -12,7 +12,8 @@ from modstore_server.models_cs import CustomerServiceTicket
 
 
 class CustomDeliveryCreateBody(BaseModel):
-    landing_contact_id: int | None = Field(default=None, gt=0)
+    landing_contact_id: int | None = Field(default=None, gt=0, strict=True)
+    approval_digest: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     source_message_id: int | None = Field(default=None, gt=0)
     kind: str = Field(..., pattern="^(module|employee|bundle)$")
     source_mode: str = Field(default="generated", pattern="^(generated|versioned_main)$")
@@ -28,6 +29,13 @@ class CustomDeliveryDecisionBody(BaseModel):
     note: str = Field(default="", max_length=4000)
 
 
+class UsageProof(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    at: str = Field(max_length=40)
+    run_sha256: str = Field(pattern="^$|^[0-9a-f]{64}$")
+    signature: str = Field(pattern="^[0-9a-f]{128}$")
+
+
 class CustomDeliveryInstallReceiptBody(BaseModel):
     artifact_kind: str = Field(..., pattern="^(module|employee)$")
     artifact_id: str = Field(..., min_length=1, max_length=128)
@@ -35,7 +43,8 @@ class CustomDeliveryInstallReceiptBody(BaseModel):
     host: str = Field(default="XCAGI", max_length=128)
     receipt_token: str = Field(..., min_length=16, max_length=128)
     receipt_id: str = Field(default="", max_length=128)
-    stage: Literal["installed", "running", "verification_failed"] = "installed"
+    usage_proof: UsageProof | None = None
+    stage: Literal["installed", "running", "verification_failed", "activated", "directory_visible", "opened", "first_used"] = "installed"
     package_sha256: str = Field(default="", max_length=64)
     client_instance_id: str = Field(default="", max_length=128)
     host_sha: str = Field(default="", max_length=40)

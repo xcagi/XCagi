@@ -365,11 +365,26 @@ def shared_issue_runtime_receipt(
     user: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     from modstore_server.customer_issue_shared_release import record_shared_runtime
+    from modstore_server.customer_service_tools import begin_immediate_write
 
-    ticket = db.query(CustomerServiceTicket).filter_by(id=ticket_id, user_id=int(user.id)).first()
+    begin_immediate_write(db)
+    ticket = (db.query(CustomerServiceTicket).filter_by(id=ticket_id, user_id=int(user.id))
+              .with_for_update().first())
     if ticket is None:
         raise HTTPException(404, "原工单不存在")
     outcome = record_shared_runtime(db, ticket, body.model_dump(), int(user.id))
+    evidence = json_loads(ticket.evidence_json, {})
+    if (ticket.status == "resolved" and outcome["record"]["verified"] is True
+            and evidence["host_receipts"][-1] == outcome["record"]
+            and evidence["resolution"].get("repair_verified_by") == "customer_runtime_receipt"):
+        if not outcome["replayed"]:
+            audit(db, actor=user, actor_type="user", ticket_id=ticket.id, session_id=ticket.session_id,
+                  event_type="customer_runtime_confirmed",
+                  detail={"request_sha256": outcome["record"]["request_sha256"]})
+        _sync_customer_decision_work_order(
+            db, ticket, evidence, user, "resolved",
+            f"host-receipt:{ticket.id}:{outcome['record']['request_sha256']}",
+        )
     db.commit()
     return {"success": True, "ticket": customer_ticket_row(ticket), "receipt": outcome}
 
