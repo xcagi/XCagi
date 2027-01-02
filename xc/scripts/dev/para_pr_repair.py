@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -219,9 +220,10 @@ def intent_body(
     )
 
 
-def candidate_belongs_to_task(branch: str, execution: dict, target: Target) -> bool:
+def candidate_belongs_to_task(branch: str, execution: dict, target: Target | freshness.Decision) -> bool:
+    base = target.branch if isinstance(target, Target) else target.head_branch
     return (
-        branch != target.branch
+        branch != base
         and TASK_BRANCH.fullmatch(branch) is not None
         and ".." not in branch
         and any(
@@ -231,10 +233,16 @@ def candidate_belongs_to_task(branch: str, execution: dict, target: Target) -> b
     )
 
 
-def _check_diff(git, old: str, new: str) -> int:
-    lines = git("diff", "--no-renames", "--numstat", "-z", old, new).split("\0")[:-1]
+def _check_diff(git, old: str, new: str, *, history=False) -> int:
+    options = ("--no-renames", "--numstat", "-z")
+    raw = (git("log", "--format=", *options, f"{old}..{new}") if history
+           else git("diff", *options, old, new))
+    if not raw.endswith("\0"):
+        raise ValueError("missing or incomplete candidate diff")
+    lines = raw.split("\0")[:-1]
     policy = GUARD_CONFIG["ai_generated"]
-    if not 0 < len(lines) <= policy["max_changed_files"]:
+    files = {row.split("\t", 2)[-1] for row in lines}
+    if not 0 < len(files) <= policy["max_changed_files"]:
         raise ValueError("repair exceeds the authorized file count or has no changes")
     size = 0
     for change in lines:
@@ -244,6 +252,7 @@ def _check_diff(git, old: str, new: str) -> int:
             or not deletions.isdecimal()
             or not path.endswith(policy["allowed_suffixes"])
             or ".github" in path.split("/")
+            or path in publication.VERSION_SSOT_PATHS
             or path.removeprefix("xc/").startswith(
                 (
                     *FORBIDDEN_PATH_PREFIXES,
@@ -262,7 +271,7 @@ def _check_diff(git, old: str, new: str) -> int:
         git("log", "--format=%B", f"{old}..{new}")
     ):
         raise ValueError("repair exceeds authorized size or suppresses GitHub CI")
-    return len(lines)
+    return len(files)
 
 
 def _bound_publication(proof, target, candidate):
@@ -424,6 +433,65 @@ def worker_resume(repo, event, get, read_status, read_task, *, token):
     }
 
 
+@contextmanager
+def _verified_refs(remote, branch, base, work, candidate, token, command):
+    env = publication.clean_git_env({"PATH": os.environ.get("PATH", os.defpath), "GH_TOKEN": token})
+    with tempfile.TemporaryDirectory(prefix="para-original-pr-") as temporary:
+        root = Path(temporary)
+        prefix = [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "protocol.ext.allow=never",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.helper=!gh auth git-credential",
+        ]
+
+        def git(*args):
+            return command(prefix + list(args), cwd=root, env=env)
+
+        git("init", "--bare")
+        options = []
+        if branch == "main":
+            # Read only the commit graph and fetch blobs on demand. Never checkout the candidate.
+            git("remote", "add", "origin", remote)
+            git("config", "remote.origin.promisor", "true")
+            git("config", "remote.origin.partialclonefilter", "blob:none")
+            remote = "origin"
+            options = ["--filter=blob:none", f"--depth={GUARD_CONFIG['ai_generated']['max_diff_lines'] + 1}"]
+        git(
+            "fetch", "--no-tags", *options, remote,
+            f"refs/heads/{branch}:refs/heads/original",
+            f"refs/heads/{work}:refs/heads/candidate",
+        )
+        if (
+            git("rev-parse", "refs/heads/original^{commit}").strip() != base
+            or git("rev-parse", "refs/heads/candidate^{commit}").strip() != candidate
+        ):
+            raise ValueError("original_pr_or_candidate_head_changed")
+        git("merge-base", "--is-ancestor", base, candidate)
+        git("fsck", "--strict", "--no-reflogs", candidate)
+        yield git, _check_diff(git, base, candidate)
+
+
+def verify_main_candidate(repo, source, branch, candidate, token):
+    if not token or not source.main_failure or source.head_branch != "main":
+        raise ValueError("main_candidate_not_authorized")
+    with _verified_refs(
+        f"https://github.com/{repo}.git", "main", source.source_sha,
+        branch, candidate, token, publication.run_command,
+    ) as (git, count):
+        # Also reject protected files introduced and later reverted within the range.
+        commits = f"{source.source_sha}..{candidate}"
+        if git("rev-list", "--merges", commits):
+            raise ValueError("ambiguous_main_candidate_history")
+        _check_diff(git, source.source_sha, candidate, history=True)
+        return count
+
+
 def advance(
     remote: str,
     target: Target,
@@ -444,40 +512,10 @@ def advance(
         or not token
     ):
         raise ValueError("original_pr_write_identity_mismatch")
-    env = publication.clean_git_env({"PATH": os.environ.get("PATH", os.defpath), "GH_TOKEN": token})
-    with tempfile.TemporaryDirectory(prefix="para-original-pr-") as temporary:
-        root = Path(temporary)
-        prefix = [
-            "git",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "protocol.ext.allow=never",
-            "-c",
-            "credential.helper=",
-            "-c",
-            "credential.helper=!gh auth git-credential",
-        ]
-
-        def git(*args):
-            return command(prefix + list(args), cwd=root, env=env)
-
-        git("init", "--bare")
-        git(
-            "fetch",
-            "--no-tags",
-            remote,
-            f"refs/heads/{target.branch}:refs/heads/original",
-            f"refs/heads/{authorization.manifest['branch']}:refs/heads/candidate",
-        )
-        if (
-            git("rev-parse", "refs/heads/original^{commit}").strip() != target.old_sha
-            or git("rev-parse", "refs/heads/candidate^{commit}").strip() != candidate
-        ):
-            raise ValueError("original_pr_or_candidate_head_changed")
-        git("merge-base", "--is-ancestor", target.old_sha, candidate)
-        git("fsck", "--strict", "--no-reflogs", candidate)
-        count = _check_diff(git, target.old_sha, candidate)
+    with _verified_refs(
+        remote, target.branch, target.old_sha, authorization.manifest["branch"], candidate,
+        token, command,
+    ) as (git, count):
         # Persist original intent, then independently re-read authorization.
         renewed = before_write()
         fresh = _bound_publication(renewed, target, candidate)

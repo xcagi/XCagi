@@ -168,26 +168,24 @@ class DispatchClient:
 
 
 def build_message(
-    issue_number: int,
-    issue: dict[str, Any],
-    base_branch: str,
-    *,
-    cloud: bool = False,
-    repo: str = "42433422/XCagi",
+    issue_number: int, issue: dict[str, Any], base_branch: str, *,
+    cloud: bool = False, repo: str = "42433422/XCagi", source=None,
 ) -> str:
     title = str(issue.get("title") or "")
     body = str(issue.get("body") or "")[:8000]
-    handoff = (
-        "在已绑定的 PR 提交上验证并提交修复，由 Para 生成候选交给独立发布任务；"
-        "不要改动 CI、授权或发布门禁来消除失败。"
-        if cloud
-        else "在隔离工作区提交到你的工作分支并 push；"
-    )
-    report = (
-        ""
-        if cloud
-        else "完成后回报 JSON：branch 为已推送分支，pushed 为 true，commit_sha 为该提交的完整 40 位 SHA。\n"
-    )
+    report = ""
+    if source:
+        body = f"{title}\n{body}"
+        title = f"main-repair/v1 {source.run_id}/{source.run_attempt} {source.source_sha}"
+        handoff = ("从绑定的提交开始，仅改工作区。不要推送或开 PR。"
+                   "设备代理负责推送并从 Git 回读 base_sha、commit_sha、archive_sha256、branch 和 pushed，"
+                   "绑定原任务和子任务后交由主线复核建草稿，不接受模型自行声明的回执。")
+    elif cloud:
+        handoff = ("在已绑定的 PR 提交上验证并提交修复，由 Para 生成候选交给独立发布任务；"
+                   "不要改动 CI、授权或发布门禁来消除失败。")
+    else:
+        handoff = "在隔离工作区提交到你的工作分支并 push；"
+        report = "完成后回报 JSON：branch 为已推送分支，pushed 为 true，commit_sha 为该提交的完整 40 位 SHA。\n"
     return (
         f"修复 GitHub issue #{issue_number}（{repo}）：{title}\n\n"
         f"基线分支：{base_branch}。只做 issue 要求的最小改动，{handoff}"
@@ -217,27 +215,65 @@ def _decode_report_json(raw: str) -> Any:
         raise ValueError("Para execution report JSON nesting too deep") from exc
 
 
-def branch_from_execution(execution: dict[str, Any]) -> tuple[str, str]:
-    """Return (branch, head_sha) from Para's execution snapshot."""
+def branch_from_execution(execution, *, source=None, control_task_id="", issue_number=0) -> tuple[str, str]:
+    """A main repair accepts only the applied, native Git receipt for this assignment."""
     branch, head = "", ""
-    for report in execution.get("reports") or []:
-        content = (
-            (report.get("report") or report.get("content")) if isinstance(report, dict) else None
-        )
-        try:
-            data = (
-                _decode_report_json(content)
-                if isinstance(content, str)
-                else (content or {})
-            )
-        except json.JSONDecodeError:
+    reports = execution.get("reports") or []
+    for report in reports:
+        if not isinstance(report, dict):
+            if source:
+                raise ValueError("invalid task report")
             continue
-        if isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
+        content = report.get("report") or report.get("content")
+        progress = source and report.get("status") == "running"
+        if source and report.get("content", content) != report.get("report", content):
+            raise ValueError("conflicting report content")
+        try:
+            data = _decode_report_json(content) if isinstance(content, str) else content
+        except json.JSONDecodeError:
+            if source and (not progress or content.lstrip().startswith(("{", "["))):
+                raise
+            continue
+        if source:
+            if progress and not (isinstance(data, dict) and {"pushed", "base_sha", "commit_sha", "head_sha",
+                                                            "source_sha", "branch", "archive_sha256"} & data.keys()):
+                continue
+            if (branch or execution.get("source") != "para:/api/tasks" or not control_task_id or not issue_number
+                    or report.get("status") != "completed" or not isinstance(report.get("report"), str)
+                    or type(report.get("applied")) not in (bool, int) or report["applied"] != 1
+                    or not report["report"] or not isinstance(data, dict)
+                    or data.get("source") != "executor_git_readback" or data.get("pushed") is not True
+                    or data.get("pr_url", False) is not None or not isinstance(data.get("branch"), str)
+                    or not isinstance(data.get("commit_sha"), str) or not repair.SHA.fullmatch(data["commit_sha"])
+                    or not re.fullmatch("[a-f0-9]{64}", data.get("archive_sha256") or "")):
+                raise ValueError("missing or ambiguous native main receipt")
+            branch, head = data["branch"], data["commit_sha"]
+            assigned, = (s for s in execution["subtasks"] if s.get("branch_name") == branch)
+            sub = assigned.get("id")
+            if (not isinstance(sub, str) or not sub.strip() or not execution.get("id") or report.get("subtask_id") != sub
+                    or assigned.get("status") != "completed" or not repair.candidate_belongs_to_task(branch, execution, source)
+                    or sum(s.get("id") == sub for s in execution["subtasks"]) != 1):
+                raise ValueError("candidate subtask missing or ambiguous")
+            expected = {
+                "task_id": execution["id"], "subtask_id": sub, "control_task_id": control_task_id,
+                "github_issue": issue_number, "repository": source.head_repo, "base_sha": source.source_sha,
+                "source_run_id": source.run_id, "source_run_attempt": source.run_attempt,
+            }
+            if not _matches_receipt_identity(data, expected):
+                raise ValueError("main receipt scope mismatch")
+            expected.update(branch=branch, branch_name=branch, source_sha=source.source_sha,
+                            head_sha=head, commit_sha=head, archive_sha256=data["archive_sha256"])
+            for row in (execution, assigned, data, *reports):
+                if not _matches_receipt_identity(row, {k: v for k, v in expected.items() if k in row}):
+                    raise ValueError("conflicting execution evidence")
+        elif isinstance(data, dict) and data.get("pushed") is True and data.get("branch"):
             branch = str(data["branch"])
             commit_sha, head_sha = data.get("commit_sha"), data.get("head_sha")
             if commit_sha and head_sha and commit_sha != head_sha:
                 raise ValueError("conflicting SHA aliases in Para execution report")
             head = str(commit_sha or head_sha or "")
+    if source and not branch:
+        raise ValueError("missing native main receipt")
     if not branch:
         for sub in execution.get("subtasks") or []:
             if isinstance(sub, dict) and sub.get("branch_name"):
@@ -265,37 +301,19 @@ def _comment(result: DispatchResult, token: str, body: str) -> None:
 
 def _receipt(result: DispatchResult, token: str) -> None:
     """Every exit has a public outcome; raw executor/API output stays private."""
-    identity = {
-        "repo": result.repo,
-        "issue_number": result.issue_number,
-        "base_branch": result.base_branch,
-        "control_task_id": result.control_task_id,
-        **(
-            {
-                "source_sha": result.original_sha,
-                "source_run_id": result.source_run_id,
-                "source_run_attempt": result.source_run_attempt,
-            }
-            if result.original_sha
-            else {}
-        ),
-    }
-    pending = result.status == "timeout"
-    outcome = (
-        "已交给 Para，正在观察执行结果。"
-        if result.status == "dispatched"
-        else (
-            "观察超时，执行器任务仍可能运行；这不是修复失败或完成。"
-            if pending
-            else f"处理结果：`{result.status}`。"
-        )
-    )
-    detail = (
-        f"\n恢复时在 AI Issue Implement 手动运行中填入 control_task_id：`{result.control_task_id}`，"
-        "使用同一 Issue 和目标分支，不重新派单。"
-        if result.control_task_id and not result.pr_url
-        else ""
-    )
+    identity = {key: getattr(result, key) for key in ("repo", "issue_number", "base_branch", "control_task_id")}
+    if result.original_sha:
+        identity.update(source_sha=result.original_sha, source_run_id=result.source_run_id,
+                        source_run_attempt=result.source_run_attempt)
+    outcome = {
+        "dispatched": "已交给 Para，正在观察执行结果。",
+        "timeout": "观察超时，执行器任务仍可能运行；这不是修复失败或完成。",
+    }.get(result.status, f"处理结果：`{result.status}`。")
+    detail = ""
+    if result.control_task_id and not result.pr_url:
+        detail = (f"\n恢复时在 AI Issue Implement 手动运行中填入 control_task_id：`{result.control_task_id}`，"
+                  "使用同一 Issue 和目标分支，不重新派单。")
+    runs = f"https://github.com/{result.repo}/actions/runs/"
     _comment(
         result,
         token,
@@ -305,18 +323,10 @@ def _receipt(result: DispatchResult, token: str) -> None:
         f"- 执行器状态：`{result.final_state or '未查询'}`\n"
         f"- PR：{result.pr_url or '未创建'}\n"
         + (f"- Head：`{result.head_sha}`\n" if result.original_sha and result.head_sha else "")
-        + (
-            f"- CI：https://github.com/{result.repo}/actions/runs/{result.ci_run_id}\n"
-            if result.ci_run_id
-            else ""
-        )
-        + (
-            f"- Para 云端：https://github.com/{result.repo}/actions/runs/{result.github_run_id}\n"
-            if result.github_run_id
-            else ""
-        )
+        + (f"- CI：{runs}{result.ci_run_id}\n" if result.ci_run_id else "")
+        + (f"- Para 云端：{runs}{result.github_run_id}\n" if result.github_run_id else "")
         + f"- 诊断：{result.reason if result.status != 'para_failed' else '执行器未成功完成，请凭任务号核查私有执行回执'}\n"
-        f"- 工作流：https://github.com/{result.repo}/actions/runs/{os.environ.get('GITHUB_RUN_ID', '')}"
+        f"- 工作流：{runs}{os.environ.get('GITHUB_RUN_ID', '')}"
         f"{detail}",
     )
 
@@ -326,6 +336,21 @@ def _matches_receipt_identity(actual: dict, expected: dict) -> bool:
         type(actual.get(key)) is type(value) and actual.get(key) == value
         for key, value in expected.items()
     )
+
+
+def _trusted_receipts(comments):
+    for comment in comments:
+        if not repair._bot(comment):
+            continue
+        for raw in re.findall(
+            re.escape(RECEIPT_MARKER) + r"(\{[^\n]+\}) -->", str(comment.get("body") or "")
+        ):
+            try:
+                identity = _decode_report_json(raw)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(identity, dict):
+                yield identity
 
 
 def _validated_resume(
@@ -354,35 +379,15 @@ def _validated_resume(
         if _matches_receipt_identity(gate, expected):
             return task_id
         raise ValueError("worker completion differs from its original approved request")
-    for comment in comments:
-        user = comment.get("user") or {}
-        if user.get("login") != "github-actions[bot]" or user.get("type") != "Bot":
-            continue
-        for raw in re.findall(
-            re.escape(RECEIPT_MARKER) + r"(\{[^\n]+\}) -->",
-            str(comment.get("body") or ""),
-        ):
-            try:
-                identity = _decode_report_json(raw)
-            except json.JSONDecodeError:
-                continue
-            expected = {
-                "repo": args.repo,
-                "issue_number": int(args.issue_number),
-                "base_branch": args.base_branch,
-                "control_task_id": task_id,
-                **(
-                    {
-                        "source_sha": source_sha,
-                        "source_run_id": source_run_id,
-                        "source_run_attempt": source_run_attempt,
-                    }
-                    if source_sha
-                    else {}
-                ),
-            }
-            if isinstance(identity, dict) and _matches_receipt_identity(identity, expected):
-                return task_id
+    expected = {
+        "repo": args.repo, "issue_number": int(args.issue_number),
+        "base_branch": args.base_branch, "control_task_id": task_id,
+    }
+    if source_sha:
+        expected.update(source_sha=source_sha, source_run_id=source_run_id,
+                        source_run_attempt=source_run_attempt)
+    if any(_matches_receipt_identity(row, expected) for row in _trusted_receipts(comments)):
+        return task_id
     raise ValueError("恢复任务未匹配此 Issue、目标分支的可信工作流回执，拒绝重新派单")
 
 
@@ -391,40 +396,31 @@ def _issue_request_key(repo: str, number: int) -> str:
     return f"gh-issue-{number}-v2-{hashlib.sha256(repo.lower().encode()).hexdigest()}"
 
 
-def _ordinary_task(client: DispatchClient, args, comments: list[dict[str, Any]]) -> str:
+def _ordinary_task(client, args, comments, source=None, *, expected_task=None) -> str:
     """Reconcile durable service identity with all trusted workflow receipts."""
     receipted: set[str] = set()
-    for comment in comments:
-        user = comment.get("user") or {}
-        if user.get("login") != "github-actions[bot]" or user.get("type") != "Bot":
+    for identity in _trusted_receipts(comments):
+        if not source and identity.get("source_sha"):
             continue
-        for raw in re.findall(
-            re.escape(RECEIPT_MARKER) + r"(\{[^\n]+\}) -->",
-            str(comment.get("body") or ""),
+        if (
+            str(identity.get("repo", "")).lower() != args.repo.lower()
+            or identity.get("issue_number") != int(args.issue_number)
         ):
-            try:
-                identity = _decode_report_json(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(identity, dict) or identity.get("source_sha"):
-                continue
-            if (
-                str(identity.get("repo", "")).lower() != args.repo.lower()
-                or identity.get("issue_number") != int(args.issue_number)
-            ):
-                continue
-            if type(identity.get("issue_number")) is not int:
-                raise ValueError("ordinary issue receipt scope conflicts")
-            task_id = identity.get("control_task_id")
-            if task_id == "":
-                continue
-            if (
-                not isinstance(task_id, str)
-                or not task_id.strip()
-                or identity.get("base_branch") != args.base_branch
-            ):
-                raise ValueError("ordinary issue receipt scope conflicts")
-            receipted.add(task_id)
+            continue
+        if type(identity.get("issue_number")) is not int:
+            raise ValueError("ordinary issue receipt scope conflicts")
+        task_id = identity.get("control_task_id")
+        if task_id == "":
+            continue
+        if not isinstance(task_id, str) or not task_id.strip() or identity.get("base_branch") != args.base_branch:
+            raise ValueError("ordinary issue receipt scope conflicts")
+        if source and not _matches_receipt_identity(identity, {
+            "source_sha": source.source_sha,
+            "source_run_id": source.run_id,
+            "source_run_attempt": source.run_attempt,
+        }):
+            raise ValueError("main incident receipt scope conflicts")
+        receipted.add(task_id)
     if len(receipted) > 1:
         raise ValueError("multiple prior control tasks; independent reconciliation required")
     task = client.find_issue(args.repo, int(args.issue_number), args.base_branch)
@@ -435,6 +431,21 @@ def _ordinary_task(client: DispatchClient, args, comments: list[dict[str, Any]])
     task_id = task.get("id")
     if not isinstance(task_id, str) or not task_id or (receipted and task_id not in receipted):
         raise ValueError("authoritative control task differs from workflow receipt")
+    if source and any(
+        key in row and not _matches_receipt_identity(row, {key: value})
+        for row in (task, expected_task or {})
+        for key, value in (("source_sha", source.source_sha), ("base_sha", source.source_sha),
+                           ("source_run_id", source.run_id), ("github_issue", int(args.issue_number)),
+                           ("base_branch", args.base_branch),
+                           ("source_run_attempt", source.run_attempt), ("repository", args.repo))
+    ):
+        raise ValueError("conflicting service source")
+    if expected_task and any(
+        task.get(k) != expected_task[k] for k in ("id", "state", "para_task_id", "execution")
+    ):
+        raise ValueError("task changed before draft")
+    if source and not receipted:
+        raise ValueError("unbound prior main task requires reconciliation")
     return task_id
 
 
@@ -669,14 +680,26 @@ def _advance_original(result, target, task, client, args, intent):
     _finish_update(result, target, result.head_sha, get)
 
 
+def _comments(repo, number, token):
+    comments = []
+    page = 1
+    while True:
+        batch = impl._fetch_issue_comments(repo, number, token) if page == 1 else impl._gh_get(
+            f"https://api.github.com/repos/{repo}/issues/{number}/comments?per_page=100&page={page}",
+            token,
+        )
+        if not isinstance(batch, list) or any(not isinstance(c, dict) for c in batch):
+            raise ValueError("invalid comment page")
+        comments.extend(batch)
+        if len(batch) < 100:
+            return comments
+        page += 1
+
+
 def run(args: argparse.Namespace) -> None:
     repo, number = args.repo, int(args.issue_number)
     result = DispatchResult(
-        issue_number=number,
-        repo=repo,
-        started_at=_now(),
-        tool=args.tool,
-        base_branch=args.base_branch,
+        issue_number=number, repo=repo, started_at=_now(), tool=args.tool, base_branch=args.base_branch,
     )
 
     def finish(status: str, reason: str, code: int) -> None:
@@ -688,6 +711,22 @@ def run(args: argparse.Namespace) -> None:
     except (OSError, ValueError) as exc:
         finish("failed", f"获取 issue 失败：{type(exc).__name__}", 6)
     original_only = os.environ.get("PARA_ORIGINAL_PR_ONLY") == "1"
+    main_only = os.environ.get("PARA_MAIN_INCIDENT_ONLY") == "1"
+    source = None
+    if not main_only and repair._bot(issue) and "auto-incident" in repair._labels(issue):
+        if freshness.incident_fields(issue.get("body") or "").get("Branch") == "main":
+            finish("main_repair_blocked", "主线故障须经受保护的主线入口", 6)
+    if main_only and (
+        original_only or args.base_branch != "main" or issue.get("pull_request")
+        or issue.get("number") != number or not repair._bot(issue)
+        or "auto-incident" not in repair._labels(issue)
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_REF_PROTECTED") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != repo
+        or os.environ.get("GITHUB_EVENT_NAME") not in {"issue_comment", "workflow_dispatch"}
+    ):
+        finish("main_repair_blocked", "主线故障身份或运行上下文不符", 6)
     if original_only and (
         issue.get("pull_request") or not repair.is_repair_incident(issue)
     ):
@@ -696,26 +735,12 @@ def run(args: argparse.Namespace) -> None:
     if str(issue.get("state")) != "open" or not impl._has_aimplement_label(issue):
         finish("no_label", f"issue #{number} 未打开或无 ai-implement 标签", 4)
     try:
-        comments = impl._fetch_issue_comments(repo, number, args.token)
-        page = 2
-        batch = comments
-        if not isinstance(batch, list) or any(not isinstance(c, dict) for c in batch):
-            raise ValueError("invalid comment page")
-        while len(batch) == 100:
-            page_data: Any = impl._gh_get(
-                f"https://api.github.com/repos/{repo}/issues/{number}/comments?per_page=100&page={page}",
-                args.token,
-            )
-            if not isinstance(page_data, list) or any(not isinstance(c, dict) for c in page_data):
-                raise ValueError("invalid comment page")
-            batch = page_data
-            comments.extend(batch)
-            page += 1
+        comments = _comments(repo, number, args.token)
     except (OSError, ValueError):
         finish("invalid_resume", "无法完整读取工单回执，拒绝派单", 6)
-    if original_only:
+    if original_only or main_only:
         authorized, auth_reason = impl._owner_confirmed(issue, comments, repo)
-        if os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
+        if original_only and os.environ.get("GITHUB_EVENT_NAME") == "issue_comment":
             args.base_branch = freshness.incident_fields(issue["body"])["Branch"]
             result.base_branch = args.base_branch
     else:
@@ -724,7 +749,19 @@ def run(args: argparse.Namespace) -> None:
         finish("waiting_confirmation", auth_reason, 2)
     target = None
     intent = None
-    if repair.is_repair_incident(issue):
+    if main_only:
+        get = _read_github(args.token)
+        source = freshness.reconcile_source(issue, repo, get)
+        if (
+            not freshness.main_incident(issue, repo, source)
+            or str(source.head_repo_id) != os.environ.get("GITHUB_REPOSITORY_ID")
+            or source.source_sha != os.environ.get("GITHUB_SHA")
+        ):
+            finish("main_repair_blocked", "主线故障已过期或缺少同源失败证据", 6)
+        result.original_sha = source.source_sha
+        result.source_run_id = source.run_id
+        result.source_run_attempt = source.run_attempt
+    elif repair.is_repair_incident(issue):
         try:
             if (
                 os.environ.get("GITHUB_ACTIONS") != "true"
@@ -774,9 +811,9 @@ def run(args: argparse.Namespace) -> None:
         requested_task = _validated_resume(
             args,
             comments,
-            source_sha=target.old_sha if target else "",
-            source_run_id=target.run_id if target else 0,
-            source_run_attempt=target.run_attempt if target else 0,
+            source_sha=result.original_sha,
+            source_run_id=result.source_run_id,
+            source_run_attempt=result.source_run_attempt,
         )
         if result.control_task_id and requested_task and requested_task != result.control_task_id:
             raise ValueError("resume task differs from the durable original PR write intent")
@@ -797,51 +834,33 @@ def run(args: argparse.Namespace) -> None:
     )
     if not target:
         try:
-            prior_task = _ordinary_task(client, args, comments)
+            prior_task = _ordinary_task(client, args, comments, source)
             if result.control_task_id and prior_task != result.control_task_id:
                 raise ValueError("explicit resume differs from authoritative control task")
             result.control_task_id = prior_task
         except (OSError, ValueError, KeyError) as exc:
-            finish(
-                "invalid_resume",
-                f"普通工单派发身份未确认：{type(exc).__name__}；请核对原控制任务",
-                6,
-            )
+            finish("invalid_resume", f"普通工单派发身份未确认：{type(exc).__name__}；请核对原控制任务", 6)
     estimate = impl._estimate_files(str(issue.get("title") or ""), str(issue.get("body") or ""))
     if not target and estimate > impl.MAX_CHANGED_FILES and not result.control_task_id:
-        finish(
-            "rejected_too_large",
-            f"预估变更 {estimate} 文件，超过 {impl.MAX_CHANGED_FILES} 文件限制；请拆分需求",
-            3,
-        )
+        finish("rejected_too_large", f"预估变更 {estimate} 文件，超过 {impl.MAX_CHANGED_FILES} 文件限制；请拆分需求", 3)
     if not result.control_task_id:
+        if source and freshness.reconcile_source(issue, repo, get) != source:
+            finish("main_repair_blocked", "派发前主线故障已变化", 6)
         result.status = "dispatching"
         _write_report(result)
         try:
-            task = client.create(
-                {
-                    "request_key": result.request_key,
-                    "message": build_message(
-                        number, issue, args.base_branch, cloud=target is not None, repo=repo
-                    ),
-                    **(
-                        {
-                            "repository": repo,
-                            "source_sha": target.old_sha,
-                            "source_run_id": target.run_id,
-                            "source_run_attempt": target.run_attempt,
-                            "pull_request": target.number,
-                        }
-                        if target
-                        else {
-                            "tool": args.tool,
-                            "repository": repo,
-                            "base_branch": args.base_branch,
-                        }
-                    ),
-                    "github_issue": number,
-                }
-            )
+            request = {
+                "request_key": result.request_key, "repository": repo, "github_issue": number,
+                "message": build_message(number, issue, args.base_branch, cloud=target is not None, repo=repo, source=source),
+            }
+            if target:
+                request.update(source_sha=target.old_sha, source_run_id=target.run_id,
+                               source_run_attempt=target.run_attempt, pull_request=target.number)
+            else:
+                request.update(tool=args.tool, base_branch=args.base_branch)
+                if source:
+                    request["source_sha"] = source.source_sha
+            task = client.create(request)
             result.control_task_id = str(task.get("id") or "")
             if not result.control_task_id:
                 raise ValueError("missing task identity")
@@ -853,11 +872,7 @@ def run(args: argparse.Namespace) -> None:
             )
             finish("para_unavailable", reason, 5)
         except (OSError, ValueError, KeyError) as exc:
-            finish(
-                "para_unavailable",
-                f"派单未确认：{type(exc).__name__}；请使用原工单恢复，勿新建派单",
-                5,
-            )
+            finish("para_unavailable", f"派单未确认：{type(exc).__name__}；请使用原工单恢复，勿新建派单", 5)
     result.status = "dispatched"
     result.reason = "已交给 Para；正在观察执行结果"
     _write_report(result)
@@ -882,6 +897,8 @@ def run(args: argparse.Namespace) -> None:
                 or task.get("github_run_id") != intent[4]
             ):
                 finish("pr_repair_blocked", "原任务身份与持久更新准备记录不一致", 6)
+            if source and result.para_task_id and task.get("para_task_id") != result.para_task_id:
+                finish("verification_failed", "原执行任务身份已变化", 6)
             state = str(task.get("state") or "")
             result.para_task_id = str(task.get("para_task_id") or result.para_task_id)
             if target and type(task.get("github_run_id")) is int:
@@ -904,26 +921,29 @@ def run(args: argparse.Namespace) -> None:
         reports = execution.get("reports") if isinstance(execution, dict) else []
         reports = reports if isinstance(reports, list) else []
         applied = sum(isinstance(r, dict) and r.get("applied") == 1 for r in reports)
-        reason = (
-            "executor_reported_failure" if task.get("reason") else "executor_reason_unavailable"
-        )
+        reason = "executor_reported_failure" if task.get("reason") else "executor_reason_unavailable"
         finish("para_failed", f"{state}: {reason} (applied_reports={applied})", 7)
 
     execution = task.get("execution") or {}
     if not isinstance(execution, dict):
         finish("verification_failed", "执行器返回的结果结构不可核验", 6)
     try:
-        branch, reported_head = branch_from_execution(execution)
-    except (TypeError, AttributeError, ValueError):
+        branch, reported_head = branch_from_execution(
+            execution, source=source, control_task_id=result.control_task_id, issue_number=number
+        )
+        if source and (
+            task.get("id") != result.control_task_id or not result.para_task_id
+            or task.get("para_task_id") != result.para_task_id
+            or execution.get("id") != result.para_task_id
+            or execution.get("status") != "completed" or task.get("executor") == GITHUB_REPAIR
+        ):
+            raise ValueError("unbound main repair task")
+    except (TypeError, AttributeError, KeyError, ValueError):
         finish("verification_failed", "执行器的分支回报结构不可核验", 6)
     result.branch = branch
     try:
         if not re.fullmatch(r"[0-9a-f]{40}", reported_head):
-            finish(
-                "verification_failed",
-                "执行器未回报不可变提交 SHA，拒绝用当前分支代替原任务结果",
-                6,
-            )
+            finish("verification_failed", "执行器未回报不可变提交 SHA，拒绝用当前分支代替原任务结果", 6)
         remote_head = _branch_head(repo, branch, args.token) if branch else ""
         result.head_sha = remote_head
         if not branch or not remote_head:
@@ -932,27 +952,35 @@ def run(args: argparse.Namespace) -> None:
             finish("head_mismatch", "回报提交与远端分支不一致，拒绝创建 PR", 6)
         if target:
             _advance_original(result, target, task, client, args, intent)
-        result.changed_files = _checked_diff(repo, args.base_branch, remote_head, args.token)
+        if source:
+            result.changed_files = repair.verify_main_candidate(repo, source, branch, remote_head, args.token)
+        else:
+            result.changed_files = _checked_diff(repo, args.base_branch, remote_head, args.token)
         if result.changed_files > impl.MAX_CHANGED_FILES:
-            finish(
-                "rejected_too_large",
-                f"真实改动 {result.changed_files} 文件，超过 {impl.MAX_CHANGED_FILES} 文件限制",
-                3,
-            )
+            finish("rejected_too_large", f"真实改动 {result.changed_files} 文件，超过 {impl.MAX_CHANGED_FILES} 文件限制", 3)
         if _branch_head(repo, branch, args.token) != remote_head:
             finish("head_mismatch", "核验后分支发生变化，拒绝创建 PR", 6)
-    except (OSError, ValueError, TypeError, KeyError, freshness.LookupFailed) as exc:
+    except (OSError, ValueError, TypeError, KeyError, freshness.LookupFailed, subprocess.SubprocessError) as exc:
         finish("verification_failed", f"无法核验真实改动：{type(exc).__name__}", 6)
 
     pr_token = os.environ.get("PR_CREATE_TOKEN", "").strip()
     if not pr_token:
-        finish(
-            "pr_failed",
-            "PR_CREATE_TOKEN 未配置：GITHUB_TOKEN 开的 PR 不会触发必需 CI",
-            6,
-        )
+        finish("pr_failed", "PR_CREATE_TOKEN 未配置：GITHUB_TOKEN 开的 PR 不会触发必需 CI", 6)
     try:
         pr = _existing_pr(repo, branch, args.base_branch, args.token)
+        if source:
+            live = impl._fetch_issue(repo, number, args.token)
+            receipts = _comments(repo, number, args.token)
+            if (
+                live.get("state") != "open" or live.get("pull_request") or not repair._bot(live)
+                or live.get("number") != number or live.get("body") != issue.get("body")
+                or not {"ai-implement", "auto-incident"} <= repair._labels(live)
+                or not impl._owner_confirmed(live, receipts, repo)[0]
+                or _ordinary_task(client, args, receipts, source, expected_task=task) != result.control_task_id
+                or freshness.reconcile_source(live, repo, get) != source
+                or _branch_head(repo, branch, args.token) != remote_head
+            ):
+                finish("verification_failed", "主线、原任务或候选提交已变化", 6)
         if not pr:
             pr = impl._gh_post(
                 f"https://api.github.com/repos/{repo}/pulls",
@@ -1001,23 +1029,27 @@ def run(args: argparse.Namespace) -> None:
             )
         ):
             finish("pr_failed", "原 PR 已关闭或当前身份不可核验；保留原任务与 PR，拒绝重复创建", 6)
+        if source and (current["base"]["sha"] != source.source_sha or current.get("draft") is not True):
+            finish("head_mismatch", "主线草稿 PR 的基线或状态不符", 6)
         if current["head"]["sha"] != remote_head:
             finish("head_mismatch", "PR 回读 HEAD 与已核验提交不同，拒绝成功回执", 6)
-    except (OSError, ValueError, TypeError) as exc:
-        finish(
-            "pr_failed",
-            f"创建或查询 PR 结果未确认：{type(exc).__name__}；恢复时先查询已有 PR",
-            6,
-        )
+    except (OSError, ValueError, KeyError, TypeError, freshness.LookupFailed) as exc:
+        finish("pr_failed", f"创建或查询 PR 结果未确认：{type(exc).__name__}；恢复时先查询已有 PR", 6)
     try:
         labels = impl._gh_post(
             f"https://api.github.com/repos/{repo}/issues/{result.pr_number}/labels",
             args.token,
-            {"labels": ["ai-generated", "para"]},
+            {"labels": ["ai-generated", "para"] + ([repair.HOLD_MERGE_LABEL] if source else [])},
         )
+        if source and (not isinstance(labels, list) or not any(
+            isinstance(row, dict) and row.get("name") == repair.HOLD_MERGE_LABEL for row in labels
+        )):
+            finish("pr_failed", "主线草稿 hold-merge 未确认，保留原草稿待核对", 6)
         if isinstance(labels, dict) and labels.get("_error"):
             result.notification_error = f"label HTTP {labels['_error']}"
     except (OSError, ValueError) as exc:
+        if source:
+            finish("pr_failed", "主线草稿标签回执缺失", 6)
         result.notification_error = f"label {type(exc).__name__}"
     finish("pr_created", result.pr_url, 0)
 
@@ -1059,14 +1091,11 @@ def main() -> None:
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"issue_number={number}\n")
-    except (
-        OSError,
-        ValueError,
-        TypeError,
-        KeyError,
-        freshness.LookupFailed,
-        subprocess.SubprocessError,
-    ) as exc:
+                if args.resolve_only and not args.resume_worker_event:
+                    issue = impl._fetch_issue(args.repo, number, args.token)
+                    if freshness.incident_fields(issue.get("body") or "").get("Branch") == "main":
+                        output.write("repair_route=main\n")
+    except (OSError, ValueError, TypeError, KeyError, freshness.LookupFailed, subprocess.SubprocessError) as exc:
         raise SystemExit(f"Dispatch identity rejected ({type(exc).__name__})") from None
     if not args.resolve_only:
         run(args)

@@ -1,16 +1,7 @@
-"""CI 自愈：校验失败来源 → 持久事件 → Para 执行 / 原任务恢复。
+"""Track CI failures by original run and fingerprint.
 
-七元契约沿用桌面端：Signal(workflow_run failure) → Diagnosis(error extract) →
-Action(Para task) → Policy(来源/预算/可信回执) → Adapter(GitHub API) →
-RuntimeTruthSnapshot(logs) → AuditEntry(self-heal-fingerprints.jsonl)。
-
-设计要点：
-- 触发：GitHub Actions workflow_run.completed + conclusion=failure
-- 同指纹 24h 去重：SHA256(repo + workflow + job + error_line_hash)
-- 提取 ruff/bandit/mypy/pytest 证据，诊断/实现委托现有 Para 链路
-- 无法自动提取或实现时创建预授权 incident，交给 AI Issue Implement
-- autonomy/ 分支不递归：避免自愈自身故障
-- 原失败在真实修复 PR 合入前保持失败状态，禁止“跳过即成功”
+AI Issue Implement independently verifies ownership, approval and current source
+before handing an incident to Para. Only subsequent build evidence proves recovery.
 """
 
 from __future__ import annotations
@@ -25,6 +16,7 @@ import sys
 import time
 import uuid
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,11 +39,6 @@ try:
     import httpx
 except ImportError:  # pragma: no cover - 测试环境可能未装 httpx
     httpx = None  # type: ignore[assignment]
-
-
-# =====================================================================
-# 数据模型
-# =====================================================================
 
 
 @dataclass
@@ -101,16 +88,24 @@ class IncidentBudgetDecision:
     recent_total: int = 0
 
 
-# =====================================================================
-# 日志下载与解析
-# =====================================================================
-
 GITHUB_API = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
 DEFAULT_MAX_OPEN_INCIDENTS = 20
 DEFAULT_MAX_OPEN_INCIDENTS_PER_WORKFLOW = 5
 DEFAULT_MAX_RECENT_INCIDENTS = 20
 DEFAULT_INCIDENT_BUDGET_HOURS = 24
+
+
+def _incident_client(client):
+    if client is not None or httpx is None:
+        return client, False
+    return httpx.Client(timeout=30.0), True
+
+
+def _close_owned_client(client, owned):
+    if owned:
+        with suppress(*RECOVERABLE_ERRORS):
+            client.close()
 
 
 def fetch_workflow_logs(
@@ -132,13 +127,9 @@ def fetch_workflow_logs(
     headers = {"Accept": "application/vnd.github+json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    client, close_after = _incident_client(client)
     if client is None:
-        if httpx is None:
-            return ""
-        client = httpx.Client(timeout=30.0)
-        close_after = True
-    else:
-        close_after = False
+        return ""
     try:
         resp = client.get(url, headers=headers, follow_redirects=True)
         if resp.status_code != 200:
@@ -159,11 +150,7 @@ def fetch_workflow_logs(
     except RECOVERABLE_ERRORS:
         return ""
     finally:
-        if close_after:
-            try:
-                client.close()
-            except RECOVERABLE_ERRORS:
-                pass
+        _close_owned_client(client, close_after)
 
 
 # 错误提取正则（覆盖 ruff / bandit / mypy / pytest 常见模式）
@@ -188,101 +175,35 @@ def _normalize_action_log_line(raw_line: str) -> str:
     return _ACTION_TIMESTAMP_RE.sub("", line.lstrip("\ufeff"), count=1)
 
 
-def extract_errors(log_text: str) -> list[ErrorEntry]:
-    """从 CI 日志文本中提取错误条目。
+def _parse_failure(line: str) -> ErrorEntry | None:
+    """Preserve diagnostic precedence and the raw line for incident fingerprints."""
+    if m := _RUFF_RE.match(line):
+        return ErrorEntry("ruff", m["code"], m["msg"], m["file"], int(m["line"]), line)
+    if m := _BANDIT_RE.match(line):
+        return ErrorEntry("bandit", m["code"], m["msg"].strip(), "", 0, line)
+    if m := _MYPY_RE.match(line):
+        code = _MYPY_CODE_RE.search(m["msg"])
+        return ErrorEntry("mypy", code["code"] if code else "", m["msg"].strip(),
+                          m["file"], int(m["line"]), line)
+    if m := _PYTEST_FAILED_RE.match(line):
+        return ErrorEntry("pytest", "FAILED", m["msg"].strip(), "", 0, line)
+    if m := _PYTEST_FAIL_RE.match(line):
+        return ErrorEntry("pytest", m["msg"].split(" ")[0], line, m["file"], int(m["line"]), line)
+    error = _ACTION_ERROR_RE.search(line)
+    status = _ACTION_EXIT_RE.search(line) or _ACTION_STATUS_RE.search(line)
+    if error or status:
+        code = f"EXIT_{status['code']}" if status else "ERROR"
+        message = error["msg"] if error else line
+        return ErrorEntry("github-actions", code, message.strip(), "", 0, line)
+    return None
 
-    顺序扫描每一行，依次尝试 ruff / bandit / mypy / pytest 模式。
-    返回去重后的列表（同 file+line+code+msg 视为重复）。
-    """
-    if not log_text:
-        return []
-    seen: set[tuple[str, str, str, str]] = set()
-    out: list[ErrorEntry] = []
-    for raw_line in log_text.splitlines():
-        line = _normalize_action_log_line(raw_line)
-        if not line:
-            continue
-        m = _RUFF_RE.match(line)
-        if m:
-            entry = ErrorEntry(
-                tool="ruff",
-                code=m.group("code"),
-                message=m.group("msg"),
-                file_path=m.group("file"),
-                line=int(m.group("line")),
-                raw=line,
-            )
-        else:
-            m = _BANDIT_RE.match(line)
-            if m:
-                entry = ErrorEntry(
-                    tool="bandit",
-                    code=m.group("code"),
-                    message=m.group("msg").strip(),
-                    file_path="",
-                    line=0,
-                    raw=line,
-                )
-            else:
-                m = _MYPY_RE.match(line)
-                if m:
-                    code_match = _MYPY_CODE_RE.search(m.group("msg"))
-                    code = code_match.group("code") if code_match else ""
-                    entry = ErrorEntry(
-                        tool="mypy",
-                        code=code,
-                        message=m.group("msg").strip(),
-                        file_path=m.group("file"),
-                        line=int(m.group("line")),
-                        raw=line,
-                    )
-                else:
-                    m = _PYTEST_FAILED_RE.match(line)
-                    if m:
-                        entry = ErrorEntry(
-                            tool="pytest",
-                            code="FAILED",
-                            message=m.group("msg").strip(),
-                            file_path="",
-                            line=0,
-                            raw=line,
-                        )
-                    else:
-                        m = _PYTEST_FAIL_RE.match(line)
-                        if m:
-                            entry = ErrorEntry(
-                                tool="pytest",
-                                code=m.group("msg").split(" ")[0],
-                                message=line,
-                                file_path=m.group("file"),
-                                line=int(m.group("line")),
-                                raw=line,
-                            )
-                        else:
-                            action_error = _ACTION_ERROR_RE.search(line)
-                            action_exit = _ACTION_EXIT_RE.search(line)
-                            action_status = _ACTION_STATUS_RE.search(line)
-                            if not (action_error or action_exit or action_status):
-                                continue
-                            code_match = action_exit or action_status
-                            code = code_match.group("code") if code_match else "ERROR"
-                            message = (
-                                action_error.group("msg").strip() if action_error else line.strip()
-                            )
-                            entry = ErrorEntry(
-                                tool="github-actions",
-                                code=f"EXIT_{code}" if code.isdigit() else code,
-                                message=message,
-                                file_path="",
-                                line=0,
-                                raw=line,
-                            )
-        key = (entry.tool, entry.code, entry.file_path, entry.message)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(entry)
-    return out
+
+def extract_errors(log_text: str) -> list[ErrorEntry]:
+    unique = {}
+    for raw in (log_text or "").splitlines():
+        if entry := _parse_failure(_normalize_action_log_line(raw)):
+            unique.setdefault((entry.tool, entry.code, entry.file_path, entry.message), entry)
+    return list(unique.values())
 
 
 def select_actionable_errors(errors: list[ErrorEntry]) -> list[ErrorEntry]:
@@ -329,11 +250,6 @@ def select_incident_log_excerpt(log_text: str, *, max_chars: int = 12000) -> str
             seen.add(current)
             selected.append(lines[current])
     return "\n".join(selected)[-max_chars:]
-
-
-# =====================================================================
-# 指纹去重
-# =====================================================================
 
 
 def compute_fingerprint(repo: str, workflow: str, job: str, error_line: str) -> str:
@@ -445,6 +361,10 @@ def check_incident_budget(
     get = _client_getter(client, token)
     cutoff = (time.time() if now_ts is None else now_ts) - budget_hours * 3600
     total = per_workflow = recent = 0
+
+    def deny(reason):
+        return IncidentBudgetDecision(False, reason, total, per_workflow, recent)
+
     try:
         for item in freshness.pages(
             get,
@@ -485,37 +405,13 @@ def check_incident_budget(
             except ValueError:
                 pass
             if total >= max_open:
-                return IncidentBudgetDecision(
-                    False,
-                    f"global_open_incidents:{total}>={max_open}",
-                    total,
-                    per_workflow,
-                    recent,
-                )
+                return deny(f"global_open_incidents:{total}>={max_open}")
             if per_workflow >= max_open_per_workflow:
-                return IncidentBudgetDecision(
-                    False,
-                    f"workflow_open_incidents:{per_workflow}>={max_open_per_workflow}",
-                    total,
-                    per_workflow,
-                    recent,
-                )
+                return deny(f"workflow_open_incidents:{per_workflow}>={max_open_per_workflow}")
             if recent >= max_recent:
-                return IncidentBudgetDecision(
-                    False,
-                    f"recent_incidents:{recent}>={max_recent}/{budget_hours}h",
-                    total,
-                    per_workflow,
-                    recent,
-                )
+                return deny(f"recent_incidents:{recent}>={max_recent}/{budget_hours}h")
     except (freshness.LookupFailed, *RECOVERABLE_ERRORS) as exc:
-        return IncidentBudgetDecision(
-            False,
-            f"budget_lookup_error:{type(exc).__name__}",
-            total,
-            per_workflow,
-            recent,
-        )
+        return deny(f"budget_lookup_error:{type(exc).__name__}")
     finally:
         if close_after:
             client.close()
@@ -629,11 +525,6 @@ def find_existing_remediation_issue(
     return ""
 
 
-# =====================================================================
-# 规则匹配
-# =====================================================================
-
-
 def _make_remove_import_patch(file_path: str, line_no: int, raw: str) -> str:
     """生成删除 import 行的 unified diff 片段。"""
     return (
@@ -655,112 +546,31 @@ def _make_truncate_line_patch(file_path: str, line_no: int) -> str:
     )
 
 
+def _classify_fix(err: ErrorEntry) -> Fix:
+    """Only mechanical ruff fixes can proceed without human review."""
+    if err.tool == "ruff":
+        location = f"{err.file_path}:{err.line}"
+        if err.code in {"F401", "F811"}:
+            patch = _make_remove_import_patch(err.file_path, err.line, err.raw)
+            return Fix(err, patch, False, f"删除未使用 import: {location}", "r0")
+        if err.code == "E501":
+            patch = _make_truncate_line_patch(err.file_path, err.line)
+            return Fix(err, patch, False, f"截断超长行: {location}", "r0")
+        if err.code == "F841":
+            detail = f"未使用局部变量（r1 二次校验后 72h 可 auto-merge）: {err.message}"
+            return Fix(err, "", True, detail, "r1")
+        return Fix(err, "", True, f"ruff 错误码 {err.code}（r2 需人工）", "r2")
+    if err.tool == "mypy":
+        return Fix(err, "", True, f"mypy 类型错误（r2 需人工）: {err.message}", "r2")
+    if err.tool == "bandit":
+        return Fix(err, "", True, f"bandit 安全告警 [{err.code}]（r3 需人工）: {err.message}", "r3")
+    if err.tool == "pytest":
+        return Fix(err, "", True, f"pytest 测试失败（r3 需人工分析）: {err.message}", "r3")
+    return Fix(err, "", True, "未知工具错误（r3）", "r3")
+
+
 def match_rules(errors: list[ErrorEntry]) -> list[Fix]:
-    """规则匹配：覆盖 80% 常见失败，返回每个错误对应的修复方案。
-
-    风险分级（risk_level）：
-    - r0 极低：机械删除/截断，可 24h 自动合并
-    - r1 低：可能影响语义但校验可兜底，72h 无 review 自动合并
-    - r2 中：需人工 review，7d stale / 14d close
-    - r3 高：安全/业务/LLM，永不自动合并，7d stale / 30d close
-    """
-    fixes: list[Fix] = []
-    for err in errors:
-        if err.tool == "ruff":
-            if err.code in {"F401", "F811"}:  # 未使用 import / 重复定义
-                patch = _make_remove_import_patch(err.file_path, err.line, err.raw)
-                fixes.append(
-                    Fix(
-                        error=err,
-                        patch=patch,
-                        needs_human=False,
-                        description=f"删除未使用 import: {err.file_path}:{err.line}",
-                        risk_level="r0",
-                    )
-                )
-                continue
-            if err.code == "E501":  # 行长超限
-                patch = _make_truncate_line_patch(err.file_path, err.line)
-                fixes.append(
-                    Fix(
-                        error=err,
-                        patch=patch,
-                        needs_human=False,
-                        description=f"截断超长行: {err.file_path}:{err.line}",
-                        risk_level="r0",
-                    )
-                )
-                continue
-            if err.code == "F841":  # 未使用局部变量
-                fixes.append(
-                    Fix(
-                        error=err,
-                        patch="",
-                        needs_human=True,
-                        description=f"未使用局部变量（r1 二次校验后 72h 可 auto-merge）: {err.message}",
-                        risk_level="r1",
-                    )
-                )
-                continue
-            fixes.append(
-                Fix(
-                    error=err,
-                    patch="",
-                    needs_human=True,
-                    description=f"ruff 错误码 {err.code}（r2 需人工）",
-                    risk_level="r2",
-                )
-            )
-            continue
-        if err.tool == "bandit":
-            # bandit 全部 r3（安全相关，永不自动合并）
-            fixes.append(
-                Fix(
-                    error=err,
-                    patch="",
-                    needs_human=True,
-                    description=f"bandit 安全告警 [{err.code}]（r3 需人工）: {err.message}",
-                    risk_level="r3",
-                )
-            )
-            continue
-        if err.tool == "mypy":
-            fixes.append(
-                Fix(
-                    error=err,
-                    patch="",
-                    needs_human=True,
-                    description=f"mypy 类型错误（r2 需人工）: {err.message}",
-                    risk_level="r2",
-                )
-            )
-            continue
-        if err.tool == "pytest":
-            fixes.append(
-                Fix(
-                    error=err,
-                    patch="",
-                    needs_human=True,
-                    description=f"pytest 测试失败（r3 需人工分析）: {err.message}",
-                    risk_level="r3",
-                )
-            )
-            continue
-        fixes.append(
-            Fix(
-                error=err,
-                patch="",
-                needs_human=True,
-                description="未知工具错误（r3）",
-                risk_level="r3",
-            )
-        )
-    return fixes
-
-
-# =====================================================================
-# LLM 兜底（fail-open）
-# =====================================================================
+    return [_classify_fix(err) for err in errors]
 
 
 def call_llm(
@@ -841,11 +651,6 @@ def call_llm(
     return out
 
 
-# =====================================================================
-# 应用修复 & 创建 PR
-# =====================================================================
-
-
 def create_remediation_issue(
     *,
     run_id: int,
@@ -860,19 +665,15 @@ def create_remediation_issue(
     repo: str | None = None,
     client: Any = None,
 ) -> str:
-    """Create a deduplicated, pre-authorized incident for the implementation loop."""
+    """Record the failure for the independently authorized implementation loop."""
 
     repo = repo or os.environ.get("GITHUB_REPOSITORY", "")
     token = token or os.environ.get("GITHUB_TOKEN", "")
     if not repo or not token:
         return ""
+    client, close_after = _incident_client(client)
     if client is None:
-        if httpx is None:
-            return ""
-        client = httpx.Client(timeout=30.0)
-        close_after = True
-    else:
-        close_after = False
+        return ""
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -926,11 +727,7 @@ def create_remediation_issue(
     except RECOVERABLE_ERRORS:
         return ""
     finally:
-        if close_after:
-            try:
-                client.close()
-            except RECOVERABLE_ERRORS:
-                pass
+        _close_owned_client(client, close_after)
 
 
 def dispatch_issue_implementation(
@@ -961,13 +758,9 @@ def dispatch_issue_implementation(
     )
     if not match or not repo or not token or not str(ref or "").strip():
         return False
+    client, close_after = _incident_client(client)
     if client is None:
-        if httpx is None:
-            return False
-        client = httpx.Client(timeout=30.0)
-        close_after = True
-    else:
-        close_after = False
+        return False
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github+json",
@@ -1039,16 +832,7 @@ def dispatch_issue_implementation(
     except RECOVERABLE_ERRORS:
         return False
     finally:
-        if close_after:
-            try:
-                client.close()
-            except RECOVERABLE_ERRORS:
-                pass
-
-
-# =====================================================================
-# 分支递归检查
-# =====================================================================
+        _close_owned_client(client, close_after)
 
 
 def is_autonomy_branch(branch: str | None) -> bool:
@@ -1056,11 +840,6 @@ def is_autonomy_branch(branch: str | None) -> bool:
     if not branch:
         return False
     return branch.startswith("autonomy/")
-
-
-# =====================================================================
-# 主入口
-# =====================================================================
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1244,6 +1023,14 @@ def main(argv: list[str] | None = None) -> int:
     return 2
 
 
+def _observe_failure(repo: str, run: dict, dry_run: bool) -> int:
+    return main([
+        "--run-id", str(run["id"]), "--workflow", freshness.CODE_CI_PATHS[run["path"]],
+        "--branch", run["head_branch"], "--head-repo", repo,
+        *(["--dry-run"] if dry_run else []),
+    ])
+
+
 def scan_open_prs(token: str, repo: str, *, dry_run: bool = False) -> int:
     """Backstop workflow_run delivery by discovering eligible failures on open PRs.
 
@@ -1350,19 +1137,7 @@ def scan_open_prs(token: str, repo: str, *, dry_run: bool = False) -> int:
             f"[scan] PR #{pr['number']} head={pr['head']['sha']} "
             f"run={run['id']} workflow={run['name']}"
         )
-        code = main(
-            [
-                "--run-id",
-                str(run["id"]),
-                "--workflow",
-                freshness.CODE_CI_PATHS[run["path"]],
-                "--branch",
-                str(pr["head"]["ref"]),
-                "--head-repo",
-                repo,
-                *(["--dry-run"] if dry_run else []),
-            ]
-        )
+        code = _observe_failure(repo, run, dry_run)
         if code:
             result = code
     return result
@@ -1405,8 +1180,13 @@ def scan_release_build(token: str, repo: str, *, dry_run: bool = False) -> int:
         ]
         if not candidates:
             print("[release-monitor] no current exact-main build observed; not a release success")
-            return 0
+            return 2
         run = max(candidates, key=_run_order)
+        if not freshness.same_main_run(run, repo) or not run.get("created_at"):
+            raise ValueError("incomplete build identity")
+        if os.getenv("GITHUB_REPOSITORY") == repo and os.getenv("GITHUB_REPOSITORY_ID"):
+            if str(run["repository"]["id"]) != os.environ["GITHUB_REPOSITORY_ID"]:
+                raise ValueError("unexpected repository ID")
     except (
         freshness.LookupFailed,
         AttributeError,
@@ -1417,24 +1197,14 @@ def scan_release_build(token: str, repo: str, *, dry_run: bool = False) -> int:
     ) as exc:
         print(f"::error::[release-monitor] read failed: {type(exc).__name__}")
         return 2
-    if run.get("status") != "completed" or run.get("conclusion") != "failure":
-        print(
-            "[release-monitor] latest candidate is not a completed failure; not a release success"
-        )
+    if run.get("status") == "completed" and run.get("conclusion") == "success":
+        print(f"[release-monitor] build {run['id']} succeeded for {head}; publication unverified")
         return 0
-    return main(
-        [
-            "--run-id",
-            str(run["id"]),
-            "--workflow",
-            freshness.RELEASE_BUILD_WORKFLOW,
-            "--branch",
-            "main",
-            "--head-repo",
-            repo,
-            *(["--dry-run"] if dry_run else []),
-        ]
-    )
+    if run.get("status") != "completed" or run.get("conclusion") != "failure":
+        print(f"[release-monitor] no successful build: {run.get('status')}/{run.get('conclusion')}")
+        return 0 if dry_run else 2
+    observed = _observe_failure(repo, run, dry_run)
+    return observed if dry_run else 2
 
 
 def _run_order(run: dict) -> tuple[str, int, int]:

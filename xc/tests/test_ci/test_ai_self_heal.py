@@ -767,247 +767,73 @@ class TestAutonomyRecursion:
 
 
 class TestMainFlow:
-    @pytest.fixture(autouse=True)
-    def _allow_incident_budget(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(heal, "find_existing_remediation_issue", lambda *a, **k: "")
-        monkeypatch.setattr(
-            heal, "recover_existing_incident", lambda *a, **k: {"state": "unresolved"}
-        )
-        monkeypatch.setattr(
-            heal,
-            "check_incident_budget",
-            lambda *args, **kwargs: heal.IncidentBudgetDecision(True, "within_budget"),
-        )
-        monkeypatch.setattr(
-            heal,
-            "check_freshness",
-            lambda *a, **k: heal.freshness.Decision("proceed", "not_code_ci_whitelisted"),
-        )
+    diagnostic = "app/foo.py:10:1: F401 'os' imported but unused"
 
-    def test_no_run_id_blocks(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.fixture(autouse=True)
+    def _allow_incident_budget(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("GITHUB_TOKEN", "tok")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
+        self.store = tmp_path / "fps.jsonl"
+        self.log = MagicMock(return_value=self.diagnostic + "\n")
+        self.find = MagicMock(return_value="")
+        self.create = MagicMock(return_value="")
+        self.dispatch = MagicMock(return_value=True)
+        self.resume = MagicMock(return_value={"state": "unresolved"})
+        self.budget = MagicMock(return_value=heal.IncidentBudgetDecision(True, "within_budget"))
+        self.llm = MagicMock()
+        monkeypatch.setattr(heal, "find_existing_remediation_issue", self.find)
+        monkeypatch.setattr(heal, "recover_existing_incident", self.resume)
+        monkeypatch.setattr(heal, "check_incident_budget", self.budget)
+        monkeypatch.setattr(heal, "fetch_workflow_logs", self.log)
+        monkeypatch.setattr(heal, "create_remediation_issue", self.create)
+        monkeypatch.setattr(heal, "dispatch_issue_implementation", self.dispatch)
+        monkeypatch.setattr(heal, "call_llm", self.llm)
+        decision = heal.freshness.Decision("proceed", "not_code_ci_whitelisted")
+        monkeypatch.setattr(heal, "check_freshness", lambda *a, **k: decision)
+
+    def run_failure(self, branch="main", workflow="ci", dry=False):
+        args = ["--run-id", "1", "--workflow", workflow, "--branch", branch, "--store", str(self.store)]
+        return heal.main(args + (["--dry-run"] if dry else []))
+
+    def test_no_run_id_blocks(self, monkeypatch):
         monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
         monkeypatch.delenv("GITHUB_RUN_ID", raising=False)
-        rc = heal.main(["--branch", "feature/x"])
-        assert rc == 2
+        assert heal.main(["--branch", "feature/x"]) == 2
 
-    def test_open_circuit_skips_llm_issue_and_dispatch(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        monkeypatch.setenv("GITHUB_TOKEN", "tok")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
-        monkeypatch.setattr(
-            heal,
-            "fetch_workflow_logs",
-            lambda *a, **k: "##[error]Process completed with exit code 1.",
+    def test_open_circuit_skips_llm_issue_and_dispatch(self):
+        self.log.return_value = "##[error]Process completed with exit code 1."
+        self.budget.return_value = heal.IncidentBudgetDecision(
+            False, "global_open_incidents:20>=20", open_total=20
         )
-        monkeypatch.setattr(
-            heal,
-            "check_incident_budget",
-            lambda *a, **k: heal.IncidentBudgetDecision(
-                False,
-                "global_open_incidents:20>=20",
-                open_total=20,
-            ),
-        )
-        calls: list[str] = []
-        monkeypatch.setattr(
-            heal,
-            "call_llm",
-            lambda *a, **k: calls.append("llm"),
-        )
-        monkeypatch.setattr(
-            heal,
-            "create_remediation_issue",
-            lambda **kwargs: calls.append("issue") or "",
-        )
-        monkeypatch.setattr(
-            heal,
-            "dispatch_issue_implementation",
-            lambda *a, **k: calls.append("dispatch") or True,
-        )
+        assert self.run_failure(workflow="CI/CD Pipeline") == 2
+        self.llm.assert_not_called()
+        self.create.assert_not_called()
+        self.dispatch.assert_not_called()
 
-        rc = heal.main(
-            [
-                "--run-id",
-                "1",
-                "--workflow",
-                "CI/CD Pipeline",
-                "--branch",
-                "main",
-                "--store",
-                str(tmp_path / "fps.jsonl"),
-            ]
-        )
+    def test_empty_log_routes_incident_and_blocks(self):
+        self.log.return_value = ""
+        self.create.return_value = "https://github.com/a/b/issues/1"
+        assert self.run_failure() == 2
+        self.dispatch.assert_called_once()
+        assert self.dispatch.call_args.args[0] == self.create.return_value
 
-        assert rc == 2
-        assert calls == []
+    def test_durable_fingerprint_keeps_unresolved_incident_visible(self):
+        self.find.return_value = "https://github.com/a/b/issues/77"
+        assert self.run_failure("feature/x") == 2
+        self.create.assert_not_called()
+        fingerprint = heal.compute_fingerprint("a/b", "ci", "feature/x", self.diagnostic)
+        assert not heal.is_already_processed(fingerprint, store_path=self.store)
 
-    def test_empty_log_routes_incident_and_blocks(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        monkeypatch.setenv("GITHUB_TOKEN", "tok")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
-        monkeypatch.setattr(heal, "fetch_workflow_logs", lambda *a, **k: "")
-        monkeypatch.setattr(heal, "find_existing_remediation_issue", lambda *a, **k: "")
-        monkeypatch.setattr(
-            heal,
-            "create_remediation_issue",
-            lambda **kwargs: "https://github.com/a/b/issues/1",
-        )
-        dispatched = []
-        monkeypatch.setattr(
-            heal,
-            "dispatch_issue_implementation",
-            lambda issue_url, **kwargs: dispatched.append(issue_url) or True,
-        )
-        rc = heal.main(
-            [
-                "--run-id",
-                "1",
-                "--workflow",
-                "ci",
-                "--branch",
-                "main",
-                "--store",
-                str(tmp_path / "fps.jsonl"),
-            ]
-        )
-        assert rc == 2
-        assert dispatched == ["https://github.com/a/b/issues/1"]
+    def test_dry_run_does_not_create_pr(self):
+        assert self.run_failure(dry=True) == 0
+        self.create.assert_not_called()
+        self.dispatch.assert_not_called()
 
-    def test_durable_fingerprint_keeps_unresolved_incident_visible(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        monkeypatch.setenv("GITHUB_TOKEN", "tok")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
-        log = "app/foo.py:10:1: F401 'os' imported but unused\n"
-        monkeypatch.setattr(heal, "fetch_workflow_logs", lambda *a, **k: log)
-        monkeypatch.setattr(
-            heal,
-            "find_existing_remediation_issue",
-            lambda *a, **k: "https://github.com/a/b/issues/77",
-        )
-        created: list[object] = []
-        monkeypatch.setattr(
-            heal,
-            "create_remediation_issue",
-            lambda **kwargs: created.append(kwargs) or "",
-        )
-
-        rc = heal.main(
-            [
-                "--run-id",
-                "1",
-                "--workflow",
-                "ci",
-                "--branch",
-                "feature/x",
-                "--store",
-                str(tmp_path / "fps.jsonl"),
-            ]
-        )
-
-        assert rc == 2
-        assert created == []
-        assert not heal.is_already_processed(
-            heal.compute_fingerprint(
-                "a/b",
-                "ci",
-                "feature/x",
-                "app/foo.py:10:1: F401 'os' imported but unused",
-            ),
-            store_path=tmp_path / "fps.jsonl",
-        )
-
-    def test_dry_run_does_not_create_pr(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        monkeypatch.setenv("GITHUB_TOKEN", "tok")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
-        log = "app/foo.py:10:1: F401 'os' imported but unused\n"
-        monkeypatch.setattr(heal, "fetch_workflow_logs", lambda *a, **k: log)
-        called = {"create_remediation_issue": False}
-
-        def fake_create_remediation_issue(*args: object, **kwargs: object) -> str:
-            called["create_remediation_issue"] = True
-            return ""
-
-        monkeypatch.setattr(heal, "create_remediation_issue", fake_create_remediation_issue)
-        rc = heal.main(
-            [
-                "--run-id",
-                "1",
-                "--workflow",
-                "ci",
-                "--branch",
-                "main",
-                "--store",
-                str(tmp_path / "fps.jsonl"),
-                "--dry-run",
-            ]
-        )
-        assert rc == 0
-        assert called["create_remediation_issue"] is False
-
-    def test_local_fingerprint_does_not_bypass_durable_recovery(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-    ) -> None:
-        monkeypatch.setenv("GITHUB_TOKEN", "tok")
-        monkeypatch.setenv("GITHUB_REPOSITORY", "a/b")
-        log = "app/foo.py:10:1: F401 'os' imported but unused\n"
-        monkeypatch.setattr(heal, "fetch_workflow_logs", lambda *a, **k: log)
-        store = tmp_path / "fps.jsonl"
-
-        # 预先记录相同指纹
-        err_lines = ["app/foo.py:10:1: F401 'os' imported but unused"]
-        fp = heal.compute_fingerprint("a/b", "ci", "main", "\n".join(err_lines))
-        heal.record_fingerprint(fp, "https://existing/pr", store_path=store)
-        monkeypatch.setattr(
-            heal,
-            "find_existing_remediation_issue",
-            lambda *a, **k: "https://github.com/a/b/issues/2",
-        )
-        resumed = []
-        monkeypatch.setattr(
-            heal,
-            "recover_existing_incident",
-            lambda *a, **k: resumed.append(a) or {"state": "resumed"},
-        )
-
-        called = {"create_remediation_issue": False}
-
-        def fake_create_remediation_issue(*args: object, **kwargs: object) -> str:
-            called["create_remediation_issue"] = True
-            return ""
-
-        monkeypatch.setattr(heal, "create_remediation_issue", fake_create_remediation_issue)
-        rc = heal.main(
-            [
-                "--run-id",
-                "1",
-                "--workflow",
-                "ci",
-                "--branch",
-                "main",
-                "--store",
-                str(store),
-            ]
-        )
-        assert rc == 2
-        assert len(resumed) == 1
-        assert called["create_remediation_issue"] is False  # 去重命中，不创建 PR
-
-
-# =====================================================================
-# apply_fixes 测试
-# =====================================================================
+    def test_local_fingerprint_does_not_bypass_durable_recovery(self):
+        fp = heal.compute_fingerprint("a/b", "ci", "main", self.diagnostic)
+        heal.record_fingerprint(fp, "https://existing/pr", store_path=self.store)
+        self.find.return_value = "https://github.com/a/b/issues/2"
+        self.resume.return_value = {"state": "resumed"}
+        assert self.run_failure() == 2
+        self.resume.assert_called_once()
+        self.create.assert_not_called()

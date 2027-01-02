@@ -54,6 +54,10 @@ def recovery_plan(
     """Validate Para identity with its own guard, and bind the observer's exact run."""
     number = int(issue["number"])
     identity = {"repo": repo, "issue_number": number, "base_branch": branch}
+
+    def validate_task(task_id, evidence):
+        para._validated_resume(argparse.Namespace(**identity, control_task_id=task_id), evidence)
+
     plan: dict[str, Any] = {"state": "unresolved", "reason": "dispatch_receipt_missing"}
     dispatch_count = 0
     pending_reruns: dict[int, int] = {}
@@ -85,31 +89,12 @@ def recovery_plan(
                 continue
             task_id = str(record.get("control_task_id") or "")
             if task_id:
-                para._validated_resume(
-                    argparse.Namespace(
-                        repo=repo,
-                        issue_number=number,
-                        base_branch=branch,
-                        control_task_id=task_id,
-                    ),
-                    [comment],
-                )
+                validate_task(task_id, [comment])
             status = re.search(r"处理结果：`([^`]+)`", body)
             status_value = status.group(1) if status else "observing"
-            run = re.search(
-                r"^- 工作流："
-                + re.escape(f"https://github.com/{repo}/actions/runs/")
-                + r"(\d+)\s*$",
-                body,
-                re.M,
-            )
-            workers = re.findall(
-                r"^- Para 云端："
-                + re.escape(f"https://github.com/{repo}/actions/runs/")
-                + r"(\d+)\s*$",
-                body,
-                re.M,
-            )
+            prefix = re.escape(f"https://github.com/{repo}/actions/runs/")
+            run = re.search(r"^- 工作流：" + prefix + r"(\d+)\s*$", body, re.M)
+            workers = re.findall(r"^- Para 云端：" + prefix + r"(\d+)\s*$", body, re.M)
             plan = {
                 "state": "unresolved",
                 "reason": status_value,
@@ -123,15 +108,7 @@ def recovery_plan(
     plan["rerun_requested_at"] = pending_since.get(int(plan.get("dispatch_run_id") or 0), 0)
     # A self-heal receipt alone never grants Para resume authority.
     if plan.get("control_task_id"):
-        para._validated_resume(
-            argparse.Namespace(
-                repo=repo,
-                issue_number=number,
-                base_branch=branch,
-                control_task_id=plan["control_task_id"],
-            ),
-            comments,
-        )
+        validate_task(plan["control_task_id"], comments)
     return plan
 
 
@@ -388,6 +365,7 @@ def reconcile_one(issue: dict[str, Any], *, repo: str, get, write, dispatch, dry
     plan = recovery_plan(issue, comments, repo, source.head_branch)
     result.update(plan)
     if plan["reason"] in {
+        "main_repair_blocked",
         "rejected_too_large",
         "waiting_confirmation",
         "invalid_resume",
@@ -412,6 +390,12 @@ def reconcile_one(issue: dict[str, Any], *, repo: str, get, write, dispatch, dry
                 dry_run=dry_run,
             ),
         }
+    on_main = source.head_branch == "main"
+    if on_main and (
+        not freshness.main_incident(issue, repo, source)
+        or not para.impl._owner_confirmed(issue, comments, repo)[0]
+    ):
+        return {**result, "reason": "main_source_or_approval_unverified"}
     if plan["dispatch_count"] >= MAX_RECOVERY_ATTEMPTS:
         return {**result, "reason": "recovery_attempt_budget_exhausted"}
     if not run_id:
@@ -460,8 +444,26 @@ def reconcile_one(issue: dict[str, Any], *, repo: str, get, write, dispatch, dry
                 "state": "observing",
                 "reason": "implementation_run_active",
             }
+        if on_main and (
+            not freshness.same_main_run(run, repo) or run["repository"]["id"] != source.head_repo_id
+            or run.get("head_sha") != source.source_sha
+        ):
+            return {**result, "reason": "main_implementation_identity_mismatch"}
         if plan.get("control_task_id"):
             action = "resume_control_task"
+        elif on_main:
+            # A prior PR-only observer can exit green without producing a task.
+            # Re-enter the protected router, never rerun an old workflow or build.
+            receipt = plan.get("dispatch_receipt") or {}
+            request = receipt.get("dispatch_request_id")
+            if (
+                not isinstance(request, str)
+                or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", request)
+                or receipt.get("status") not in {"accepted", "observed"}
+                or run.get("conclusion") not in {"success", "failure", "timed_out"}
+            ):
+                return {**result, "reason": "main_dispatch_unconfirmed"}
+            action = "resume_main_incident"
         elif run.get("conclusion") in {"failure", "timed_out", "cancelled"}:
             if not 0 < int(run.get("run_attempt") or 0) < MAX_RECOVERY_ATTEMPTS:
                 return {**result, "reason": "run_attempt_budget_exhausted"}
@@ -471,7 +473,8 @@ def reconcile_one(issue: dict[str, Any], *, repo: str, get, write, dispatch, dry
     result.update(state="resumable", reason=action)
     if dry_run:
         return result
-    if freshness.reconcile_source(issue, repo, get).action != freshness.PROCEED:
+    fresh = freshness.reconcile_source(issue, repo, get)
+    if fresh.action != freshness.PROCEED or (on_main and fresh != source):
         return {
             **result,
             "state": "unresolved",

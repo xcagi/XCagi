@@ -92,6 +92,7 @@ class Decision:
     head_repo: str = ""
     head_repo_id: int = 0
     disposition: str = "unresolved"
+    main_failure: bool = False
 
     def line(self) -> str:
         return (
@@ -232,6 +233,27 @@ def _verified_repository_migration(
         # Never follow a URL taken from an incident or an arbitrary redirect.
         return historical.get("url") == f"{GITHUB_API}/repositories/{source_id}"
     return False
+
+
+def same_main_run(run: dict, repo: str) -> bool:
+    owner, head = run.get("repository") or {}, run.get("head_repository") or {}
+    return (
+        run.get("head_branch") == "main" and not run.get("pull_requests")
+        and _repository_id(owner) == _repository_id(head) > 0
+        and all(str(r.get("full_name")).casefold() == repo.casefold() for r in (owner, head))
+        and all(type(run.get(k)) is int and run[k] > 0 for k in ("id", "workflow_id", "run_attempt"))
+    )
+
+
+def main_incident(issue: dict, repo: str, source: Decision) -> bool:
+    fields = incident_fields(issue.get("body") or "")
+    return (
+        source.main_failure and source.action == PROCEED and source.disposition == "current"
+        and fields.get("Head Repository", "").casefold() == repo.casefold()
+        and fields.get("Head Repository ID") == str(source.head_repo_id)
+        and fields.get("Self-Heal-Workflow") == f"{source.workflow_id}@{source.workflow_path}"
+        and fields.get("Self-Heal-Source") == f"{source.workflow_path}@{source.source_sha}"
+    )
 
 
 def reconcile_source(issue: dict[str, Any], repo: str, get: Getter) -> Decision:
@@ -557,7 +579,13 @@ def evaluate(
             return Decision(SKIP, gone, disposition="superseded", **base)
         if current != src_sha:
             return Decision(SKIP, "stale_head", disposition="superseded", **base)
-        return Decision(PROCEED, "current_head", disposition="current", **base)
+        return Decision(
+            PROCEED, "current_head", disposition="current", **base,
+            main_failure=(
+                run.get("conclusion") == "failure" and same_main_run(run, repo)
+                and event == ("workflow_dispatch" if path == RELEASE_BUILD_PATH else "push")
+            ),
+        )
     except (LookupFailed, KeyError, TypeError, ValueError, OSError) as exc:
         return Decision(BLOCK, f"lookup_failed:{exc}", **base)
 

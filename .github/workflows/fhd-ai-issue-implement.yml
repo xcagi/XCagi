@@ -55,6 +55,7 @@ jobs:
     timeout-minutes: 90
     outputs:
       issue_number: ${{ steps.identity.outputs.issue_number }}
+      repair_route: ${{ steps.identity.outputs.repair_route }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -95,7 +96,8 @@ jobs:
     env:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_REPOSITORY: ${{ github.repository }}
-      PARA_ORIGINAL_PR_ONLY: "1"
+      PARA_ORIGINAL_PR_ONLY: ${{ needs.resolve.outputs.repair_route == 'main' && '0' || '1' }}
+      PARA_MAIN_INCIDENT_ONLY: ${{ needs.resolve.outputs.repair_route == 'main' && '1' || '0' }}
       MODSTORE_PARA_DISPATCH_TOKEN: ${{ secrets.MODSTORE_PARA_DISPATCH_TOKEN }}
       # GITHUB_TOKEN 开的 PR 不会触发 pull_request workflow，必需 CI 不会启动；改用 CI_COMMIT_TOKEN 开 PR。
       PR_CREATE_TOKEN: ${{ secrets.CI_COMMIT_TOKEN }}

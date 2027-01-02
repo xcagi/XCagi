@@ -62,7 +62,7 @@ import {
   withFailureCleanup,
 } from './e2e_agent_runtime_policy.mjs';
 import {
-  buildPushedPrRequest,
+  buildPushedPrRequest, parseGithubRepoFull,
   describePushedPrFailure,
   ensurePullRequestForPushedBranch,
   requirePrUrlAfterPush,
@@ -1258,40 +1258,66 @@ async function autoFormatPythonFiles(taskDir, ws, task) {
   }
 }
 
-async function finalizeTask(ws, task, taskDir, baseHead = '') {
+// Only a pinned issue from the control service hands the branch back to its draft gate.
+function mainRepairBinding(task, baseHead) {
+  const frame = parseControlTaskTitle(task.title);
+  const issue = /^(?:\[xcmax:[^\]]+\] )?修复 GitHub issue #/.test(task.title);
+  const marked = issue && task.title.split('\n')[0].includes('）：main-repair/v1 ');
+  if (!marked && !/^[a-f0-9]{40}$/.test(task.base_branch)) return null;
+  let context;
+  try { context = JSON.parse(task.description.trim().split('\n').at(-1)); }
+  catch { if (issue) throw new Error('main_repair_context_missing'); }
+  const { request: req, task_id } = context || {};
+  if (!marked && !issue && req?.source !== 'github_issue_dispatch') return null;
+  const header = /^修复 GitHub issue #([1-9]\d*)（([\w.-]+\/[\w.-]+)）：main-repair\/v1 ([1-9]\d*)\/([1-9]\d*) ([a-f0-9]{40})\n\n/.exec(req?.message);
+  if (!frame || !header || task_id !== frame.correlation_id || req.source !== 'github_issue_dispatch'
+      || req.mode !== 'code' || req.base_branch !== 'main' || req.github_issue !== Number(header[1])
+      || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/i.test(task.repo_url)
+      || req.repository !== header[2].toLowerCase() || parseGithubRepoFull(task.repo_url).toLowerCase() !== req.repository
+      || task.title !== `[xcmax:${task_id}:${frame.attempt_id}] ${[...req.message].slice(0, 120).join('')}`
+      || header[5] !== baseHead || baseHead !== task.base_branch || baseHead !== req.source_sha
+      || !task.task_id || !task.subtask_id || !paraReports.handles(task) || ![false, 0].includes(task.auto_merge)
+      || !/^devfleet\/[\w./-]{1,160}$/.test(task.work_branch) || task.work_branch.includes('..')) {
+    throw new Error('main_repair_binding_unverified');
+  }
+  return { control_task_id: task_id, task_id: task.task_id, subtask_id: task.subtask_id,
+    repository: header[2], github_issue: req.github_issue, source_run_id: Number(header[3]), source_run_attempt: Number(header[4]) };
+}
+
+async function finalizeTask(ws, task, taskDir, baseHead, binding) {
   taskSignal(task).throwIfAborted();
-  const status = await gitMaybe(taskDir, ['status', '--porcelain']);
-  if (!status || !status.trim()) {
-    // 工作区干净但 HEAD 已移动：工具(如 trae)已自行 commit → 跳过空 commit，直接 push。
-    if (await headMovedFromBase(taskDir, baseHead)) {
-      await checkTaskControl(task);
-      if (candidateMode()) return settleCandidate(ws, task, taskDir, baseHead);
-      const pushedCommitted = await pushBranch(taskDir, task.work_branch);
-      return settleAfterPush(ws, task, taskDir, baseHead, pushedCommitted,
-        pushedCommitted
-          ? '[e2e-agent] 工具已自行 commit，分支已 push'
-          : '[e2e-agent] 工具已自行 commit（无可用远端，结果见日志/本地分支）');
-    }
-    send(ws, {
-      type: 'task_log',
-      task_id: task.task_id,
-      subtask_id: task.subtask_id,
-      content: '[e2e-agent] finalizeTask: git status 空，无文件改动可提交',
-      level: 'info',
-    });
+  const dirty = await git(taskDir, ['status', '--porcelain']);
+  const ids = { task_id: task.task_id, subtask_id: task.subtask_id };
+  if (dirty) {
+    await git(taskDir, ['config', 'user.name', 'DevFleet E2E Agent']);
+    await git(taskDir, ['config', 'user.email', 'e2e@devfleet.local']);
+    await git(taskDir, ['add', '-A', '--', '.']);
+    await git(taskDir, ['commit', '-m', `devfleet: ${task.title}`]);
+  } else if (!(await headMovedFromBase(taskDir, baseHead))) {
+    send(ws, { type: 'task_log', ...ids, level: 'info', content: '[e2e-agent] finalizeTask: git status 空，无文件改动可提交' });
     return false;
   }
-  await git(taskDir, ['config', 'user.name', 'DevFleet E2E Agent']);
-  await git(taskDir, ['config', 'user.email', 'e2e@devfleet.local']);
-  await git(taskDir, ['add', '-A', '--', '.']);
-  await git(taskDir, ['commit', '-m', `devfleet: ${task.title}`]);
   await checkTaskControl(task);
   if (candidateMode()) return settleCandidate(ws, task, taskDir, baseHead);
-  const pushed = await pushBranch(taskDir, task.work_branch);
-  return settleAfterPush(ws, task, taskDir, baseHead, pushed,
-    pushed
-      ? 'E2E agent 已完成 commit 与 push'
-      : 'E2E agent 已完成 commit（无可用远端，结果见日志/本地分支）');
+  if (binding) {
+    const identity = await sourceIdentity(taskDir);
+    const ref = 'refs/heads/' + task.work_branch;
+    const head = identity.commit_sha;
+    if (head === baseHead || await git(taskDir, ['symbolic-ref', 'HEAD']) !== ref
+        || await git(taskDir, ['remote', 'get-url', '--push', '--all', 'origin']) !== task.repo_url
+        || await git(taskDir, ['remote', 'get-url', '--all', 'origin']) !== task.repo_url) throw new Error('main_repair_ref_mismatch');
+    await git(taskDir, ['--no-replace-objects', 'merge-base', '--is-ancestor', baseHead, head]);
+    await checkTaskControl(task);
+    await git(taskDir, ['push', 'origin', head + ':' + ref]);
+    if (await git(taskDir, ['ls-remote', '--exit-code', 'origin', ref]) !== head + '\t' + ref) throw new Error('main_repair_push_unverified');
+    await checkTaskControl(task);
+    await reportCodeIdentity(task, taskDir, baseHead, true, '', { ...identity, ...binding });
+    // postTaskReport already spooled the terminal Para report. Do not enqueue a second, empty completion.
+    controlReceipts.record({ type: 'task_progress', ...ids, status: 'completed', progress: 100 });
+    return true;
+  }
+  return settleAfterPush(ws, task, taskDir, baseHead, await pushBranch(taskDir, task.work_branch),
+    dirty ? 'E2E agent 已完成 commit 与 push' : '[e2e-agent] 工具已自行 commit，分支已 push');
 }
 
 async function settleCandidate(ws, task, taskDir, baseHead) {
@@ -1311,30 +1337,17 @@ async function settleAfterPush(ws, task, taskDir, baseHead, pushed, okLog) {
     await failTask(ws, task, 'publication_not_verified: 原提交仍保留在工作区，未报告完成。');
     return false;
   }
-  const prUrl = pushed ? await openPullRequestAfterPush(ws, task, taskDir) : '';
+  const prUrl = await openPullRequestAfterPush(ws, task, taskDir);
   const gate = requirePrUrlAfterPush(task, prUrl);
   if (!gate.ok) {
     await failTask(ws, task, `[e2e-agent] FAIL-CLOSED ${gate.reason}`);
     return false;
   }
   await reportCodeIdentity(task, taskDir, baseHead, pushed, prUrl);
-  send(ws, {
-    type: 'task_progress',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    progress: 100,
-    status: 'completed',
-  });
-  send(ws, {
-    type: 'task_log',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    content: okLog,
-    level: 'info',
-  });
-  if (pushed && task.auto_merge === true) {
-    await requestMergeOnComplete(task, taskDir);
-  }
+  const ids = { task_id: task.task_id, subtask_id: task.subtask_id };
+  send(ws, { type: 'task_progress', ...ids, progress: 100, status: 'completed' });
+  send(ws, { type: 'task_log', ...ids, content: okLog, level: 'info' });
+  if (task.auto_merge === true) await requestMergeOnComplete(task, taskDir);
   return true;
 }
 
@@ -1358,9 +1371,9 @@ async function openPullRequestAfterPush(ws, task, taskDir) {
   }
 }
 
-async function reportCodeIdentity(task, taskDir, baseHead, pushed, prUrl = '') {
+async function reportCodeIdentity(task, taskDir, baseHead, pushed, prUrl = '', identity = null) {
   await postTaskReport(task, { status: 'completed', progress: 100,
-    content: JSON.stringify({ ...await sourceIdentity(taskDir), base_sha: baseHead,
+    content: JSON.stringify({ ...(identity ?? await sourceIdentity(taskDir)), base_sha: baseHead,
       branch: task.work_branch, pr_url: prUrl || null,
       pushed, workspace_preserved: true, delivery: 'requires_mainline_and_customer_acceptance' }) });
 }
@@ -1374,30 +1387,14 @@ async function failTask(ws, task, content) {
     return;
   }
   const message = String(content || 'E2E agent 执行失败').slice(0, 4000);
-  send(ws, {
-    type: 'task_log',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    content: message,
-    level: 'error',
-  });
+  const ids = { task_id: task.task_id, subtask_id: task.subtask_id };
+  send(ws, { type: 'task_log', ...ids, content: message, level: 'error' });
   try {
-    await postTaskReport(task, {
-      progress: 0,
-      status: 'failed',
-      content: message,
-      level: 'error',
-    });
+    await postTaskReport(task, { progress: 0, status: 'failed', content: message, level: 'error' });
   } catch (err) {
     console.error('[e2e-agent] task-report failed', err);
   }
-  send(ws, {
-    type: 'task_progress',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    progress: 0,
-    status: 'failed',
-  });
+  send(ws, { type: 'task_progress', ...ids, progress: 0, status: 'failed' });
 }
 
 async function checkTaskControl(task) {
@@ -1471,13 +1468,9 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
     )}`);
     return;
   }
-  send(ws, {
-    type: 'task_progress',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    progress: 10,
-    status: 'running',
-  });
+  const ids = { task_id: task.task_id, subtask_id: task.subtask_id };
+  const progress = value => send(ws, { type: 'task_progress', ...ids, progress: value, status: 'running' });
+  progress(10);
   workspaceGrant = await bindWorkspaceTask(task);
   if (workspaceGrant) {
     if ((workspaceGrant.role === 'fix') === reportOnly) throw new Error('workspace_role_mode_mismatch');
@@ -1508,20 +1501,9 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
   // 任务基线 HEAD：工具自行 commit 时靠它识别变更（工作区会是干净的）。
   // 新仓库无提交时为空串，之后任何 HEAD 出现即视为变更。
   const baseHead = (await gitMaybe(taskDir, ['rev-parse', '--verify', 'HEAD'])).trim();
-  send(ws, {
-    type: 'task_log',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    content: `[e2e-agent] 工作区就绪: ${taskDir}`,
-    level: 'info',
-  });
-  send(ws, {
-    type: 'task_progress',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    progress: 40,
-    status: 'running',
-  });
+  const binding = candidateMode() || reportOnly ? null : mainRepairBinding(task, baseHead);
+  send(ws, { type: 'task_log', ...ids, content: `[e2e-agent] 工作区就绪: ${taskDir}`, level: 'info' });
+  progress(40);
 
   const agentConfig = resolveAgentConfig();
   const requestedTool = requestedToolName(task, agentConfig);
@@ -1566,23 +1548,11 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
 
   if (reportOnly) {
     const content = buildReportOnlyContent(task, toolOutput);
-    send(ws, {
-      type: 'task_log',
-      task_id: task.task_id,
-      subtask_id: task.subtask_id,
-      content,
-      level: 'info',
-    });
+    send(ws, { type: 'task_log', ...ids, content, level: 'info' });
     try {
-      await postTaskReport(task, {
-        progress: 100,
-        status: 'completed',
-        content,
-        level: 'info',
-      });
+      await postTaskReport(task, { progress: 100, status: 'completed', content, level: 'info' });
       completed = true;
-      send(ws, { type: 'task_progress', task_id: task.task_id, subtask_id: task.subtask_id,
-        progress: 100, status: 'completed' });
+      send(ws, { type: 'task_progress', ...ids, progress: 100, status: 'completed' });
     } catch (err) {
       await failTask(
         ws,
@@ -1605,15 +1575,9 @@ export async function handleTask(ws, task, { runAgent = runOpenCodeAgent, isAvai
     return;
   }
 
-  send(ws, {
-    type: 'task_progress',
-    task_id: task.task_id,
-    subtask_id: task.subtask_id,
-    progress: 80,
-    status: 'running',
-  });
+  progress(80);
   await checkTaskControl(task);
-  completed = await finalizeTask(ws, task, taskDir, baseHead);
+  completed = await finalizeTask(ws, task, taskDir, baseHead, binding);
   } catch (error) {
     if (!controlReceipts.cancellation(task)) throw error;
     await reportCancellation(ws, task);
@@ -1697,24 +1661,23 @@ async function recoverPendingTask(ws) {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!response.ok) throw new Error(`pending-task HTTP ${response.status}`);
-    const body = await response.json();
-    const pending = body?.task;
-    if (!pending?.id || !pending?.subtask_id) return;
-    const recovered = {
-      base_branch: pending.base_branch,
-      description: pending.description,
-      repo_url: pending.repo_url,
-      subtask_id: pending.subtask_id,
-      task_id: pending.id,
-      title: pending.title,
-      tool: pending.tool,
-      attempt: pending.attempt,
-      work_branch: pending.work_branch,
-      cancellation: pending.cancellation,
-    };
-    if (acceptTask(ws, recovered)) {
-      console.log(`[e2e-agent] recovered running subtask ${pending.subtask_id}`);
+    const pending = (await response.json())?.task;
+    if (!pending?.id || !pending.subtask_id) return;
+    const { id, subtask_id, base_branch, description, repo_url, title, tool, attempt, work_branch, cancellation } = pending;
+    const recovered = { task_id: id, subtask_id, base_branch, description, repo_url, title, tool, attempt, work_branch, cancellation };
+    // Validate before the durable claim. Recovery may carry a prohibition, never grant automatic merge.
+    if (parseControlTaskTitle(title) && /^\[xcmax:[^\]]+\] 修复 GitHub issue #\d+（[^）]+）：main-repair\/v1 /.test(title)) {
+      if (attempt !== 1 || ('task_id' in pending && pending.task_id !== id)
+          || ![false, 0].includes(pending.auto_merge)) throw new Error('main_repair_recovery_unverified');
+      // requestTaskCancellation handles Codex stops. An unbound stop is not permission to resume.
+      if (cancellation && (tool !== 'codex' || cancellation.task_id !== id || cancellation.subtask_id !== subtask_id
+          || cancellation.attempt !== attempt || !cancellation.device_id || !/^[0-9a-f]{64}$/.test(cancellation.cancellation_id)
+          || (process.env.XCMAX_CONTROL_DEVICE_ID && cancellation.device_id !== process.env.XCMAX_CONTROL_DEVICE_ID))) {
+        throw new Error('pending_cancellation_unverified');
+      }
+      recovered.auto_merge = pending.auto_merge;
     }
+    if (acceptTask(ws, recovered)) console.log(`[e2e-agent] recovered running subtask ${subtask_id}`);
   } catch (err) {
     console.error('[e2e-agent] pending task recovery failed', err);
   }
